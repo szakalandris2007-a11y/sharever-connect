@@ -100,8 +100,8 @@ class NetworkTests(unittest.TestCase):
         self.assertIn("-Action Block -Profile Any -Program $EXE `\n    -Protocol TCP -RemoteAddress $REMOTE", script)
         self.assertNotIn("32330", script)  # the control port is blocked whatever it is
         self.assertIn("Sharever Connect Local ARK ", script)  # legacy local-only rule is removed
-        from sharever_connect.uninstall import FIREWALL_PREFIXES
-        self.assertTrue(game.startswith(FIREWALL_PREFIXES) and control.startswith(FIREWALL_PREFIXES))
+        from sharever_connect.uninstall import FIREWALL_NAME
+        self.assertTrue(FIREWALL_NAME in game and FIREWALL_NAME in control)  # Remove finds them by name
 
     def test_firewall_prompt_only_when_rules_differ_and_result_is_read_back(self):
         exe, ports = Path("C:/x/ShooterGameServer.exe"), Ports(7777, 27015, 32330)

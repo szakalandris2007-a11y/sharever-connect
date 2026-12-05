@@ -29,6 +29,7 @@ from .views.help import HelpView
 from .views.home import HomeView
 from .views.hosting import HostingView as HostingPage
 from .views.idle import AutoStop, IdleTracker
+from .views.shutdown import ShutdownAdapter, ShutdownUi
 from .views.news import NewsView
 from .views.network import FirewallPrompt, network_of, visit_name
 from .views.notify import Notifier
@@ -116,6 +117,7 @@ class MainWindow(QMainWindow):
         self.ctx.crew_worlds = CrewWorldsModel(hosting) if hosting is not None else None
         self.ctx.handoff = HandoffModel(hosting) if hosting is not None else None
         self.ctx.transfers = TransferModel(hosting) if hosting is not None else None
+        self.ctx.shutdown = ShutdownAdapter(hosting, self) if hosting is not None else None
         self.idle = IdleTracker(self.ctx, self.ui, self) if hosting is not None else None
         self.auto_stop = AutoStop(self.ctx, self.ui, self.idle, self) if self.idle is not None and view else None
 
@@ -132,6 +134,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
 
         self.toasts = ToastHost(root)
+        self.shutdown_ui = ShutdownUi(self, self.ctx.shutdown) if self.ctx.shutdown is not None else None
         settings_view = SettingsView(self.ctx, self.preferences, self.change_preference, self.state_error)
         self.preferences_controls = settings_view.controls
         # Indexed by page number: Home 0 … Support 5, then Games 6, News 7 and Help 8.

@@ -59,6 +59,7 @@ class Preferences:
     auto_stop_minutes: int = 30
     idle_world: str | None = None     # world key that has had nobody playing since idle_since (epoch seconds)
     idle_since: float | None = None
+    auto_shutdown_pc: bool = False    # after an idle auto-stop: shut this PC down (power.py, HostingJobs)
     # News (until 0.3.0 in connect-news.json): ids opened on the News page, and ids ever loaded.
     # news_known is None until a feed was first seen; that first feed is a baseline with no "What's new".
     news_seen: tuple = ()

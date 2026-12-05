@@ -226,6 +226,24 @@ class ScreenTests(unittest.TestCase):
         for button in self.buttons(window.views[WORLDS], "Host"):
             self.assertFalse(button.isEnabled())
 
+    def test_hiding_the_setup_card_folds_it_away(self):
+        from PySide6.QtTest import QTest
+        from sharever_connect.components import CLOSE_MS
+        window = self.make(IDLE, state=ConnectionState.NOT_CONNECTED)
+        window.guide.hide()
+        window.show()
+        home = window.views[0]
+        self.app.processEvents()
+        with patch("sharever_connect.components.reduces_motion", return_value=False):
+            home.setup.hide_button.click()
+            home.refresh()  # a refresh mid-fold doesn't snap it shut
+            self.assertFalse(home.setup.isHidden())
+            self.assertTrue(home.setup._reveal.running)
+            self.assertTrue(home.link_card.isVisibleTo(home))  # the pairing card doesn't wait for it
+            QTest.qWait(CLOSE_MS + 150)
+        self.assertTrue(home.setup.isHidden())
+        self.assertEqual(home.setup.maximumHeight(), 16_777_215)
+
     def test_unlinked_pc_shows_pairing_on_home(self):
         window = self.make(IDLE, state=ConnectionState.NOT_CONNECTED)
         home = window.views[0]
@@ -562,7 +580,8 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual((common.HOME, common.WORLDS, common.HOSTING, common.SETTINGS, common.DIAGNOSTICS,
                           common.SUPPORT), (0, 1, 2, 3, 4, 5))
         self.assertEqual(support.SUPPORT_LINKS, {"patreon": "https://www.patreon.com/cw/sharever",
-                                                 "coffee": "https://buymeacoffee.com/sharever"})
+                                                 "coffee": "https://buymeacoffee.com/sharever",
+                                                 "github": "https://github.com/sponsors/szakalandris2007-a11y"})
         window = self.make(IDLE)
         window.guide.close_guide()
         window.support_button.click()
@@ -579,8 +598,12 @@ class ScreenTests(unittest.TestCase):
         with patch("sharever_connect.views.support.QDesktopServices.openUrl", return_value=True) as opened:
             page.options["patreon"].button.click()
             page.options["coffee"].button.click()
+            page.options["github"].button.click()
+            page.source_button.click()
         self.assertEqual([call.args[0].toString() for call in opened.call_args_list],
-                         ["https://www.patreon.com/cw/sharever", "https://buymeacoffee.com/sharever"])
+                         ["https://www.patreon.com/cw/sharever", "https://buymeacoffee.com/sharever",
+                          "https://github.com/sponsors/szakalandris2007-a11y",
+                          "https://github.com/szakalandris2007-a11y/sharever-connect"])
 
     def test_support_motion_runs_only_when_allowed_and_visible(self):
         window = self.make(IDLE)
@@ -710,6 +733,78 @@ class ScreenTests(unittest.TestCase):
         saved = PreferencesStore(window.store.path).load()
         self.assertTrue(saved.auto_stop)
         self.assertEqual(saved.auto_stop_minutes, 60)
+
+    # Shut down after auto-stop ---------------------------------------------------------------
+    def test_shutdown_switch_waits_for_the_auto_stop(self):
+        window = self.make(IDLE)
+        settings = window.views[3]
+        self.assertFalse(settings.shutdown_pc.isChecked())          # off by default
+        self.assertFalse(settings.shutdown_row.isEnabled())
+        self.assertLess(settings.shutdown_fade.opacity(), 1.0)
+        self.assertEqual(settings.shutdown_row.toolTip(), "Turn on the auto-stop first.")
+        self.assertIn("60-second warning you can cancel", settings.shutdown_row.detail.text())
+        settings.auto_stop.click()
+        self.assertTrue(settings.shutdown_row.isEnabled())
+        self.assertEqual(settings.shutdown_fade.opacity(), 1.0)
+        self.assertEqual(settings.shutdown_row.toolTip(), "")
+        settings.shutdown_pc.click()
+        self.assertTrue(window.ui.auto_shutdown_pc)
+        settings.auto_stop.click()
+        self.assertFalse(settings.shutdown_row.isEnabled())
+        self.assertTrue(window.ui.auto_shutdown_pc)   # kept for when the auto-stop comes back on
+
+    def test_auto_stop_warning_says_the_pc_shuts_down(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        window.ui.set(auto_stop=True, auto_stop_minutes=30, auto_shutdown_pc=True)
+        clock["mono"] += 28 * 60 + 10
+        window.auto_stop.check()
+        note = self.notes[-1]
+        self.assertEqual(note.kind, "idle_warning")
+        self.assertEqual(f"{note.title}. {note.body}",
+                         "Stopping in 2 minutes, then this PC shuts down. Nobody is playing.")
+        self.assertEqual(note.action, "Keep running")
+
+    def test_auto_stop_leaves_the_shutdown_to_the_engine(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        self.hosting.schedule_shutdown = MagicMock()
+        window.ui.set(auto_stop=True, auto_stop_minutes=15, auto_shutdown_pc=True)
+        clock["mono"] += 16 * 60
+        window.auto_stop.check()
+        self.hosting.completed.emit(WORLD_LIST, "", True)
+        self.hosting.schedule_shutdown.assert_not_called()
+        self.assertIsNone(window.shutdown_ui.countdown)          # no engine signal: nothing happens
+        self.assertNotIn("shutdown_unavailable", self.kinds())
+
+    def test_long_wrapped_setting_rows_never_overlap(self):
+        from PySide6.QtWidgets import QComboBox, QVBoxLayout, QWidget
+        from sharever_connect.components import SettingRow, Toggle, group
+        holder = QWidget()
+        self.addCleanup(holder.deleteLater)
+        layout = QVBoxLayout(holder)
+        combo = QComboBox()
+        combo.addItem("after 120 min")
+        row = SettingRow("A setting title long enough that it has to wrap onto a second and maybe a third line "
+                         "at this width of the window",
+                         "And a helper text that is long enough to wrap onto a second line as well, at this "
+                         "window width, surely it does", combo)
+        row.add(Toggle("Switch"))
+        layout.addWidget(group("Group", [row]))
+        holder.resize(820, 100)   # shorter than the words need: the row must still fit them
+        holder.show()
+        for _ in range(5):
+            self.app.processEvents()
+        self.assertGreater(row.title.height(), row.title.fontMetrics().height() * 1.5)   # it really wraps
+        self.assertGreaterEqual(row.title.height(), row.title.heightForWidth(row.title.width()))
+        self.assertGreaterEqual(row.detail.height(), row.detail.heightForWidth(row.detail.width()))
+        self.assertGreaterEqual(row.detail.geometry().top(), row.title.geometry().bottom())
+        holder.hide()
+
+    def test_auto_stop_row_reads_short(self):
+        window = self.make(IDLE)
+        settings = window.views[3]
+        self.assertEqual(settings.auto_stop.parentWidget().title.text(), "Stop when nobody’s playing")
+        self.assertEqual([settings.auto_stop_time.itemText(i) for i in range(settings.auto_stop_time.count())],
+                         ["after 15 min", "after 30 min", "after 60 min", "after 120 min"])
 
     # Backups ---------------------------------------------------------------------------------
     def backups(self):

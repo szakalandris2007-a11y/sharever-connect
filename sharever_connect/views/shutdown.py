@@ -1,0 +1,135 @@
+"""Shut down this PC after an automatic stop: the preference, the engine adapter and the countdown.
+
+Every engine name lives here so the engine can rename it in one place:
+  * preference  ``auto_shutdown_pc`` (bool, default False), read with getattr from UiState
+  * signals     ``shutdown_pending(seconds)`` and ``shutdown_cancelled()`` on the hosting engine
+  * method      ``cancel_shutdown()`` on the hosting engine
+The engine decides when to shut down; the UI only reacts. Without these names nothing happens.
+"""
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+
+from ..components import Dialog, label
+
+PREFERENCE = "auto_shutdown_pc"
+WARNING_SECONDS = 60
+
+
+def enabled(ui):
+    return bool(getattr(ui, PREFERENCE, False)) if ui is not None else False
+
+
+def set_enabled(ui, value):
+    ui.set(**{PREFERENCE: bool(value)})
+
+
+class ShutdownAdapter(QObject):
+    """Forwards the engine's shutdown countdown to the UI and the UI's cancel to the engine."""
+
+    shutdown_pending = Signal(int)
+    shutdown_cancelled = Signal()
+
+    def __init__(self, engine, parent=None):
+        super().__init__(parent)
+        self.engine = engine
+        for name, target in (("shutdown_pending", self.shutdown_pending.emit),
+                             ("shutdown_cancelled", self.shutdown_cancelled.emit)):
+            signal = getattr(engine, name, None)
+            if signal is not None and hasattr(signal, "connect"):
+                signal.connect(target)
+
+    def cancel(self):
+        method = getattr(self.engine, "cancel_shutdown", None)
+        ok = True
+        if callable(method):
+            try:
+                ok = method() is not False
+            except Exception:  # noqa: BLE001
+                ok = False
+        if ok:
+            self.shutdown_cancelled.emit()
+        return ok
+
+
+class ShutdownCountdown(Dialog):
+    """"Shutting down in 60 s" with one way out. Not modal, so the rest of Connect stays usable."""
+
+    def __init__(self, parent, adapter, seconds=WARNING_SECONDS):
+        super().__init__(parent, "", "Connect saved and stopped your world. Windows shuts down when this reaches 0.",
+                         confirm="Cancel shutdown", cancel=None)
+        self.setModal(False)
+        self.adapter = adapter
+        self.left = int(seconds)
+        self.note = label("", "small", wrap=True)
+        self.note.setVisible(False)
+        self.body.addWidget(self.note)
+        self.confirm_button.setProperty("kind", "primary")
+        self.confirm_button.setDefault(True)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.tick)
+        adapter.shutdown_cancelled.connect(self.close_quietly)
+        self.render()
+        self.timer.start()
+
+    def render(self):
+        self.heading.setText(f"Shutting down in {self.left} s")
+        self.heading.setAccessibleName(f"Shutting down in {self.left} seconds")
+
+    def restart(self, seconds):
+        self.left = int(seconds)
+        self.render()
+        self.timer.start()
+
+    def tick(self):
+        self.left = max(0, self.left - 1)
+        self.render()
+        if self.left == 0:
+            self.timer.stop()
+
+    def accept(self):
+        """Cancel shutdown."""
+        if not self.adapter.cancel():
+            self.note.setText("Windows didn’t confirm the cancel. Open Start → Power to keep the PC on.")
+            self.note.setProperty("role", "error")
+            self.note.setVisible(True)
+            return
+        if self.isVisible():
+            self.close_quietly()
+
+    def reject(self):
+        self.accept()  # Esc or the title bar close means "don't shut down"
+
+    def close_quietly(self):
+        self.timer.stop()
+        super().accept()
+
+
+class ShutdownUi(QObject):
+    """Owns the countdown window for the main window."""
+
+    def __init__(self, window, adapter):
+        super().__init__(window)
+        self.window = window
+        self.adapter = adapter
+        self.countdown = None
+        adapter.shutdown_pending.connect(self.pending)
+        adapter.shutdown_cancelled.connect(self.cancelled)
+
+    def pending(self, seconds):
+        restore = getattr(self.window, "restore_window", None)
+        if callable(restore):
+            restore()
+        if self.countdown is not None and self.countdown.isVisible():
+            self.countdown.restart(seconds)
+            return
+        self.countdown = ShutdownCountdown(self.window, self.adapter, seconds)
+        self.countdown.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.countdown.show()
+        self.countdown.raise_()
+        self.countdown.activateWindow()
+
+    def cancelled(self):
+        if self.countdown is not None:
+            self.countdown.timer.stop()
+            self.countdown.hide()

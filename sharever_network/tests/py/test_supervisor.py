@@ -6,6 +6,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -103,6 +104,19 @@ class SupervisorTests(unittest.TestCase):
     def tearDown(self):
         while _env_patches:
             _env_patches.pop().stop()
+        # Windows keeps netd.log locked for a moment after the fake netd exits;
+        # retry briefly instead of failing on a handle that is about to close.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                shutil.rmtree(self.tmp)
+                break
+            except FileNotFoundError:
+                break
+            except PermissionError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
         self._td.cleanup()
 
     def test_host_session_flow(self):

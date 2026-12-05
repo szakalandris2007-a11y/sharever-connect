@@ -16,6 +16,7 @@ from .ark_join import (
     JOIN_WAIT, STEAM_LAUNCH, ClientState, JoinStage, active_steam_account, ark_client_state, check_client,
 )
 from .ark_worlds import MAPS
+from . import power, uninstall
 from .components import Toggle, button, label
 from .game_discovery import discover
 from .handover import with_seconds_left
@@ -38,16 +39,20 @@ class HostingJobs(QObject):
     client_seen = Signal(object)
     crew_seen = Signal(object, object)
     assistant_seen = Signal(object, object)
+    shutdown_pending = Signal(int)       # Windows shuts down in this many seconds (cancel_shutdown stops it)
+    shutdown_cancelled = Signal()
 
     def __init__(self, paths, preparation, parent=None, *, diagnostics=None, managed_authorized=lambda: False,
                  network=None, network_firewall=None, crew=None, display_name=lambda: None,
-                 assistant=None):
+                 assistant=None, preferences=None, power_off=None):
         """``network``: a factory for Sharever Network's supervisor (see network_link), or None for none.
         ``network_firewall``: Sharever Network's firewall rule (network_firewall.FirewallRule). Connect only
         asks Windows for it through allow_network_firewall().
         ``crew``: returns the crew's joinable worlds from sharever.app (network/joinable; blocking, run on
         its own thread), or None while that isn't available. ``display_name``: this PC's name for the crew.
-        ``assistant``: assistant.AssistantClient for Ask Sharever (search, ask, help_feedback), or None."""
+        ``assistant``: assistant.AssistantClient for Ask Sharever (search, ask, help_feedback), or None.
+        ``preferences``: returns the saved local.Preferences (or None); read for the idle auto-stop and
+        "Then shut down this PC". ``power_off``: power.PowerOff, replaced in tests."""
         super().__init__(parent)
         self.preparation = preparation
         self.state_dir = paths.state
@@ -93,6 +98,14 @@ class HostingJobs(QObject):
                                  if assistant is not None else None)
         self.assistant_seen.connect(self._assistant_received, Qt.ConnectionType.QueuedConnection)
         self.client_seen.connect(self._client_seen, Qt.ConnectionType.QueuedConnection)
+        # Then shut down this PC (power.py). Connected before any UI handler of ``completed``, so a
+        # clean idle auto-stop has scheduled the shutdown before the UI hears the stop finished.
+        self.preferences = preferences or (lambda: None)
+        self.power = power_off or power.PowerOff()
+        self.idle_stop = None            # world the idle auto-stop is saving and stopping now
+        self.idle_stopped_at = None      # monotonic time a clean idle auto-stop finished
+        self.shutdown_refused = ""       # why the last schedule_shutdown said no
+        uninstall.on_before_removal(self.prepare_removal)
         self.observed.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
         self.join_checked.connect(self._checked_join, Qt.ConnectionType.QueuedConnection)
@@ -415,6 +428,16 @@ class HostingJobs(QObject):
             return False
         return self.network.allow_firewall()
 
+    def prepare_removal(self):
+        """Remove Sharever Connect is about to delete Connect's folders (uninstall.run's
+        ``before_removal``; runs on the removal thread). World copies that break now are cancelled
+        quietly, and Sharever Network stops so it no longer writes into those folders."""
+        network = self.network
+        if network is None:
+            return
+        network.quiet_transfers()
+        network.close()
+
     def _client_seen(self, state):
         """While mirroring a friend's world: leave once ARK has closed again."""
         if self.closed or self.network is None or not self.network.guest:
@@ -443,6 +466,61 @@ class HostingJobs(QObject):
             self.busy = False
         self.worlds = worlds
         self.changed.emit()
+        if action and self.idle_stop is not None:
+            self.idle_stop = None
+            if not error:
+                self.idle_stopped_at = time.monotonic()
+                self.schedule_shutdown(power.DELAY)
+
+    # Then shut down this PC -------------------------------------------------------------------
+    def _saved_preferences(self):
+        try:
+            return self.preferences()
+        except Exception:  # noqa: BLE001 - unreadable preferences: treated as off
+            return None
+
+    def _idle_world(self):
+        """The running world when the idle auto-stop is due for it now, else None. A Save and stop the
+        owner asked for themselves never counts, so it never shuts the PC down."""
+        prefs, evidence = self._saved_preferences(), self.evidence
+        if prefs is None or not prefs.auto_stop or evidence.process_running is not True or evidence.players != 0:
+            return None
+        if evidence.world is None or prefs.idle_world != evidence.world or prefs.idle_since is None:
+            return None
+        if time.time() - prefs.idle_since < prefs.auto_stop_minutes * 60 - 30:
+            return None
+        return evidence.world
+
+    def schedule_shutdown(self, seconds=power.DELAY):
+        """Ask Windows to shut down in ``seconds`` with its own warning. Refused (False) unless a clean idle
+        auto-stop just finished, "Then shut down this PC" is on, and no handoff, world copy or visit to a
+        friend's world still needs this PC. True when the countdown runs (also when it already did)."""
+        prefs = self._saved_preferences()
+        verified = self.idle_stopped_at is not None and time.monotonic() - self.idle_stopped_at < 600
+        visiting = self.network is not None and bool(self.network.guest)
+        decision = power.after_auto_stop(bool(prefs is not None and prefs.auto_shutdown_pc), stop_verified=verified,
+                                         evidence=self.evidence, visiting=visiting)
+        self.shutdown_refused = decision.reason
+        if not decision.go:
+            log.info("No shutdown after the automatic stop: %s", decision.reason)
+            return False
+        if self.power.state == "pending":
+            return True
+        if not self.power.start(seconds):
+            self.shutdown_refused = "Windows didn’t accept the shutdown."
+            return False
+        self.shutdown_pending.emit(int(seconds))
+        return True
+
+    def cancel_shutdown(self):
+        """Stop Windows' shutdown countdown. True when nothing is counting down any more."""
+        pending = self.power.state == "pending"
+        if not self.power.cancel():
+            return False
+        self.idle_stopped_at = None
+        if pending:
+            self.shutdown_cancelled.emit()
+        return True
 
     def submit(self, operation, *, action=False):
         if self.closed or self.busy or (self.pending and not action):
@@ -649,7 +727,11 @@ class HostingJobs(QObject):
                                                      allow_steam_family_sharing=allow_steam_family_sharing), action=True)
 
     def save(self, *, stop=False):
-        return self.submit(lambda: self.engine.save(stop=stop), action=True)
+        idle = self._idle_world() if stop else None
+        submitted = self.submit(lambda: self.engine.save(stop=stop), action=True)
+        if submitted:
+            self.idle_stop = idle
+        return submitted
 
     def emergency_stop(self):
         return self.submit(self.engine.emergency_stop, action=True)

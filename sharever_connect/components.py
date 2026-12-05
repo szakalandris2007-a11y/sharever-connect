@@ -41,6 +41,7 @@ ICON_PATHS = {
     "External": '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     "Expand": '<path d="m6 9 6 6 6-6"/>',
     "Collapse": '<path d="m18 15-6-6-6 6"/>',
+    "Chevron": '<path d="m9 6 6 6-6 6"/>',
     "Play": '<path d="M7 4.5v15l12-7.5z" fill="currentColor"/>',
     "Plus": '<path d="M12 5v14M5 12h14"/>',
     "Check": '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
@@ -72,6 +73,8 @@ ICON_PATHS = {
     "News": '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9'
             'c0-1.1.9-2 2-2h2"/><path d="M18 14h-8M15 18h-5"/><path d="M10 6h8v4h-8Z"/>',
     "Sparkle": '<path d="M12 3.5 13.8 10.2 20.5 12 13.8 13.8 12 20.5 10.2 13.8 3.5 12 10.2 10.2Z"/>',
+    "Code": '<path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/>',
+    "Document": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
 }
 
 MARK_SVG = (
@@ -93,12 +96,30 @@ def _render_svg(svg, size, ratio=2.0):
     return image
 
 
-def icon(name, color="secondary", size=20):
+def _icon_svg(name, color):
     stroke = COLORS.get(color, color)
-    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-           f'stroke="{stroke}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" color="{stroke}">'
-           + ICON_PATHS[name].replace("currentColor", stroke) + "</svg>")
-    return QIcon(_render_svg(svg, size))
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+            f'stroke="{stroke}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" color="{stroke}">'
+            + ICON_PATHS[name].replace("currentColor", stroke) + "</svg>")
+
+
+def icon(name, color="secondary", size=20):
+    return QIcon(_render_svg(_icon_svg(name, color), size))
+
+
+def chevron_icon(angle=0.0, color="secondary", size=16, ratio=2.0):
+    """A disclosure chevron pointing right at 0° and down at 90°."""
+    image = QPixmap(int(size * ratio), int(size * ratio))
+    image.setDevicePixelRatio(ratio)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.translate(size / 2, size / 2)
+    painter.rotate(angle)
+    painter.translate(-size / 2, -size / 2)
+    QSvgRenderer(QByteArray(_icon_svg("Chevron", color).encode("utf-8"))).render(painter, QRectF(0, 0, size, size))
+    painter.end()
+    return QIcon(image)
 
 
 def mark_pixmap(size, color=None, width=1.8):
@@ -261,6 +282,162 @@ def reduces_motion():
         return False
 
 
+# Opening and closing sections ----------------------------------------------------------------
+OPEN_MS = 220
+CLOSE_MS = 180
+UNLIMITED = 16_777_215  # QWIDGETSIZE_MAX
+
+
+class Reveal(QObject):
+    """Opens and closes one widget: its height grows from nothing while it fades in, and back.
+
+    Every expanding section in Connect goes through here, so they all move alike. ``progress``
+    runs 0 (closed) to 1 (open) and drives anything that moves along, such as a chevron.
+    With ``floor`` the widget never hides: it folds down to that height instead (a clamped text).
+    A new request while one is moving turns the running one around from where it is.
+    """
+
+    progress = Signal(float)
+    opened = Signal()
+    closed = Signal()
+
+    def __init__(self, widget, floor=None):
+        super().__init__(widget)
+        self.widget = widget
+        self.floor = floor
+        self.target = not widget.isHidden() if floor is None else False
+        self.value = 1.0 if self.target else 0.0
+        self.effect = None
+        self.animation = QVariantAnimation(self)
+        self.animation.valueChanged.connect(self._step)
+        self.animation.finished.connect(self._finish)
+
+    @classmethod
+    def of(cls, widget, floor=None):
+        reveal = getattr(widget, "_reveal", None)
+        if reveal is None:
+            reveal = cls(widget, floor)
+            widget._reveal = reveal
+        elif floor is not None:
+            reveal.floor = floor
+        return reveal
+
+    @property
+    def running(self):
+        return self.animation.state() == QAbstractAnimation.State.Running
+
+    def full_height(self):
+        widget = self.widget
+        if widget.hasHeightForWidth() and widget.width() > 0:
+            return max(widget.heightForWidth(widget.width()), 0)
+        return max(widget.sizeHint().height(), 0)
+
+    def set_open(self, open_, animate=True):
+        """Open or close; returns True when it moves. Asking for the state it is heading to changes nothing."""
+        open_ = bool(open_)
+        if open_ == self.target and (self.running or self._settled(open_)):
+            return False
+        self.target = open_
+        self.animation.stop()
+        if not animate or not self._on_screen(open_) or reduces_motion():
+            self._land(open_)
+            return False
+        if open_ and self.floor is None and self.widget.isHidden():
+            self.value = 0.0
+            self._apply(0.0)
+            self.widget.show()
+        self._fade(True)
+        distance = abs((1.0 if open_ else 0.0) - self.value)
+        self.animation.setStartValue(float(self.value))
+        self.animation.setEndValue(1.0 if open_ else 0.0)
+        self.animation.setDuration(max(1, round((OPEN_MS if open_ else CLOSE_MS) * distance)))
+        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic if open_ else QEasingCurve.Type.InCubic)
+        self.animation.start()
+        return True
+
+    def finish(self):
+        """Jump to where a running animation is heading (tests, or a page being torn down)."""
+        if self.running:
+            self.animation.stop()
+            self._land(self.target)
+
+    def _on_screen(self, open_):
+        """Nothing to watch when the page isn't showing: it just lands."""
+        if self.floor is not None:
+            return self.widget.isVisible()
+        if open_:
+            parent = self.widget.parentWidget()
+            return parent is not None and parent.isVisible()
+        return self.widget.isVisible()
+
+    def _settled(self, open_):
+        if self.floor is not None:
+            return self.value == (1.0 if open_ else 0.0)
+        return self.widget.isHidden() != open_ and self.value == (1.0 if open_ else 0.0)
+
+    def _step(self, value):
+        self.value = float(value)
+        self._apply(self.value)
+
+    def _apply(self, value):
+        full = self.full_height()
+        floor = self.floor or 0
+        self.widget.setMaximumHeight(max(floor, round(floor + (full - floor) * value)))
+        if self.effect is not None:
+            self.effect.setOpacity(value)
+        self.progress.emit(value)
+
+    def _fade(self, on):
+        if self.floor is not None:
+            return
+        if on and self.effect is None:
+            if self.widget.graphicsEffect() is not None:
+                return  # it already has an effect of its own: height only
+            self.effect = QGraphicsOpacityEffect(self.widget)
+            self.effect.setOpacity(self.value)
+            self.widget.setGraphicsEffect(self.effect)
+        elif not on and self.effect is not None:
+            self.effect = None
+            self.widget.setGraphicsEffect(None)
+
+    def _finish(self):
+        if self.animation.endValue() == (1.0 if self.target else 0.0):
+            self._land(self.target)
+
+    def _land(self, open_):
+        self.value = 1.0 if open_ else 0.0
+        self._fade(False)
+        if open_:
+            self.widget.setMaximumHeight(UNLIMITED)  # free to grow and shrink with its content again
+            if self.floor is None:
+                self.widget.show()
+        elif self.floor is None:
+            self.widget.hide()
+            self.widget.setMaximumHeight(UNLIMITED)
+        else:
+            self.widget.setMaximumHeight(self.floor)
+        self.progress.emit(self.value)
+        (self.opened if open_ else self.closed).emit()
+
+
+def reveal(widget, open_, animate=True, then=None):
+    """Open or close ``widget`` with Connect's shared motion; ``then`` runs once it has settled there."""
+    motion = Reveal.of(widget)
+    motion.set_open(open_, animate)
+    if then is None:
+        return motion
+    if motion.running:
+        def done():
+            motion.opened.disconnect(done)
+            motion.closed.disconnect(done)
+            if motion.target == bool(open_):
+                QTimer.singleShot(0, widget, then)  # one more layout pass before anyone measures it
+        motion.opened.connect(done)
+        motion.closed.connect(done)
+    else:
+        QTimer.singleShot(0, widget, then)
+    return motion
+
 class Activity(QWidget):
     """Thin bar with a sweeping segment: the work is moving even when its length is unknown.
 
@@ -392,7 +569,12 @@ class Toggle(QCheckBox):
 
 
 class SettingRow(QWidget):
-    """Title, one line of help, and a control on the right."""
+    """Title, one line of help, and a control on the right.
+
+    The words wrap. A wrapped QLabel's minimum height is one line unless told otherwise, so a
+    short window squeezed a two-line title over its helper. Each resize gives both labels the
+    height they need at their new width (heightForWidth), and the row has no fixed height.
+    """
 
     def __init__(self, title, detail="", control=None):
         super().__init__()
@@ -404,6 +586,10 @@ class SettingRow(QWidget):
         self.title = label(title, "row-title", wrap=True)
         self.detail = label(detail, "small", wrap=True)
         self.detail.setVisible(bool(detail))
+        for text in (self.title, self.detail):
+            policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+            policy.setHeightForWidth(True)
+            text.setSizePolicy(policy)
         words.addWidget(self.title)
         words.addWidget(self.detail)
         layout.addLayout(words, 1)
@@ -422,6 +608,26 @@ class SettingRow(QWidget):
     def set_detail(self, text):
         self.detail.setText(text)
         self.detail.setVisible(bool(text))
+        self.fit_words()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_words()
+
+    def fit_words(self):
+        # At resize time the labels still have their old width: work out the new one from the row.
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        controls = self.controls.sizeHint().width()
+        width = self.width() - margins.left() - margins.right() - (controls + layout.spacing() if controls else 0)
+        changed = False
+        for text in (self.title, self.detail):
+            needed = text.heightForWidth(width) if width > 0 and text.text() else 0
+            if needed > 0 and needed != text.minimumHeight():
+                text.setMinimumHeight(needed)
+                changed = True
+        if changed:
+            self.updateGeometry()
 
 
 def group(title, rows):
@@ -435,7 +641,7 @@ def group(title, rows):
     outer.addWidget(heading)
     panel, layout = card(margins=(0, 2, 0, 2), spacing=0)
     for index, item in enumerate(rows):
-        if index:
+        if index and not item.property("subrow"):   # a sub-row reads as part of the row above
             layout.addWidget(divider())
         layout.addWidget(item)
     outer.addWidget(panel)
@@ -461,14 +667,27 @@ class Collapsible(QFrame):
         body.setContentsMargins(18, 4, 18, 16)
         layout.addWidget(self.header)
         layout.addWidget(body)
-        self.header.toggled.connect(self._toggle)
+        self.motion = Reveal.of(body)
+        self.motion.progress.connect(self._turn)
         self.header.setChecked(expanded)
-        self._toggle(expanded)
+        self.motion.set_open(expanded, animate=False)
+        self._turn(1.0 if expanded else 0.0)
+        self.header.toggled.connect(self._toggle)
+
+    @property
+    def expanded(self):
+        return self.header.isChecked()
 
     def _toggle(self, expanded):
-        self.body.setVisible(expanded)
-        self.header.setIcon(icon("Collapse" if expanded else "Expand", "secondary", 16))
+        self.motion.set_open(expanded)
         self.toggled.emit(expanded)
+
+    def _turn(self, value):
+        """The chevron turns from pointing right to pointing down as the body opens."""
+        angle = round(90 * value)
+        if angle != getattr(self, "_angle", None):
+            self._angle = angle
+            self.header.setIcon(chevron_icon(angle, "secondary", 16))
 
 
 class CheckCircle(QWidget):
@@ -736,7 +955,7 @@ class Dialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(14)
-        heading = label(title, "dialog-title", wrap=True)
+        self.heading = heading = label(title, "dialog-title", wrap=True)
         layout.addWidget(heading)
         self.detail = label(detail, "muted", wrap=True)
         self.detail.setVisible(bool(detail))

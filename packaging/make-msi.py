@@ -123,7 +123,9 @@ assert (payload / "network" / "sharever-netd.exe").is_file(), "copy sharever-net
 assert (art / "banner.bmp").is_file() and (art / "dialog.bmp").is_file(), "run scripts/make_installer_art.py"
 add_payload(payload, install)
 shortcut = component(program_menu, "shortcut")
-node(shortcut, "Shortcut", Id="ConnectShortcut", Name="Sharever Connect",
-     Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
+link = node(shortcut, "Shortcut", Id="ConnectShortcut", Name="Sharever Connect",
+            Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
+# The same AppUserModelID Connect sets for itself (app_identity.py): notifications show its name and icon.
+node(link, "ShortcutProperty", Key="System.AppUserModel.ID", Value="Sharever.Connect")
 ET.indent(root)
 ET.ElementTree(root).write(source, encoding="utf-8", xml_declaration=True)

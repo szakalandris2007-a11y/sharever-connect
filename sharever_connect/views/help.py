@@ -11,7 +11,7 @@ from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation,
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
 
-from ..components import Activity, button, card, divider, icon, label, line_edit, reduces_motion
+from ..components import Activity, button, card, divider, icon, label, line_edit, reduces_motion, reveal as open_section
 from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
 from ..pages import header, page
@@ -327,12 +327,12 @@ class HelpView(QWidget):
         return self.backend.can_ask
 
     def open_ask(self):
-        self.ask_box.show()
         if not self.question.toPlainText().strip():
             self.question.setPlainText(self.search.text().strip())
+        # The form opens below the fold: once it has finished opening and the layout has settled,
+        # bring it into view and type there.
+        open_section(self.ask_box, True, then=self.reveal_ask)
         self.refresh()
-        # The form opens below the fold: once the layout has settled, bring it into view and type there.
-        QTimer.singleShot(0, self, self.reveal_ask)
 
     def reveal_ask(self):
         if not self.ask_box.isVisibleTo(self):
@@ -483,9 +483,9 @@ class HelpView(QWidget):
         self.ask_open.setToolTip("" if linked else UNLINKED)
         self.unlinked.setVisible(not linked and not self.dark)
         if self.dark or not linked:
-            self.ask_box.hide()
+            open_section(self.ask_box, False, animate=False)
         elif self.cards:
-            self.ask_box.show()
+            open_section(self.ask_box, True, animate=False)
         follow_up = self.conversation_id is not None
         self.ask_title.setText(FOLLOW_UP if follow_up else ASK_TITLE)
         self.restart.setVisible(follow_up and not busy)

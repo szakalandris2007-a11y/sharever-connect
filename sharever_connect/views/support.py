@@ -16,11 +16,14 @@ from ..pages import page
 SUPPORT_LINKS = {
     "patreon": "https://www.patreon.com/cw/sharever",
     "coffee": "https://buymeacoffee.com/sharever",
+    "github": "https://github.com/sponsors/szakalandris2007-a11y",
 }
+SOURCE_URL = "https://github.com/szakalandris2007-a11y/sharever-connect"
 
 OPTIONS = (
     ("patreon", "Patreon", "Chip in every month", "Open Patreon"),
     ("coffee", "Buy Me a Coffee", "Buy us a coffee, once or now and then", "Open Buy Me a Coffee"),
+    ("github", "GitHub Sponsors", "Sponsor on GitHub, monthly or once", "Open GitHub Sponsors"),
 )
 
 REASSURANCE = (
@@ -236,6 +239,23 @@ class SupportView(QWidget):
             row.addWidget(glyph)
             row.addWidget(label(text, "body", wrap=True), 1)
             layout.addWidget(line)
+
+        # Open source ----------------------------------------------------------------------------
+        source = QFrame()
+        source.setObjectName("reassure")
+        row = QHBoxLayout(source)
+        row.setContentsMargins(16, 12, 16, 12)
+        row.setSpacing(12)
+        glyph = QLabel()
+        glyph.setPixmap(icon("Link", "accentHighlight", 18).pixmap(18, 18))
+        row.addWidget(glyph)
+        row.addWidget(label("Sharever Connect is open source (GPL-3.0). Read the code, report a bug or help build it.",
+                            "body", wrap=True), 1)
+        self.source_button = button("View on GitHub", lambda: self.open_url(SOURCE_URL), "secondary", "External")
+        self.source_button.setToolTip(SOURCE_URL)
+        self.source_button.setAccessibleName("View Sharever Connect’s code on GitHub in your browser")
+        row.addWidget(self.source_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(source)
 
         # Behind the machine ---------------------------------------------------------------------
         machine, machine_layout = card(spacing=0, margins=(28, 24, 28, 24))

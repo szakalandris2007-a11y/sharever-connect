@@ -354,6 +354,9 @@ class HandoverTransport:
 
     def fetch_file(self, world_id, from_device_id, sha256, size, dest_dir):
         """Content-addressed: any member offering this SHA-256 may serve it (``from_device_id`` None)."""
+        remember = getattr(self.link, "remember_fetch", None)
+        if callable(remember):
+            remember(world_id, from_device_id or "*", sha256, size, dest_dir)
         return self.link._supervisor().fetch_file(world_id, from_device_id or "*", sha256, size, str(dest_dir))
 
     def cancel_transfer(self, sha256):
@@ -383,7 +386,60 @@ class NetworkLink:
         self.status = OFF
         self.failed = False
         self.closed = False
+        self.quiet = False          # closing, uninstalling or upgrading: failed copies are not news
+        self.fetches = {}           # sha256 -> fetch_file arguments, to ask again after a failure
+        self.copy_failures = {}     # (sha256, direction) -> failures seen while Connect ran normally
+        self.copy_states = {}       # (sha256, direction) -> netd's last state, to count each failure once
         self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-network-status")
+
+    # Copies -----------------------------------------------------------------------------------
+    def remember_fetch(self, world_id, from_device_id, sha256, size, dest_dir):
+        self.fetches[str(sha256).lower()] = (world_id, from_device_id, sha256, size, str(dest_dir))
+
+    def quiet_transfers(self):
+        """Connect is closing, being removed or upgraded: copies that break now are cancelled quietly
+        and start again the next time Connect runs."""
+        self.quiet = True
+
+    def _settle_transfers(self, transfers):
+        """A copy that fails is retried once before anyone hears of it.
+
+        netd reports "failed" for things that clear up by themselves (a file still locked by the game
+        or antivirus, a folder that was moved or deleted meanwhile, a broken connection). The first
+        failure of a copy is shown as "waiting" and the fetch is asked for again when Connect started
+        it; only a second failure while Connect runs normally stays "failed". While Connect is closing,
+        being removed or upgraded, a failed copy is "cancelled" with no error."""
+        settled = []
+        for item in transfers:
+            key = (item["transfer"], item["direction"])
+            state, before = item["state"], self.copy_states.get(key)
+            self.copy_states[key] = state
+            if state == "done":
+                self.copy_failures.pop(key, None)
+            if state != "failed":
+                settled.append(item)
+                continue
+            if self.quiet or self.closed:
+                settled.append({**item, "state": "cancelled", "error": ""})
+                continue
+            if before != "failed":  # a new failure, not the same one read again
+                self.copy_failures[key] = self.copy_failures.get(key, 0) + 1
+                if self.copy_failures[key] == 1:
+                    self._fetch_again(item)
+            if self.copy_failures.get(key, 0) < 2:
+                settled.append({**item, "state": "waiting", "error": ""})
+            else:
+                settled.append(item)
+        return tuple(settled)
+
+    def _fetch_again(self, item):
+        arguments = self.fetches.get(item["transfer"]) if item["direction"] == "receive" else None
+        if arguments is None or self.supervisor is None:
+            return  # a sender offers again on its own; netd keeps offering what it shares
+        try:
+            self.supervisor.fetch_file(*arguments)
+        except Exception as error:  # noqa: BLE001 - the next status read shows what happened
+            log.warning("A world copy could not be asked for again (%s)", type(error).__name__)
 
     # Sessions ---------------------------------------------------------------------------------
     def host(self, world, game, query):
@@ -538,6 +594,8 @@ class NetworkLink:
         else:
             # A world that was just left may still show for a moment.
             status = replace(status, worlds=tuple(world for world in status.worlds if world.world in applied))
+        if status.transfers:
+            status = replace(status, transfers=self._settle_transfers(status.transfers))
         self._publish(status)
 
     def _publish(self, status):
@@ -554,6 +612,7 @@ class NetworkLink:
 
     def close(self):
         """Connect exits: leave every world and stop netd (waits a few seconds at most)."""
+        self.quiet = True
         self.closed = True
         self.host_session = self.guest_session = None
         self.reader.shutdown(wait=False, cancel_futures=True)

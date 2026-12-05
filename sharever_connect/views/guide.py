@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..components import (
-    COLORS, Activity, CheckCircle, Meter, button, icon, label, mark_pixmap, reduces_motion, repolish,
+    COLORS, Activity, CheckCircle, Meter, button, icon, label, mark_pixmap, reduces_motion, repolish, reveal,
 )
 from ..device_session import ConnectionState
 from .state import map_name
@@ -718,8 +718,8 @@ class SetupCard(QFrame):
         self.hide()  # Home.refresh shows it once it sits in the page
 
     def dismiss(self):
+        reveal(self, False)  # folds away instead of vanishing; before the save, whose refresh would snap it shut
         self.ui.set(setup_hidden=True)
-        self.hide()
 
     @property
     def wanted(self):
@@ -746,7 +746,7 @@ class SetupCard(QFrame):
             "invite": "Next: invite your crew to your world.",
         }
         self.next_text.setText(hints.get(current, ""))
-        self.setVisible(self.wanted)
+        reveal(self, self.wanted, animate=False)
 
 
 def _row(text, action):

@@ -6,7 +6,7 @@ from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from ..components import Pill, button, card, label
+from ..components import UNLIMITED, Pill, Reveal, button, card, label
 from ..pages import header, page
 from .feed import allowed_link
 
@@ -77,6 +77,7 @@ class NewsCard(QWidget):
         actions.addStretch()
         layout.addLayout(actions)
         self.expanded = False
+        self.motion = Reveal.of(self.body, floor=self.clamped_height())
         self.clamp()
 
     def line_height(self):
@@ -94,10 +95,16 @@ class NewsCard(QWidget):
         long = self.needs_more()
         self.more.setVisible(long)
         self.more.setText("Show less" if self.expanded else "Read more")
-        self.body.setMaximumHeight(16_777_215 if self.expanded or not long else self.clamped_height())
+        self.motion.floor = self.clamped_height()
+        if self.motion.running:
+            return  # the fold is on its way; it lands on the right height
+        self.body.setMaximumHeight(UNLIMITED if self.expanded or not long else self.clamped_height())
 
     def toggle(self):
         self.expanded = not self.expanded
+        self.more.setText("Show less" if self.expanded else "Read more")
+        if self.needs_more():
+            self.motion.set_open(self.expanded)  # unfolds and folds the text smoothly
         self.clamp()
 
     def resizeEvent(self, event):

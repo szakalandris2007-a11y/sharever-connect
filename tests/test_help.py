@@ -250,6 +250,13 @@ class HelpPageTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         apply_theme(cls.app)
 
+    def setUp(self):
+        # Sections open instantly here, whatever Windows' animation setting is, so nothing hangs on the
+        # wall clock. The tests that are about motion turn it back on for themselves and drive it by hand.
+        previous = self.app.property("reduceMotion")
+        self.app.setProperty("reduceMotion", True)
+        self.addCleanup(self.app.setProperty, "reduceMotion", previous)
+
     def make(self, evidence=None, state=ConnectionState.CONNECTED):
         from tests.test_ui import IDLE, ScreenTests
         self.screens = ScreenTests("run")
@@ -379,6 +386,9 @@ class HelpPageTests(unittest.TestCase):
         self.assertIsNone(self.backend.asks[-1][2])
 
     def settle(self):
+        from sharever_connect.components import Reveal
+        self.app.processEvents()
+        Reveal.of(self.page.ask_box).finish()  # the form's open animation, then the layout pass after it
         for _ in range(3):
             self.app.processEvents()
 
@@ -394,18 +404,58 @@ class HelpPageTests(unittest.TestCase):
         shown.assert_called_once_with(page.ask_box, 0, 24)
         self.assertIs(window.focusWidget(), page.question)
 
+    def test_ask_form_scrolls_into_view_once_it_has_finished_opening(self):
+        # The open animation is driven by hand (paused, then stepped), never by the wall clock: under a
+        # loaded full-suite run a timed wait could overshoot the 220 ms animation and see it finished.
+        from PySide6.QtCore import QAbstractAnimation
+        from PySide6.QtWidgets import QScrollArea
+        from sharever_connect.components import OPEN_MS, UNLIMITED
+        window = self.make()
+        page = self.page
+        self.app.processEvents()
+        with patch("sharever_connect.components.reduces_motion", return_value=False), \
+                patch.object(QScrollArea, "ensureWidgetVisible") as shown:
+            page.ask_open.click()
+            reveal = page.ask_box._reveal
+            self.assertTrue(reveal.running)
+            animation = reveal.animation
+            animation.pause()
+            self.assertEqual(animation.duration(), OPEN_MS)
+            animation.setCurrentTime(OPEN_MS // 2)
+            for _ in range(3):
+                self.app.processEvents()
+            self.assertFalse(shown.called)  # measuring a half-open form would stop short
+            self.assertLess(page.ask_box.maximumHeight(), UNLIMITED)
+            animation.setCurrentTime(OPEN_MS)  # the end: it stops and says it has finished
+            self.assertEqual(animation.state(), QAbstractAnimation.State.Stopped)
+            self.assertFalse(shown.called)  # the scroll still waits for one more layout pass
+            for _ in range(3):
+                self.app.processEvents()
+        shown.assert_called_once_with(page.ask_box, 0, 24)
+        self.assertEqual(page.ask_box.maximumHeight(), UNLIMITED)
+        self.assertIs(window.focusWidget(), page.question)
+
     def test_ask_form_scroll_is_animated_unless_motion_is_reduced(self):
+        from PySide6.QtCore import QAbstractAnimation, QPropertyAnimation
+
+        class Held(QPropertyAnimation):
+            """The page's scroll glide, held at its start so a slow event loop can't run it out under us."""
+
+            def start(self, policy=QAbstractAnimation.DeletionPolicy.KeepWhenStopped):
+                super().start(policy)
+                self.pause()
+
         for reduced in (False, True):
             with self.subTest(reduced=reduced):
                 window = self.make()
-                window.show()
                 page = self.page
                 for _ in range(40):  # push the form well below the fold
                     page.conversation.addWidget(help_module().label("Filler line", "body"))
                 self.settle()
                 bar = help_module().scroll_area_of(page).verticalScrollBar()
                 self.assertEqual(bar.value(), 0)
-                with patch("sharever_connect.views.help.reduces_motion", return_value=reduced):
+                with patch("sharever_connect.views.help.reduces_motion", return_value=reduced), \
+                        patch("sharever_connect.views.help.QPropertyAnimation", Held):
                     page.ask_open.click()
                     self.settle()
                 animation = getattr(page, "scroll_animation", None)
@@ -413,10 +463,14 @@ class HelpPageTests(unittest.TestCase):
                     self.assertIsNone(animation)  # an instant jump
                     self.assertGreater(bar.value(), 0)
                 else:
-                    self.assertIsNotNone(animation)
+                    self.assertIsInstance(animation, Held)
                     self.assertEqual(animation.duration(), 150)
-                    self.assertGreater(animation.endValue(), 0)
-                window.hide()
+                    self.assertEqual(bar.value(), animation.startValue())
+                    end = animation.endValue()
+                    self.assertGreater(end, 0)
+                    animation.setCurrentTime(animation.duration())  # glide to the end
+                    self.assertEqual(bar.value(), end)
+                    self.assertIsNone(getattr(page, "scroll_animation", None))
 
     def test_new_answers_and_notices_scroll_into_view(self):
         self.make()

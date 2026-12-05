@@ -1,127 +1,119 @@
 """Settings: account, behavior, hosting storage, and a quiet way to remove everything."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
+import sys
+from pathlib import Path
 
-from ..components import Dialog, SettingRow, Toggle, button, card, group, label, line_edit
+from PySide6.QtCore import QUrl, Qt
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QComboBox, QGraphicsOpacityEffect, QLabel, QVBoxLayout, QWidget
+
+from ..components import SettingRow, Toggle, button, dialog, group, icon, label
 from ..device_protocol import AGENT_VERSION
 from ..pages import header, page
 from .common import SUPPORT, LinkCard
-from .state import size_text
+from . import shutdown
+from .support import SOURCE_URL, SUPPORT_LINKS
+from .removal import RemovalJob, RemoveDialog, remove_connect
 from .ui_state import AUTO_STOP_CHOICES
 
-KIND_ORDER = ("program", "server", "app_data", "credentials", "journal", "firewall", "autostart")
+__all__ = ["RemovalJob", "RemoveDialog", "SettingsView", "remove_connect"]
+
+# Where the bundled third-party license texts may sit. The MSI installs packaging/Third-party licenses
+# as INSTALLDIR\Third-party licenses; the other names are accepted too. A folder wins over a single file.
+LICENSE_FOLDERS = ("Third-party licenses", "licenses")
+LICENSE_FILES = ("THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES")
+LICENSES_MISSING = "License texts weren’t found in this install."
 
 
-class RemoveDialog(Dialog):
-    """Lists what will be removed with real sizes. Saves are kept unless the person opts in."""
-
-    WORD = "REMOVE"
-
-    def __init__(self, parent, uninstall, environment):
-        super().__init__(parent, "Remove Sharever Connect?",
-                         "This removes everything Connect added to this PC. Your Sharever account stays.",
-                         confirm="Remove everything", destructive=True)
-        self.uninstall = uninstall
-        self.environment = environment
-        self.list = QFrame()
-        self.list.setObjectName("card")
-        self.rows = QVBoxLayout(self.list)
-        self.rows.setContentsMargins(14, 8, 14, 8)
-        self.rows.setSpacing(6)
-        self.body.addWidget(self.list)
-        self.delete_saves = QCheckBox("Also delete my world saves and server files")
-        self.delete_saves.setChecked(False)
-        self.body.addWidget(self.delete_saves)
-        self.saves_note = label("", "small", wrap=True)
-        self.body.addWidget(self.saves_note)
-        prompt = label(f"Type {self.WORD} to confirm", "caption")
-        self.typed = line_edit(self.WORD)
-        self.typed.setAccessibleName(f"Type {self.WORD} to confirm")
-        prompt.setBuddy(self.typed)
-        self.body.addWidget(prompt)
-        self.body.addWidget(self.typed)
-        self.confirm_button.setEnabled(False)
-        self.cancel_button.setDefault(True)
-        self.typed.textChanged.connect(self.check)
-        self.delete_saves.toggled.connect(self.describe)
-        self.describe()
-
-    def check(self):
-        self.confirm_button.setEnabled(self.typed.text().strip().upper() == self.WORD)
-
-    def describe(self):
-        while self.rows.count():
-            item = self.rows.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        keep = not self.delete_saves.isChecked()
-        try:
-            items = self.uninstall.plan(keep, env=self.environment)
-        except Exception:
-            items = []
-        items = sorted(items, key=lambda item: KIND_ORDER.index(item.kind) if item.kind in KIND_ORDER else 99)
-        total = 0
-        kept = []
-        for item in items:
-            if not item.will_remove:
-                kept.append(item)
-                continue
-            total += item.size_bytes
-            line = QWidget()
-            grid = QGridLayout(line)
-            grid.setContentsMargins(0, 0, 0, 0)
-            grid.addWidget(label(item.label, "body", wrap=True), 0, 0)
-            amount = label(size_text(item.size_bytes) if item.size_bytes else "", "mono")
-            amount.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            grid.addWidget(amount, 0, 1)
-            grid.setColumnStretch(0, 1)
-            self.rows.addWidget(line)
-        if not items:
-            self.rows.addWidget(label("Connect couldn’t list what it installed. Nothing will be removed.", "small",
-                                      wrap=True))
-            self.confirm_button.setEnabled(False)
-        self.rows.addWidget(label(f"About {size_text(total)} will be freed.", "small"))
-        if keep and kept:
-            self.saves_note.setText("Kept: your world saves and server files in " +
-                                    "; ".join(item.path for item in kept) + ". You can back them up or delete them later.")
-        elif not keep:
-            self.saves_note.setText("World saves can’t be recovered after this.")
-            self.saves_note.setProperty("role", "error")
-        else:
-            self.saves_note.setText("")
-        if keep:
-            self.saves_note.setProperty("role", "small")
-        self.saves_note.style().unpolish(self.saves_note)
-        self.saves_note.style().polish(self.saves_note)
-        self.saves_note.setVisible(bool(self.saves_note.text()))
+def license_roots():
+    """Folders to look in: next to the installed app, or the repository and its packaging folder in development."""
+    if getattr(sys, "frozen", False):
+        return [Path(sys.executable).resolve().parent]
+    repo = Path(__file__).resolve().parents[2]
+    return [repo, repo / "packaging"]
 
 
-def remove_connect(parent, hosting_active, finish_exit):
-    from .. import uninstall
+def find_licenses(roots=None):
+    """The license folder or notices file to open, or None. Never raises."""
+    try:
+        roots = license_roots() if roots is None else roots
+    except Exception:
+        return None
+    for names, check in ((LICENSE_FOLDERS, Path.is_dir), (LICENSE_FILES, Path.is_file)):
+        for root in roots:
+            for name in names:
+                try:
+                    candidate = Path(root) / name
+                    if check(candidate):
+                        return candidate
+                except (OSError, ValueError):
+                    continue
+    return None
 
-    environment = uninstall.WindowsEnvironment(hosting_active=hosting_active)
-    if environment.hosting_running():
-        Dialog(parent, "Stop your world first",
-               "A world is running or Connect can’t confirm that it stopped. "
-               "Use Save and stop on the Hosting page, then try again.", confirm="OK", cancel=None).exec()
-        return
-    chooser = RemoveDialog(parent, uninstall, environment)
-    if chooser.exec() != Dialog.DialogCode.Accepted:
-        return
-    results = uninstall.run(not chooser.delete_saves.isChecked(), env=environment)
-    marks = {True: "Done", None: "Finishes after Connect closes", False: "Not done"}
-    blocked = bool(results) and results[0].step == "hosting" and results[0].ok is False
-    failed = any(result.ok is False for result in results)
-    report = Dialog(parent, "Removal stopped" if blocked else
-                    ("Sharever Connect was partly removed" if failed else "Sharever Connect is being removed"),
-                    "" if failed or blocked else "Connect will close now and finish removing itself.",
-                    confirm="Close" if not blocked else "OK", cancel=None)
-    for result in results:
-        report.body.addWidget(label(f"{marks[result.ok]} · {result.detail}", "small", wrap=True))
-    report.exec()
-    if not blocked:
-        finish_exit()
+
+def open_licenses(path):
+    """A folder opens in Explorer, a file in its default app. Returns False when Windows wouldn't."""
+    try:
+        return bool(path) and QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+    except Exception:
+        return False
+
+
+class LinkRow(SettingRow):
+    """A setting row with a leading line icon and one quiet button on the right."""
+
+    GLYPH = 18
+
+    def __init__(self, glyph, title, detail, action_text, action, action_icon="External"):
+        super().__init__(title, detail)
+        self.glyph = QLabel()
+        self.glyph.setPixmap(icon(glyph, "secondary", self.GLYPH).pixmap(self.GLYPH, self.GLYPH))
+        self.glyph.setFixedWidth(self.GLYPH)
+        self.layout().insertWidget(0, self.glyph, 0, Qt.AlignmentFlag.AlignTop)
+        self.button = self.add(button(action_text, action, "ghost", action_icon))
+
+    def fit_words(self):
+        # Like SettingRow's, less the icon's room on the left.
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        controls = self.controls.sizeHint().width()
+        width = (self.width() - margins.left() - margins.right() - self.GLYPH - layout.spacing()
+                 - (controls + layout.spacing() if controls else 0))
+        changed = False
+        for text in (self.title, self.detail):
+            needed = text.heightForWidth(width) if width > 0 and text.text() else 0
+            if needed > 0 and needed != text.minimumHeight():
+                text.setMinimumHeight(needed)
+                changed = True
+        if changed:
+            self.updateGeometry()
+
+
+def open_source_rows(open_url, licenses=None):
+    """Source code, GitHub Sponsors and the license texts, for About.
+
+    The addresses are the Support page's own (one source of truth). ``licenses`` is where the license
+    texts are; by default they are looked for now."""
+    sponsors_url = SUPPORT_LINKS["github"]
+    source = LinkRow("Code", "Source code", "Open source under GPL-3.0", "View on GitHub",
+                     lambda: open_url(SOURCE_URL))
+    source.button.setToolTip(SOURCE_URL)
+    source.button.setAccessibleName("View the source code on GitHub in your browser")
+    sponsor = LinkRow("Heart", "Support Sharever", "Sponsoring is a thank-you only. Everyone gets the same Sharever.",
+                      "GitHub Sponsors", lambda: open_url(sponsors_url))
+    sponsor.button.setToolTip(sponsors_url)
+    sponsor.button.setAccessibleName("Open GitHub Sponsors in your browser")
+    found = find_licenses() if licenses is None else licenses
+    single_file = found is not None and found.name in LICENSE_FILES
+    notices = LinkRow("Document", "Open-source licenses", "License texts of the software Connect is built with",
+                      "Open", lambda: open_licenses(found), "External" if single_file else "Folder")
+    notices.button.setAccessibleName("Open the open-source license texts")
+    notices.licenses = found
+    if found is None:
+        notices.setEnabled(False)
+        notices.setToolTip(LICENSES_MISSING)
+        notices.button.setToolTip(LICENSES_MISSING)
+    return [source, sponsor, notices]
 
 
 class SettingsView(QWidget):
@@ -180,12 +172,15 @@ class SettingsView(QWidget):
             hosting_rows = [self.storage, sharing_row, self.game]
             if ctx.ui is not None and ctx.hosting is not None:
                 hosting_rows.append(self._auto_stop_row(ctx.ui))
+                hosting_rows.append(self._shutdown_row(ctx.ui))   # a sub-row: no divider above it
             layout.addWidget(group("Hosting", hosting_rows))
             prep.changed.connect(self.refresh)
 
         about = [SettingRow(f"Sharever Connect {AGENT_VERSION}", "Free and community-driven · Windows",
                             button("Release notes", lambda: ctx.open_web("/releases"), "ghost", "External"))]
-        about.append(SettingRow("Support Sharever", "Totally optional. Everything stays free",
+        self.open_source = open_source_rows(self.open_url)
+        about.extend(self.open_source)
+        about.append(SettingRow("All ways to support", "Patreon, Buy Me a Coffee and GitHub Sponsors",
                                 button("Support Sharever", lambda: ctx.open_view(SUPPORT), "ghost", "Heart")))
         if ctx.ui is not None:
             about.append(SettingRow("Setup guide", "Link this PC, find ARK, get the server files and invite your crew",
@@ -203,28 +198,56 @@ class SettingsView(QWidget):
         layout.addStretch()
         self.refresh()
 
+    def open_url(self, url):
+        if not QDesktopServices.openUrl(QUrl(url)):
+            dialog(self.window(), "Couldn’t open your browser", f"Open {url} in your browser.", warning=True)
+
     def _auto_stop_row(self, ui):
-        self.auto_stop = Toggle("Stop the server when nobody has played for a while")
+        self.auto_stop = Toggle("Stop when nobody’s playing")
         self.auto_stop.setChecked(ui.auto_stop)
         self.auto_stop_time = QComboBox()
         self.auto_stop_time.setAccessibleName("Time with nobody playing before the server stops")
         for minutes in AUTO_STOP_CHOICES:
-            self.auto_stop_time.addItem(f"{minutes} min" if minutes < 60 else
-                                        f"{minutes // 60} hour{'s' if minutes > 60 else ''}", minutes)
+            self.auto_stop_time.addItem(f"after {minutes} min", minutes)
         self.auto_stop_time.setCurrentIndex(AUTO_STOP_CHOICES.index(ui.auto_stop_minutes))
         self.auto_stop_time.setEnabled(ui.auto_stop)
         self.auto_stop.toggled.connect(self.set_auto_stop)
         self.auto_stop_time.currentIndexChanged.connect(
             lambda index: ui.set(auto_stop_minutes=self.auto_stop_time.itemData(index)))
-        row_widget = SettingRow("Stop the server when nobody has played for",
+        row_widget = SettingRow("Stop when nobody’s playing",
                                 "Connect saves first, and warns you 2 minutes before it stops", self.auto_stop_time)
         row_widget.add(self.auto_stop)
         row_widget.title.setBuddy(self.auto_stop)
         return row_widget
 
+    def _shutdown_row(self, ui):
+        """Indented under auto-stop: only meaningful once the idle stop is on."""
+        self.shutdown_pc = Toggle("Then shut down this PC")
+        self.shutdown_pc.setChecked(shutdown.enabled(ui))
+        self.shutdown_pc.toggled.connect(lambda value: shutdown.set_enabled(ui, value))
+        self.shutdown_row = SettingRow(
+            "Then shut down this PC",
+            "Connect saves and stops your world first. Then Windows shuts down after a 60-second warning "
+            "you can cancel.", self.shutdown_pc)
+        self.shutdown_row.layout().setContentsMargins(40, 0, 16, 12)
+        self.shutdown_row.setProperty("subrow", True)
+        self.shutdown_fade = QGraphicsOpacityEffect(self.shutdown_row)
+        self.shutdown_row.setGraphicsEffect(self.shutdown_fade)
+        self.sync_shutdown(ui.auto_stop)
+        return self.shutdown_row
+
+    def sync_shutdown(self, auto_stop):
+        self.shutdown_row.setEnabled(auto_stop)
+        self.shutdown_fade.setOpacity(1.0 if auto_stop else 0.45)
+        tip = "" if auto_stop else "Turn on the auto-stop first."
+        self.shutdown_row.setToolTip(tip)
+        self.shutdown_pc.setToolTip(tip)
+
     def set_auto_stop(self, value):
         self.ctx.ui.set(auto_stop=value)
         self.auto_stop_time.setEnabled(value)
+        if hasattr(self, "shutdown_row"):
+            self.sync_shutdown(value)
 
     def set_notifications(self, value):
         self.ctx.ui.set(notifications=value)

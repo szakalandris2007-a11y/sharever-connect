@@ -132,9 +132,13 @@ class AutoStop(QObject):
             return
         from .common import HOSTING
         from .notify import Note
-        title = self.ctx.view.world_title() if self.ctx.view is not None else ""
-        notifier.emit(Note("idle_warning", "Nobody’s playing. Stopping in 2 minutes",
-                           f"Connect will save {title or 'the world'} and stop it.", "warning", "Keep running",
+        from .shutdown import enabled
+        if enabled(self.ui):
+            heading, body = "Stopping in 2 minutes, then this PC shuts down", "Nobody is playing."
+        else:
+            title = self.ctx.view.world_title() if self.ctx.view is not None else ""
+            heading, body = "Nobody’s playing. Stopping in 2 minutes", f"Connect will save {title or 'the world'} and stop it."
+        notifier.emit(Note("idle_warning", heading, body, "warning", "Keep running",
                            self.keep_running, HOSTING, lifetime=20_000))
 
     def keep_running(self):

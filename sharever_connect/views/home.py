@@ -233,7 +233,7 @@ class HomeView(QWidget):
             self.setup.refresh()
         if self.link_card:
             # The setup card's first step covers linking, so the big pairing card only shows without it.
-            self.link_card.setVisible(not linked and (self.setup is None or self.setup.isHidden()))
+            self.link_card.setVisible(not linked and (self.setup is None or not self.setup.wanted))  # even while it folds away
 
         if device is not None:
             self.account.set(*device.summary())

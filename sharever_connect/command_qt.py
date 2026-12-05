@@ -1,14 +1,16 @@
 """Qt bridge for web commands using the same worker as local hosting."""
 
 import sqlite3
+import threading
 import time
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QMessageBox
 
 from .command_execution import INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
 from .command_journal import CommandJournal
 from .command_worker import CommandWorker
+from . import uninstall
 from .handover import HandoverWorker, thread_runner
 from .replication import ReplicaSender, ReplicaStore
 from .preparation_io import PrepareError
@@ -19,12 +21,14 @@ class CommandJobs(QObject):
     finished = Signal(object, object)
     fenced = Signal(object, object)
     handover_done = Signal(object, object, object)
+    removal = Signal(object)
 
     def __init__(self, path, device, hosting, preparation, window, *, transport=None):
         """``transport``: Sharever Network's file transfer for host handovers (handover.py), or None."""
         super().__init__(window)
         self.window, self.hosting, self.preparation = window, hosting, preparation
         self.journal = self.worker = self.handovers = None
+        self.shut = False
         self.ticks = 0
         self.install_prompt = None
         self.fences = {}
@@ -59,6 +63,8 @@ class CommandJobs(QObject):
         self.finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         self.fenced.connect(self._confirmed, Qt.ConnectionType.QueuedConnection)
         self.handover_done.connect(lambda done, result, error: done(result, error), Qt.ConnectionType.QueuedConnection)
+        self.removal.connect(self._close_for_removal, Qt.ConnectionType.QueuedConnection)
+        uninstall.on_before_removal(self.prepare_removal)
         self.timer = QTimer(self)
         self.timer.setInterval(500)
         self.timer.timeout.connect(self.tick)
@@ -225,8 +231,26 @@ class CommandJobs(QObject):
 
         return self.hosting.submit(run, action=True)
 
+    def prepare_removal(self, timeout=10):
+        """Remove Sharever Connect is about to delete the command journal (uninstall.run's
+        ``before_removal``, on the removal thread): close it on the UI thread, which owns the database,
+        and wait until it is closed. Removal goes on regardless; a file still open is deleted after exit."""
+        if self.thread() == QThread.currentThread():
+            self.close()
+            return
+        closed = threading.Event()
+        self.removal.emit(closed)
+        closed.wait(timeout)
+
+    def _close_for_removal(self, closed):
+        try:
+            self.close()
+        finally:
+            closed.set()
+
     def close(self):
-        if self.worker:
+        if self.worker and not self.shut:
+            self.shut = True
             self.timer.stop()
             self.worker.close()
             self.handovers.close()

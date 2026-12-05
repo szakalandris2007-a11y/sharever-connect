@@ -28,6 +28,7 @@ class Context:
     handoff: Any = None         # state.HandoffModel or None
     transfers: Any = None       # state.TransferModel or None
     feed: Any = None            # feed.FeedModel or None
+    shutdown: Any = None        # shutdown.ShutdownAdapter or None
     toast: Callable = lambda *args, **kwargs: None  # in-app toast: (title, body="", tone="info", action=None)
     open_help: Callable = lambda query="", problem_code=None: None  # Help page, search prefilled
 

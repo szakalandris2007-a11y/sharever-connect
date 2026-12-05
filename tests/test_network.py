@@ -414,8 +414,10 @@ class FirewallRuleTests(unittest.TestCase):
     def test_uninstall_matches_the_network_rule(self):
         from sharever_connect import uninstall
 
-        self.assertIn("$_.DisplayName -eq 'Sharever Network'", uninstall._FIREWALL_MATCH)
-        self.assertIn("$_.DisplayName -like 'Sharever Connect ARK *'", uninstall._FIREWALL_MATCH)
+        from sharever_connect import network_firewall
+
+        self.assertIn(uninstall.FIREWALL_NAME, network_firewall.RULE)
+        self.assertIn(f"-like '*{uninstall.FIREWALL_NAME}*'", uninstall.firewall_script([], remove=True))
 
 
 class HostingWiringTests(unittest.TestCase):
@@ -873,3 +875,146 @@ class NetworkFourTests(unittest.TestCase):
         transport.cancel_transfer(self.SHA)
         self.assertEqual(calls, [("fetch", FRIEND, "*", self.SHA, 10, "x"), ("cancel", self.SHA)])
         HandoverTransport(SimpleNamespace(supervisor=None)).cancel_transfer(self.SHA)  # nothing running: no-op
+
+
+class TransferSettleTests(unittest.TestCase):
+    """A failing world copy is retried once before anyone hears of it, and never alarms while closing."""
+
+    SHA = "c" * 64
+
+    def setUp(self):
+        self.factory = Factory()
+        self.link = NetworkLink(self.factory, [].append)
+        self.addCleanup(self.link.close)
+        self.link.supervisor = self.supervisor = FakeSupervisor(lambda: None)
+        self.fetched = []
+        self.supervisor.fetch_file = lambda *arguments: self.fetched.append(arguments)
+
+    def item(self, state, direction="receive"):
+        return {"transfer": self.SHA, "world": WORLD_ID, "direction": direction, "state": state,
+                "bytes": 0, "size": 10, "error": "Couldn’t move the world file. Connect tries again."
+                if state == "failed" else ""}
+
+    def states(self, *states, direction="receive"):
+        return [self.link._settle_transfers((self.item(state, direction),))[0] for state in states]
+
+    def test_first_failure_waits_and_asks_again_second_failure_shows(self):
+        self.link.remember_fetch(WORLD_ID, "*", self.SHA, 10, "C:/dest")
+        settled = self.states("running", "failed", "failed", "running", "failed")
+        self.assertEqual([item["state"] for item in settled], ["running", "waiting", "waiting", "running", "failed"])
+        self.assertEqual(settled[1]["error"], "")
+        self.assertEqual(self.fetched, [(WORLD_ID, "*", self.SHA, 10, "C:/dest")])  # asked again once
+        self.assertTrue(settled[-1]["error"])
+
+    def test_a_finished_copy_forgets_earlier_failures(self):
+        self.link.remember_fetch(WORLD_ID, "*", self.SHA, 10, "C:/dest")
+        settled = self.states("failed", "running", "done", "running", "failed")
+        self.assertEqual(settled[-1]["state"], "waiting")
+        self.assertEqual(len(self.fetched), 2)
+
+    def test_sender_failure_waits_without_a_fetch(self):
+        settled = self.states("failed", direction="send")
+        self.assertEqual(settled[0]["state"], "waiting")
+        self.assertEqual(self.fetched, [])
+
+    def test_quiet_or_closed_link_cancels_failures_silently(self):
+        self.link.quiet_transfers()
+        settled = self.states("failed", "failed", "failed")
+        self.assertEqual({(item["state"], item["error"]) for item in settled}, {("cancelled", "")})
+        self.assertEqual(self.fetched, [])
+        other = NetworkLink(Factory(), [].append)
+        other.close()
+        self.assertEqual(other._settle_transfers((self.item("failed"),))[0]["state"], "cancelled")
+
+    def test_status_reads_apply_the_settling(self):
+        self.link.host(WORLD_ID, 7777, 27015)
+        published = []
+        self.link.publish = published.append
+        supervisor = self.supervisor
+        supervisor.raw = {"transfers": [{"sha256": self.SHA, "worldId": WORLD_ID, "direction": "send",
+                                         "state": "failed", "size": 10, "bytes": 3, "error": "rename"}]}
+        status = settle(self.link, published)
+        self.assertEqual(status.transfers[0]["state"], "waiting")
+
+    def test_handover_transport_remembers_fetches(self):
+        from sharever_connect.network_link import HandoverTransport
+
+        link = SimpleNamespace(remembered=[], remember_fetch=lambda *a: link.remembered.append(a),
+                               _supervisor=lambda: SimpleNamespace(fetch_file=lambda *a: "ok"))
+        transport = HandoverTransport.__new__(HandoverTransport)
+        transport.link = link
+        self.assertEqual(transport.fetch_file(WORLD_ID, None, self.SHA, 10, Path("C:/dest")), "ok")
+        self.assertEqual(link.remembered, [(WORLD_ID, "*", self.SHA, 10, Path("C:/dest"))])
+
+
+class ShutdownAfterAutoStopTests(HostingWiringTests):
+    """HostingJobs decides "Then shut down this PC" after an idle auto-stop (fake Windows countdown)."""
+
+    def setUp(self):
+        from sharever_connect import power
+        from sharever_connect.local import Preferences
+
+        self.prefs = Preferences(auto_stop=True, auto_stop_minutes=30, auto_shutdown_pc=True,
+                                 idle_world=WORLD_KEY, idle_since=time.time() - 31 * 60)
+        self.calls, self.events = [], []
+        self.off = power.PowerOff(lambda arguments: self.calls.append(arguments) or 0)
+        self.jobs = self.make(preferences=lambda: self.prefs, power_off=self.off)
+        self.jobs.shutdown_pending.connect(lambda seconds: self.events.append(("pending", seconds)))
+        self.jobs.shutdown_cancelled.connect(lambda: self.events.append("cancelled"))
+        self.jobs.engine.save = lambda stop=False: None
+        self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
+
+    def stop(self, error=""):
+        self.assertTrue(self.jobs.save(stop=True))
+        self.jobs.evidence = Evidence(phase=Phase.STOPPED, process_running=False)
+        self.jobs.pending, self.jobs.busy = 1, True
+        self.jobs._complete((), error, True)
+
+    def test_clean_idle_auto_stop_schedules_windows_countdown(self):
+        self.stop()
+        self.assertEqual(self.events, [("pending", 60)])
+        self.assertEqual(self.calls[0][:3], ["/s", "/t", "60"])
+        self.assertTrue(self.jobs.schedule_shutdown(60))     # the UI asking again changes nothing
+        self.assertEqual((len(self.calls), len(self.events)), (1, 1))
+        self.assertTrue(self.jobs.cancel_shutdown())
+        self.assertEqual(self.calls[-1], ["/a"])
+        self.assertEqual(self.events[-1], "cancelled")
+        self.assertFalse(self.jobs.schedule_shutdown(60))    # cancelled: not again for that stop
+
+    def test_refused_without_a_clean_idle_auto_stop(self):
+        from dataclasses import replace
+
+        self.assertFalse(self.jobs.schedule_shutdown(60))    # nothing stopped yet: never from the UI alone
+        self.stop(error="save failed")
+        self.assertFalse(self.jobs.schedule_shutdown(60))
+        for name, prefs in (("off", replace(self.prefs, auto_shutdown_pc=False)),
+                            ("not idle long enough", replace(self.prefs, idle_since=time.time() - 60)),
+                            ("other world idle", replace(self.prefs, idle_world="b" * 32)),
+                            ("auto-stop off", replace(self.prefs, auto_stop=False))):
+            with self.subTest(name):
+                self.prefs = prefs
+                self.jobs.idle_stopped_at = None
+                self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
+                self.stop()
+                self.assertEqual(self.calls, [])
+        self.assertEqual(self.events, [])
+
+    def test_owner_stop_with_players_does_not_shut_down(self):
+        self.jobs.evidence = Evidence(phase=Phase.PLAYING, process_running=True, world=WORLD_KEY, players=2)
+        self.stop()
+        self.assertEqual(self.calls, [])
+
+    def test_busy_handover_or_copy_keeps_the_pc_on(self):
+        self.assertTrue(self.jobs.save(stop=True))
+        self.jobs.evidence = Evidence(phase=Phase.STOPPED, process_running=False,
+                                      transfers=({"state": "running"},))
+        self.jobs.pending, self.jobs.busy = 1, True
+        self.jobs._complete((), "", True)
+        self.assertEqual(self.calls, [])
+        self.assertIn("world copy", self.jobs.shutdown_refused)
+
+    def test_windows_refusing_is_reported(self):
+        self.off.runner = lambda arguments: 1
+        self.stop()
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.off.state, "failed")

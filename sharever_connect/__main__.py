@@ -1,11 +1,11 @@
 """Run with python -m sharever_connect."""
 
-import ctypes
 import sys
 
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from . import app_identity
 from .assistant import AssistantClient
 from .command_qt import CommandJobs
 from .components import ASSETS, apply_theme, dialog
@@ -49,17 +49,10 @@ def open_instance(paths):
     return 1
 
 
-APP_USER_MODEL_ID = "Sharever.Connect"
-
-
 def set_windows_identity():
-    """Group Connect under its own taskbar entry and icon instead of python.exe's."""
-    if sys.platform != "win32":
-        return
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
-    except (AttributeError, OSError):
-        pass
+    """Connect's own taskbar entry, and "Sharever Connect" with its icon on notifications."""
+    app_identity.set_process_identity()
+    app_identity.register(ASSETS / "sharever.ico")
 
 
 def network_firewall():
@@ -112,7 +105,8 @@ def main():
     network = DeviceQt(app)
     device = DeviceSession(CredentialStore(paths.state / "device-v2.dpapi"), network, network.after)
     preparation = PreparationJobs(paths, app)
-    hosting = HostingJobs(paths, preparation, app, diagnostics=diagnostics,
+    preferences = PreferencesStore(paths.state / "preferences.json")
+    hosting = HostingJobs(paths, preparation, app, diagnostics=diagnostics, preferences=preferences.load,
                           managed_authorized=lambda: device.has_current_authorization,
                           network=network_factory(device.network_token,
                                                   lambda: device.account_display_name or device.device_name),
@@ -122,7 +116,7 @@ def main():
     hosting.changed.connect(preparation.availability_changed.emit)
     commands = None
     try:
-        window = MainWindow(PreferencesStore(paths.state / "preferences.json"), diagnostics,
+        window = MainWindow(preferences, diagnostics,
                             device_session=device, preparation=preparation, hosting=hosting)
         commands = CommandJobs(paths.state / "commands-v2.sqlite3", device, hosting, preparation, window,
                                transport=handover_transport(hosting))
