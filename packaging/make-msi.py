@@ -1,0 +1,129 @@
+"""Generate the WiX 3 source for the per-user Sharever Connect MSI.
+
+Usage: python packaging/make-msi.py <PyInstaller dist folder> <output .wxs> <icon .ico>
+
+Sharever Network's engine must already be in the dist folder as network/sharever-netd.exe
+(installed to INSTALLFOLDER/network/sharever-netd.exe, where Connect looks for it).
+
+The installer shows Sharever-branded Welcome / Ready / Progress / Finish pages
+(no license page) and launches Connect from the Finish page by default.
+Link with: light -ext WixUIExtension -ext WixUtilExtension -cultures:en-us
+"""
+
+from pathlib import Path
+import sys
+import uuid
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from sharever_connect.device_protocol import AGENT_VERSION  # noqa: E402  single version source
+
+payload = Path(sys.argv[1]).resolve()
+source = Path(sys.argv[2])
+icon = Path(sys.argv[3]).resolve()
+art = Path(__file__).resolve().parent / "installer-art"
+namespace = "http://schemas.microsoft.com/wix/2006/wi"
+ET.register_namespace("", namespace)
+identity = uuid.UUID("88f3f559-91a6-4710-a11e-9437b55b9d1c")
+
+
+def node(parent, tag, text=None, **attrs):
+    element = ET.SubElement(parent, f"{{{namespace}}}{tag}", attrs)
+    if text is not None:
+        element.text = text
+    return element
+
+
+def stable_id(prefix, key):
+    return prefix + uuid.uuid5(identity, key).hex
+
+
+root = ET.Element(f"{{{namespace}}}Wix")
+product = node(root, "Product", Id="*", Name="Sharever Connect", Language="1033",
+               Version=AGENT_VERSION, Manufacturer="Sharever", UpgradeCode=str(identity))
+node(product, "Package", InstallerVersion="500", Compressed="yes", Platform="x64",
+     InstallScope="perUser", InstallPrivileges="limited",
+     Description="Sharever Connect for Windows", Manufacturer="Sharever")
+node(product, "MajorUpgrade",
+     DowngradeErrorMessage="A newer version of Sharever Connect is already installed.")
+node(product, "MediaTemplate", EmbedCab="yes")
+node(product, "Icon", Id="ConnectIcon", SourceFile=str(icon))
+node(product, "Property", Id="ARPPRODUCTICON", Value="ConnectIcon")
+node(product, "Property", Id="ARPURLINFOABOUT", Value="https://sharever.app")
+node(product, "Property", Id="ARPNOMODIFY", Value="1")
+
+# Branded pages and "Launch Sharever Connect" on the Finish page (checked by default).
+node(product, "WixVariable", Id="WixUIBannerBmp", Value=str(art / "banner.bmp"))
+node(product, "WixVariable", Id="WixUIDialogBmp", Value=str(art / "dialog.bmp"))
+node(product, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", Value="Launch Sharever Connect")
+node(product, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX", Value="1")
+node(product, "Property", Id="WixShellExecTarget", Value="[#ConnectExe]")
+node(product, "CustomAction", Id="LaunchConnect", BinaryKey="WixCA", DllEntry="WixShellExec", Impersonate="yes")
+ui = node(product, "UI", Id="ShareverUI")
+for style, size, bold in (("WixUI_Font_Normal", "8", None), ("WixUI_Font_Bigger", "12", None),
+                          ("WixUI_Font_Title", "9", "yes")):
+    attrs = {"Id": style, "FaceName": "Segoe UI", "Size": size}
+    if bold:
+        attrs["Bold"] = bold
+    node(ui, "TextStyle", **attrs)
+node(ui, "Property", Id="DefaultUIFont", Value="WixUI_Font_Normal")
+node(ui, "Property", Id="WixUI_Mode", Value="Minimal")
+for dialog in ("ErrorDlg", "FatalError", "FilesInUse", "MsiRMFilesInUse", "PrepareDlg", "ProgressDlg",
+               "ResumeDlg", "UserExit", "WelcomeDlg", "VerifyReadyDlg", "MaintenanceWelcomeDlg",
+               "MaintenanceTypeDlg"):
+    node(ui, "DialogRef", Id=dialog)
+for dialog, control, event, value, order, condition in (
+        ("ExitDialog", "Finish", "EndDialog", "Return", "999", "1"),
+        ("ExitDialog", "Finish", "DoAction", "LaunchConnect", "1",
+         "WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed"),
+        ("WelcomeDlg", "Next", "NewDialog", "VerifyReadyDlg", "1", "1"),
+        ("VerifyReadyDlg", "Back", "NewDialog", "WelcomeDlg", "1", "NOT Installed"),
+        ("VerifyReadyDlg", "Back", "NewDialog", "MaintenanceTypeDlg", "2", "Installed"),
+        ("MaintenanceWelcomeDlg", "Next", "NewDialog", "MaintenanceTypeDlg", "1", "1"),
+        ("MaintenanceTypeDlg", "RepairButton", "NewDialog", "VerifyReadyDlg", "1", "1"),
+        ("MaintenanceTypeDlg", "RemoveButton", "NewDialog", "VerifyReadyDlg", "1", "1"),
+        ("MaintenanceTypeDlg", "Back", "NewDialog", "MaintenanceWelcomeDlg", "1", "1")):
+    node(ui, "Publish", condition, Dialog=dialog, Control=control, Event=event, Value=value, Order=order)
+node(product, "UIRef", Id="WixUI_Common")
+
+target = node(product, "Directory", Id="TARGETDIR", Name="SourceDir")
+local = node(target, "Directory", Id="LocalAppDataFolder")
+install = node(local, "Directory", Id="INSTALLFOLDER", Name="Sharever Connect")
+program_menu = node(target, "Directory", Id="ProgramMenuFolder")
+feature = node(product, "Feature", Id="Connect", Title="Sharever Connect", Level="1")
+
+
+def component(directory, key):
+    component_id = stable_id("C_", key)
+    element = node(directory, "Component", Id=component_id,
+                   Guid=str(uuid.uuid5(identity, key)), Win64="yes")
+    node(element, "RegistryValue", Root="HKCU", Key=r"Software\Sharever\ConnectInstaller",
+         Name=component_id, Type="integer", Value="1", KeyPath="yes")
+    node(feature, "ComponentRef", Id=component_id)
+    return element
+
+
+def add_payload(path, directory):
+    key = path.relative_to(payload).as_posix()
+    element = component(directory, "files/" + key)
+    node(element, "RemoveFolder", Id=stable_id("R_", key), On="uninstall")
+    for item in sorted(path.iterdir()):
+        relative = item.relative_to(payload).as_posix()
+        if item.is_dir():
+            child = node(directory, "Directory", Id=stable_id("D_", relative), Name=item.name)
+            add_payload(item, child)
+        else:
+            file_id = "ConnectExe" if relative == "Sharever Connect.exe" else stable_id("F_", relative)
+            node(element, "File", Id=file_id, Source=str(item))
+
+
+assert (payload / "Sharever Connect.exe").is_file()
+assert (payload / "network" / "sharever-netd.exe").is_file(), "copy sharever-netd.exe (serve mode) to network\\"
+assert (art / "banner.bmp").is_file() and (art / "dialog.bmp").is_file(), "run scripts/make_installer_art.py"
+add_payload(payload, install)
+shortcut = component(program_menu, "shortcut")
+node(shortcut, "Shortcut", Id="ConnectShortcut", Name="Sharever Connect",
+     Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
+ET.indent(root)
+ET.ElementTree(root).write(source, encoding="utf-8", xml_declaration=True)

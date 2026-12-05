@@ -1,0 +1,36 @@
+{
+  "sourceCommit": "59a0a85ec4582e840b5b8f31cf1dd543db65e704",
+  "game": "ark_se",
+  "catalogVersion": 2,
+  "documentedSettings": 363,
+  "acceptedWireBranches": [
+    "public"
+  ],
+  "desktopHostingBranchesEnabled": [],
+  "launchSwitches": [
+    "-ForceAllowCaveFlyers",
+    "-AllowFlyerSpeedLeveling",
+    "-NoBattlEye",
+    "-servergamelog",
+    "-NoTransferFromFiltering",
+    "-EnableIdlePlayerKick",
+    "-DisableRailgunPVP",
+    "-pvedisallowtribewar",
+    "-structurememopts",
+    "-UseStructureStasisGrid",
+    "-StasisKeepControllers",
+    "-NoHangDetection",
+    "-NoDinos",
+    "-UseItemDupeCheck",
+    "-UseSecureSpawnRules",
+    "-AutoDestroyStructures",
+    "-DisableCustomFoldersInTributeInventories"
+  ],
+  "sourcePaths": [
+    "src/lib/ark/catalog.data.ts",
+    "src/lib/ark/catalog.ts",
+    "src/lib/ark/catalog.provenance.ts",
+    "src/lib/ark/launch.ts",
+    "drizzle/migrations/0006_workshop_mods_integrity.sql"
+  ]
+}

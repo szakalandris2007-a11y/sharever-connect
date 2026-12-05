@@ -1,0 +1,476 @@
+"""Hosting: the live server, its lifecycle and the controls that matter, technical details folded away."""
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
+
+from ..ark_join import JoinStage
+from ..components import Activity, Collapsible, Meter, Pill, Stepper, button, card, confirm, label
+from ..pages import header, page
+from ..server_preparation import GIB, windows_supported
+from .common import WORLDS, save_and_stop, save_now
+from .home import total_memory
+from .network import CrewCard, FirewallRow, HandoffCard, TransferList, VisitCard, network_of
+from .state import (FIRST_JOIN_NOTE, JOIN_TIP, STEPS, ago, join_elapsed_text, map_name, replica_text,
+                    running_transfers_text, size_text, start_eta_text)
+
+TIMED_JOIN = (JoinStage.IN_GAME, JoinStage.CHECKING)
+TRAFFIC = {"on": "On", "waiting_for_host": "Waiting for the host", "error": "Error"}
+
+LISTENING_TIP = ("The server answered on these addresses from this PC. "
+                 "It doesn’t prove friends can reach it from their PCs.")
+_PLACES = (("loopback", "This PC"), ("lan", "Home network"), ("tailscale", "Tailscale"))
+_MARKS = {"ok": "✓", "unreachable": "✗", "unknown": "?"}
+
+
+def listening_text(reachability):
+    """"This PC ✓ · Home network ✓ · Tailscale ?" from a dict or an object with those attributes."""
+    if not reachability:
+        return "—"
+    read = reachability.get if isinstance(reachability, dict) else lambda key: getattr(reachability, key, None)
+    # Non-breaking spaces keep each place and its mark on one line when the column wraps.
+    parts = [f"{name} {_MARKS[read(key)]}".replace(" ", " ") for key, name in _PLACES if read(key) in _MARKS]
+    return " · ".join(parts) or "—"
+
+
+class PrepareCard(QWidget):
+    """Download and verify the ARK dedicated server, with honest progress."""
+
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        prep = ctx.preparation
+        frame, layout = card(spacing=10, margins=(22, 20, 22, 20))
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(frame)
+        self.title = label("Get this PC ready to host", "section")
+        layout.addWidget(self.title)
+        self.text = label("", "muted", wrap=True)
+        layout.addWidget(self.text)
+        self.stage = label("", "row-title", wrap=True)
+        layout.addWidget(self.stage)
+        self.bar = QProgressBar()
+        self.bar.setAccessibleName("Server file download progress")
+        self.bar.setTextVisible(False)
+        layout.addWidget(self.bar)
+        self.activity = Activity("Server file download in progress")
+        layout.addWidget(self.activity)
+        self.amount = label("", "small")
+        layout.addWidget(self.amount)
+        self.result = label("", "error", wrap=True)
+        layout.addWidget(self.result)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.start = button("Download server files", lambda: prep.prepare(self.window()), "primary")
+        self.start.setToolTip("Downloads the official ARK: Survival Evolved dedicated server from Steam"
+                              if windows_supported() else "Hosting needs Windows 10 or 11, 64-bit.")
+        self.cancel = button("Cancel", prep.cancel, "secondary")
+        self.scan = button("Scan again", prep.scan, "ghost", "Refresh")
+        self.locate = button("Find ARK folder…", lambda: prep.choose_installation(self.window()), "ghost")
+        for control in (self.start, self.cancel, self.scan, self.locate):
+            actions.addWidget(control)
+        actions.addStretch()
+        layout.addLayout(actions)
+        prep.changed.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        prep = self.ctx.preparation
+        busy = prep.busy
+        self.title.setText("Downloading server files" if busy else
+                           ("Server files are ready" if prep.ready else "Get this PC ready to host"))
+        self.text.setText(prep.inventory_text() if not busy else
+                          "Keep using your PC as normal. Connect checks every file before it’s used.")
+        progress = prep.progress if busy else None
+        self.stage.setText(progress.stage if progress else "")
+        self.stage.setVisible(bool(progress))
+        measured = bool(progress and progress.total)
+        self.bar.setVisible(busy and measured)
+        self.activity.setVisible(busy and not measured)
+        if measured:
+            self.bar.setRange(0, 1000)
+            self.bar.setValue(max(0, min(1000, 1000 * (progress.done or 0) // progress.total)))
+            unit = GIB if progress.total >= GIB else 1024**2
+            name = "GB" if unit == GIB else "MB"
+            transfer = prep.transfer_text()
+            self.amount.setText(f"{(progress.done or 0) / unit:.1f} of {progress.total / unit:.1f} {name} · "
+                                f"{100 * (progress.done or 0) // progress.total}%"
+                                + (f" · {transfer}" if transfer else ""))
+        else:
+            self.amount.setText("")
+        self.amount.setVisible(bool(self.amount.text()))
+        self.result.setText(prep.result if prep.failed else "")
+        self.result.setVisible(bool(self.result.text()))
+        self.start.setVisible(not busy and not prep.ready)
+        self.start.setEnabled(prep.can_prepare)
+        self.cancel.setVisible(busy)
+        self.cancel.setEnabled(busy and not prep.jobs.cancel.is_set())
+        self.scan.setVisible(not busy)
+        self.locate.setVisible(not busy and prep.client_found() is False)
+
+
+class HostingView(QWidget):
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        self.timed = False
+        self.tick = None
+        widget, layout = page()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(widget)
+        self.heading, self.subtitle, actions = header(layout, "Hosting", " ")
+        hosting = ctx.hosting
+        if hosting is None or ctx.view is None:
+            if ctx.preparation is not None:
+                self.subtitle.setText("Download the server files once, then host worlds for your crew.")
+                layout.addWidget(PrepareCard(ctx))
+            else:
+                self.subtitle.setText("Hosting isn’t available in this build.")
+            layout.addStretch()
+            return
+        self.save = button("Save now", lambda: self.act(lambda: save_now(ctx)), "secondary")
+        self.save.setToolTip("Save the world without stopping it")
+        self.stop = button("Save and stop", self.stop_world, "secondary")
+        self.stop.setToolTip("Save the world, then shut the server down safely")
+        self.join = button("Join world", hosting.request_join, "primary", "Play")
+        self.join.setToolTip(JOIN_TIP)
+        for control in (self.save, self.stop, self.join):
+            actions.addWidget(control)
+
+        self.problem_box, problem_layout = card(kind="problem", spacing=8, margins=(16, 12, 16, 12))
+        self.problem = label("", "body", wrap=True)
+        problem_layout.addWidget(self.problem)
+        problem_actions = QHBoxLayout()
+        problem_actions.setSpacing(16)
+        self.get_help = button("Get help", self.open_help, "link", "Help")
+        self.get_help.setToolTip("Look this problem up in Help")
+        problem_actions.addWidget(self.get_help)
+        self.emergency = button("End server without saving…", self.end_world, "quiet-danger")
+        problem_actions.addWidget(self.emergency)
+        problem_actions.addStretch()
+        problem_layout.addLayout(problem_actions)
+        layout.addWidget(self.problem_box)
+
+        # Sharever Network ---------------------------------------------------------------------
+        self.firewall_row = FirewallRow(ctx)
+        layout.addWidget(self.firewall_row)
+        self.visit = VisitCard(ctx)
+        layout.addWidget(self.visit)
+
+        self.handoff = HandoffCard(ctx)
+        layout.addWidget(self.handoff)
+
+        # Lifecycle ----------------------------------------------------------------------------
+        self.state_card, state_layout = card(spacing=10, margins=(18, 16, 18, 16))
+        top = QHBoxLayout()
+        self.pill = Pill("Stopped")
+        top.addWidget(self.pill)
+        top.addStretch()
+        self.last_save = label("", "small")
+        top.addWidget(self.last_save)
+        state_layout.addLayout(top)
+        self.stepper = Stepper(STEPS)
+        state_layout.addWidget(self.stepper)
+        self.activity = Activity("Server step in progress")
+        state_layout.addWidget(self.activity)
+        self.eta = label("", "small")
+        self.eta.setAccessibleName("Start time")
+        state_layout.addWidget(self.eta)
+        self.message = label("", "muted", wrap=True)
+        state_layout.addWidget(self.message)
+        self.web_bar = QProgressBar()
+        self.web_bar.setTextVisible(False)
+        self.web_bar.setAccessibleName("Sharever web request progress")
+        state_layout.addWidget(self.web_bar)
+        self.join_text = label("", "row-title", wrap=True)
+        state_layout.addWidget(self.join_text)
+        self.join_elapsed = label("", "small")
+        state_layout.addWidget(self.join_elapsed)
+        self.join_note = label(FIRST_JOIN_NOTE, "small", wrap=True)
+        state_layout.addWidget(self.join_note)
+        self.cancel_join = button("Stop checking", hosting.cancel_join, "ghost")
+        state_layout.addWidget(self.cancel_join, 0, Qt.AlignmentFlag.AlignLeft)
+        self.copying = label("", "small", wrap=True)
+        self.copying.setAccessibleName("World copies")
+        state_layout.addWidget(self.copying)
+        layout.addWidget(self.state_card)
+
+        # Idle --------------------------------------------------------------------------------
+        self.idle, idle_layout = card(spacing=8, margins=(22, 20, 22, 20))
+        idle_layout.addWidget(label("No world running right now", "section"))
+        idle_layout.addWidget(label("Pick a world to start it on this PC. Your crew can join once it’s up.", "muted", wrap=True))
+        idle_layout.addSpacing(4)
+        idle_layout.addWidget(button("Choose a world", lambda: ctx.open_view(WORLDS), "primary"),
+                              0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.idle)
+
+        self.prepare = PrepareCard(ctx) if ctx.preparation is not None else None
+        if self.prepare:
+            layout.addWidget(self.prepare)
+
+        # Live numbers ------------------------------------------------------------------------
+        self.live = QWidget()
+        grid = QGridLayout(self.live)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(12)
+        players, players_layout = card(spacing=4, margins=(18, 16, 18, 16))
+        players_layout.addWidget(label("Players online", "group"))
+        self.players = label("—", "hero")
+        self.players.setAccessibleName("Players online")
+        players_layout.addWidget(self.players)
+        self.players_note = label("", "small", wrap=True)
+        players_layout.addWidget(self.players_note)
+        players_layout.addStretch()
+        grid.addWidget(players, 0, 0)
+        resources, resources_layout = card(spacing=6, margins=(18, 16, 18, 16))
+        resources_layout.addWidget(label("This PC", "group"))
+        self.meters = {}
+        for name, tip in (("CPU", "Share of your PC’s processor used by the server"),
+                          ("Memory", "Memory used by the server"),
+                          ("Disk", "Free space where server files are stored")):
+            line = QHBoxLayout()
+            title = label(name, "body")
+            title.setToolTip(tip)
+            line.addWidget(title)
+            line.addStretch()
+            value = label("", "mono")
+            line.addWidget(value)
+            resources_layout.addLayout(line)
+            meter = Meter()
+            resources_layout.addWidget(meter)
+            self.meters[name] = (value, meter)
+        grid.addWidget(resources, 0, 1)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        layout.addWidget(self.live)
+        self.crew = CrewCard(ctx)
+        layout.addWidget(self.crew)
+
+        # Technical details -------------------------------------------------------------------
+        body = QWidget()
+        self.details = QGridLayout(body)
+        self.details.setHorizontalSpacing(24)
+        self.details.setVerticalSpacing(12)
+        self.detail_values = {}
+        for index, name in enumerate(("Map", "Server name in ARK", "Game port", "Query port",
+                                      "Listening on", "Server folder", "Network game sessions",
+                                      "Network game traffic", "Crew copies")):
+            cell = QVBoxLayout()
+            cell.setSpacing(3)
+            caption = label(name, "caption")
+            cell.addWidget(caption)
+            value = label("—", "mono", wrap=True)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            if name == "Listening on":
+                caption.setToolTip(LISTENING_TIP)
+                value.setToolTip(LISTENING_TIP)
+            cell.addWidget(value)
+            self.details.addLayout(cell, index // 3, index % 3)
+            self.detail_values[name] = value
+        self.copies = QWidget()
+        copies_layout = QVBoxLayout(self.copies)
+        copies_layout.setContentsMargins(0, 4, 0, 0)
+        copies_layout.setSpacing(8)
+        copies_layout.addWidget(label("Copies", "caption"))
+        self.copy_list = TransferList(ctx)
+        copies_layout.addWidget(self.copy_list)
+        self.details.addWidget(self.copies, 3, 0, 1, 3)
+        for column in range(3):
+            self.details.setColumnStretch(column, 1)
+        self.technical = Collapsible("Technical details", body)
+        layout.addWidget(self.technical)
+        layout.addStretch()
+
+        self.error = ""
+        hosting.changed.connect(self.refresh)
+        hosting.completed.connect(self.completed)
+        if ctx.preparation is not None:
+            ctx.preparation.changed.connect(self.refresh)
+        self.clock = QTimer(self)
+        self.clock.setInterval(30_000)
+        self.clock.timeout.connect(self.refresh)
+        self.clock.start()
+        # Ticks the elapsed times once a second, only while this page is on screen and something is timed.
+        self.tick = QTimer(self)
+        self.tick.setInterval(1000)
+        self.tick.timeout.connect(self.update_elapsed)
+        self.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_tick()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.sync_tick()
+
+    def sync_tick(self):
+        if self.tick is None:
+            return
+        if self.timed and self.isVisible():
+            if not self.tick.isActive():
+                self.tick.start()
+        else:
+            self.tick.stop()
+
+    def update_elapsed(self):
+        view, hosting = self.ctx.view, self.ctx.hosting
+        if view is None or hosting is None:
+            return
+        word = view.status()[0]
+        self.eta.setText(start_eta_text(view.evidence) if word == "Starting" else "")
+        self.eta.setVisible(bool(self.eta.text()))
+        stage = hosting.join_stage
+        self.join_elapsed.setText(join_elapsed_text(hosting) if stage in TIMED_JOIN else "")
+        self.join_elapsed.setVisible(bool(self.join_elapsed.text()))
+
+    def act(self, operation):
+        self.error = ""
+        operation()
+        self.refresh()
+
+    def completed(self, worlds, error, action):
+        if action or error:
+            self.error = error
+            self.refresh()
+
+    def stop_world(self):
+        title = self.ctx.view.world_title() or "this world"
+        if confirm(self.window(), f"Stop {title}?",
+                   "Connect saves your world first, then shuts the server down. Everyone playing gets disconnected.",
+                   "Save and stop"):
+            self.act(lambda: save_and_stop(self.ctx))
+
+    def end_world(self):
+        if confirm(self.window(), "End the server without saving?",
+                   "Progress since the last save may be lost. Try Save and stop first if the server responds.",
+                   "End server", destructive=True):
+            if self.ctx.notifier is not None:
+                self.ctx.notifier.expect_stop()
+            self.act(self.ctx.hosting.emergency_stop)
+
+    def open_help(self):
+        view = self.ctx.view
+        word = view.status()[0] if view is not None else ""
+        code = "hosting_" + ("error" if self.error else word.lower().replace(" ", "_"))
+        self.ctx.open_help(self.problem.text(), code, "hosting")
+
+    def refresh(self, *_):
+        ctx = self.ctx
+        hosting, view = ctx.hosting, ctx.view
+        if hosting is None or view is None:
+            return
+        evidence = view.evidence
+        word, tone, step = view.status()
+        running = view.running
+        busy = hosting.busy
+        prep = ctx.preparation
+        preparing = prep is not None and prep.busy
+        ready = prep is None or prep.ready
+
+        title = view.world_title() if running or (busy and evidence.world) else "Hosting"
+        self.heading.setText(title or "Hosting")
+        if running:
+            self.subtitle.setText(f"ARK: Survival Evolved · {map_name(evidence.map)} · Hosted on this PC")
+        elif preparing:
+            self.subtitle.setText("Downloading the ARK server files to this PC.")
+        elif not ready:
+            self.subtitle.setText("Download the server files once, then host worlds for your crew.")
+        else:
+            self.subtitle.setText("Start a world from Worlds and keep an eye on it here.")
+
+        controllable = view.can_control() and not busy
+        for control in (self.save, self.stop):
+            control.setVisible(running)
+            control.setEnabled(controllable)
+        self.join.setVisible(evidence.join_target is not None)
+        self.join.setEnabled(not busy and not hosting.joining)
+
+        problem = self.error or (evidence.message if word == "Needs attention" else "")
+        self.problem.setText(problem)
+        self.problem_box.setVisible(bool(problem))
+        self.emergency.setVisible(running and word == "Needs attention")
+        self.emergency.setEnabled(not busy)
+
+        active = running or busy or preparing or word in ("Starting", "Saving", "Stopping")
+        self.state_card.setVisible(active or word in ("Needs attention", "Checking"))
+        self.pill.set(word, tone)
+        self.stepper.set_current(step, "warning" if tone == "warning" else "success")
+        self.message.setText(view.message())
+        self.message.setVisible(bool(self.message.text()))
+        self.last_save.setText(f"Last save {ago(evidence.saved_at).lower()}" if running else "")
+        web = hosting.web_progress
+        notice = web.stage if web else hosting.web_notice
+        if notice and notice != self.message.text():
+            self.message.setText(notice)
+            self.message.setVisible(True)
+        self.web_bar.setVisible(web is not None)
+        if web is not None and web.total:
+            self.web_bar.setRange(0, 1000)
+            self.web_bar.setValue(max(0, min(1000, 1000 * (web.done or 0) // web.total)))
+        else:
+            self.web_bar.setRange(0, 0)
+        stage = hosting.join_stage
+        target = hosting.join_target
+        self.join_text.setText("" if stage is None else stage.text(target) if target is not None else stage.message)
+        self.join_text.setVisible(stage is not None)
+        self.cancel_join.setVisible(hosting.joining)
+        # The stage text may already say that a first join is slow; say it once.
+        self.join_note.setVisible(stage in TIMED_JOIN and "frozen" not in self.join_text.text())
+        self.activity.setVisible(word in ("Starting", "Saving", "Stopping") or hosting.joining)
+        self.timed = word == "Starting" or hosting.joining or stage in TIMED_JOIN
+        self.update_elapsed()
+        self.sync_tick()
+
+        self.idle.setVisible(not active and ready and word in ("Stopped",))
+        if self.prepare:
+            self.prepare.setVisible(preparing or not ready)
+
+        self.live.setVisible(running)
+        if running:
+            self.players.setText(view.players_text())
+            self.players_note.setText("Counted by the server itself." if evidence.query_verified
+                                      else "Waiting for the server to answer.")
+            cpu_text, cpu = view.cpu_text()
+            memory_text, memory = view.memory_text(total_memory())
+            self.meters["CPU"][0].setText(cpu_text)
+            self.meters["CPU"][1].set_value(cpu)
+            self.meters["Memory"][0].setText(memory_text)
+            self.meters["Memory"][1].set_value(memory)
+            free = prep.free_bytes() if prep is not None else None
+            self.meters["Disk"][0].setText(f"{size_text(free)} free" if free is not None else "Unknown")
+            self.meters["Disk"][1].set_value(None)
+
+        self.firewall_row.refresh()
+        self.visit.refresh()
+        self.crew.refresh()
+        self.handoff.refresh()
+
+        # World copies: the handoff card lists them while a handover is on; otherwise Technical details does.
+        handing_off = ctx.handoff is not None and ctx.handoff.active()
+        copies = [] if handing_off else self.copy_list.refresh()
+        self.copy_list.setVisible(bool(copies))
+        self.copies.setVisible(bool(copies))
+        moving = [] if handing_off or ctx.transfers is None else ctx.transfers.moving()
+        self.copying.setText(running_transfers_text(moving))
+        self.copying.setVisible(bool(moving))
+
+        target = evidence.join_target or hosting.join_target
+        network = network_of(ctx)
+        shared = network.host if network is not None else None
+        self.technical.setVisible(running or target is not None or bool(copies))
+        values = {
+            "Map": map_name(evidence.map) if evidence.map else "—",
+            "Server name in ARK": target.session if target else "—",
+            "Game port": f"{target.game_port} UDP" if target else (str(evidence.local_port) if evidence.local_port else "—"),
+            "Query port": f"{target.query_port} UDP" if target else (str(evidence.local_query_port)
+                                                                     if evidence.local_query_port else "—"),
+            "Listening on": listening_text(getattr(evidence, "reachability", None)),
+            "Server folder": str(prep.jobs.root) if prep is not None else "—",
+            "Network game sessions": str(shared.active_game_sessions) if shared is not None else "—",
+            "Network game traffic": TRAFFIC.get(shared.game_traffic, "—") if shared is not None else "—",
+            "Crew copies": replica_text(*ctx.handoff.replica()) or "—" if ctx.handoff is not None else "—",
+        }
+        for name, value in values.items():
+            self.detail_values[name].setText(value)

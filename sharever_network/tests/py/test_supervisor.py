@@ -1,0 +1,369 @@
+import json
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import tempfile
+import unittest
+from unittest import mock
+
+from sharever_network import supervisor as sup_mod
+from sharever_network.backend import BackendError, HttpBackend
+from sharever_network.client import NetdClient
+from sharever_network.supervisor import NetworkSupervisor
+
+FAKE = str(Path(__file__).with_name("fake_netd.py"))
+WORLD = "11111111-1111-1111-1111-111111111111"
+WORLD2 = "22222222-2222-2222-2222-222222222222"
+
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+class FakeBackend:
+    def __init__(self, peers=None):
+        self.calls = []
+        self.peer_list = peers or []
+        self.fail = None
+        self.lock = threading.Lock()
+
+    def _log(self, *c):
+        with self.lock:
+            self.calls.append(c)
+        if self.fail:
+            raise BackendError(self.fail)
+
+    ticket = None
+
+    def announce(self, world_id, role, public_key, endpoints, ports):
+        self._log("announce", world_id, role, public_key, tuple(endpoints), tuple(ports))
+        return {"ok": True, "relayTicket": self.ticket} if self.ticket else {"ok": True}
+
+    def peers(self, world_id):
+        self._log("peers", world_id)
+        return list(self.peer_list)
+
+    def leave(self, world_id):
+        self._log("leave", world_id)
+
+
+HOST_PEER = {"deviceId": "d-host", "displayName": "Laptop", "role": "host",
+             "publicKey": "Q" * 43 + "=", "endpoints": ["79.1.2.3:51888"], "ports": [7777, 7778, 27015]}
+GUEST_PEER = {"deviceId": "d-guest", "displayName": "PC", "role": "guest",
+              "publicKey": "G" * 43 + "=", "endpoints": ["79.1.2.4:1165"]}
+
+
+def make(tmp_path, backend, **kw):
+    s = NetworkSupervisor(backend, name="Tester", command=[sys.executable, FAKE], home=tmp_path,
+                          api=f"127.0.0.1:{free_port()}", base_port=kw.pop("base_port", 51888), **kw)
+    return s
+
+
+def calls(tmp_path, kind=None):
+    p = tmp_path / "calls.jsonl"
+    if not p.exists():
+        return []
+    out = [json.loads(l) for l in p.read_text().splitlines()]
+    return [c for c in out if kind is None or c["kind"] == kind]
+
+
+def wait_for(cond, timeout=10.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    raise AssertionError("condition not reached")
+
+
+def setenv(key, value):
+    _env_patches.append(mock.patch.dict("os.environ", {key: value}))
+    _env_patches[-1].start()
+
+
+_env_patches = []
+
+
+class SupervisorTests(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        fast = {k: 0.3 for k in ("HOST_INTERVAL", "GUEST_INTERVAL_SEARCH", "GUEST_INTERVAL_STABLE",
+                                 "ERROR_INTERVAL", "RATE_LIMITED_INTERVAL")}
+        fast["MAX_BACKOFF"] = 0.5
+        for k, v in fast.items():
+            p = mock.patch.object(sup_mod, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        while _env_patches:
+            _env_patches.pop().stop()
+        self._td.cleanup()
+
+    def test_host_session_flow(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "host", ports=[7777, 7778, 27015])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+            put = calls(tmp_path, "put")[-1]["body"]
+            assert put["worldId"] == WORLD and put["role"] == "host" and put["ports"] == [7777, 7778, 27015]
+            assert put["peers"][0]["publicKey"] == GUEST_PEER["publicKey"]
+            ann = [c for c in b.calls if c[0] == "announce"][0]
+            assert ann[1:3] == (WORLD, "host") and ann[3] == "K" * 43 + "=" and ann[5] == (7777, 7778, 27015)
+            argv = calls(tmp_path, "start")[0]["body"]["argv"]
+            assert argv[0] == "serve" and "--name" in argv and "Tester" in argv
+            st = s.status()
+            assert st["members"][0]["name"] == "PC" and st["session"]["role"] == "host"
+            # It keeps cycling (host interval) so new friends appear.
+            n = len(calls(tmp_path, "put"))
+            wait_for(lambda: len(calls(tmp_path, "put")) > n)
+        finally:
+            s.close()
+
+    def test_relay_ticket_is_passed_to_netd(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[HOST_PEER])
+        b.ticket = "SHT1.payload.sig"
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "guest")
+            wait_for(lambda: calls(tmp_path, "put"))
+            assert calls(tmp_path, "put")[-1]["body"]["relayTicket"] == "SHT1.payload.sig"
+            b.ticket = "not-a-ticket"  # junk from a misbehaving site is ignored, the last good one stays
+            n = len(calls(tmp_path, "put"))
+            wait_for(lambda: len(calls(tmp_path, "put")) > n)
+            assert calls(tmp_path, "put")[-1]["body"]["relayTicket"] == "SHT1.payload.sig"
+        finally:
+            s.close()
+
+    def test_file_offer_and_fetch_go_to_netd(self):
+        tmp_path = self.tmp
+        s = make(tmp_path, FakeBackend(peers=[HOST_PEER]))
+        try:
+            with self.assertRaises(ValueError):
+                s.offer_file(WORLD, tmp_path / "x")  # no session yet
+            s.start(WORLD, "guest")
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+            snap = tmp_path / "snap.zip"
+            snap.write_bytes(b"data")
+            assert s.offer_file(WORLD, snap) == {"sha256": "ab" * 32, "size": 123}
+            assert calls(tmp_path, "/v1/transfers/offer")[-1]["body"] == {"worldId": WORLD, "path": str(snap.resolve())}
+            dest = s.fetch_file(WORLD, "d-host", "CD" * 32, 456, tmp_path / "in")
+            assert dest == (tmp_path / "in").resolve() / ("cd" * 32)
+            body = calls(tmp_path, "/v1/transfers/fetch")[-1]["body"]
+            assert body == {"worldId": WORLD, "from": "d-host", "sha256": "cd" * 32, "size": 456, "destPath": str(dest)}
+            s.fetch_file(WORLD, None, "ef" * 32, 7, tmp_path / "in")
+            assert calls(tmp_path, "/v1/transfers/fetch")[-1]["body"]["from"] == "*"
+            with self.assertRaises(ValueError):
+                s.fetch_file(WORLD, "d-host", "nothex", 1, tmp_path)
+        finally:
+            s.close()
+
+    def test_reserved_ports_reach_netd(self):
+        s = make(self.tmp, FakeBackend(peers=[HOST_PEER]), reserved_ports=[27015, 7777, 7778, 7777])
+        try:
+            s.start(WORLD, "guest")
+            wait_for(lambda: calls(self.tmp, "start"))
+            argv = calls(self.tmp, "start")[-1]["body"]["argv"]
+            i = argv.index("--reserve-ports")
+            assert argv[i + 1] == "7777,7778,27015"
+        finally:
+            s.close()
+
+    def test_joinable_worlds(self):
+        b = FakeBackend()
+        b.joinable = lambda: [{"worldId": WORLD, "name": "Hardcore Island", "hostDeviceId": "d1", "hostName": "Laptop",
+                               "running": True, "ports": [7777, 7778, 27015, 99999]}, {"bogus": 1}]
+        s = make(self.tmp, b)
+        try:
+            assert s.joinable_worlds() == [{"worldId": WORLD, "name": "Hardcore Island", "hostDeviceId": "d1",
+                                            "hostName": "Laptop", "running": True, "ports": [7777, 7778, 27015]}]
+        finally:
+            s.close()
+
+    def test_guest_gets_port_map_and_no_ports(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[HOST_PEER])
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "guest", ports=[7777], port_map="17777=7777,27016=27015")
+            wait_for(lambda: calls(tmp_path, "put"))
+            put = calls(tmp_path, "put")[-1]["body"]
+            assert put["role"] == "guest" and "ports" not in put and put["portMap"] == "17777=7777,27016=27015"
+            assert put["peers"][0]["ports"] == [7777, 7778, 27015]
+            ann = [c for c in b.calls if c[0] == "announce"][0]
+            assert ann[5] == ()  # guests never announce ports
+        finally:
+            s.close()
+
+    def test_stop_leaves_and_kills(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(tmp_path, b)
+        s.start(WORLD, "host", ports=[7777])
+        wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+        pid = s.status()["supervisor"]["pid"]
+        assert s.stop() is True
+        assert calls(tmp_path, "delete")
+        assert ("leave", WORLD) in b.calls
+        st = s.status()
+        assert st["supervisor"]["state"] == "stopped" and st["supervisor"]["pid"] is None
+        with self.assertRaises(Exception):
+            NetdClient(s.api, "x" * 64, timeout=0.5).status()
+        s.close()
+        assert pid
+
+    def test_restart_after_crash_pushes_session_again(self):
+        tmp_path = self.tmp
+        setenv("FAKE_NETD_CRASH_AFTER", "1.0")
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: calls(tmp_path, "crash"))
+            wait_for(lambda: len(calls(tmp_path, "start")) == 2)
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+            pids = {c["pid"] for c in calls(tmp_path, "put")}
+            assert len(pids) == 2  # the new process got the session too
+            assert s.status()["supervisor"]["restarts"] == 1
+        finally:
+            s.close()
+
+    def test_busy_udp_port_moves_to_next(self):
+        tmp_path = self.tmp
+        setenv("FAKE_NETD_UDP_FREE_FROM", "51890")
+        s = make(tmp_path, FakeBackend())
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: calls(tmp_path, "start"))
+            assert calls(tmp_path, "start")[0]["port"] == 51890
+        finally:
+            s.close()
+
+    def test_backend_outage_keeps_running_session(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+            b.fail = "network"
+            wait_for(lambda: s.status()["supervisor"]["backendError"] == "network")
+            time.sleep(0.8)
+            assert calls(tmp_path, "put")[-1]["body"]["peers"], "an outage must not drop the friends"
+            assert not calls(tmp_path, "delete")
+            b.fail = None
+            wait_for(lambda: s.status()["supervisor"]["backendError"] is None)
+        finally:
+            s.close()
+
+    def test_host_and_visit_at_once(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "host", ports=[7777, 7778, 27015])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+            b.peer_list = [HOST_PEER]  # the friend's world (fake site answers the same list to both)
+            s.start(WORLD2, "guest", port_map="17777=7777,27016=27015")
+            wait_for(lambda: len(s.status()["sessions"]) == 2)
+            assert [w["worldId"] for w in s.status()["supervisor"]["worlds"]] == [WORLD, WORLD2]
+            assert ("announce", WORLD2, "guest", "K" * 43 + "=", ("192.168.1.10:51888",), ()) in b.calls
+            # Leaving the friend's world keeps my own world shared.
+            assert s.stop(WORLD2) is True
+            assert ("leave", WORLD2) in b.calls and ("leave", WORLD) not in b.calls
+            assert calls(tmp_path, "delete")[-1]["body"] == {"worldId": WORLD2}
+            st = s.status()
+            assert [x["worldId"] for x in st["sessions"]] == [WORLD] and st["supervisor"]["state"] == "running"
+            assert len(calls(tmp_path, "start")) == 1  # netd kept running
+            n = len(calls(tmp_path, "put"))
+            wait_for(lambda: len(calls(tmp_path, "put")) > n)
+            assert calls(tmp_path, "put")[-1]["body"]["worldId"] == WORLD
+        finally:
+            s.close()
+        assert ("leave", WORLD) in b.calls
+
+    def test_at_most_four_worlds(self):
+        s = make(self.tmp, FakeBackend())
+        try:
+            for i in range(4):
+                s.start(f"w{i}", "guest")
+            with self.assertRaises(ValueError):
+                s.start("w4", "guest")
+            s.start("w3", "guest")  # updating a known world is fine
+        finally:
+            s.close()
+
+    def test_missing_exe_reports_error(self):
+        tmp_path = self.tmp
+        s = NetworkSupervisor(FakeBackend(), exe=tmp_path / "nope.exe", home=tmp_path, api=f"127.0.0.1:{free_port()}")
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "error")
+            assert "cannot start" in s.status()["supervisor"]["error"]
+        finally:
+            s.close()
+
+    def test_validation(self):
+        tmp_path = self.tmp
+        s = make(tmp_path, FakeBackend())
+        for args in [(WORLD, "boss", [7777]), ("", "host", [7777]), (WORLD, "host", []), (WORLD, "host", [70000]),
+                     (WORLD, "host", list(range(1, 10)))]:
+            with self.assertRaises(ValueError):
+                s.start(*args)
+        s.close()
+
+    def test_client_refuses_remote_api(self):
+        tmp_path = self.tmp
+        with self.assertRaises(ValueError):
+            NetdClient("192.168.1.5:47771")
+
+    def test_http_backend(self):
+        tmp_path = self.tmp
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, self.headers.get("Authorization"), body))
+                if self.path.endswith("network/peers"):
+                    code, out = 200, {"peers": [HOST_PEER]}
+                elif body.get("worldId") == "forbidden":
+                    code, out = 403, {"error": "forbidden"}
+                else:
+                    code, out = 200, {"ok": True}
+                b = json.dumps(out).encode()
+                self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            hb = HttpBackend(f"http://127.0.0.1:{srv.server_port}", lambda: "shvd_" + "0" * 64)
+            hb.announce(WORLD, "guest", "K" * 43 + "=", ["1.2.3.4:5"], [7777])
+            assert hb.peers(WORLD) == [HOST_PEER]
+            hb.leave(WORLD)
+            with self.assertRaises(BackendError) as cm:
+                hb.leave("forbidden")
+            assert cm.exception.code == "forbidden" and cm.exception.status == 403
+            path, auth, body = seen[0]
+            assert path == "/api/public/connect/v1/network/announce" and auth == "Device shvd_" + "0" * 64
+            assert body["ports"] == []  # guests never send ports
+            assert [p for p, _, _ in seen[1:3]] == ["/api/public/connect/v1/network/peers", "/api/public/connect/v1/network/leave"]
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        with self.assertRaises(BackendError) as cm:
+            HttpBackend("http://127.0.0.1:9", lambda: None).peers(WORLD)
+        assert cm.exception.code == "unauthorized"
+
+
+if __name__ == "__main__":
+    unittest.main()

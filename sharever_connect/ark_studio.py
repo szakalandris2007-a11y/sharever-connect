@@ -1,0 +1,378 @@
+"""Qt-independent preparation, transactional INI apply, and launch gating."""
+
+import hashlib
+import json
+import os
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from .ark_process import uses_executable
+from .ark_studio_config import (
+    FILES, SAFE_INI_SIZE, Configuration, Preparation, Scope, Ini, _identity, _ids, _keys,
+    decode_ini, launch, overlay,
+)
+from .ark_workshop import Workshop
+from .ark_worlds import World, check_install, prepared_build, read_record, save_stamp, write_record
+from .device_protocol import validate
+from .preparation_io import PrepareError, PrepareCancelled, check_cancel, replace_file
+from .server_preparation import Progress, _check_path, _require_space, install_lock, verified_executable
+
+
+@dataclass(frozen=True)
+class Start:
+    preparation: Preparation
+    flags: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, scope, data):
+        if not _keys(data, ("game", "mapId", "branch", "mods", "launch", "hostEpoch", "requires")):
+            raise PrepareError("Invalid Studio start payload.")
+        _identity(scope, data)
+        requires = data["requires"]
+        if (not _keys(requires, ("preparedRevision", "appliedRevision"))
+                or any(type(value) is not int or value != scope.revision for value in requires.values())):
+            raise PrepareError("Studio start requires the current prepared and applied revision.")
+        prep = Preparation.parse(scope, {key: data[key] for key in ("game", "mapId", "branch", "mods", "hostEpoch")})
+        branch, flags = launch(data["launch"])
+        if branch != prep.branch:
+            raise PrepareError("The launch and preparation branches disagree.")
+        return cls(prep, flags)
+
+
+def _raw(path, *, limit=SAFE_INI_SIZE):
+    _check_path(path)
+    try:
+        with path.open("rb") as file:
+            data = file.read(limit + 1)
+    except FileNotFoundError:
+        return None
+    if len(data) > limit:
+        raise PrepareError("A local Studio file exceeds the supported size.")
+    return data
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def _desired_digest(configuration):
+    return _digest(json.dumps([configuration.documents, configuration.flags, configuration.desired_ids],
+                              ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _atomic(path, data):
+    _check_path(path)
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    pending = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            pending = Path(file.name)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        replace_file(pending, path)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def _json(path):
+    data = _raw(path, limit=8 * 1024**2)
+    return json.loads(data) if data is not None else None
+
+
+class StudioEngine:
+    """The caller supplies the authorized world/revision. No remote action is inferred."""
+
+    def __init__(self, install):
+        self.install = Path(install)
+        self.server = self.install / "server"
+        self.config = self.server / "ShooterGame/Saved/Config/WindowsServer"
+        self.state = self.install / "studio"
+        self.applied = self.state / "applied.json"
+        self.pending = self.state / "ini-pending.json"
+        self.workshop = Workshop(self.install, self.state)
+        self.failed = set()
+
+    def _plan(self, preparation):
+        build = prepared_build(self.install)
+        return {"scope": preparation.scope.values, "map": preparation.map_id,
+                "branch": preparation.branch, "build": build.build,
+                "depot": build.depot_manifest, "order": list(preparation.active_mods)}
+
+    def _prepared_path(self, preparation):
+        return self.state / f"prepared-{preparation.scope.world_id}.json"
+
+    def _writable(self, preparation):
+        executable = check_install(self.install, preparation.map_id)
+        if uses_executable(executable):
+            raise PrepareError("Save and stop ARK before preparing or changing Studio files.")
+        _check_path(self.state)
+        self.state.mkdir(exist_ok=True)
+        self.workshop.recover()
+        self._recover_config()
+
+    def prepare(self, preparation, cancel, report, *, reuse_verified=False):
+        check_install(self.install, preparation.map_id)
+        with install_lock(self.install):
+            check_cancel(cancel)
+            self._writable(preparation)
+            receipt_path = self._prepared_path(preparation)
+            current = read_record(receipt_path)
+            self._check_revision(preparation, current)
+            applied = _json(self.applied)
+            self._check_revision(preparation, applied)
+            for record in (current, applied):
+                if record and record["plan"]["scope"] == preparation.scope.values and record["plan"] != self._plan(preparation):
+                    raise PrepareError("The same Studio revision was supplied with a different preparation plan.")
+            if reuse_verified and current:
+                try:
+                    verified = self._require_prepared(preparation)
+                except PrepareError:
+                    pass
+                else:
+                    report(Progress("Existing Studio preparation verified"))
+                    return verified
+            # An interrupted refresh may leave an older mod version installed.
+            # It must never authorize this requested revision.
+            receipt_path.unlink(missing_ok=True)
+            mods = []
+            for number in preparation.active_mods:
+                check_cancel(cancel)
+                self.failed.discard(number)
+                try:
+                    mods.append(self.workshop.acquire(number, cancel, report))
+                except PrepareCancelled:
+                    raise
+                except (OSError, ValueError, PrepareError):
+                    self.failed.add(number)
+                    raise
+            check_cancel(cancel)
+            receipt = {"version": 1, "plan": self._plan(preparation), "mods": mods}
+            write_record(receipt_path, receipt)
+            report(Progress("Studio preparation verified"))
+            return receipt
+
+    def _check_revision(self, preparation, old):
+        if old is not None:
+            identity, revision, epoch = old["plan"]["scope"]
+            if identity == preparation.scope.world_id and (epoch, revision) > (preparation.scope.epoch, preparation.scope.revision):
+                raise PrepareError("A newer Studio world revision or host epoch already exists on this PC.")
+
+    def _require_prepared(self, preparation):
+        receipt = read_record(self._prepared_path(preparation))
+        if (not receipt or receipt["plan"] != self._plan(preparation)
+                or [item["id"] for item in receipt["mods"]] != list(preparation.active_mods)):
+            raise PrepareError("Prepare this exact Studio revision and its ordered Workshop items first.")
+        for item in receipt["mods"]:
+            if self.workshop.installed(item["id"]) != item:
+                raise PrepareError(f"Workshop item {item['id']} needs to be prepared again.")
+        return receipt
+
+    def apply(self, configuration, cancel, report):
+        prep = configuration.preparation
+        check_install(self.install, prep.map_id)
+        with install_lock(self.install):
+            self._writable(prep)
+            self._require_prepared(prep)
+            old = _json(self.applied)
+            self._check_revision(prep, old)
+            if (old and old["plan"]["scope"] == prep.scope.values
+                    and old.get("desiredFingerprint") != _desired_digest(configuration)):
+                raise PrepareError("The same Studio revision was supplied with different configuration.")
+            from .world_config import STUDIO, WorldConfigs
+            # Put the Studio world's own INIs on disk first, so a local world's settings never merge in.
+            WorldConfigs(self.install).activate(STUDIO, empty_ok=True)
+            _check_path(self.config)
+            self.config.mkdir(parents=True, exist_ok=True)
+            originals = [_raw(self.config / name) for name in FILES]
+            changes, revised = [], []
+            for i, original in enumerate(originals):
+                check_cancel(cancel)
+                report(Progress("Validating Studio configuration", detail=FILES[i]))
+                updated, entries = overlay(original or b"", configuration.documents[i],
+                                           old["changes"][i] if old else (), settings_file=i == 0)
+                if len(updated) > SAFE_INI_SIZE:
+                    raise PrepareError("The merged Studio INI exceeds the supported size.")
+                revised.append(updated)
+                changes.append(entries)
+            _require_space(self.config, 16 * 1024**2 + sum(map(len, revised)))
+            check_cancel(cancel)
+            return self._commit(configuration, changes, originals, revised, old, cancel, report)
+
+    def _commit(self, configuration, changes, originals, revised, previous, cancel, report):
+        job = "ini-txn-" + uuid.uuid4().hex
+        stage = self.state / job
+        stage.mkdir()
+        before, after = list(map(_digest, originals)), list(map(_digest, revised))
+        for i in range(len(FILES)):
+            _atomic(stage / f"before-{i}", originals[i])
+            _atomic(stage / f"after-{i}", revised[i])
+            if _digest(_raw(stage / f"after-{i}")) != after[i]:
+                raise PrepareError("The staged Studio configuration did not pass readback.")
+        self._checkpoint_removal(configuration.preparation, previous, stage, cancel, report)
+        check_cancel(cancel)
+        report(Progress("Applying Studio configuration"))
+        write_record(self.pending, {"job": job, "before": before, "after": after})
+        receipt = {"version": 1, "job": job, "plan": self._plan(configuration.preparation),
+                   "flags": list(configuration.flags), "desired": list(configuration.desired_ids),
+                   "desiredFingerprint": _desired_digest(configuration),
+                   "fingerprints": after, "changes": changes}
+        try:
+            for i, name in enumerate(FILES):
+                check_cancel(cancel)
+                path = self.config / name
+                if _digest(_raw(path)) != before[i]:
+                    raise PrepareError(f"{name} changed while the revision was being prepared.")
+                _atomic(path, revised[i])
+            if list(map(_digest, (_raw(self.config / name) for name in FILES))) != after:
+                raise PrepareError("The on-disk Studio configuration did not pass readback.")
+            check_cancel(cancel)
+            _atomic(self.applied, json.dumps(receipt, ensure_ascii=True).encode("utf-8"))
+            self.pending.unlink()
+        except BaseException:
+            self._recover_config()
+            raise
+        report(Progress("Studio configuration verified"))
+        return receipt
+
+    def _checkpoint_removal(self, prep, previous, stage, cancel, report):
+        if not previous or previous["plan"]["scope"][0] != prep.scope.world_id:
+            return
+        plan = previous["plan"]
+        if not set(plan["order"]).difference(prep.active_mods):
+            return
+        world = World(uuid.UUID(prep.scope.world_id).hex, plan["map"], "Studio world", str(self.install), studio=True)
+        _check_path(world.directory)
+        if not world.directory.exists():
+            return
+        before = save_stamp(world)
+        if not before:
+            return
+        _require_space(stage, 16 * 1024**2 + sum(size for _, size, _, _ in before))
+        report(Progress("Backing up the saved world before removing Workshop items"))
+        checkpoint = stage / "world-before-removal"
+        checkpoint.mkdir()
+        saved = {}
+        for name, size, _, _ in before:
+            original = world.directory / name
+            target = checkpoint / name
+            with original.open("rb") as source, target.open("xb") as output:
+                while block := source.read(1024**2):
+                    check_cancel(cancel)
+                    output.write(block)
+                output.flush()
+                os.fsync(output.fileno())
+            with original.open("rb") as source, target.open("rb") as copied:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+                if target.stat().st_size != size or digest != hashlib.file_digest(copied, "sha256").hexdigest():
+                    raise PrepareError("The world checkpoint did not verify. Keep the current mod list until the save is backed up.")
+            saved[name] = digest
+        if save_stamp(world) != before:
+            raise PrepareError("The world changed during the pre-removal checkpoint.")
+        write_record(checkpoint / "manifest.json", {"version": 1, "plan": plan, "files": saved})
+
+    def _recover_config(self):
+        record = read_record(self.pending)
+        if record is None:
+            return
+        job = record["job"]
+        if not re.fullmatch(r"ini-txn-[a-f0-9]{32}", job):
+            raise PrepareError("The Studio configuration recovery record is invalid.")
+        stage = self.state / job
+        old = _json(self.applied)
+        committed = old is not None and old.get("job") == job
+        for i, name in enumerate(FILES):
+            target = self.config / name
+            before, after = record["before"][i], record["after"][i]
+            live = _digest(_raw(target))
+            if committed:
+                if live != after:
+                    raise PrepareError(f"{name} changed after the interrupted Studio commit.")
+            elif live == after and live != before:
+                backup = _raw(stage / f"before-{i}")
+                if _digest(backup) != before:
+                    raise PrepareError(f"The Studio backup for {name} did not verify.")
+                _atomic(target, backup)
+            elif live != before:
+                raise PrepareError(f"Another process changed {name} during Studio recovery. Review the local backup.")
+        self.pending.unlink()
+
+    def require_start(self, request):
+        """Call inside the same installation lock as the process launch."""
+        prep = request.preparation
+        if os.path.lexists(self.pending) or os.path.lexists(self.workshop.intent):
+            raise PrepareError("Complete the interrupted Studio preparation before starting.")
+        prepared = self._require_prepared(prep)
+        self.require_applied(request)
+        return tuple((item["id"], item["version"]) for item in prepared["mods"])
+
+    def require_applied(self, request):
+        prep = request.preparation
+        applied = _json(self.applied)
+        if not applied or applied["plan"] != self._plan(prep) or applied["flags"] != list(request.flags):
+            raise PrepareError("Apply this exact Studio revision before starting.")
+        if list(map(_digest, (_raw(self.config / name) for name in FILES))) != applied["fingerprints"]:
+            raise PrepareError("ARK configuration changed on disk. Apply this Studio revision again before starting.")
+        raw = _raw(self.config / FILES[0])
+        active = Ini(decode_ini(raw)[0]).values(("serversettings", "activemods"))
+        if active != ([",".join(prep.active_mods)] if prep.active_mods else []):
+            raise PrepareError("The on-disk Workshop load order did not verify.")
+        return tuple(applied["desired"])
+
+    def stored_configuration(self, preparation, flags):
+        applied = _json(self.applied)
+        if applied and applied["plan"] == self._plan(preparation) and applied["flags"] == list(flags):
+            return Configuration(preparation, _ids(applied["desired"]), flags, ("", ""))
+        return None
+
+    def world_report(self, configuration, runtime=None):
+        prep = configuration.preparation
+        try:
+            prepared = self._require_prepared(prep)
+        except (OSError, ValueError, KeyError, PrepareError):
+            prepared = None
+        active = (runtime.mods if runtime and runtime.scope == prep.scope and runtime.ready and prepared
+                  and 0 <= time.monotonic() - runtime.observed_at <= 10
+                  and tuple(item["id"] for item in prepared["mods"]) == runtime.mods else ())
+        states = []
+        for number in configuration.desired_ids:
+            try:
+                installed = self.workshop.installed(number)
+                downloaded = self.workshop.downloaded(number)
+            except (OSError, PrepareError):
+                installed, downloaded = None, None
+            item = {"id": number, "state": "missing"}
+            if number in self.failed and number not in active:
+                item["state"] = "failed"
+            elif installed:
+                item.update(state="active" if number in active else "installed", version=installed["version"])
+            elif downloaded:
+                item.update(state="downloaded", version=downloaded[1])
+            states.append(item)
+        body = {
+            "contract": 2, "worldId": prep.scope.world_id, "hostEpoch": prep.scope.epoch,
+            "branch": prep.branch, "mods": states,
+        }
+        try:
+            build = prepared_build(self.install)
+            verified_executable(self.server, build)
+        except (OSError, ValueError, PrepareError):
+            pass
+        else:
+            body["buildId"] = build.build
+        return validate("WorldReport", body)
+
+
+@dataclass(frozen=True)
+class RuntimeMods:
+    scope: Scope
+    ready: bool
+    mods: tuple[str, ...]
+    observed_at: float = field(default_factory=time.monotonic)

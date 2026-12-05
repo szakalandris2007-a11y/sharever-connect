@@ -1,0 +1,235 @@
+"""Qt bridge for web commands using the same worker as local hosting."""
+
+import sqlite3
+import time
+
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtWidgets import QMessageBox
+
+from .command_execution import INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
+from .command_journal import CommandJournal
+from .command_worker import CommandWorker
+from .handover import HandoverWorker, thread_runner
+from .replication import ReplicaSender, ReplicaStore
+from .preparation_io import PrepareError
+from .server_preparation import GIB, MIN_FREE, RECEIPT, windows_supported
+
+
+class CommandJobs(QObject):
+    finished = Signal(object, object)
+    fenced = Signal(object, object)
+    handover_done = Signal(object, object, object)
+
+    def __init__(self, path, device, hosting, preparation, window, *, transport=None):
+        """``transport``: Sharever Network's file transfer for host handovers (handover.py), or None."""
+        super().__init__(window)
+        self.window, self.hosting, self.preparation = window, hosting, preparation
+        self.journal = self.worker = self.handovers = None
+        self.ticks = 0
+        self.install_prompt = None
+        self.fences = {}
+        self.confirmed = set()
+        self.fence_identity = None
+        self.next_fence_attempt = 0
+        try:
+            if not windows_supported():
+                return
+            self.journal = CommandJournal(path)
+            self.journal.settle_interrupted(SAFE_TO_FAIL, INTERRUPTED, time.time())
+            self.hosting.engine.mark_superseded(self.journal.superseded())
+        except (OSError, sqlite3.Error, PrepareError):
+            if self.journal is not None:
+                self.journal.close()
+                self.journal = None
+            self.warning("Web hosting is unavailable because Connect couldn’t open its local command journal.")
+            return
+        self.worker = CommandWorker(self.journal, device, self.dispatch, self.available, self.warning)
+        folder = path.parent / "handover"
+        self.replicas = ReplicaStore(folder / "replicas")
+        self.handovers = HandoverWorker(self.journal, device, hosting.engine, transport, folder,
+                                        lambda: self.preparation.root, self._handover_submit,
+                                        thread_runner(self.handover_done.emit), replicas=self.replicas,
+                                        on_change=hosting.set_handovers)
+        self.replication = ReplicaSender(hosting.engine, transport, folder / "replicas-out",
+                                         thread_runner(self.handover_done.emit), on_change=hosting.set_replica)
+        if transport is not None and callable(getattr(transport, "set_replica_handler", None)):
+            transport.set_replica_handler(self._replica_received)
+        hosting.handover_retry = self.handovers.retry
+        hosting.handover_safe = self.handovers.safe_to_shutdown
+        self.finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+        self.fenced.connect(self._confirmed, Qt.ConnectionType.QueuedConnection)
+        self.handover_done.connect(lambda done, result, error: done(result, error), Qt.ConnectionType.QueuedConnection)
+        self.timer = QTimer(self)
+        self.timer.setInterval(500)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start()
+        device.on_heartbeat = self.heartbeat
+        device.reported_worlds = self.reported_worlds
+        device.command_worker_enabled = True
+        device.extra_features = self.handovers.features
+
+    def _replica_received(self, world_id, path, sha256, size):
+        """From the transport's thread: keep a crew copy (verified; newest only)."""
+        try:
+            self.replicas.accept(world_id, path, sha256, size)
+        except Exception as error:
+            import logging
+            logging.getLogger("sharever_connect.replication").info("Crew copy not kept (%s)", type(error).__name__)
+
+    def _handover_submit(self, work, done):
+        """Run a handover step (pack or import) as a hosting job, so it never overlaps ARK work."""
+        if self.worker.closed or self.preparation.busy:
+            return False
+
+        def run():
+            try:
+                result, error = work(), None
+            except Exception as failure:  # reported on the UI thread, never raised there
+                result, error = None, failure
+            self.handover_done.emit(done, result, error)
+
+        return self.hosting.submit(run, action=True)
+
+    def heartbeat(self, data):
+        self.worker.heartbeat(data)
+        if self.worker.closed:
+            return
+        try:
+            self.hosting.engine.mark_superseded(self.journal.superseded())
+        except sqlite3.Error:
+            self.worker.fault()
+            return
+        identity = self.worker.identity
+        fences = {entry["worldId"].lower(): entry["hostEpoch"] for entry in data["supersededWorlds"]}
+        if identity != self.fence_identity or fences != self.fences:
+            self.confirmed.clear()
+            self.next_fence_attempt = 0
+        self.fence_identity, self.fences = identity, fences
+        try:
+            self.handovers.heartbeat(data)
+        except sqlite3.Error:
+            self.worker.fault()
+
+    def _confirmed(self, identity, worlds):
+        if self.fence_identity == identity:
+            self.confirmed.update(world for world, epoch in worlds.items() if self.fences.get(world) == epoch)
+
+    def reported_worlds(self):
+        if self.fence_identity != self.worker.device.command_identity:
+            return {}
+        return {world: {"process": "stopped"} for world in sorted(self.confirmed)[:32]}
+
+    def tick(self):
+        self.worker.tick()
+        self.ticks += 1
+        if self.ticks % 4 == 0 and not self.worker.closed:
+            try:
+                self.handovers.tick()
+            except sqlite3.Error:
+                self.worker.fault()
+            self.replication.tick(self.hosting.evidence)
+        if self.install_prompt is not None:
+            prompt, work = self.install_prompt
+            if self.worker.closed or work.lease.is_set():
+                prompt.reject()
+        work = self.worker.work
+        progress = work.lease.snapshot() if work and not self.worker.closed else None
+        if progress != self.hosting.web_progress:
+            self.hosting.web_progress = progress
+            self.hosting.changed.emit()
+        if self.worker.closed or not self.fences or self.hosting.busy or time.monotonic() < self.next_fence_attempt:
+            return
+        pending = {world: epoch for world, epoch in self.fences.items() if world not in self.confirmed}
+        if not pending:
+            return
+        identity = self.fence_identity
+
+        def verify():
+            observed = self.hosting.engine.confirm_superseded_stopped(pending)
+            self.fenced.emit(identity, {world: pending[world] for world in observed})
+
+        if self.hosting.submit(verify, action=True):
+            self.next_fence_attempt = time.monotonic() + 10
+
+    def warning(self, message):
+        self.hosting.web_notice = message
+        self.hosting.changed.emit()
+
+    def _finish(self, work, outcome):
+        if self.worker.closed or self.worker.work is not work:
+            return
+        self.hosting.web_progress = None
+        self.warning(outcome.detail)
+        self.worker.complete(work, outcome)
+        if work.claim.kind == "world.prepare" and outcome.state == "succeeded":
+            self.preparation.refresh()
+
+    def available(self):
+        return (not self.hosting.closed and not self.hosting.busy and not self.preparation.busy
+                and self.hosting.engine.storage_available and self.hosting.evidence.process_running is not None)
+
+    def reserving_host(self):
+        return self.worker is not None and self.worker.work is not None
+
+    def dispatch(self, work):
+        if not self.available():
+            return False
+        self.hosting.engine.mark_superseded(self.journal.superseded())
+        root, manual = self.preparation.root, tuple(self.preparation.manual)
+        self.warning("")
+        if work.claim.kind == "world.prepare" and not (root / RECEIPT).is_file():
+            if self.hosting.active() is not False:
+                return False
+            self.window.restore_window()
+            self.window.open_view(2)
+            work.lease.progress("Waiting for you to approve the ARK server installation in Connect")
+            prompt = QMessageBox(
+                QMessageBox.Icon.Question, "Prepare ARK for web hosting?",
+                f"Sharever needs to download the official ARK SE dedicated server and its dependencies. "
+                f"Have at least {MIN_FREE // GIB} GiB of free storage. Existing Steam games and saves are kept.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self.window,
+            )
+            prompt.setDefaultButton(QMessageBox.StandardButton.No)
+            self.install_prompt = (prompt, work)
+            prompt.finished.connect(lambda answer: self._installation_answer(work, root, manual, answer))
+            prompt.open()
+            return True
+        return self._execute(work, root, manual, allow_install=False)
+
+    def _installation_answer(self, work, root, manual, answer):
+        prompt, _ = self.install_prompt
+        self.install_prompt = None
+        prompt.deleteLater()
+        if self.worker.closed or self.worker.work is not work:
+            return
+        if work.lease.is_set() or self.worker.device.command_identity != work.device:
+            self._finish(work, Outcome("rejected", "Approval expired. Select Start server on Sharever to try again."))
+        elif answer != QMessageBox.StandardButton.Yes.value:
+            self._finish(work, Outcome("rejected", "Dedicated server installation was not approved on this PC."))
+        elif not self._execute(work, root, manual, allow_install=True):
+            self._finish(work, Outcome("rejected", "The local game engine is busy. Try again."))
+
+    def _execute(self, work, root, manual, *, allow_install):
+        if not self.available():
+            return False
+        work.lease.progress("Checking the server installation" if work.claim.kind == "world.prepare"
+                            else "Starting the web command")
+        execution = Execution(self.hosting.engine, root, manual)
+
+        def run():
+            try:
+                outcome = execution.perform(work.claim, work.payload, work.lease, allow_install=allow_install)
+            except Exception:
+                outcome = Outcome(None, "Connect could not establish the operation outcome.")
+            self.finished.emit(work, outcome)
+
+        return self.hosting.submit(run, action=True)
+
+    def close(self):
+        if self.worker:
+            self.timer.stop()
+            self.worker.close()
+            self.handovers.close()
+            if self.install_prompt is not None:
+                self.install_prompt[0].reject()
+            self.journal.close()

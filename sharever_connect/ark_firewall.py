@@ -1,0 +1,145 @@
+"""Windows Firewall rules that let friends reach a hosted ARK world and nothing else.
+
+Per managed server executable Connect owns exactly two inbound rules, for all
+network profiles (home Wi-Fi is often "Public"):
+
+* "Sharever Connect ARK <id> game": ALLOW UDP to the game port, game port + 1
+  and the Steam query port of the current run.
+* "Sharever Connect ARK <id> control": BLOCK TCP from every non-loopback
+  address, so the RCON maintenance port only ever answers this PC.
+
+Earlier versions kept the server local-only with a "Sharever Connect Local ARK
+<id>" block-everything rule; it is removed in the same change. All changes are
+applied with one Windows (UAC) prompt and then read back from the active store.
+"""
+
+import base64
+import hashlib
+import os
+import subprocess
+from threading import Event
+
+from .preparation_io import PrepareError, run_setup, system_tool
+
+PREFIX = "Sharever Connect ARK "
+LEGACY_PREFIX = "Sharever Connect Local ARK "
+NON_LOOPBACK = (
+    "0.0.0.0-126.255.255.255",
+    "128.0.0.0-255.255.255.255",
+    "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+)
+
+_COMMON = """
+$ErrorActionPreference = 'Stop'
+function Only($name) { @(Get-NetFirewallRule -DisplayName $name -PolicyStore ActiveStore -ErrorAction SilentlyContinue) }
+function Same($a, $b) { @(Compare-Object @($a | ForEach-Object { "$_" }) @($b | ForEach-Object { "$_" })).Count -eq 0 }
+"""
+
+_CHECK = _COMMON + """
+if (@(Get-Service -Name MpsSvc,BFE | Where-Object Status -ne 'Running').Count) { exit 3 }
+$profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+if ($profiles.Count -ne 3 -or @($profiles | Where-Object {
+    $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' -or $_.DefaultInboundAction -eq 'Allow'
+}).Count) { exit 3 }
+if (@(Get-NetFirewallRule -PolicyStore ActiveStore | Where-Object { $_.DisplayName -like ($env:SHAREVER_LEGACY + '*') }).Count) { exit 2 }
+function Check($name, $action, $protocol, $ports, $remote) {
+    # Wrapped again: a function's output is unrolled, and a lone CimInstance has no usable .Count.
+    $rules = @(Only $name)
+    if ($rules.Count -ne 1) { return $false }
+    $rule = $rules[0]
+    if ($rule.Direction -ne 'Inbound' -or $rule.Action -ne $action -or $rule.Enabled -ne 'True' -or $rule.Profile -ne 'Any') { return $false }
+    $app = $rule | Get-NetFirewallApplicationFilter
+    $address = $rule | Get-NetFirewallAddressFilter
+    $port = $rule | Get-NetFirewallPortFilter
+    $service = $rule | Get-NetFirewallServiceFilter
+    $interface = $rule | Get-NetFirewallInterfaceFilter
+    $type = $rule | Get-NetFirewallInterfaceTypeFilter
+    return ($app.Program -eq $env:SHAREVER_EXE -and $address.LocalAddress -eq 'Any' -and $port.Protocol -eq $protocol -and
+        (Same $port.LocalPort $ports) -and $port.RemotePort -eq 'Any' -and (Same $address.RemoteAddress $remote) -and
+        $service.Service -eq 'Any' -and $interface.InterfaceAlias -eq 'Any' -and $type.InterfaceType -eq 'Any')
+}
+$game = Check $env:SHAREVER_GAME_RULE 'Allow' 'UDP' @($env:SHAREVER_PORTS.Split(',')) @('Any')
+$control = Check $env:SHAREVER_CONTROL_RULE 'Block' 'TCP' @('Any') @($env:SHAREVER_REMOTE.Split(','))
+if ($game -and $control) { exit 0 }
+exit 2
+"""
+
+_APPLY = _COMMON + """
+Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -like ($LEGACY + '*') -or $_.DisplayName -eq $GAME -or $_.DisplayName -eq $CONTROL } |
+    Remove-NetFirewallRule
+New-NetFirewallRule -DisplayName $GAME -Direction Inbound -Action Allow -Profile Any -Program $EXE `
+    -Protocol UDP -LocalPort $PORTS | Out-Null
+New-NetFirewallRule -DisplayName $CONTROL -Direction Inbound -Action Block -Profile Any -Program $EXE `
+    -Protocol TCP -RemoteAddress $REMOTE | Out-Null
+exit 0
+"""
+
+
+def rule_names(executable):
+    digest = hashlib.sha256(os.path.normcase(str(executable)).encode("utf-8")).hexdigest()[:24]
+    return PREFIX + digest + " game", PREFIX + digest + " control"
+
+
+def game_ports(ports):
+    return (ports.game, ports.game + 1, ports.query)
+
+
+def _quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _powershell():
+    return system_tool("WindowsPowerShell/v1.0/powershell.exe")
+
+
+def _status(executable, ports):
+    powershell = _powershell()
+    game, control = rule_names(executable)
+    environment = os.environ | {
+        "PSModulePath": str(powershell.parent / "Modules"),
+        "SHAREVER_GAME_RULE": game, "SHAREVER_CONTROL_RULE": control, "SHAREVER_LEGACY": LEGACY_PREFIX,
+        "SHAREVER_EXE": str(executable), "SHAREVER_PORTS": ",".join(map(str, game_ports(ports))),
+        "SHAREVER_REMOTE": ",".join(NON_LOOPBACK),
+    }
+    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", _CHECK],
+                            env=environment, timeout=20, capture_output=True, check=False,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    return result.returncode
+
+
+def protected(executable, ports):
+    """True when exactly Connect's two rules for these ports are active and the firewall is on."""
+    try:
+        return _status(executable, ports) == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def apply_script(executable, ports):
+    game, control = rule_names(executable)
+    header = "\n".join((
+        f"$LEGACY = {_quote(LEGACY_PREFIX)}", f"$GAME = {_quote(game)}", f"$CONTROL = {_quote(control)}",
+        f"$EXE = {_quote(executable)}", "$PORTS = @(" + ",".join(_quote(p) for p in game_ports(ports)) + ")",
+        "$REMOTE = @(" + ",".join(_quote(r) for r in NON_LOOPBACK) + ")",
+    ))
+    return header + "\n" + _APPLY
+
+
+def ensure_rules(executable, ports):
+    """Make the two rules match this run's ports, with at most one Windows prompt."""
+    try:
+        status = _status(executable, ports)
+        if status == 0:
+            return
+        if status == 2:
+            script = apply_script(executable, ports)
+            encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+            outcome = run_setup(_powershell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                                "-EncodedCommand", encoded], Event(), show=0)
+            if outcome == 0 and protected(executable, ports):
+                return
+    except (OSError, subprocess.SubprocessError, PrepareError):
+        pass
+    raise PrepareError("Windows couldn’t apply the firewall rules for this world. Turn on Windows Firewall "
+                       "for all networks and approve its prompt, then start again.")

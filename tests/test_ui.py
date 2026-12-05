@@ -1,0 +1,1426 @@
+"""Screen behavior with fake runtime objects. Runs offscreen on any OS."""
+
+import threading
+import time
+import unittest
+import uuid
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+
+from sharever_connect.ark_hosting import Evidence, Phase
+from sharever_connect.ark_join import JoinStage, JoinTarget
+from sharever_connect.ark_worlds import World
+from sharever_connect.components import Activity, apply_theme
+from sharever_connect.estimates import Estimate
+from sharever_connect.device_session import Connection, ConnectionState
+from sharever_connect.game_discovery import Discovery, Installation
+from sharever_connect.local import Diagnostics, Event, Paths, PreferencesStore
+from sharever_connect.network_link import NetworkMember, NetworkStatus, WorldNetwork
+from sharever_connect.server_preparation import RECEIPT, Progress
+from sharever_connect.views import diagnostics as diagnostics_view
+from sharever_connect.views.common import HOME, HOSTING, WORLDS
+from sharever_connect.window import MainWindow
+
+
+class Session:
+    def __init__(self, state=ConnectionState.CONNECTED, account=None):
+        self.connection = Connection(state, "Linked.")
+        self.on_change = lambda connection: None
+        self.device_name = "TEST-PC"
+        self.account_display_name = account
+        self.begin_pairing = MagicMock()
+        self.cancel_pairing = MagicMock()
+
+
+class Preparation(QObject):
+    discovered = Signal(int, object)
+    updated = Signal(object)
+    finished = Signal(object, str)
+    availability_changed = Signal()
+
+    def __init__(self, root, ready):
+        super().__init__()
+        self.root = root
+        root.mkdir(parents=True, exist_ok=True)
+        if ready:
+            (root / RECEIPT).write_text("{}")
+        self.manual = []
+        self.allow_steam_family_sharing = False
+        self.inventory = Discovery((), (), (Installation("ARK: Survival Evolved", root, root / "a.exe", "client"),))
+        self.busy = False
+        self.can_prepare = lambda: True
+        self.generation = 0
+        self.cancel = threading.Event()
+
+    def refresh(self):
+        pass
+
+    def save_paths(self):
+        pass
+
+
+class Hosting(QObject):
+    changed = Signal()
+    completed = Signal(object, str, bool)
+
+    def __init__(self, evidence, worlds):
+        super().__init__()
+        self.evidence = evidence
+        self.worlds = worlds
+        self.busy = False
+        self.joining = False
+        self.join_stage = None
+        self.join_target = None
+        self.join_started = None
+        self.web_progress = None
+        self.web_notice = ""
+        self.engine = MagicMock()
+        self.engine.available_maps.return_value = ("TheIsland",)
+        self.save = MagicMock()
+        self.start = MagicMock(return_value=True)
+        self.request_join = MagicMock()
+        self.cancel_join = MagicMock()
+        self.emergency_stop = MagicMock()
+        self.snapshots = MagicMock(return_value=[])
+        self.restore = MagicMock(return_value=True)
+        self.allow_network_firewall = MagicMock(return_value=True)
+        self.leave_friend = MagicMock()
+        self.request_join_friend = MagicMock(return_value=True)
+
+    def active(self):
+        return bool(self.evidence.process_running)
+
+
+WORLD_LIST = (World("island", "TheIsland", "Island Crew", "x", True), World("duo", "ScorchedEarth_P", "Scorched Duo", "x"))
+LIVE = Evidence(phase=Phase.PLAYING, process_running=True, world="island", map="TheIsland", players=3,
+                query_verified=True, saved_at=time.time() - 240,
+                reachability={"loopback": "ok", "lan": "ok", "tailscale": "unknown"},
+                join_target=JoinTarget("island", "Island Crew", "TheIsland", 7777, 27015))
+IDLE = Evidence(phase=Phase.STOPPED, process_running=False)
+
+ANNA = NetworkMember("Anna", "connected", "direct", 38, 0, "good")
+BEN = NetworkMember("Ben", "connected", "relay", 92, 0, "ok", ("relay",))
+CARA = NetworkMember("Cara", "connected", "direct", 61, 2, "poor", ("packet_loss",))
+FRIEND_WORLD = "6f1c3f8e-0000-4000-8000-000000000002"
+OWN_WORLD = "6f1c3f8e-0000-4000-8000-000000000001"
+FRIEND = JoinTarget(FRIEND_WORLD, "Bob's Ragnarok", "Ragnarok", 7777, 27015, remote=True)
+
+
+def network(*worlds, firewall="ok", problem="", state="running"):
+    return NetworkStatus(state=state, worlds=worlds, members=tuple(m for w in worlds for m in w.members),
+                         problem=problem, firewall=firewall)
+
+
+def hosted(*members, problem="", sessions=0, traffic="on"):
+    return WorldNetwork("6f1c3f8e-0000-4000-8000-000000000001", "host", members, traffic, sessions, problem,
+                        sum(m.state == "connected" for m in members))
+
+
+def visited(*members, traffic="on", sessions=1):
+    return WorldNetwork(FRIEND_WORLD, "guest", members, traffic, sessions, "",
+                        sum(m.state == "connected" for m in members))
+
+
+def with_network(evidence, status):
+    return replace(evidence, network=status)
+
+
+CREW_WORLDS = [
+    ("6f1c3f8e-0000-4000-8000-000000000002", "Bob's Ragnarok", "Bob", True, "Ragnarok", (7777, 27015)),
+    {"worldId": "6f1c3f8e-0000-4000-8000-000000000003", "name": "Anna's Island", "hostName": "Anna",
+     "running": False, "map": "TheIsland", "ports": {"game": 7779, "query": 27016}},
+]
+
+
+def starting():
+    return Evidence(phase=Phase.STARTING, process_running=True, world="island", map="TheIsland",
+                    started_at=time.time() - 45, expected_start=Estimate(60, 120, False))
+
+
+class ScreenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        apply_theme(cls.app)
+
+    def make(self, evidence, ready=True, state=ConnectionState.CONNECTED, account=None, folder=None, worlds=WORLD_LIST):
+        folder = folder or Path(self.enterContext(TemporaryDirectory()))
+        self.folder = folder
+        paths = Paths(folder)
+        paths.create()
+        self.log = Diagnostics(paths.logs / "connect.jsonl")
+        self.addCleanup(self.log.close)
+        self.hosting = Hosting(evidence, worlds)
+        self.prep = Preparation(folder / "hosting", ready)
+        window = MainWindow(PreferencesStore(paths.state / "p.json"), self.log, device_session=Session(state, account),
+                            preparation=self.prep, hosting=self.hosting)
+        self.addCleanup(window.tray.hide)
+        self.addCleanup(window.hide)
+        window.show()
+        self.app.processEvents()
+        self.notes = []
+        window.ctx.notifier.noted.connect(self.notes.append)
+        return window
+
+    def kinds(self):
+        return [note.kind for note in self.notes]
+
+    def observe(self, evidence, times=2):
+        self.hosting.evidence = evidence
+        for _ in range(times):  # every poll repeats the same evidence
+            self.hosting.changed.emit()
+        self.app.processEvents()
+
+    def buttons(self, widget, text):
+        return [item for item in widget.findChildren(QPushButton) if item.text() == text]
+
+    def test_live_world_is_summarized_everywhere(self):
+        window = self.make(LIVE)
+        home = window.views[0]
+        self.assertEqual(home.world_title.text(), "Island Crew")
+        self.assertEqual(home.pill.text.text(), "Hosting")
+        self.assertEqual(home.stat_values["Players"].text(), "3")
+        self.assertIn("Hosting Island Crew · 3 players", window.tray_status.text())
+        self.assertIn("Live", window.nav[HOSTING].text())
+        hosting = window.views[HOSTING]
+        self.assertEqual(hosting.players.text(), "3")
+        self.assertEqual(hosting.detail_values["Game port"].text(), "7777 UDP")
+        self.assertEqual(hosting.detail_values["Listening on"].text().replace("\u00a0", " "),
+                         "This PC ✓ · Home network ✓ · Tailscale ?")
+        self.assertIn("doesn’t prove", hosting.detail_values["Listening on"].toolTip())
+        host = self.buttons(window.views[WORLDS], "Host")
+        self.assertEqual(len(host), 1)
+        self.assertFalse(host[0].isEnabled())
+        self.assertIn("One world can run at a time", host[0].toolTip())
+
+    def test_stop_asks_first(self):
+        window = self.make(LIVE)
+        with patch("sharever_connect.views.hosting.confirm", return_value=False):
+            window.views[HOSTING].stop.click()
+        self.hosting.save.assert_not_called()
+        with patch("sharever_connect.views.hosting.confirm", return_value=True):
+            window.views[HOSTING].stop.click()
+        self.hosting.save.assert_called_once_with(stop=True)
+
+    def test_idle_world_can_be_hosted_from_worlds(self):
+        window = self.make(IDLE)
+        host = self.buttons(window.views[WORLDS], "Host")
+        self.assertEqual(len(host), 2)
+        self.assertTrue(host[0].isEnabled())
+        host[0].click()
+        self.hosting.start.assert_called_once_with("island", None, allow_steam_family_sharing=False)
+        self.assertEqual(window.stack.currentIndex(), HOSTING)
+
+    def test_unprepared_pc_points_to_server_files(self):
+        window = self.make(IDLE, ready=False)
+        home = window.views[0]
+        self.assertEqual(home.primary.text(), "Get this PC ready")
+        home.primary.click()
+        self.assertEqual(window.stack.currentIndex(), HOSTING)
+        self.assertTrue(window.views[HOSTING].prepare.isVisibleTo(window.views[HOSTING]))
+        for button in self.buttons(window.views[WORLDS], "Host"):
+            self.assertFalse(button.isEnabled())
+
+    def test_unlinked_pc_shows_pairing_on_home(self):
+        window = self.make(IDLE, state=ConnectionState.NOT_CONNECTED)
+        home = window.views[0]
+        # The setup card's first step covers linking; the big pairing card returns once it is hidden.
+        self.assertTrue(home.setup.isVisibleTo(home))
+        self.assertFalse(home.link_card.isVisibleTo(home))
+        home.setup.hide_button.click()
+        home.refresh()
+        self.assertTrue(home.link_card.isVisibleTo(home))
+        self.assertEqual(window.account_detail.text(), "Not linked")
+        home.link_card.link.click()
+        window.ctx.device.session.begin_pairing.assert_called_once()
+
+    def test_linked_account_name_is_shown_as_plain_text(self):
+        window = self.make(IDLE, account="Zoë")
+        self.assertEqual(window.account_title.text(), "Zoë")
+        self.assertIn("Signed in as Zoë", window.views[0].account.detail.text())
+        self.assertIn("Signed in as Zoë", window.views[0].link_card.detail.text())
+        plain = self.make(IDLE)
+        self.assertEqual(plain.account_title.text(), "TEST-PC")
+        self.assertNotIn("Signed in", plain.views[0].account.detail.text())
+
+    def test_diagnostics_reads_only_allowlisted_events(self):
+        window = self.make(IDLE)
+        self.log.record(Event.DEVICE_CONNECTED)
+        self.log.sink.flush()
+        events = diagnostics_view.recent_events(Path(self.log.sink.baseFilename))
+        self.assertEqual(events[0][1], "This PC connected to Sharever")
+        view = window.views[4]
+        view.refresh()
+        self.assertIn("This PC connected to Sharever", view.events.text())
+        view.copy_report()
+        report = QApplication.clipboard().text()
+        self.assertIn("Sharever Connect", report)
+        self.assertNotIn(str(self.prep.root), report)
+
+    def test_starting_world_shows_eta_and_moving_bar(self):
+        window = self.make(starting())
+        window.open_view(HOSTING)
+        self.app.processEvents()
+        hosting = window.views[HOSTING]
+        text = hosting.eta.text()
+        self.assertIn("Usually ready in 1–2 min", text)
+        self.assertRegex(text, r"0:4[456] elapsed")
+        self.assertTrue(hosting.activity.isVisible())
+        self.assertTrue(hosting.activity.timer.isActive())
+        self.assertTrue(hosting.tick.isActive())
+        window.open_view(HOME)
+        self.app.processEvents()
+        self.assertFalse(hosting.tick.isActive())
+        self.assertFalse(hosting.activity.timer.isActive())
+        home = window.views[HOME]
+        self.assertIn("Usually ready in", home.eta.text())
+        self.assertTrue(home.tick.isActive())
+        window.hide()
+        self.app.processEvents()
+        self.assertFalse(any(bar.timer.isActive() for bar in window.findChildren(Activity)))
+        self.assertFalse(home.tick.isActive())
+
+    def test_join_in_progress_counts_up(self):
+        window = self.make(LIVE)
+        self.hosting.joining = True
+        self.hosting.join_stage = JoinStage.IN_GAME
+        self.hosting.join_target = LIVE.join_target
+        self.hosting.join_started = time.monotonic() - 30
+        window.open_view(HOSTING)
+        self.hosting.changed.emit()
+        self.app.processEvents()
+        hosting = window.views[HOSTING]
+        self.assertIn("Island Crew", hosting.join_text.text())
+        self.assertRegex(hosting.join_elapsed.text(), r"0:(29|30|31) since you pressed Join world")
+        self.assertTrue(hosting.activity.isVisible())
+
+    def test_open_ark_is_now_join_world(self):
+        window = self.make(LIVE)
+        self.assertEqual(window.views[HOME].primary.text(), "Join world")
+        self.assertIn("LAN filter", window.views[HOME].primary.toolTip())
+        self.assertEqual(len(self.buttons(window.views[HOSTING], "Join world")), 1)
+        self.assertFalse(self.buttons(window, "Open ARK"))
+
+    def test_idle_activity_is_hidden_and_first_start_is_estimated(self):
+        window = self.make(IDLE)
+        self.assertFalse(window.views[HOSTING].activity.isVisibleTo(window.views[HOSTING]))
+        home = window.views[HOME]
+        with patch("sharever_connect.views.state._hardware", (16 * 2**30, 8)):
+            home.first_start = None
+            home.refresh()
+        self.assertEqual(home.hint.text(), "First start usually takes 1–3 min on this PC")
+
+    def test_download_shows_speed_or_a_moving_bar(self):
+        window = self.make(IDLE, ready=False)
+        window.open_view(HOSTING)
+        model = window.ctx.preparation
+        self.prep.busy = True
+        model.progress = Progress("Downloading server files", 2 * 2**30, 8 * 2**30)
+        model.transfer = (12.4 * 1024**2, 500)
+        model.changed.emit()
+        self.app.processEvents()
+        card = window.views[HOSTING].prepare
+        self.assertEqual(card.amount.text(), "2.0 of 8.0 GB · 25% · 12.4 MB/s · about 8–10 min left")
+        self.assertTrue(card.bar.isVisible())
+        self.assertFalse(card.activity.isVisible())
+        self.assertIn("12.4 MB/s", window.views[HOME].files.detail.text())
+        model.progress = Progress("Checking storage")
+        model.transfer = None
+        model.changed.emit()
+        self.app.processEvents()
+        self.assertFalse(card.bar.isVisible())
+        self.assertTrue(card.activity.isVisible())
+        self.prep.busy = False
+
+    # Notifications ---------------------------------------------------------------------------
+    def test_notifier_speaks_once_per_transition(self):
+        window = self.make(starting())
+        self.observe(starting())
+        self.assertEqual(self.notes, [])
+        self.observe(LIVE)
+        self.assertEqual(self.kinds(), ["ready"])
+        self.assertEqual(self.notes[0].title, "Your world is ready")
+        self.assertEqual(self.notes[0].action, "Join world")
+        self.notes.clear()
+        self.observe(replace(LIVE, players=4))
+        self.observe(replace(LIVE, players=4))
+        self.assertEqual(self.kinds(), ["players"])
+        self.assertEqual(self.notes[0].title, "A player joined · 4 online")
+        self.observe(replace(LIVE, players=2))
+        self.assertEqual(self.notes[-1].title, "A player left · 2 online")
+        self.assertTrue(window.ui.invited)  # a friend has played here
+
+    def test_player_notices_and_all_notices_can_be_turned_off(self):
+        window = self.make(LIVE)
+        window.ui.set(notify_players=False)
+        self.observe(replace(LIVE, players=5))
+        self.assertEqual(self.notes, [])
+        window.ui.set(notifications=False)
+        self.observe(IDLE)
+        self.assertEqual(self.notes, [])
+
+    def test_unexpected_stop_is_reported_but_save_and_stop_is_not(self):
+        window = self.make(LIVE)
+        self.observe(replace(IDLE, phase=Phase.CRASHED, message="ARK closed."))
+        self.assertEqual(self.kinds(), ["crashed"])
+        self.assertEqual(self.notes[0].page, 4)
+        self.assertEqual(self.notes[0].body, "ARK closed.")
+        self.notes.clear()
+        self.observe(LIVE)
+        with patch("sharever_connect.views.home.confirm", return_value=True):
+            window.views[HOME].stop.click()
+        self.hosting.save.assert_called_once_with(stop=True)
+        self.observe(IDLE)
+        self.assertNotIn("crashed", self.kinds())
+
+    def test_save_now_shows_saving_then_saved(self):
+        window = self.make(LIVE)
+        window.views[HOME].save.click()
+        self.assertEqual(self.kinds(), ["saving"])
+        self.hosting.completed.emit(WORLD_LIST, "", True)
+        self.hosting.completed.emit(WORLD_LIST, "", True)
+        self.assertEqual(self.kinds(), ["saving", "saved"])
+        self.assertEqual(self.notes[-1].title, "World saved")
+        window.views[HOSTING].save.click()
+        self.hosting.completed.emit(WORLD_LIST, "No space left.", True)
+        self.assertEqual(self.notes[-1].kind, "save_failed")
+        self.assertEqual(self.notes[-1].tone, "error")
+
+    def test_save_feedback_ignores_the_switch_but_events_do_not(self):
+        window = self.make(LIVE)
+        window.ui.set(notifications=False)
+        window.views[HOME].save.click()
+        self.hosting.completed.emit(WORLD_LIST, "", True)
+        self.assertEqual(self.kinds(), ["saving", "saved"])
+
+    def test_download_finished_is_announced_once(self):
+        window = self.make(IDLE, ready=False)
+        model = window.ctx.preparation
+        self.prep.busy = True
+        model.changed.emit()
+        self.prep.busy = False
+        (self.prep.root / RECEIPT).write_text("{}")
+        model.changed.emit()
+        model.changed.emit()
+        self.assertEqual(self.kinds(), ["files_ready"])
+
+    def test_delivery_uses_toast_in_front_and_tray_behind(self):
+        window = self.make(starting())
+        window.tray.showMessage = MagicMock()
+        with patch.object(window, "in_front", return_value=True):
+            self.observe(LIVE)
+        self.assertEqual(len(window.toasts.toasts), 1)
+        self.assertEqual(window.toasts.toasts[0].title.text(), "Your world is ready")
+        window.tray.showMessage.assert_not_called()
+        with patch.object(window, "in_front", return_value=False), \
+                patch.object(window, "tray_available", return_value=True):
+            self.observe(replace(IDLE, phase=Phase.CRASHED))
+        window.tray.showMessage.assert_called_once()
+        self.assertEqual(window.tray.showMessage.call_args[0][0], "Server stopped unexpectedly")
+        window.open_view(HOME)
+        window.tray_message_clicked()
+        self.assertEqual(window.stack.currentIndex(), 4)
+
+    def test_toasts_stack_three_and_reduced_motion_skips_animation(self):
+        window = self.make(IDLE)
+        self.app.setProperty("reduceMotion", True)
+        self.addCleanup(self.app.setProperty, "reduceMotion", False)
+        for index in range(5):
+            window.toasts.show(f"Notice {index}")
+        self.assertEqual([toast.title.text() for toast in window.toasts.toasts], ["Notice 2", "Notice 3", "Notice 4"])
+        self.assertTrue(all(toast.animation is None for toast in window.toasts.toasts))
+        newest = window.toasts.toasts[-1]
+        self.assertGreater(newest.y(), window.toasts.toasts[0].y())
+        newest.enterEvent(None)
+        self.assertFalse(newest.timer.isActive())  # hover keeps it open
+        newest.leaveEvent(None)
+        self.assertTrue(newest.timer.isActive())
+
+    def test_notification_switches_in_settings_persist(self):
+        window = self.make(IDLE)
+        settings = window.views[3]
+        settings.notifications.click()
+        self.assertFalse(window.ui.notifications)
+        self.assertFalse(settings.players.isEnabled())
+        settings.notifications.click()
+        settings.players.click()
+        saved = PreferencesStore(window.store.path).load()
+        self.assertTrue(saved.notifications)
+        self.assertFalse(saved.notify_players)
+
+    # Setup guide -----------------------------------------------------------------------------
+    def fresh(self, **kwargs):
+        window = self.make(IDLE, ready=False, state=ConnectionState.NOT_CONNECTED, worlds=(), **kwargs)
+        self.app.processEvents()
+        return window
+
+    def test_guide_opens_on_first_launch_and_skips_done_steps(self):
+        window = self.fresh()
+        guide = window.guide
+        self.assertTrue(guide.isVisible())
+        self.assertEqual(guide.key, "welcome")
+        guide.primary.click()
+        self.assertTrue(window.ui.welcomed)
+        self.assertEqual(guide.key, "link")
+        guide.primary.click()
+        window.ctx.device.session.begin_pairing.assert_called_once()
+        guide.skip.click()
+        self.assertEqual(guide.key, "files")  # ARK is already found, so its step is skipped
+        guide.go_back()
+        self.assertEqual(guide.key, "ark")
+        self.assertTrue(guide.check.isVisibleTo(guide))
+
+    def test_guide_auto_advances_when_a_step_completes(self):
+        window = self.fresh()
+        guide = window.guide
+        guide.primary.click()
+        session = window.ctx.device.session
+        session.connection = Connection(ConnectionState.CONNECTED, "Linked.")
+        session.on_change(session.connection)
+        self.app.processEvents()
+        self.assertTrue(guide.pending.isActive())
+        guide.auto_advance()
+        self.assertEqual(guide.key, "files")
+
+    def test_guide_progress_persists_and_resumes(self):
+        window = self.fresh()
+        window.guide.primary.click()
+        window.guide.skip.click()
+        window.guide.close_guide()
+        self.assertFalse(window.guide.isVisible())
+        self.assertEqual(window.ui.guide_step, 3)
+        again = self.fresh(folder=self.folder)
+        self.assertTrue(again.guide.isVisible())
+        self.assertEqual(again.guide.key, "files")
+        again.guide.finish()
+        self.assertTrue(again.ui.guide_closed)
+        third = self.fresh(folder=self.folder)
+        self.assertFalse(third.guide.isVisible())
+
+    def test_guide_animates_only_without_reduced_motion(self):
+        window = self.fresh()
+        guide = window.guide
+        with patch("sharever_connect.views.guide.reduces_motion", return_value=True):
+            guide.go_to(3)
+            self.assertIsNone(guide.transition)
+            self.prep.busy = True
+            window.ctx.preparation.changed.emit()
+            self.app.processEvents()
+            self.assertIsNone(guide.pulse)
+        with patch("sharever_connect.views.guide.reduces_motion", return_value=False):
+            guide.go_to(4)
+            self.assertIsNotNone(guide.transition)
+            guide.go_to(3)
+            self.assertIsNotNone(guide.pulse)  # waiting for the download in the background
+            self.assertEqual(guide.primary.text(), "Continue in background")
+        self.prep.busy = False
+
+    def test_invite_step_copies_text_and_counts_as_done(self):
+        window = self.fresh()
+        guide = window.guide
+        guide.go_to(5)
+        guide.primary.click()
+        self.assertIn("Come play ARK", QApplication.clipboard().text())
+        self.assertTrue(window.ui.invited)
+        self.assertEqual(guide.primary.text(), "Finish")
+        guide.primary.click()
+        self.assertFalse(guide.isVisible())
+        self.assertTrue(window.ui.guide_closed)
+
+    def test_home_setup_card_counts_steps_and_hides_for_good(self):
+        window = self.fresh()
+        window.guide.close_guide()
+        home = window.views[HOME]
+        home.refresh()
+        self.assertTrue(home.setup.isVisibleTo(home))
+        self.assertEqual(home.setup.title.text(), "Get set up · 1 of 5")
+        home.setup.resume.click()
+        self.assertTrue(window.guide.isVisible())
+        self.assertEqual(window.guide.key, "welcome")
+        window.guide.close_guide()
+        home.setup.hide_button.click()
+        again = self.fresh(folder=self.folder)
+        again.guide.close_guide()
+        again.views[HOME].refresh()
+        self.assertFalse(again.views[HOME].setup.isVisibleTo(again.views[HOME]))
+        self.assertTrue(again.views[HOME].link_card.isVisibleTo(again.views[HOME]))
+
+    def test_setup_card_disappears_when_everything_is_done(self):
+        window = self.make(LIVE)
+        window.ui.set(invited=True)
+        window.views[HOME].refresh()
+        self.assertFalse(window.views[HOME].setup.isVisibleTo(window.views[HOME]))
+
+    # Support ---------------------------------------------------------------------------------
+    def test_support_page_is_reachable_without_renumbering(self):
+        from sharever_connect.views import common, support
+        self.assertEqual((common.HOME, common.WORLDS, common.HOSTING, common.SETTINGS, common.DIAGNOSTICS,
+                          common.SUPPORT), (0, 1, 2, 3, 4, 5))
+        self.assertEqual(support.SUPPORT_LINKS, {"patreon": "https://www.patreon.com/cw/sharever",
+                                                 "coffee": "https://buymeacoffee.com/sharever"})
+        window = self.make(IDLE)
+        window.guide.close_guide()
+        window.support_button.click()
+        self.assertEqual(window.stack.currentIndex(), common.SUPPORT)
+        self.assertTrue(window.support_button.isChecked())
+        self.assertFalse(any(control.isChecked() for control in window.nav.values()))
+        window.open_view(HOSTING)
+        self.assertFalse(window.support_button.isChecked())
+        self.assertEqual(len(self.buttons(window.views[3], "Support Sharever")), 1)
+
+    def test_support_buttons_open_the_right_pages(self):
+        window = self.make(IDLE)
+        page = window.views[5]
+        with patch("sharever_connect.views.support.QDesktopServices.openUrl", return_value=True) as opened:
+            page.options["patreon"].button.click()
+            page.options["coffee"].button.click()
+        self.assertEqual([call.args[0].toString() for call in opened.call_args_list],
+                         ["https://www.patreon.com/cw/sharever", "https://buymeacoffee.com/sharever"])
+
+    def test_support_motion_runs_only_when_allowed_and_visible(self):
+        window = self.make(IDLE)
+        window.guide.close_guide()
+        page = window.views[5]
+        self.app.setProperty("reduceMotion", True)
+        self.addCleanup(self.app.setProperty, "reduceMotion", False)
+        window.open_view(5)
+        self.app.processEvents()
+        self.assertFalse(page.heart.timer.isActive())
+        self.assertFalse(page.orbit.timer.isActive())
+        window.open_view(HOME)
+        self.app.setProperty("reduceMotion", False)
+        with patch("sharever_connect.components.reduces_motion", return_value=False), \
+                patch("sharever_connect.views.support.reduces_motion", return_value=False):
+            window.open_view(5)
+            self.app.processEvents()
+            self.assertTrue(page.orbit.timer.isActive())
+            window.open_view(HOME)
+            self.app.processEvents()
+            self.assertFalse(page.orbit.timer.isActive())
+
+    # Idle tracking ---------------------------------------------------------------------------
+    def tracker(self, evidence, folder=None, now=(1000.0, 1_700_000_000.0)):
+        window = self.make(evidence, folder=folder)
+        clock = {"mono": now[0], "wall": now[1]}
+        tracker = window.idle
+        tracker.clock, tracker.wall = (lambda: clock["mono"]), (lambda: clock["wall"])
+        if tracker.since is not None:  # started on the real clock while the window was built
+            tracker.since = clock["mono"]
+        return window, tracker, clock
+
+    def test_idle_time_counts_from_the_last_player_leaving(self):
+        window, tracker, clock = self.tracker(LIVE)
+        self.assertIsNone(tracker.idle_seconds())
+        self.observe(replace(LIVE, players=0))
+        clock["mono"] += 300
+        clock["wall"] += 300
+        self.observe(replace(LIVE, players=0))  # repeated polls don't restart the count
+        self.assertEqual(tracker.idle_seconds(), 300)
+        self.observe(replace(LIVE, players=None))  # an unanswered poll is not evidence either way
+        self.assertEqual(tracker.idle_seconds(), 300)
+        self.observe(replace(LIVE, players=1))
+        self.assertIsNone(tracker.idle_seconds())
+        self.assertIsNone(window.ui.idle_since)
+        self.observe(replace(LIVE, players=0))
+        clock["mono"] += 60
+        self.assertEqual(tracker.idle_seconds(), 60)
+        self.observe(IDLE)
+        self.assertIsNone(tracker.idle_seconds())
+
+    def test_idle_start_survives_a_restart_of_connect(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        self.assertEqual(window.ui.idle_world, "island")
+        started = window.ui.idle_since
+        _, again, clock2 = self.tracker(Evidence(process_running=None), folder=self.folder,
+                                        now=(50.0, started + 900))
+        self.assertIsNone(again.idle_seconds())  # still checking
+        self.observe(replace(LIVE, players=0))
+        self.assertEqual(again.idle_seconds(), 900)
+
+    # Auto-stop -------------------------------------------------------------------------------
+    def test_auto_stop_is_off_by_default(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        clock["mono"] += 5 * 3600
+        window.auto_stop.check()
+        self.hosting.save.assert_not_called()
+        self.assertNotIn("idle_warning", self.kinds())
+
+    def test_auto_stop_warns_then_saves_and_stops_once(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        window.ui.set(auto_stop=True, auto_stop_minutes=30)
+        clock["mono"] += 28 * 60 + 10
+        window.auto_stop.check()
+        window.auto_stop.check()
+        self.assertEqual(self.kinds(), ["idle_warning"])
+        self.assertEqual(self.notes[0].title, "Nobody’s playing. Stopping in 2 minutes")
+        self.assertEqual(self.notes[0].action, "Keep running")
+        self.hosting.save.assert_not_called()
+        clock["mono"] += 120
+        window.auto_stop.check()
+        window.auto_stop.check()
+        self.hosting.save.assert_called_once_with(stop=True)  # the one Save and stop path
+        self.hosting.emergency_stop.assert_not_called()
+
+    def test_keep_running_restarts_the_wait(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        window.ui.set(auto_stop=True, auto_stop_minutes=15)
+        clock["mono"] += 14 * 60
+        window.auto_stop.check()
+        self.notes[-1].run()  # "Keep running"
+        self.assertEqual(tracker.idle_seconds(), 0)
+        clock["mono"] += 5 * 60
+        window.auto_stop.check()
+        self.hosting.save.assert_not_called()
+
+    def test_failed_auto_stop_keeps_running_and_reports(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        window.ui.set(auto_stop=True, auto_stop_minutes=15)
+        clock["mono"] += 16 * 60
+        window.auto_stop.check()
+        self.hosting.save.assert_called_once_with(stop=True)
+        self.hosting.completed.emit(WORLD_LIST, "ARK didn’t confirm a full save.", True)
+        self.assertEqual(self.notes[-1].kind, "stop_failed")
+        self.assertIn("keeps running", self.notes[-1].body)
+        self.assertEqual(tracker.idle_seconds(), 0)  # waits a full period before trying again
+        window.auto_stop.check()
+        self.assertEqual(self.hosting.save.call_count, 1)
+
+    def test_auto_stop_waits_while_busy(self):
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        window.ui.set(auto_stop=True)
+        self.hosting.busy = True
+        clock["mono"] += 3600
+        window.auto_stop.check()
+        self.hosting.save.assert_not_called()
+        self.hosting.busy = False
+
+    def test_auto_stop_settings_persist(self):
+        window = self.make(IDLE)
+        settings = window.views[3]
+        self.assertFalse(settings.auto_stop.isChecked())
+        self.assertFalse(settings.auto_stop_time.isEnabled())
+        self.assertEqual(settings.auto_stop_time.currentData(), 30)
+        settings.auto_stop.click()
+        settings.auto_stop_time.setCurrentIndex(2)
+        saved = PreferencesStore(window.store.path).load()
+        self.assertTrue(saved.auto_stop)
+        self.assertEqual(saved.auto_stop_minutes, 60)
+
+    # Backups ---------------------------------------------------------------------------------
+    def backups(self):
+        from sharever_connect.world_saves import Snapshot
+        return [Snapshot(7, 6, "2026-12-04T10:00:00Z", "pre-stop", "TheIsland", None, 3 * 1024**2, (), Path("x")),
+                Snapshot(6, 5, "2026-12-03T10:00:00Z", "manual", "TheIsland", None, 2 * 1024**2, (), Path("y"))]
+
+    def test_backups_dialog_lists_and_restores_after_confirming(self):
+        from sharever_connect.views.worlds import BackupsDialog
+        window = self.make(IDLE)
+        self.hosting.snapshots.return_value = self.backups()
+        dialog = BackupsDialog(window, window.ctx, WORLD_LIST[0])
+        self.addCleanup(dialog.deleteLater)
+        texts = [item.text() for item in dialog.findChildren(QLabel)]
+        self.assertTrue(any("When the world stopped · 3 MB" in text for text in texts))
+        self.assertTrue(any("Saved by you · 2 MB" in text for text in texts))
+        self.assertTrue(all(button.isEnabled() for button in dialog.restores))
+        with patch("sharever_connect.views.worlds.confirm", return_value=False) as asked:
+            dialog.restores[1].click()
+        self.assertIn("backed up first", asked.call_args[0][2])
+        self.hosting.restore.assert_not_called()
+        with patch("sharever_connect.views.worlds.confirm", return_value=True):
+            dialog.restores[1].click()
+        self.hosting.restore.assert_called_once_with("island", 6)
+
+    def test_backups_cannot_be_restored_while_hosting(self):
+        from sharever_connect.views.worlds import BackupsDialog
+        window = self.make(LIVE)
+        self.hosting.snapshots.return_value = self.backups()
+        dialog = BackupsDialog(window, window.ctx, WORLD_LIST[0])
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.restores)
+        for button in dialog.restores:
+            self.assertFalse(button.isEnabled())
+            self.assertIn("Stop the world first", button.toolTip())
+        dialog.restore(6)
+        self.hosting.restore.assert_not_called()
+        self.assertEqual(len(self.buttons(window.views[WORLDS], "Backups…")), 2)
+
+    # Sharever Network ------------------------------------------------------------------------
+    def firewall(self, window):
+        return window.ctx.firewall.dialog
+
+    def test_firewall_dialog_shows_once_and_not_now_is_remembered(self):
+        window = self.make(with_network(LIVE, network(firewall="unknown")))
+        self.assertIsNone(self.firewall(window))
+        self.observe(with_network(LIVE, network(firewall="needs_permission")))
+        dialog = self.firewall(window)
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.confirm_button.text(), "Allow")
+        self.assertEqual(dialog.cancel_button.text(), "Not now")
+        self.assertIn("does not open your PC", dialog.detail.text())
+        self.observe(with_network(LIVE, network(firewall="needs_permission")), times=3)
+        self.assertIs(self.firewall(window), dialog)  # polls don't stack dialogs
+        dialog.cancel_button.click()
+        self.app.processEvents()
+        self.assertIsNone(self.firewall(window))
+        self.observe(with_network(LIVE, network(firewall="unknown")))
+        self.observe(with_network(LIVE, network(firewall="needs_permission")))
+        self.assertIsNone(self.firewall(window))  # "Not now" holds for this app session
+        self.hosting.allow_network_firewall.assert_not_called()
+        row = window.views[HOSTING].firewall_row
+        self.assertFalse(row.isHidden())
+        row.setup.click()
+        self.assertTrue(self.firewall(window).isVisible())
+
+    def test_allow_waits_for_windows_then_declined_retry_and_ok(self):
+        window = self.make(with_network(LIVE, network(firewall="needs_permission")))
+        self.app.processEvents()
+        dialog = self.firewall(window)
+        dialog.confirm_button.click()
+        self.hosting.allow_network_firewall.assert_called_once_with()
+        self.assertFalse(dialog.waiting.isHidden())
+        self.assertEqual(dialog.waiting.text(), "Waiting for Windows…")
+        self.assertFalse(dialog.activity.isHidden())
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        self.observe(with_network(LIVE, network(firewall="asking")))
+        self.assertTrue(dialog.isVisible())
+        self.observe(with_network(LIVE, network(firewall="declined")))
+        self.assertFalse(dialog.declined.isHidden())
+        self.assertIn("Sharever Relay only (higher ping)", dialog.declined_text.text())
+        self.assertTrue(dialog.waiting.isHidden())
+        self.assertIn("permission is off", window.views[HOSTING].firewall_row.text.text())
+        dialog.retry.click()
+        self.assertEqual(self.hosting.allow_network_firewall.call_count, 2)
+        self.observe(with_network(LIVE, network(firewall="asking")))
+        with patch.object(window.toasts, "show") as toast:
+            self.observe(with_network(LIVE, network(firewall="ok")))
+        self.assertIsNone(self.firewall(window))
+        toast.assert_called_once()
+        self.assertEqual(toast.call_args[0][0], "Network permission set. Direct connections are on.")
+        self.assertTrue(window.views[HOSTING].firewall_row.isHidden())
+
+    def test_allow_with_nothing_to_ask_says_so(self):
+        window = self.make(with_network(LIVE, network(firewall="needs_permission")))
+        self.app.processEvents()
+        self.hosting.allow_network_firewall.return_value = False
+        dialog = self.firewall(window)
+        dialog.confirm_button.click()
+        self.assertTrue(dialog.waiting.isHidden())
+        self.assertIn("Windows didn’t ask", dialog.note.text())
+
+    def test_crew_rows_show_path_ping_and_loss(self):
+        window = self.make(with_network(LIVE, network(hosted(ANNA, BEN, CARA, sessions=3))))
+        crew = window.views[HOSTING].crew
+        self.assertFalse(crew.isHidden())
+        self.assertEqual(crew.summary.text(), "3 connected")
+        self.assertTrue(crew.empty.isHidden())
+        anna, ben, cara = crew.members
+        self.assertEqual((anna.name.text(), anna.path.text.text(), anna.ping.text()), ("Anna", "Direct", "38 ms"))
+        self.assertEqual(anna.path.property("tone"), "success")
+        self.assertTrue(anna.loss.isHidden())
+        self.assertTrue(anna.warning.isHidden())
+        self.assertEqual(ben.path.text.text(), "Relay")
+        self.assertIn("Sharever Relay", ben.path.toolTip())
+        self.assertTrue(ben.warning.isHidden())  # the badge already says relay
+        self.assertEqual(cara.loss.text(), "2% loss")
+        self.assertFalse(cara.warning.isHidden())
+        self.assertIn("getting lost", cara.toolTip())
+        details = window.views[HOSTING].detail_values
+        self.assertEqual(details["Network game sessions"].text(), "3")
+        self.assertEqual(details["Network game traffic"].text(), "On")
+
+    def test_crew_empty_state_and_problem_banner(self):
+        window = self.make(with_network(LIVE, network(hosted(problem="Can’t reach Sharever right now."))))
+        crew = window.views[HOSTING].crew
+        self.assertFalse(crew.empty.isHidden())
+        self.assertIn("No one’s here yet", crew.empty.text())
+        self.assertEqual(crew.summary.text(), "0 connected")
+        self.assertFalse(crew.problem_box.isHidden())
+        self.assertIn("Can’t reach Sharever", crew.problem.text())
+        self.observe(LIVE)
+        self.assertTrue(crew.isHidden())
+
+    def test_visiting_while_hosting_shows_both_and_leaves_only_the_visit(self):
+        window = self.make(LIVE)
+        self.hosting.join_target = FRIEND
+        self.observe(with_network(LIVE, network(hosted(ANNA), visited(BEN))))
+        home = window.views[HOME]
+        self.assertFalse(home.hero.isHidden())
+        self.assertFalse(home.visit.isHidden())
+        self.assertLess(home.cards.indexOf(home.hero), home.cards.indexOf(home.visit))
+        self.assertEqual(home.visit.title.text(), "Visiting Bob's Ragnarok")
+        self.assertEqual(home.visit.path.text.text(), "Relay")
+        self.assertEqual(home.visit.ping.text(), "92 ms")
+        self.assertEqual(home.visit.pill.text.text(), "Playing")
+        self.assertIn("also visiting Bob's Ragnarok", home.summary.text())
+        self.assertEqual(window.tray_status.text(), "Hosting Island Crew · Visiting Bob's Ragnarok")
+        page = window.views[HOSTING]
+        self.assertFalse(page.visit.isHidden())
+        self.assertFalse(page.crew.isHidden())
+        with patch("sharever_connect.views.network.confirm", return_value=False) as asked:
+            home.visit.leave.click()
+        self.assertEqual(asked.call_args[0][1:3], ("Leave Bob's Ragnarok?", "Your own world keeps running."))
+        self.hosting.leave_friend.assert_not_called()
+        with patch("sharever_connect.views.network.confirm", return_value=True):
+            page.visit.leave.click()
+        self.hosting.leave_friend.assert_called_once_with()
+        self.hosting.save.assert_not_called()
+
+    def test_visiting_alone_leaves_without_asking(self):
+        window = self.make(IDLE)
+        self.hosting.join_target = FRIEND
+        self.observe(with_network(IDLE, network(visited(ANNA, traffic="waiting_for_host", sessions=0))))
+        home = window.views[HOME]
+        self.assertLess(home.cards.indexOf(home.visit), home.cards.indexOf(home.hero))
+        self.assertEqual(home.visit.pill.text.text(), "Connected")
+        self.assertEqual(home.summary.text(), "You’re visiting Bob's Ragnarok.")
+        self.assertEqual(window.tray_status.text(), "Visiting Bob's Ragnarok")
+        with patch("sharever_connect.views.network.confirm") as asked:
+            home.visit.leave.click()
+        asked.assert_not_called()
+        self.hosting.leave_friend.assert_called_once_with()
+        self.observe(with_network(IDLE, network()))
+        self.assertTrue(home.visit.isHidden())
+        self.assertEqual(window.tray_status.text(), "No world running")
+
+    def test_network_notices_speak_once_per_transition(self):
+        window = self.make(with_network(LIVE, network(hosted(ANNA))))
+        self.observe(with_network(LIVE, network(hosted(ANNA))))
+        self.assertEqual(self.notes, [])
+        self.observe(with_network(LIVE, network(hosted(ANNA, CARA))), times=3)
+        self.assertEqual(self.kinds(), ["crew_joined"])
+        self.assertEqual(self.notes[0].title, "Cara joined your crew")
+        self.notes.clear()
+        relay = replace(ANNA, path="relay")
+        self.observe(with_network(LIVE, network(hosted(relay, CARA))), times=3)
+        self.assertEqual([n.title for n in self.notes], ["Anna is on the relay now. Ping may be higher."])
+        self.notes.clear()
+        self.observe(with_network(LIVE, network(hosted(replace(relay, state="reconnecting"), CARA))))
+        self.observe(with_network(LIVE, network(hosted(relay, CARA))))
+        self.assertEqual(self.notes, [])  # reconnecting is not leaving
+        self.observe(with_network(LIVE, network(hosted(relay))), times=3)
+        self.assertEqual([n.title for n in self.notes], ["Cara left your crew"])
+        self.notes.clear()
+        self.observe(with_network(LIVE, network(hosted(relay), problem="Sharever Network stopped. Reconnecting…")),
+                     times=3)
+        self.assertEqual(self.kinds(), ["network_problem"])
+        self.assertIn("Reconnecting", self.notes[0].body)
+        self.observe(with_network(LIVE, network(hosted(relay))), times=3)
+        self.assertEqual(self.kinds(), ["network_problem", "network_ok"])
+
+    def test_network_notices_respect_the_switches(self):
+        window = self.make(with_network(LIVE, network(hosted(ANNA))))
+        window.ui.set(notify_players=False)
+        self.observe(with_network(LIVE, network(hosted(ANNA, BEN))))
+        self.assertEqual(self.notes, [])
+        window.ui.set(notifications=False)
+        self.observe(with_network(LIVE, network(hosted(replace(ANNA, path="relay"), BEN), problem="Oops")))
+        self.assertEqual(self.notes, [])
+
+    def test_leave_is_coming_soon_without_an_engine_method(self):
+        window = self.make(IDLE)
+        del self.hosting.leave_friend
+        self.observe(with_network(IDLE, network(visited(ANNA))))
+        leave = window.views[HOME].visit.leave
+        self.assertFalse(leave.isEnabled())
+        self.assertEqual(leave.toolTip(), "Coming soon")
+
+
+    # Crew worlds and handoffs ----------------------------------------------------------------
+    def crew(self, window, items=CREW_WORLDS):
+        from sharever_connect.views.state import CrewWorldsModel
+        window.ctx.crew_worlds = CrewWorldsModel(self.hosting, source=lambda: items)
+        self.observe(self.hosting.evidence)
+
+    def test_crew_worlds_model_is_empty_until_the_engine_lists_them(self):
+        from sharever_connect.views.state import CrewWorldsModel
+        self.assertEqual(CrewWorldsModel(self.make(IDLE).ctx.hosting).worlds(), [])
+        self.hosting.crew_worlds = [{"worldId": "w", "name": "N", "hostName": "H", "running": True,
+                                     "ports": [7777, 27015], "map": "TheIsland"}, {"bad": 1}]
+        self.hosting.refresh_crew_worlds = MagicMock()
+        model = CrewWorldsModel(self.hosting)
+        model.refresh()
+        self.hosting.refresh_crew_worlds.assert_called_once_with()
+        (world,) = model.worlds()
+        self.assertEqual((world.name, world.host_name, world.running), ("N", "H", True))
+        self.assertTrue(world.target().remote)
+
+    def test_crew_worlds_empty_state_links_to_the_web(self):
+        window = self.make(IDLE)
+        card = window.views[HOME].crew_worlds
+        self.assertFalse(card.empty.isHidden())
+        self.assertIn("No crew worlds yet", card.empty_text.text())
+        with patch.object(window.ctx, "open_web") as web:
+            card.web.click()
+        web.assert_called_once()
+
+    def test_join_a_running_friend_world_and_see_the_visit(self):
+        window = self.make(IDLE)
+        self.crew(window)
+        card = window.views[HOME].crew_worlds
+        self.assertTrue(card.empty.isHidden())
+        bob, anna = card.joins.values()
+        self.assertTrue(bob.isEnabled())
+        self.assertFalse(anna.isEnabled())
+        self.assertEqual(anna.toolTip(), "Anna isn’t hosting right now.")
+        texts = [item.text() for item in card.findChildren(QLabel)]
+        self.assertIn("hosted by Bob · Ragnarok", texts)
+        self.assertIn("Online", texts)
+        self.assertIn("Offline", texts)
+
+        def join(target):
+            self.hosting.join_target, self.hosting.joining = target, True
+            self.hosting.join_stage = JoinStage.CHECKING
+            return True
+        self.hosting.request_join_friend.side_effect = join
+        bob.click()
+        self.app.processEvents()
+        target = self.hosting.request_join_friend.call_args[0][0]
+        self.assertEqual((target.world, target.session, target.remote), (FRIEND_WORLD, "Bob's Ragnarok", True))
+        visit = window.views[HOME].visit
+        self.assertFalse(visit.isHidden())
+        self.assertEqual(visit.title.text(), "Joining Bob's Ragnarok")
+        self.assertEqual(visit.leave.text(), "Cancel")
+        self.assertFalse(bob.isEnabled())  # one join at a time
+        visit.leave.click()
+        self.hosting.cancel_join.assert_called_once_with()
+        self.hosting.joining = False
+        self.observe(with_network(IDLE, network(visited(BEN))))
+        self.assertEqual(visit.title.text(), "Visiting Bob's Ragnarok")
+        self.assertEqual(visit.leave.text(), "Leave world")
+        friends = window.views[WORLDS].friends
+        self.assertEqual(len(friends.joins), 2)
+
+
+    def crew_cards(self, window):
+        return {"Home": window.views[HOME].crew_worlds, "Worlds": window.views[WORLDS].friends}
+
+    def test_offline_crew_worlds_never_offer_join_on_home_or_worlds(self):
+        # Regression (0.3.0 live test): Join was on for an offline world. A string "false" read as running,
+        # and a world listed twice (old host and new host) left one row's Join at its enabled default.
+        def entry(world, host, running=..., ports=(7777, 27015)):
+            item = {"worldId": world, "name": f"{host}'s world", "hostName": host, "map": "TheIsland", "ports": ports}
+            if running is not ...:
+                item["running"] = running
+            return item
+
+        cases = {"False": [entry(FRIEND_WORLD, "Bob", False)],
+                 "string false": [entry(FRIEND_WORLD, "Bob", "false")],
+                 "missing": [entry(FRIEND_WORLD, "Bob")],
+                 "tuple string false": [(FRIEND_WORLD, "Bob's world", "Bob", "false", "TheIsland", (7777, 27015))],
+                 "listed twice, both offline": [entry(FRIEND_WORLD, "Bob", False), entry(FRIEND_WORLD, "Ann", "false")]}
+        for case, items in cases.items():
+            window = self.make(IDLE)
+            self.crew(window, items)
+            for page, card in self.crew_cards(window).items():
+                with self.subTest(case=case, page=page):
+                    joins = [item for item in card.findChildren(QPushButton) if item.accessibleName().startswith("Join ")]
+                    self.assertEqual(len(joins), 1)
+                    self.assertFalse(joins[0].isEnabled())
+                    self.assertEqual(joins[0].toolTip(), "Bob isn’t hosting right now.")
+                    texts = [item.text() for item in card.findChildren(QLabel)]
+                    self.assertIn("Not running right now", texts)
+                    self.assertIn("Offline", texts)
+
+    def test_crew_world_listed_twice_keeps_the_joinable_entry(self):
+        items = [{"worldId": FRIEND_WORLD, "name": "Bob's world", "hostName": "Bob", "running": False,
+                  "ports": None, "map": "TheIsland"},
+                 {"worldId": FRIEND_WORLD, "name": "Bob's world", "hostName": "Ann", "running": True,
+                  "ports": (7777, 27015), "map": "TheIsland"}]
+        window = self.make(IDLE)
+        self.crew(window, items)
+        for page, card in self.crew_cards(window).items():
+            with self.subTest(page=page):
+                joins = [item for item in card.findChildren(QPushButton) if item.accessibleName().startswith("Join ")]
+                self.assertEqual(len(joins), 1)
+                self.assertTrue(joins[0].isEnabled())
+                self.assertNotIn("Not running right now", [item.text() for item in card.findChildren(QLabel)])
+
+    def test_running_crew_world_without_ports_cannot_be_joined(self):
+        window = self.make(IDLE)
+        self.crew(window, [{"worldId": FRIEND_WORLD, "name": "Bob's world", "hostName": "Bob", "running": True,
+                            "ports": None, "map": "TheIsland"}])
+        for page, card in self.crew_cards(window).items():
+            with self.subTest(page=page):
+                join = card.joins[FRIEND_WORLD]
+                self.assertFalse(join.isEnabled())
+                self.assertEqual(join.toolTip(), "Connect can’t reach this world yet. Try again in a moment.")
+                self.assertNotIn("Not running right now", [item.text() for item in card.findChildren(QLabel)])
+
+    def test_visit_card_prefers_the_network_names_when_they_exist(self):
+        window = self.make(IDLE)
+        guest = replace(visited(ANNA, replace(BEN, path="relay", ping_ms=90)), world_name="Ragnarok Nights",
+                        host_name="Bob", self_path="direct", self_ping_ms=24)
+        self.observe(with_network(IDLE, network(guest)))
+        visit = window.views[HOME].visit
+        self.assertEqual(visit.title.text(), "Visiting Ragnarok Nights")
+        self.assertIn("Hosted by Bob", visit.meta.text())
+        self.assertEqual((visit.path.text.text(), visit.ping.text()), ("Direct", "24 ms"))
+
+    def test_handoff_states(self):
+        from sharever_connect.views.state import Handoff, HandoffModel
+        window = self.make(LIVE)
+        page, home = window.views[HOSTING].handoff, window.views[HOME].handoff
+        self.assertTrue(page.isHidden())
+        current = [Handoff("handing_off", "Island Crew", step="Saving the world…")]
+        window.ctx.handoff = HandoffModel(self.hosting, source=lambda: current[0])
+        self.hosting.retry_handoff = MagicMock()
+        self.observe(LIVE)
+        self.assertEqual(page.title.text(), "Handing off…")
+        self.assertEqual(page.detail.text(), "Saving the world…")
+        self.assertFalse(page.activity.isHidden())
+        self.assertFalse(home.isHidden())
+        current[0] = Handoff("progress", "Island Crew", done=0.42, seconds_left=190)
+        self.observe(LIVE)
+        self.assertEqual(page.detail.text(), "42% · about 3 min left")
+        self.assertFalse(page.meter.isHidden())
+        self.assertAlmostEqual(page.meter.value, 0.42)
+        current[0] = Handoff("ready", "Island Crew")
+        self.observe(LIVE)
+        self.assertEqual(page.title.text(), "Ready. Finish the handover on sharever.app")
+        self.assertFalse(page.eyebrow.isHidden())
+        self.assertIn("The adventure didn", home.eyebrow.text())
+        with patch.object(window.ctx, "open_web") as web:
+            page.open.click()
+        web.assert_called_once()
+        current[0] = Handoff("superseded", "Island Crew")
+        self.observe(LIVE)
+        self.assertEqual(page.title.text(), "Someone else took over this world. Nothing was lost.")
+        self.assertTrue(page.open.isHidden())
+        current[0] = Handoff("failed", "Island Crew", error="Couldn’t upload the save.")
+        self.observe(LIVE)
+        self.assertFalse(page.retry.isHidden())
+        page.retry.click()
+        self.hosting.retry_handoff.assert_called_once_with()
+
+
+    # Handovers from the engine ---------------------------------------------------------------
+    def handovers(self, window, *statuses, safe=False, sent=None, targets=()):
+        self.hosting.retry_handoff = getattr(self.hosting, "retry_handoff", None) or MagicMock(return_value=True)
+        self.observe(replace(self.hosting.evidence, handovers=tuple(statuses), safe_to_shutdown=safe,
+                             replica_last_sent=sent, replica_targets=targets))
+
+    def test_handovers_drive_the_card_through_every_stage(self):
+        from sharever_connect.handover import HandoverStatus
+        window = self.make(LIVE)
+        self.hosting.worlds = WORLD_LIST + (World(uuid.UUID(OWN_WORLD).hex, "TheIsland", "Island Crew", "x"),)
+        page, home = window.views[HOSTING].handoff, window.views[HOME].handoff
+        self.assertTrue(page.isHidden())
+        self.handovers(window, HandoverStatus("h1", OWN_WORLD, "source", "packing",
+                                              message="Packing your world for its new host…"))
+        self.assertEqual(page.title.text(), "Handing off…")
+        self.assertEqual(page.detail.text(), "Packing your world for its new host…")
+        self.assertFalse(page.activity.isHidden())
+        self.assertFalse(home.isHidden())
+        self.handovers(window, HandoverStatus("h1", OWN_WORLD, "source", "sending", 0.42,
+                                              "Sending your world to its new host…"))
+        self.assertEqual(page.title.text(), "Handing off Island Crew")
+        self.assertEqual(page.detail.text(), "42% · Sending your world to its new host…")
+        self.assertFalse(page.meter.isHidden())
+        self.assertAlmostEqual(page.meter.value, 0.42)
+        self.handovers(window, HandoverStatus("h1", OWN_WORLD, "target", "ready", message="Ready"))
+        self.assertEqual(page.title.text(), "Ready. Finish the handover on sharever.app")
+        self.assertFalse(page.open.isHidden())
+        self.handovers(window, HandoverStatus("h1", OWN_WORLD, "source", "failed", error="Couldn’t send the world."))
+        self.assertEqual(page.title.text(), "The handoff didn’t finish")
+        self.assertEqual(page.detail.text(), "Couldn’t send the world.")
+        self.assertTrue(page.retry.isEnabled())
+        page.retry.click()
+        self.hosting.retry_handoff.assert_called_once_with()
+
+    def test_retrying_handover_shows_activity_and_keeps_retry_disabled(self):
+        from sharever_connect.handover import HandoverStatus
+        window = self.make(LIVE)
+        page, home = window.views[HOSTING].handoff, window.views[HOME].handoff
+        self.handovers(window, HandoverStatus("h1", OWN_WORLD, "source", "failed", message="Sending…",
+                                              error="Can’t reach Sharever right now. Connect keeps trying.",
+                                              retrying=True))
+        for card in (page, home):
+            self.assertEqual(card.title.text(), "Retrying…")
+            self.assertIn("Connect keeps trying", card.detail.text())
+            self.assertFalse(card.activity.isHidden())
+            self.assertFalse(card.retry.isHidden())
+            self.assertFalse(card.retry.isEnabled())
+
+    def test_several_handovers_stack_as_rows(self):
+        from sharever_connect.handover import HandoverStatus
+        window = self.make(IDLE)
+        self.hosting.crew_worlds = [{"worldId": FRIEND_WORLD, "name": "Bob's Ragnarok", "hostName": "Bob",
+                                     "running": False, "ports": None, "map": "Ragnarok"}]
+        page = window.views[HOSTING].handoff
+        self.handovers(window, HandoverStatus("h0", OWN_WORLD, "source", "superseded",
+                                              message="Your world moved to another PC."),
+                       HandoverStatus("h1", FRIEND_WORLD, "target", "fetching", 0.5, "Downloading the world…"))
+        shown = [row for row in page.rows if not row.isHidden()]
+        self.assertEqual([row.title.text() for row in shown],
+                         ["Someone else took over this world. Nothing was lost.", "Receiving Bob's Ragnarok"])
+        self.handovers(window, HandoverStatus("h1", FRIEND_WORLD, "target", "importing", message="Checking…"))
+        self.assertEqual([row.title.text() for row in page.rows if not row.isHidden()], ["Handing off…"])
+
+    def test_safe_to_shutdown_pill_and_one_toast(self):
+        from sharever_connect.handover import HandoverStatus
+        window = self.make(IDLE)
+        page, home = window.views[HOSTING].handoff, window.views[HOME].handoff
+        delivered = HandoverStatus("h1", OWN_WORLD, "source", "delivered", message="Your world is with its new host.")
+        self.handovers(window, delivered, safe=False)
+        self.assertTrue(page.safe.isHidden())
+        self.handovers(window, delivered, safe=True)
+        self.handovers(window, delivered, safe=True)
+        for card in (page, home):
+            self.assertFalse(card.isHidden())
+            self.assertFalse(card.safe.isHidden())
+            self.assertEqual(card.safe.text.text(), "Safe to turn off your PC")
+        self.assertEqual(page.title.text(), "Your world is with its new host")
+        self.assertTrue(page.open.isHidden())
+        self.assertEqual(self.kinds().count("safe_to_shutdown"), 1)
+        note = next(note for note in self.notes if note.kind == "safe_to_shutdown")
+        self.assertEqual(f"{note.title} {note.body}", "Your world is safe with your crew. You can turn off your PC.")
+
+    def test_safe_to_shutdown_toast_respects_the_switch(self):
+        window = self.make(IDLE)
+        window.ui.set(notifications=False)
+        self.handovers(window, safe=True)
+        self.assertNotIn("safe_to_shutdown", self.kinds())
+        self.assertFalse(window.views[HOME].handoff.safe.isHidden())
+
+    def test_crew_copies_in_technical_details(self):
+        window = self.make(LIVE)
+        details = window.views[HOSTING].detail_values
+        self.assertEqual(details["Crew copies"].text(), "—")
+        self.handovers(window, sent=time.time() - 300, targets=("d1", "d2"))
+        self.assertEqual(details["Crew copies"].text(), "Last copy sent 5 min ago to 2 crew PCs")
+        self.handovers(window, sent=time.time() - 10, targets=("d1",))
+        self.assertEqual(details["Crew copies"].text(), "Last copy sent just now to 1 crew PC")
+
+    # Crew worlds from the engine -------------------------------------------------------------
+    def test_crew_worlds_read_the_engine_list_and_keep_it_on_error(self):
+        window = self.make(IDLE)
+        self.hosting.crew_worlds = [
+            {"worldId": FRIEND_WORLD, "name": "Bob's Ragnarok", "hostName": "Bob", "hostDeviceId": "d1",
+             "running": True, "ports": (7777, 27015), "map": "Ragnarok"},
+            {"worldId": OWN_WORLD, "name": "Anna's Island", "hostName": "Anna", "hostDeviceId": "d2",
+             "running": True, "ports": None, "map": "TheIsland"}]
+        self.hosting.crew_error = ""
+        self.hosting.refresh_crew_worlds = MagicMock(return_value=False)
+        self.observe(IDLE)
+        card = window.views[HOME].crew_worlds
+        self.assertTrue(self.hosting.refresh_crew_worlds.called)  # asked on the normal poll; throttled there
+        bob, anna = card.joins[FRIEND_WORLD], card.joins[OWN_WORLD]
+        self.assertTrue(bob.isEnabled())
+        self.assertFalse(anna.isEnabled())
+        self.assertEqual(anna.toolTip(), "Connect can’t reach this world yet. Try again in a moment.")
+        self.assertTrue(card.error.isHidden())
+        self.hosting.crew_error = "Sharever didn’t answer."
+        self.observe(IDLE)
+        self.assertFalse(card.error.isHidden())
+        self.assertEqual(card.error.text(), "Couldn’t refresh your crew’s worlds. Sharever didn’t answer.")
+        self.assertEqual(len(card.joins), 2)  # the old list stays
+        self.hosting.crew_error = "Couldn’t load your crew’s worlds. Connect tries again."
+        self.observe(IDLE)
+        self.assertEqual(card.error.text(), "Couldn’t load your crew’s worlds. Connect tries again.")
+        bob.click()
+        target = self.hosting.request_join_friend.call_args[0][0]
+        self.assertEqual((target.game_port, target.query_port, target.remote), (7777, 27015, True))
+
+    def test_crew_worlds_refresh_when_the_page_shows(self):
+        window = self.make(IDLE)
+        self.hosting.refresh_crew_worlds = MagicMock(return_value=False)
+        window.open_view(WORLDS)
+        self.app.processEvents()
+        self.assertTrue(self.hosting.refresh_crew_worlds.called)
+
+    def test_host_member_gets_a_host_pill(self):
+        window = self.make(LIVE)
+        self.observe(with_network(LIVE, network(hosted(ANNA, replace(BEN, is_host=True, device_id="d2")))))
+        rows = window.views[HOSTING].crew.members
+        self.assertEqual([row.host.isHidden() for row in rows], [True, False])
+        self.assertEqual(rows[1].host.text.text(), "Host")
+        self.assertIn("Host", rows[1].accessibleName())
+
+
+    # World copies (Sharever Network transfers) ------------------------------------------------
+    def copies(self, *items, evidence=None, network_status=None):
+        evidence = evidence or self.hosting.evidence
+        if network_status is not None:
+            evidence = replace(evidence, network=network_status)
+        self.observe(replace(evidence, transfers=tuple(items)))
+
+    def test_transfer_rows_word_every_state(self):
+        window = self.make(LIVE)
+        page = window.views[HOSTING]
+        page.technical.header.setChecked(True)
+        clock = [100.0]
+        window.ctx.transfers.clock = lambda: clock[0]
+        self.assertTrue(page.copy_list.isHidden())
+        expected = {"offered": "Waiting…", "waiting": "Waiting…", "running": "Copying", "verifying": "Checking",
+                    "done": "Done", "failed": "Failed", "cancelled": "Cancelled"}
+        for state, word in expected.items():
+            self.copies(copy(state=state, error="Couldn’t move the world file. Connect tries again."
+                             if state == "failed" else ""))
+            [row] = page.copy_list.rows.values()
+            self.assertEqual(row.state.text(), word)
+            self.assertEqual(row.title.text(), "Sending world copy")
+            self.assertEqual(row.icon.accessibleName(), "Upload")
+            self.assertEqual(row.error.isHidden(), state != "failed")
+        self.assertEqual(row.error.text(), "")
+        self.copies(copy(direction="receive", state="failed", error="Couldn’t move the world file. Connect tries again."))
+        [row] = page.copy_list.rows.values()
+        self.assertEqual(row.title.text(), "Receiving world copy")
+        self.assertEqual(row.icon.accessibleName(), "Download")
+        self.assertEqual(row.error.text(), "Couldn’t move the world file. Connect tries again.")
+        self.assertEqual(row.toolTip(), "copy " + SHA[:6])
+        texts = " ".join(label.text() + label.toolTip() for label in page.findChildren(QLabel))
+        self.assertNotIn(SHA, texts + row.accessibleName())
+
+    def test_transfer_formatting(self):
+        from sharever_connect.views.state import amount_text, running_transfers_text, seconds_left_text, transfer_detail
+        self.assertEqual(seconds_left_text(None), "")
+        self.assertEqual(seconds_left_text(0), "less than a minute left")
+        self.assertEqual(seconds_left_text(59), "less than a minute left")
+        self.assertEqual(seconds_left_text(60), "about 1 min left")
+        self.assertEqual(seconds_left_text(190), "about 3 min left")
+        self.assertEqual(seconds_left_text(True), "")
+        self.assertEqual(amount_text(0, 0), "")
+        self.assertEqual(amount_text(120 * 1024**2, 800 * 1024**2), "120 of 800 MB · 15%")
+        self.assertEqual(amount_text(int(1.2 * 1024**3), int(3.4 * 1024**3)), "1.2 of 3.4 GB · 35%")
+        item = dict(copy(), bytes=300 * 1024**2, size=600 * 1024**2, seconds_left=150)
+        self.assertEqual(transfer_detail(item), "300 of 600 MB · 50% · about 2 min left")
+        self.assertEqual(transfer_detail(dict(item, seconds_left=None)), "300 of 600 MB · 50%")
+        self.assertEqual(transfer_detail(dict(item, state="done", bytes=item["size"])), "600 of 600 MB · 100%")
+        self.assertEqual(running_transfers_text([item]), "Sending world copy · 50% · about 2 min left")
+        self.assertEqual(running_transfers_text([item, item]), "2 world copies in progress")
+        self.assertEqual(running_transfers_text([]), "")
+
+    def test_finished_copies_leave_after_thirty_seconds(self):
+        window = self.make(LIVE)
+        page = window.views[HOSTING]
+        clock = [100.0]
+        window.ctx.transfers.clock = lambda: clock[0]
+        failed = copy(transfer="b" * 64, state="failed", error="Couldn’t move the world file. Connect tries again.")
+        self.copies(copy(state="running"), failed)
+        self.assertEqual(len(page.copy_list.rows), 2)
+        self.assertFalse(page.copy_list.hide_timer.isActive())
+        self.copies(copy(state="done", bytes=SIZE), failed)
+        self.assertEqual(len(page.copy_list.rows), 2)
+        self.assertTrue(page.copy_list.hide_timer.isActive())
+        self.assertAlmostEqual(window.ctx.transfers.next_hide(), 30)
+        clock[0] += 29
+        self.copies(copy(state="done", bytes=SIZE), failed)
+        self.assertEqual(len(page.copy_list.rows), 2)
+        clock[0] += 1
+        page.copy_list.hide_timer.timeout.emit()
+        self.assertEqual(list(page.copy_list.rows), [("b" * 64, "send")])  # failed copies stay
+        self.copies(copy(state="done", bytes=SIZE), copy(transfer="c" * 64, state="cancelled"))
+        self.assertEqual(list(page.copy_list.rows), [("c" * 64, "send")])
+        clock[0] += 31
+        self.copies(copy(state="done", bytes=SIZE), copy(transfer="c" * 64, state="cancelled"))
+        self.assertTrue(page.copy_list.isHidden())
+        self.assertTrue(page.copies.isHidden())
+
+    def test_running_copy_shows_on_the_state_card_and_in_technical_details(self):
+        window = self.make(LIVE)
+        page = window.views[HOSTING]
+        self.copies(copy(state="running", bytes=SIZE // 4, seconds_left=200))
+        self.assertFalse(page.copying.isHidden())
+        self.assertEqual(page.copying.text(), "Sending world copy · 25% · about 3 min left")
+        page.technical.header.setChecked(True)
+        self.assertFalse(page.copies.isHidden())
+        [row] = page.copy_list.rows.values()
+        self.assertAlmostEqual(row.meter.value, 0.25)
+        self.assertEqual(row.detail.text(), "200 of 800 MB · 25% · about 3 min left")
+        self.assertTrue(page.copy_list.note.isHidden())
+        relay = network(hosted(replace(BEN, path="relay")))
+        self.copies(copy(state="running", world=OWN_WORLD), network_status=relay)
+        self.assertFalse(page.copy_list.note.isHidden())
+        self.assertEqual(page.copy_list.note.text(), "Relay copies are paced so your game stays smooth.")
+        self.copies(copy(state="done", bytes=SIZE))
+        self.assertTrue(page.copying.isHidden())
+
+    def test_handoff_card_lists_its_copies_and_time_left(self):
+        from sharever_connect.handover import HandoverStatus
+        window = self.make(LIVE)
+        self.hosting.worlds = WORLD_LIST + (World(uuid.UUID(OWN_WORLD).hex, "TheIsland", "Island Crew", "x"),)
+        page, home = window.views[HOSTING], window.views[HOME].handoff
+        self.hosting.retry_handoff = MagicMock(return_value=True)
+        sending = HandoverStatus("h1", OWN_WORLD, "source", "sending", 0.25, "Sending your world to its new host…")
+        other = copy(transfer="d" * 64, world=FRIEND_WORLD, direction="receive", state="running")
+        self.observe(replace(LIVE, handovers=(sending,), transfers=(
+            copy(world=OWN_WORLD, state="running", bytes=SIZE // 4, seconds_left=40), other)))
+        self.assertEqual(page.handoff.detail.text(),
+                         "25% · Sending your world to its new host… · less than a minute left")
+        self.assertEqual(list(page.handoff.transfers.rows), [(SHA, "send")])  # only this handover's world
+        self.assertFalse(page.handoff.transfers.isHidden())
+        self.assertFalse(home.transfers.isHidden())
+        self.assertTrue(page.copies.isHidden())       # not twice on the page
+        self.assertTrue(page.copying.isHidden())
+        self.observe(replace(LIVE, handovers=(sending,), transfers=(
+            copy(world=OWN_WORLD, state="running", bytes=SIZE // 4, seconds_left=None),)))
+        self.assertEqual(page.handoff.detail.text(), "25% · Sending your world to its new host…")
+        self.observe(replace(LIVE, handovers=(), transfers=(copy(world=OWN_WORLD, state="running"),)))
+        self.assertTrue(page.handoff.isHidden())
+        page.technical.header.setChecked(True)
+        self.assertFalse(page.copies.isHidden())
+
+    def test_copy_toasts_fire_once_and_respect_the_switch(self):
+        window = self.make(LIVE)
+        self.hosting.worlds = WORLD_LIST + (World(uuid.UUID(OWN_WORLD).hex, "TheIsland", "Island Crew", "x"),)
+        error = "Couldn’t move the world file. Connect tries again."
+        self.copies(copy(transfer="e" * 64, state="done", direction="receive"))  # never seen moving: quiet
+        self.copies(copy(transfer="7" * 64, state="failed", error="x"))
+        self.copies(copy(direction="receive", world=OWN_WORLD, state="running"))
+        self.assertEqual(self.kinds(), [])
+        for _ in range(3):
+            self.copies(copy(direction="receive", world=OWN_WORLD, state="done", bytes=SIZE))
+        self.assertEqual(self.kinds(), ["copy_received"])
+        self.assertEqual((self.notes[0].title, self.notes[0].body), ("World copy received", "Island Crew"))
+        self.copies(copy(transfer="f" * 64, state="running"))
+        self.copies(copy(transfer="f" * 64, state="done"))           # a finished send says nothing
+        self.assertEqual(self.kinds(), ["copy_received"])
+        self.copies(copy(transfer="f" * 64, state="running"))       # sent again, to another PC
+        self.assertEqual(self.kinds(), ["copy_received"])
+        for _ in range(3):
+            self.copies(copy(transfer="f" * 64, state="failed", error=error))
+        self.assertEqual(self.kinds(), ["copy_received", "copy_failed"])
+        self.assertEqual((self.notes[1].title, self.notes[1].body, self.notes[1].tone),
+                         ("World copy failed", error, "error"))
+        self.copies(copy(transfer="f" * 64, state="running"))       # Connect tried again...
+        self.copies(copy(transfer="f" * 64, state="failed", error=error))
+        self.assertEqual(self.kinds(), ["copy_received", "copy_failed", "copy_failed"])
+        window.ui.set(notifications=False)
+        self.copies(copy(transfer="9" * 64, direction="receive", state="running"))
+        self.copies(copy(transfer="9" * 64, direction="receive", state="done"))
+        self.copies(copy(transfer="8" * 64, state="running"))
+        self.copies(copy(transfer="8" * 64, state="failed", error=error))
+        self.assertEqual(len(self.notes), 3)
+
+    def test_visit_card_shows_the_mirrored_ports(self):
+        from sharever_connect.views.network import port_lines
+        window = self.make(IDLE)
+        self.hosting.join_target = FRIEND
+        guest = replace(visited(BEN), local_ports=((17777, 7777), (37015, 27015)))
+        self.observe(with_network(IDLE, network(guest)))
+        visit = window.views[HOME].visit
+        self.assertFalse(visit.technical.isHidden())
+        self.assertEqual(visit.ports.text(), "Game port 17777 → 7777\nQuery port 37015 → 27015")
+        self.assertEqual(port_lines(replace(guest, local_ports=((7787, 7787),))), ["Port 7787 → 7787"])
+        self.observe(with_network(IDLE, network(visited(BEN))))
+        self.assertTrue(visit.technical.isHidden())
+
+
+SHA = "a" * 64
+SIZE = 800 * 1024**2
+
+
+def copy(transfer=SHA, world=OWN_WORLD, direction="send", state="running", bytes=0, size=SIZE, error="",
+         seconds_left=None):
+    return {"transfer": transfer, "world": world, "direction": direction, "state": state, "bytes": bytes,
+            "size": size, "error": error, "seconds_left": seconds_left}
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,519 @@
+"""Host handover (contract v2.2): the world package and the source/target flows, with fakes.
+
+Two "PCs" (A, the current host, and B, the target) each have a real ArkHosting engine, command
+journal and HandoverWorker on temporary folders. The device and the file transfer are fakes:
+the device checks every snapshots/report payload against the contract and answers it; the
+transport is handover.MemoryTransport. No ARK, network or sharever.app is used.
+"""
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+import uuid
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+from sharever_connect import world_handoff, world_saves
+from sharever_connect.ark_hosting import ArkHosting
+from sharever_connect.ark_worlds import World, own_world_directory, save_stamp
+from sharever_connect.command_journal import CommandJournal
+from sharever_connect.device_protocol import HANDOVER_FEATURES, Reply, decode_reply, encode_request
+from sharever_connect.handover import HandoverWorker, MemoryTransport
+from sharever_connect.world_handoff import HandoffError, StaleHandoff
+
+WORLD_ID = "313dd61d-1683-4022-a691-4919f2d121f2"
+KEY = uuid.UUID(WORLD_ID).hex
+HANDOVER = "6f1b8f3a-4a52-4c8e-9a51-0f3f6f0c2b11"
+EXPIRES = "2026-12-05T13:00:00+00:00"
+
+
+class Protection:
+    def protect(self, data):
+        return data[::-1]
+
+    def unprotect(self, data):
+        return data[::-1]
+
+
+class Device:
+    """Checks each snapshots/report against the contract and answers it at once."""
+
+    def __init__(self, name):
+        self.command_identity = "device-" + name
+        self.reports = []
+        self.answer = None   # None: success; else a Reply to return
+
+    def report_snapshot(self, payload, callback):
+        encode_request("snapshots/report", payload)  # raises if it breaks the contract
+        self.reports.append(payload)
+        reply = self.answer or Reply(200, {"snapshotId": str(uuid.uuid4())}, "")
+        callback(reply)
+        return True
+
+
+def write_saves(world, content=b"map-1"):
+    own_world_directory(world, allow_create=True)
+    (world.directory / "TheIsland.ark").write_bytes(content * 1000)
+    (world.directory / "12345.arkprofile").write_bytes(b"profile" * 100)
+
+
+@unittest.skipUnless(os.name == "nt", "the hosting engine's install lock is Windows-only")
+class HandoverTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.files = {}
+        self.clock = [100.0]
+        self.a = self.pc("a")
+        self.b = self.pc("b")
+
+    def pc(self, name):
+        folder = self.root / name
+        install = folder / "hosting"
+        (install / "server").mkdir(parents=True)
+        engine = ArkHosting(folder / "state" / "ark-local-worlds.json", lambda evidence: None)
+        engine.path.parent.mkdir(parents=True)
+        journal = CommandJournal(folder / "state" / "commands.sqlite3", protection=Protection())
+        self.addCleanup(journal.close)
+        device = Device(name)
+        transport = MemoryTransport(self.files)
+        statuses = []
+
+        def run(work, done):
+            try:
+                result, error = work(), None
+            except Exception as failure:
+                result, error = None, failure
+            done(result, error)
+            return True
+
+        worker = HandoverWorker(journal, device, engine, transport, folder / "state" / "handover", lambda: install,
+                                run, run, on_change=statuses.append, now=lambda: self.clock[0])
+        return SimpleNamespace(engine=engine, journal=journal, device=device, transport=transport, worker=worker,
+                               install=install, statuses=statuses)
+
+    def host_world(self, pc, *, epoch=1, content=b"map-1"):
+        world = World(KEY, "TheIsland", "Crew Island", str(pc.install), has_verified_save=True, studio=True,
+                      managed_epoch=epoch, session_name="Crew Island")
+        write_saves(world, content)
+        pc.engine.worlds[KEY] = world
+        pc.engine._write(run=None)
+        world_saves.take(world, "pre-stop")
+        return world
+
+    def heartbeat(self, pc, role=None, *, epoch=1, source=None, superseded=()):
+        handovers = [] if role is None else [{
+            "handoverId": HANDOVER, "worldId": WORLD_ID, "role": role, "hostEpoch": epoch,
+            "expiresAt": EXPIRES, "sourceSnapshot": source}]
+        if superseded:
+            pc.journal.supersede(pc.device.command_identity, [{"worldId": WORLD_ID, "hostEpoch": e} for e in superseded])
+        pc.worker.heartbeat({"handovers": handovers, "supersededWorlds": []})
+
+    def source_snapshot(self):
+        report = self.a.device.reports[-1]
+        row = self.a.journal.handover(self.a.device.command_identity, HANDOVER)
+        return {"snapshotId": row["snapshot"], "sha256": report["sha256"], "sizeBytes": report["sizeBytes"]}
+
+    def status(self, pc):
+        return pc.statuses[-1][-1] if pc.statuses and pc.statuses[-1] else None
+
+    # ---------------------------------------------------------------------------------------
+    def test_happy_path_source_to_target(self):
+        world = self.host_world(self.a)
+        self.assertEqual(self.a.worker.features(), HANDOVER_FEATURES)
+        self.heartbeat(self.a, "source")
+        source = self.a.device.reports[-1]
+        self.assertEqual((source["role"], source["worldId"], source["hostEpoch"]), ("source", WORLD_ID, 1))
+        offered = self.files[WORLD_ID]
+        self.assertEqual((source["sha256"], source["sizeBytes"]), (offered[1], offered[2]))  # the exact archive
+        self.assertEqual(self.status(self.a).state, "sending")
+
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        replica = self.b.device.reports[-1]
+        self.assertEqual(replica["role"], "replica")
+        self.assertEqual((replica["sha256"], replica["sizeBytes"]), (source["sha256"], source["sizeBytes"]))
+        self.assertEqual(replica["sourceSnapshotId"], self.source_snapshot()["snapshotId"])
+        status = self.status(self.b)
+        self.assertEqual((status.role, status.state, status.message),
+                         ("target", "ready", "Ready — finish the handover on sharever.app."))
+        imported = self.b.engine.worlds[KEY]
+        self.assertTrue(imported.studio and imported.has_verified_save)
+        self.assertIsNone(imported.managed_epoch)  # set by its first start at the new epoch
+        self.assertEqual(imported.session_name, "Crew Island")
+        self.assertEqual((imported.directory / "TheIsland.ark").read_bytes(),
+                         (world.directory / "TheIsland.ark").read_bytes())
+        newest = world_saves.snapshots(imported)[-1]
+        self.assertEqual((newest.reason, newest.seq), ("handoff", 1))  # the source's seq travels with it
+        self.assertEqual(list((self.root / "b" / "state" / "handover" / "in").iterdir()), [])  # file cleaned up
+
+        # A heartbeat again: nothing is reported or offered twice.
+        reports = len(self.b.device.reports)
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        self.assertEqual(len(self.b.device.reports), reports)
+
+        # The owner completes it on sharever.app: A is superseded and keeps its files.
+        self.heartbeat(self.a, None, superseded=(1,))
+        status = self.status(self.a)
+        self.assertEqual((status.state, status.role), ("superseded", "source"))
+        self.assertTrue((world.directory / "TheIsland.ark").is_file())
+        self.assertEqual(list((self.root / "a" / "state" / "handover" / "out").iterdir()), [])
+
+    def test_source_waits_for_the_world_to_stop(self):
+        self.host_world(self.a)
+        self.a.engine.run = SimpleNamespace(world=KEY)
+        self.heartbeat(self.a, "source")
+        self.assertEqual(self.status(self.a).state, "waiting_for_stop")
+        self.assertEqual((self.a.device.reports, self.files), ([], {}))
+        self.a.engine.run = None
+        self.a.worker.tick()
+        self.assertEqual(self.status(self.a).state, "sending")
+
+    def test_transfer_failure_keeps_the_old_host_and_retries(self):
+        world = self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        self.b.transport.fail = True
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        status = self.status(self.b)
+        self.assertEqual((status.state, status.retrying), ("failed", True))
+        self.assertIn("Couldn’t download", status.error)
+        self.assertNotIn(KEY, self.b.engine.worlds)
+        self.assertEqual([report["role"] for report in self.b.device.reports], [])
+        self.assertEqual(self.status(self.a).state, "sending")  # the old host keeps its world and epoch
+        self.assertTrue((world.directory / "TheIsland.ark").is_file())
+        self.b.transport.fail = False
+        self.b.worker.tick()
+        self.assertEqual(self.status(self.b).state, "failed")  # waits before retrying
+        self.clock[0] += 31
+        self.b.worker.tick()
+        self.assertEqual(self.status(self.b).state, "ready")
+
+    def test_corrupted_package_is_refused(self):
+        self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        self.b.transport.corrupt = True  # bytes changed on the way: hash differs from the source's report
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        status = self.status(self.b)
+        self.assertEqual((status.state, status.retrying), ("failed", True))
+        self.assertIn("didn’t arrive intact", status.error)
+        self.assertNotIn(KEY, self.b.engine.worlds)
+        self.assertEqual(list((self.root / "b" / "state" / "handover" / "in").iterdir()), [])
+
+    def test_damaged_package_with_matching_hash_fails_without_importing(self):
+        self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        data, _, _ = self.files[WORLD_ID]
+        damaged = damage(data)
+        import hashlib
+        self.files[WORLD_ID] = (damaged, hashlib.sha256(damaged).hexdigest(), len(damaged))
+        source = self.source_snapshot() | {"sha256": self.files[WORLD_ID][1], "sizeBytes": len(damaged)}
+        self.heartbeat(self.b, "target", source=source)
+        status = self.status(self.b)
+        self.assertEqual((status.state, status.retrying), ("failed", False))
+        self.assertIn("damaged", status.error)
+        self.assertNotIn(KEY, self.b.engine.worlds)
+        self.assertEqual(self.b.device.reports, [])
+
+    def test_stale_import_is_refused_no_fork(self):
+        self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        # B already holds this world at the same seq (it was here before): importing would fork it.
+        mine = self.host_world(self.b, content=b"b-own")
+        self.b.engine.worlds[KEY] = mine.__class__(**{**mine.__dict__, "managed_epoch": None})
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        status = self.status(self.b)
+        self.assertEqual((status.state, status.retrying), ("failed", False))
+        self.assertIn("same or a newer save", status.error)
+        self.assertEqual((mine.directory / "TheIsland.ark").read_bytes(), b"b-own" * 1000)  # untouched
+        self.assertEqual(self.b.device.reports, [])
+
+    def test_superseded_world_is_never_packed_or_replicated(self):
+        self.host_world(self.a)
+        self.heartbeat(self.a, "source", superseded=(1,))
+        self.assertEqual((self.a.device.reports, self.files), ([], {}))
+        self.assertEqual(self.status(self.a).state, "superseded")
+        # B was superseded at epoch 2 already: an epoch-1 handover is stale there.
+        self.files[WORLD_ID] = (b"x", "0" * 64, 1)
+        self.heartbeat(self.b, "target", superseded=(2,),
+                       source={"snapshotId": str(uuid.uuid4()), "sha256": "0" * 64, "sizeBytes": 1})
+        self.assertEqual((self.b.transport.fetches, self.b.device.reports), ([], []))
+
+    def test_lower_epoch_than_seen_is_ignored(self):
+        self.host_world(self.a, epoch=3)
+        self.a.journal._store_fence(self.a.device.command_identity, WORLD_ID, 3, 0, 0)
+        self.a.journal.database.commit()
+        self.heartbeat(self.a, "source", epoch=2)
+        self.assertEqual((self.a.device.reports, self.files), ([], {}))
+
+    def test_report_rejection_fails_and_transient_errors_retry(self):
+        self.host_world(self.a)
+        self.a.device.answer = Reply(0)  # connection lost
+        self.heartbeat(self.a, "source")
+        status = self.status(self.a)
+        self.assertEqual((status.state, status.retrying), ("failed", True))
+        self.assertEqual(self.files, {})  # never offered before Sharever has the report
+        self.a.device.answer = Reply(409, error="conflict")
+        self.clock[0] += 11
+        self.a.worker.tick()
+        status = self.status(self.a)
+        self.assertEqual((status.state, status.retrying), ("failed", False))
+        self.assertEqual(self.files, {})
+
+    def test_restart_resumes_without_repeating_steps(self):
+        self.host_world(self.a)
+        self.a.device.answer = Reply(0)
+        self.heartbeat(self.a, "source")
+        row = self.a.journal.handover(self.a.device.command_identity, HANDOVER)
+        self.assertEqual(row["stage"], "packed")
+        package = Path(row["package"])
+        # A new Connect run: a fresh worker on the same journal continues with the report.
+        self.a.worker = HandoverWorker(self.a.journal, self.a.device, self.a.engine, self.a.transport,
+                                       self.root / "a" / "state" / "handover", lambda: self.a.install,
+                                       self.a.worker.submit, self.a.worker.spawn,
+                                       on_change=self.a.statuses.append, now=lambda: self.clock[0])
+        self.a.device.answer = None
+        self.heartbeat(self.a, "source")
+        self.assertEqual([report["sha256"] for report in self.a.device.reports][-1], row["sha256"])
+        self.assertTrue(package.is_file())
+        self.assertEqual(self.a.journal.handover(self.a.device.command_identity, HANDOVER)["stage"], "offered")
+
+    def test_retry_after_a_rejected_report(self):
+        self.host_world(self.a)
+        self.a.device.answer = Reply(409, error="conflict")
+        self.heartbeat(self.a, "source")
+        self.assertEqual((self.status(self.a).state, self.status(self.a).retrying), ("failed", False))
+        self.a.device.answer = None
+        self.assertTrue(self.a.worker.retry())  # the UI's "Try again" (HostingJobs.retry_handoff)
+        self.assertEqual(self.status(self.a).state, "sending")
+        self.assertEqual(len(self.a.device.reports), 2)
+
+    def test_safe_to_shut_down_once_the_target_confirmed_the_file(self):
+        self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        self.assertFalse(self.a.worker.safe_to_shutdown())
+        offered = {"sha256": self.a.transport.files[WORLD_ID][1], "worldId": WORLD_ID, "direction": "send", "size": 10, "bytes": 10,
+                   "state": "offered"}  # Sharever Network 0.4: an offer nobody has downloaded yet
+        self.a.transport.transfers = [offered]
+        self.a.worker.tick()
+        self.assertEqual(self.status(self.a).state, "sending")
+        self.assertIsNone(self.status(self.a).progress)
+        self.a.transport.transfers = [dict(offered, timesServed=1, peer="Bea")]
+        self.a.worker.tick()
+        self.assertEqual(self.status(self.a).state, "delivered")
+        self.assertIn("safe to turn off", self.status(self.a).message)
+        self.assertTrue(self.a.worker.safe_to_shutdown())
+
+    def test_target_uses_a_matching_crew_copy_instead_of_downloading(self):
+        from sharever_connect.replication import ReplicaStore
+
+        self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        data, digest, size = self.files[WORLD_ID]
+        store = ReplicaStore(self.root / "b" / "replicas")
+        incoming = self.root / "incoming.sharever-world"
+        incoming.write_bytes(data)
+        store.accept(WORLD_ID, incoming, digest, size)
+        self.b.worker.replicas = store
+        self.b.transport.fail = True  # the network is down: the crew copy is enough
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        self.assertEqual(self.status(self.b).state, "ready")
+        self.assertEqual(self.b.transport.fetches, [])
+
+
+@unittest.skipUnless(os.name == "nt", "the hosting engine's install lock is Windows-only")
+class ReplicationTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.clock = [1000.0]
+        install = self.root / "hosting"
+        (install / "server").mkdir(parents=True)
+        self.engine = ArkHosting(self.root / "state" / "ark-local-worlds.json", lambda evidence: None)
+        self.world = World(KEY, "TheIsland", "Crew Island", str(install), has_verified_save=True, studio=True,
+                           managed_epoch=2, session_name="Crew Island")
+        write_saves(self.world)
+        self.engine.worlds[KEY] = self.world
+        self.engine.run = SimpleNamespace(world=KEY, studio_scope=None)
+        self.transport = MemoryTransport()
+        self.states = []
+
+        def spawn(work, done):
+            try:
+                result, error = work(), None
+            except Exception as failure:
+                result, error = None, failure
+            done(result, error)
+
+        from sharever_connect.replication import ReplicaSender
+        self.sender = ReplicaSender(self.engine, self.transport, self.root / "out", spawn,
+                                    now=lambda: self.clock[0], clock=lambda: 5555.0, on_change=self.states.append)
+        from sharever_connect.ark_hosting import Phase
+        self.evidence = SimpleNamespace(process_running=True, phase=Phase.PLAYING)
+
+    def snapshot(self, content, reason):
+        (self.world.directory / "TheIsland.ark").write_bytes(content * 1000)
+        return world_saves.take(self.world, reason)[0]
+
+    def test_sends_the_newest_copy_on_save_and_on_the_interval_only(self):
+        self.snapshot(b"one", "automatic")
+        self.sender.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 1)  # first copy right away
+        state = self.states[-1]
+        self.assertEqual((state.world, state.last_sent, state.seq, state.error), (WORLD_ID, 5555.0, 1, ""))
+        self.sender.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 1)  # nothing new
+        self.snapshot(b"two", "automatic")
+        self.clock[0] += 600
+        self.sender.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 1)  # an autosave waits for the 30-minute interval
+        self.snapshot(b"three", "manual")
+        self.sender.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 2)  # a Save goes out soon
+        self.assertEqual(self.states[-1].seq, 3)
+        package = world_handoff.read_package(self.transport.offers[-1][1])
+        self.assertEqual((package.seq, package.host_epoch), (3, 2))
+        self.assertEqual(len(list((self.root / "out" / WORLD_ID).iterdir())), 1)  # newest only
+        self.snapshot(b"four", "manual")
+        self.clock[0] += 30
+        self.sender.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 2)  # throttled: two minutes between copies
+        self.clock[0] += 120
+        self.sender.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 3)
+
+    def test_never_while_stopped_and_failures_back_off(self):
+        self.snapshot(b"one", "manual")
+        from sharever_connect.ark_hosting import Phase
+        self.sender.tick(SimpleNamespace(process_running=False, phase=Phase.STOPPED))
+        self.assertEqual(self.transport.offers, [])
+        self.transport.fail = True
+        self.sender.tick(self.evidence)
+        self.assertIn("Couldn’t share", self.states[-1].error)
+        self.transport.fail = False
+        self.sender.tick(self.evidence)
+        self.assertEqual(self.transport.offers, [])  # waits before trying again
+        self.clock[0] += 301
+        self.sender.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 1)
+
+    def test_store_keeps_the_newest_verified_copy_only(self):
+        from sharever_connect.replication import ReplicaStore
+
+        store = ReplicaStore(self.root / "replicas")
+        first = world_handoff.export_package(self.world, self.snapshot(b"one", "manual"), self.root / "a",
+                                             world_id=WORLD_ID, host_epoch=2)
+        second = world_handoff.export_package(self.world, self.snapshot(b"two", "manual"), self.root / "b",
+                                              world_id=WORLD_ID, host_epoch=2)
+        store.accept(WORLD_ID, second.path, second.sha256, second.size)
+        self.assertEqual(store.newest(WORLD_ID)["seq"], second.seq)
+        with self.assertRaises(StaleHandoff):
+            store.accept(WORLD_ID, first.path, first.sha256, first.size)
+        self.assertFalse(first.path.exists())  # an older copy is not kept
+        self.assertEqual(store.matching(WORLD_ID, second.sha256, second.size).name.endswith(".sharever-world"), True)
+        self.assertIsNone(store.matching(WORLD_ID, first.sha256, first.size))
+        broken = self.root / "broken.sharever-world"
+        broken.write_bytes(b"not a zip")
+        with self.assertRaises(HandoffError):
+            store.accept(WORLD_ID, broken)
+        self.assertFalse(broken.exists())
+        self.assertEqual(len([item for item in (self.root / "replicas" / WORLD_ID).iterdir()
+                              if item.suffix == ".sharever-world"]), 1)
+
+
+def damage(data):
+    """A package whose map bytes changed but whose archive still opens."""
+    import io
+    source = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for item in source.infolist():
+            content = source.read(item)
+            if item.filename.endswith(".ark"):
+                content = b"X" + content[1:]
+            target.writestr(item.filename, content)
+    return out.getvalue()
+
+
+@unittest.skipUnless(os.name == "nt", "the hosting engine's install lock is Windows-only")
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.world = World(KEY, "TheIsland", "Crew Island", str(self.root / "hosting"), session_name="Crew Island",
+                           allow_steam_family_sharing=True)
+        write_saves(self.world)
+        self.snapshot, _ = world_saves.take(self.world, "pre-stop")
+
+    def export(self):
+        return world_handoff.export_package(self.world, self.snapshot, self.root / "out", world_id=WORLD_ID,
+                                            host_epoch=4)
+
+    def test_package_holds_saves_and_metadata(self):
+        package = self.export()
+        self.assertEqual(package.sha256, world_handoff.file_digest(package.path)[0])
+        self.assertEqual((package.world_id, package.host_epoch, package.seq, package.map, package.session_name,
+                          package.allow_shared_connections), (WORLD_ID, 4, self.snapshot.seq, "TheIsland",
+                                                              "Crew Island", True))
+        with zipfile.ZipFile(package.path) as archive:
+            self.assertEqual(sorted(archive.namelist()),
+                             ["handoff.json", "saves/12345.arkprofile", "saves/TheIsland.ark"])
+            self.assertEqual(json.loads(archive.read("handoff.json"))["format"], "sharever-world")
+
+    def test_tampering_is_detected(self):
+        package = self.export()
+        data = package.path.read_bytes()
+        cases = {"hash": lambda: world_handoff.read_package(package.path, sha256="0" * 64),
+                 "size": lambda: world_handoff.read_package(package.path, size=package.size + 1)}
+        for name, check in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(HandoffError):
+                    check()
+        changed = self.root / "changed.sharever-world"
+        changed.write_bytes(damage(data))
+        with self.assertRaises(HandoffError):
+            world_handoff.read_package(changed)
+        extra = self.root / "extra.sharever-world"
+        shutil.copy(package.path, extra)
+        with zipfile.ZipFile(extra, "a") as archive:
+            archive.writestr("saves/../evil.dll", b"x")
+        with self.assertRaises(HandoffError):
+            world_handoff.read_package(extra)
+        truncated = self.root / "truncated.sharever-world"
+        truncated.write_bytes(data[: len(data) // 2])
+        with self.assertRaises(HandoffError):
+            world_handoff.read_package(truncated)
+
+    def test_import_keeps_current_files_and_refuses_older(self):
+        for content in (b"map-2", b"map-3"):
+            (self.world.directory / "TheIsland.ark").write_bytes(content * 1000)
+            self.snapshot, _ = world_saves.take(self.world, "manual")
+        package = self.export()
+        self.assertEqual(package.seq, 3)
+        copy = World("b" * 32, "TheIsland", "Copy", str(self.root / "hosting"))
+        write_saves(copy, b"other")
+        world_handoff.install_package(copy, package)
+        items = world_saves.snapshots(copy)
+        self.assertEqual([(item.seq, item.reason) for item in items], [(1, "pre-import"), (3, "handoff")])
+        self.assertEqual(world_saves.verify(items[0]), None)
+        self.assertEqual((copy.directory / "TheIsland.ark").read_bytes(), b"map-3" * 1000)
+        self.assertEqual(json.loads((Path(copy.install) / "worlds" / copy.key / "history.jsonl")
+                                    .read_text().splitlines()[-1])["event"], "import")
+        (copy.directory / "TheIsland.ark").write_bytes(b"played" * 1000)
+        self.assertEqual(world_saves.take(copy, "manual")[0].seq, 4)  # seqs go on from the import
+        with self.assertRaises(StaleHandoff):
+            world_handoff.install_package(copy, package)  # the same seq again: no fork
+
+    def test_snapshot_report_contract(self):
+        payload = {"contract": 2, "worldId": WORLD_ID, "hostEpoch": 4, "role": "replica",
+                   "sha256": "a" * 64, "sizeBytes": 123, "sourceSnapshotId": str(uuid.uuid4())}
+        encode_request("snapshots/report", payload)
+        body = json.dumps({"snapshotId": str(uuid.uuid4())}).encode()
+        headers = {"x-sharever-contract": "2", "cache-control": "no-store", "content-type": "application/json"}
+        reply = decode_reply("snapshots/report", 200, headers, body, 0)
+        self.assertEqual(reply.error, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,6 @@
+netd/netd
+dist/
+bin/
+relay-deploy/sharever-netd
+*.exe
+__pycache__/

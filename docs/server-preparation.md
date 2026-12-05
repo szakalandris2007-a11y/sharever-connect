@@ -1,0 +1,34 @@
+# Windows game discovery and server preparation
+
+## Compatibility matrix
+
+- **Windows 11 x64 with 64-bit Python 3.12.** Preparation is supported on local fixed NTFS volumes. The app accepts ReFS, which has no physical test evidence yet. ARM64, Windows 10, network paths and redirected managed folders are outside this phase.
+- **ARK: Survival Evolved for Steam.** Client discovery uses app 346110 and the x64 client executable. Preparation uses the dedicated app 376030, Windows depot 376031 and the Steam public branch.
+- **ARK: Survival Ascended.** Client app 2399830 and dedicated app 2430930 are recognized separately. Hosting preparation applies only to ARK SE.
+- **SteamCMD and existing servers.** Discovery is read-only. Connect checks the Windows Steam registry and conventional folders, follows current and legacy library metadata across local drives, and validates the expected executable type. Use **Find installation** for nonstandard folders. Existing SteamCMD and servers are listed separately from Connect’s owned files.
+
+## Preparation and recovery
+
+Open **Worlds → Prepare ARK SE** and review the destination and approval prompt. Connect uses a separate managed folder with a 40 GiB initial free-space requirement. **Show details** lets you select another drive, choose a missed installation or check a detected build. Preparation never operates in an existing Steam library, client install, unrelated dedicated server or save folder.
+
+**Allow Steam Family Sharing**, under **Worlds → Show details**, is off by default, matching the Sharever web world editor. When enabled in the preparation confirmation, Connect writes `AllowSharedConnections=True` in the managed server’s `GameUserSettings.ini` under `[ServerSettings]`. Turning it off removes the explicit setting the next time you prepare that folder. Existing game installations and saves are outside this operation. [ARK Server configuration](https://ark.wiki.gg/wiki/Server_configuration)
+
+Connect retrieves Valve’s SteamCMD bootstrap over HTTPS, verifies its pinned SHA-256 and Authenticode publisher, and extracts only the expected executable. SteamCMD updates itself and retrieves server content from Steam. Connect validates the installed public build ID, depot manifest, completed install state, x64 executable and direct DLL dependencies before writing a local receipt. Official Microsoft installers are retrieved only when matching imports are missing, with signature checks before execution. Windows can ask for elevation for these side-by-side runtime packages. [Valve SteamCMD](https://developer.valvesoftware.com/wiki/SteamCMD) · [Microsoft Visual C++ 2013](https://support.microsoft.com/en-us/servicing/visual-studio/update/2020/11/update-for-visual-c-2013-redistributable-package) · [Microsoft DirectX June 2010](https://www.microsoft.com/en-us/download/details.aspx?id=8109)
+
+Canceling SteamCMD preserves the owned files and manifest for a subsequent validation and resume. If a Microsoft setup is already applying changes, cancellation takes effect after Windows setup exits. The installer uses a temporary Windows drive alias when necessary because SteamCMD’s bootstrapper rejected a Unicode folder during the live test. The alias points only to the same owned folder and is removed when SteamCMD finishes.
+
+SteamCMD rejected the explicit `-beta public` selector with `Missing configuration`. The unqualified `app_update 376030 validate` requests Steam’s default branch. The client verifies that default against the official public build and depot metadata and refuses an existing nonpublic managed installation. The existing retail client is discovered without changing its branch. [ARK publisher announcements](https://steamcommunity.com/app/346110/announcements)
+
+## Verification
+
+The Windows machine had one Steam installation and two libraries on separate volumes. Discovery found the ARK SE retail client on the relocated library, an existing public dedicated server, and a manually selected standalone dedicated test installation. Unicode paths, legacy library files, ARK SA separation and a clean discovery environment were also covered by fixtures.
+
+Valve reported server build `21241282`, Windows public depot manifest `6366771435093287465`, and the corresponding public retail app build `21291776`, which matched the installed client manifest. A fresh dedicated download reached 14%. With approval, 13,086,668,507 bytes of existing content data were seeded into the isolated folder, limited to matching Steam depot paths and sizes. SteamCMD was restarted through the new preparation path. No executable, config, mod or save files were seeded. The founder’s existing game and server folders were read-only throughout.
+
+The resumed installation passed Steam validation and Connect’s local checks. The receipt recorded public build `21241282`, depot manifest `6366771435093287465`, a Windows x64 executable with SHA-256 `6470c61c2329dc5139b663aa1112ece3f5c7d22648bcf13151a336661d06c336`, and 31 verified direct imports. The server answered a Steam query for The Island on loopback and reported ARK version `361.7`. Its query socket bound all interfaces despite the requested loopback address, so the trial used a temporary inbound firewall block for non-loopback sources, scoped to the disposable executable.
+
+The Steam Family Sharing client reached the disposable server and received “Shared accounts can not play on this server” with the setting off. After the same verified public build restarted with `AllowSharedConnections=True`, the founder confirmed they were in the game. The isolated server independently reported one connected player through the Steam query and created an `.arkprofile` in the disposable save folder. This verifies the matching public Steam client and dedicated build on this PC. After the trial, the test server was stopped, its temporary firewall block was removed, and the two application rules that Windows audit events attributed to the trial were removed. [ARK SE patch notes for the setting](https://ark.wiki.gg/wiki/ARK:_Survival_Evolved/Patch/312.74)
+
+Connect fetched and verified an official SteamCMD bootstrap from an empty folder. Official Microsoft Visual C++ 2013 and DirectX downloads passed publisher checks, and the isolated DirectX extraction produced a verified Microsoft setup. The required runtimes were present on the Windows host, so the system setup calls were intercepted during this test. A separate clean Windows OS was unavailable. The empty-folder bootstrap and clean-dependency fixtures do not establish clean-OS acceptance.
+
+All 43 Windows regression tests passed at 150% and 200% effective display scaling. The suite covers the Families option, explicit consent, managed-file isolation, transient download state and the existing desktop and device authorization behaviors.

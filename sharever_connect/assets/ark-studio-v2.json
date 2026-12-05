@@ -1,0 +1,2933 @@
+{
+  "sourceCommit": "270e40d4af6849ef45aa1007be0b9e564af299e0",
+  "catalogVersion": 2,
+  "allowedBranches": [
+    "public"
+  ],
+  "maps": [
+    {
+      "id": "TheIsland",
+      "name": "The Island",
+      "kind": "base",
+      "seed": 1
+    },
+    {
+      "id": "TheCenter",
+      "name": "The Center",
+      "kind": "free-dlc",
+      "seed": 2
+    },
+    {
+      "id": "ScorchedEarth_P",
+      "name": "Scorched Earth",
+      "kind": "expansion",
+      "seed": 3
+    },
+    {
+      "id": "Ragnarok",
+      "name": "Ragnarok",
+      "kind": "free-dlc",
+      "seed": 4
+    },
+    {
+      "id": "Aberration_P",
+      "name": "Aberration",
+      "kind": "expansion",
+      "seed": 5
+    },
+    {
+      "id": "Extinction",
+      "name": "Extinction",
+      "kind": "expansion",
+      "seed": 6
+    },
+    {
+      "id": "Valguero_P",
+      "name": "Valguero",
+      "kind": "free-dlc",
+      "seed": 7
+    },
+    {
+      "id": "Genesis",
+      "name": "Genesis: Part 1",
+      "kind": "expansion",
+      "seed": 8
+    },
+    {
+      "id": "CrystalIsles",
+      "name": "Crystal Isles",
+      "kind": "free-dlc",
+      "seed": 9
+    },
+    {
+      "id": "Gen2",
+      "name": "Genesis: Part 2",
+      "kind": "expansion",
+      "seed": 10
+    },
+    {
+      "id": "LostIsland",
+      "name": "Lost Island",
+      "kind": "free-dlc",
+      "seed": 11
+    },
+    {
+      "id": "Fjordur",
+      "name": "Fjordur",
+      "kind": "free-dlc",
+      "seed": 12
+    }
+  ],
+  "launchFlags": [
+    "-ForceAllowCaveFlyers",
+    "-AllowFlyerSpeedLeveling",
+    "-NoBattlEye",
+    "-servergamelog",
+    "-NoTransferFromFiltering",
+    "-EnableIdlePlayerKick",
+    "-DisableRailgunPVP",
+    "-pvedisallowtribewar",
+    "-structurememopts",
+    "-UseStructureStasisGrid",
+    "-StasisKeepControllers",
+    "-NoHangDetection",
+    "-NoDinos",
+    "-UseItemDupeCheck",
+    "-UseSecureSpawnRules",
+    "-AutoDestroyStructures",
+    "-DisableCustomFoldersInTributeInventories"
+  ],
+  "settings": [
+    {
+      "key": "AdminLogging",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowAnyoneBabyImprintCuddle",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowCaveBuildingPvE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowCaveBuildingPvP",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "AllowCrateSpawnsOnTopOfStructures",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowFlyerCarryPvE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowFlyingStaminaRecovery",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowHideDamageSourceFromLogs",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "AllowHitMarkers",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "AllowIntegratedSPlusStructures",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "AllowMultipleAttachedC4",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowRaidDinoFeeding",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowSharedConnections",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowTekSuitPowersInGenesis",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AllowThirdPersonPlayer",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "AlwaysAllowStructurePickup",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AlwaysNotifyPlayerLeft",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AutoDestroyDecayedDinos",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "AutoDestroyOldStructuresMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "AutoSavePeriodMinutes",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "15.0"
+    },
+    {
+      "key": "bForceCanRideFliers",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false
+    },
+    {
+      "key": "ClampItemSpoilingTimes",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ClampItemStats",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ClampResourceHarvestDamage",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "DayCycleSpeedScale",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DayTimeSpeedScale",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DestroyUnconnectedWaterPipes",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "DifficultyOffset",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DinoCharacterFoodDrainMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DinoCharacterHealthRecoveryMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DinoCharacterStaminaDrainMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DinoCountMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DinoDamageMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DinoResistanceMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DisableDinoDecayPvE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "DisableImprintDinoBuff",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "DisablePvEGamma",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "DisableStructureDecayPvE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "DisableWeatherFog",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "DontAlwaysNotifyPlayerJoined",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "EnableExtraStructurePreventionVolumes",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "EnablePvPGamma",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ExtinctionEventTimeInterval",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "FastDecayUnsnappedCoreStructures",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ForceAllStructureLocking",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "globalVoiceChat",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "HarvestAmountMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "HarvestHealthMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "IgnoreLimitMaxStructuresInRangeTypeFlag",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ItemStackSizeMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "KickIdlePlayersPeriod",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "3600.0"
+    },
+    {
+      "key": "MaxGateFrameOnSaddles",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "MaxHexagonsPerCharacter",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "2000000000"
+    },
+    {
+      "key": "MaxPersonalTamedDinos",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "MaxPlatformSaddleStructureLimit",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "75"
+    },
+    {
+      "key": "MaxTamedDinos",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "5000.0"
+    },
+    {
+      "key": "MaxTributeCharacters",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "10"
+    },
+    {
+      "key": "MaxTributeDinos",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "20"
+    },
+    {
+      "key": "MaxTributeItems",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "50"
+    },
+    {
+      "key": "NightTimeSpeedScale",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "NonPermanentDiseases",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "NPCNetworkStasisRangeScalePlayerCountStart",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "NPCNetworkStasisRangeScalePlayerCountEnd",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "NPCNetworkStasisRangeScalePercentEnd",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.55000001"
+    },
+    {
+      "key": "OnlyAutoDestroyCoreStructures",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "OnlyDecayUnsnappedCoreStructures",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "OverrideOfficialDifficulty",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "OverrideStructurePlatformPrevention",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "OxygenSwimSpeedStatMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PerPlatformMaxStructuresMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PersonalTamedDinosSaddleStructureCost",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "PlatformSaddleBuildAreaBoundsMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PlayerCharacterFoodDrainMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PlayerCharacterHealthRecoveryMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PlayerCharacterStaminaDrainMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PlayerCharacterWaterDrainMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PlayerDamageMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PlayerResistanceMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PreventDiseases",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventMateBoost",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventOfflinePvP",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventOfflinePvPInterval",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "PreventSpawnAnimations",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventTribeAlliances",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ProximityChat",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PvEAllowStructuresAtSupplyDrops",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PvEDinoDecayPeriodMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PvEStructureDecayPeriodMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PvPDinoDecay",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PvPStructureDecay",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "RaidDinoCharacterFoodDrainMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "RandomSupplyCratePoints",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ResourcesRespawnPeriodMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "ServerAutoForceRespawnWildDinosInterval",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "ServerCrosshair",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "ServerForceNoHUD",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ServerHardcore",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "serverPVE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ShowFloatingDamageText",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ShowMapPlayerLocation",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "StructureDamageMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "StructurePickupHoldDuration",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.5"
+    },
+    {
+      "key": "StructurePickupTimeAfterPlacement",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "30.0"
+    },
+    {
+      "key": "StructurePreventResourceRadiusMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "StructureResistanceMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "TamedDinoDamageMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "TamedDinoResistanceMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "TamingSpeedMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "TheMaxStructuresInRange",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "10500"
+    },
+    {
+      "key": "TribeLogDestroyedEnemyStructures",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "TribeNameChangeCooldown",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "15.0"
+    },
+    {
+      "key": "UseFjordurTraversalBuff",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "UseOptimizedHarvestingHealth",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "XPMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "CrossARKAllowForeignDinoDownloads",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "MinimumDinoReuploadInterval",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "noTributeDownloads",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventDownloadDinos",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventDownloadItems",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventDownloadSurvivors",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventUploadDinos",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventUploadItems",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "PreventUploadSurvivors",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "TributeCharacterExpirationSeconds",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "TributeDinoExpirationSeconds",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "86400"
+    },
+    {
+      "key": "TributeItemExpirationSeconds",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "86400"
+    },
+    {
+      "key": "CryopodNerfDamageMult",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0099999998"
+    },
+    {
+      "key": "CryopodNerfDuration",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "CryopodNerfIncomingDamageMultPercent",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "EnableCryopodNerf",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "EnableCryoSicknessPVE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bFilterCharacterNames",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bFilterChat",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bFilterTribeNames",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bAllowFlyerCarryPVE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableStructureDecayPvE",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ChatLogFileSplitIntervalSeconds",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "86400"
+    },
+    {
+      "key": "ChatLogFlushIntervalSeconds",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "86400"
+    },
+    {
+      "key": "ChatLogMaxAgeInDays",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "5"
+    },
+    {
+      "key": "DontRestoreBackup",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "EnableAFKKickPlayerCountPercent",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "EnableMeshBitingProtection",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "FreezeReaperPregnancy",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "LogChatMessages",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "MaxStructuresInSmallRadius",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "MaxStructuresToProcess",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "PreventOutOfTribePinCodeUse",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "RadiusStructuresInSmallRadius",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "ServerEnableMeshChecking",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "TribeMergeAllowed",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "TribeMergeCooldown",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "UpdateAllowedCheatersInterval",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "600.0"
+    },
+    {
+      "key": "UseExclusiveList",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ListenServerTetherDistanceMultiplier",
+      "file": "GameUserSettings.ini",
+      "section": "ServerSettings",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "SessionName",
+      "file": "GameUserSettings.ini",
+      "section": "SessionSettings",
+      "type": "text",
+      "repeatable": false,
+      "documentedDefault": "ARK #123456"
+    },
+    {
+      "key": "MaxPlayers",
+      "file": "GameUserSettings.ini",
+      "section": "/Script/Engine.GameSession",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "70"
+    },
+    {
+      "key": "AllowMultipleTamedUnicorns",
+      "file": "GameUserSettings.ini",
+      "section": "Ragnarok",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False",
+      "maps": [
+        "Ragnarok"
+      ]
+    },
+    {
+      "key": "EnableVolcano",
+      "file": "GameUserSettings.ini",
+      "section": "Ragnarok",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True",
+      "maps": [
+        "Ragnarok"
+      ]
+    },
+    {
+      "key": "UnicornSpawnInterval",
+      "file": "GameUserSettings.ini",
+      "section": "Ragnarok",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "24",
+      "maps": [
+        "Ragnarok"
+      ]
+    },
+    {
+      "key": "VolcanoIntensity",
+      "file": "GameUserSettings.ini",
+      "section": "Ragnarok",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1",
+      "maps": [
+        "Ragnarok"
+      ]
+    },
+    {
+      "key": "VolcanoInterval",
+      "file": "GameUserSettings.ini",
+      "section": "Ragnarok",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0",
+      "maps": [
+        "Ragnarok"
+      ]
+    },
+    {
+      "key": "Duration",
+      "file": "GameUserSettings.ini",
+      "section": "MessageOfTheDay",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "20"
+    },
+    {
+      "key": "Message",
+      "file": "GameUserSettings.ini",
+      "section": "MessageOfTheDay",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "AutoPvEStartTimeSeconds",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0",
+      "engineRange": [
+        0,
+        86400
+      ]
+    },
+    {
+      "key": "AutoPvEStopTimeSeconds",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0",
+      "engineRange": [
+        0,
+        86400
+      ]
+    },
+    {
+      "key": "BabyCuddleGracePeriodMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "BabyCuddleIntervalMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "BabyCuddleLoseImprintQualitySpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "BabyFoodConsumptionSpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "BabyImprintAmountMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "BabyImprintingStatScaleMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "BabyMatureSpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "bAllowUnclaimDinos",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "bAllowCustomRecipes",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "bAllowFlyerSpeedLeveling",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bAllowPlatformSaddleMultiFloors",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bAllowUnlimitedRespecs",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "BaseTemperatureMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "bAutoPvETimer",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bAutoPvEUseSystemTime",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bAutoUnlockAllEngrams",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableDinoBreeding",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableDinoRiding",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableDinoTaming",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableFriendlyFire",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableLootCrates",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableStructurePlacementCollision",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bFlyerPlatformAllowUnalignedDinoBasing",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bIgnoreStructuresPreventionVolumes",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bIncreasePvPRespawnInterval",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "bOnlyAllowSpecifiedEngrams",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bPassiveDefensesDamageRiderlessDinos",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bPvEAllowTribeWar",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "bPvEAllowTribeWarCancel",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bPvEDisableFriendlyFire",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bShowCreativeMode",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bUseCorpseLocator",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "bUseDinoLevelUpAnimations",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "bUseSingleplayerSettings",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bUseTameLimitForStructuresOnly",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "ConfigAddNPCSpawnEntriesContainer",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "ConfigOverrideItemCraftingCosts",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "ConfigOverrideItemMaxQuantity",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "ConfigOverrideNPCSpawnEntriesContainer",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "ConfigOverrideSupplyCrateItems",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "ConfigSubtractNPCSpawnEntriesContainer",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "CraftingSkillBonusMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "CraftXPMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "CropDecaySpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "CropGrowthSpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "CustomRecipeEffectivenessMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "CustomRecipeSkillMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "DestroyTamesOverLevelClamp",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "DinoClassDamageMultipliers",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "DinoClassResistanceMultipliers",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "DinoHarvestingDamageMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "3.2"
+    },
+    {
+      "key": "DinoSpawnWeightMultipliers",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "DinoTurretDamageMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "EggHatchSpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "EngramEntryAutoUnlocks",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "ExcludeItemIndices",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false
+    },
+    {
+      "key": "FastDecayInterval",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "43200"
+    },
+    {
+      "key": "FishingLootQualityMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0",
+      "engineRange": [
+        1,
+        5
+      ]
+    },
+    {
+      "key": "FuelConsumptionIntervalMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "GenericXPMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "GlobalCorpseDecompositionTimeMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "GlobalItemDecompositionTimeMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "GlobalPoweredBatteryDurabilityDecreasePerSecond",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "3.0"
+    },
+    {
+      "key": "GlobalSpoilingTimeMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "HairGrowthSpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0 (ASE), 0 (ASA)"
+    },
+    {
+      "key": "HarvestResourceItemAmountClassMultipliers",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "HarvestXPMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "IncreasePvPRespawnIntervalBaseAmount",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "60.0"
+    },
+    {
+      "key": "IncreasePvPRespawnIntervalCheckPeriod",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "300.0"
+    },
+    {
+      "key": "IncreasePvPRespawnIntervalMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "2.0"
+    },
+    {
+      "key": "ItemStatClamps[<attribute>]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "KillXPMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "LayEggIntervalMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "LevelExperienceRampOverrides",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "LimitNonPlayerDroppedItemsCount",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "LimitNonPlayerDroppedItemsRange",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "MatingIntervalMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "MatingSpeedMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "MaxAlliancesPerTribe",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false
+    },
+    {
+      "key": "MaxNumberOfPlayersInTribe",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "0"
+    },
+    {
+      "key": "MaxTribeLogs",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "400"
+    },
+    {
+      "key": "MaxTribesPerAlliance",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false
+    },
+    {
+      "key": "NPCReplacements",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "OverrideMaxExperiencePointsDino",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false
+    },
+    {
+      "key": "OverrideMaxExperiencePointsPlayer",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false
+    },
+    {
+      "key": "OverrideEngramEntries",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "OverrideNamedEngramEntries",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "OverridePlayerLevelEngramPoints",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false
+    },
+    {
+      "key": "PassiveTameIntervalMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[0]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[1]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[2]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[3]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[4]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[5]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[6]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[7]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[8]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[9]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[10]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_Player[11]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[0]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[1]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[2]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[3]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[4]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[5]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[6]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[7]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[8]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[9]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[10]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed[11]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[0]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[1]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[2]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[3]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[4]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[5]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[6]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[7]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[8]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[9]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[10]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Add[11]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[0]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[1]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[2]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[3]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[4]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[5]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[6]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[7]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[8]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[9]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[10]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoTamed_Affinity[11]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[0]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[1]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[2]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[3]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[4]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[5]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[6]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[7]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[8]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[9]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[10]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PerLevelStatsMultiplier_DinoWild[11]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[0]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[1]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[2]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[3]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[4]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[5]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[6]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[7]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[8]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[9]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[10]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerBaseStatMultipliers[11]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false
+    },
+    {
+      "key": "PlayerHarvestingDamageMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PoopIntervalMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "PreventBreedingForClassNames",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "text",
+      "repeatable": false
+    },
+    {
+      "key": "PreventDinoTameClassNames",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "text",
+      "repeatable": false
+    },
+    {
+      "key": "PreventOfflinePvPConnectionInvincibleInterval",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "5.0"
+    },
+    {
+      "key": "PreventTransferForClassNames",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "text",
+      "repeatable": false
+    },
+    {
+      "key": "PvPZoneStructureDamageMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "6.0"
+    },
+    {
+      "key": "ResourceNoReplenishRadiusPlayers",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "ResourceNoReplenishRadiusStructures",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "SpecialXPMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "StructureDamageRepairCooldown",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "180"
+    },
+    {
+      "key": "SupplyCrateLootQualityMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0",
+      "engineRange": [
+        1,
+        5
+      ]
+    },
+    {
+      "key": "TamedDinoCharacterFoodDrainMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "TamedDinoClassDamageMultipliers",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "TamedDinoClassResistanceMultipliers",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "TamedDinoTorporDrainMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "TribeSlotReuseCooldown",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "0.0"
+    },
+    {
+      "key": "UseCorpseLifeSpanMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "WildDinoCharacterFoodDrainMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "WildDinoTorporDrainMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "bHardLimitTurretsInRange",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bLimitTurretsInRange",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "True"
+    },
+    {
+      "key": "LimitTurretsNum",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "integer",
+      "repeatable": false,
+      "documentedDefault": "100"
+    },
+    {
+      "key": "LimitTurretsRange",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "10000.0"
+    },
+    {
+      "key": "AdjustableMutagenSpawnDelayMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "BaseHexagonRewardMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "bDisableHexagonStore",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableDefaultMapItemSets",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableGenesisMissions",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bDisableWorldBuffs",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bEnableWorldBuffScaling",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bGenesisUseStructuresPreventionVolumes",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "bHexStoreAllowOnlyEngramTradeOption",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "boolean",
+      "repeatable": false,
+      "documentedDefault": "False"
+    },
+    {
+      "key": "HexagonCostMultiplier",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    },
+    {
+      "key": "MutagenLevelBoost[<Stat_ID>]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "MutagenLevelBoost_Bred[<Stat_ID>]",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "structured",
+      "repeatable": true
+    },
+    {
+      "key": "WorldBuffScalingEfficacy",
+      "file": "Game.ini",
+      "section": "/script/shootergame.shootergamemode",
+      "type": "float",
+      "repeatable": false,
+      "documentedDefault": "1.0"
+    }
+  ]
+}

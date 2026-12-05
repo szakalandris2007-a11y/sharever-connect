@@ -1,0 +1,258 @@
+"""Per-user preferences and deliberately allowlisted diagnostic events."""
+
+import json
+import re
+import logging
+import os
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from enum import Enum
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+@dataclass(frozen=True)
+class Paths:
+    root: Path
+
+    @classmethod
+    def for_user(cls):
+        return cls(Path(os.environ["LOCALAPPDATA"]) / "Sharever" / "Connect")
+
+    @property
+    def state(self):
+        return self.root / "state"
+
+    @property
+    def logs(self):
+        return self.root / "logs"
+
+    @property
+    def runtime(self):
+        return self.root / "runtime"
+
+    def create(self):
+        for folder in (self.state, self.logs, self.runtime):
+            folder.mkdir(parents=True, exist_ok=True)
+
+
+AUTO_STOP_CHOICES = (15, 30, 60, 120)
+NEWS_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")   # the feed's id format (views/feed.py)
+NEWS_LIMIT = 200
+
+
+@dataclass(frozen=True)
+class Preferences:
+    reduce_motion: bool = False
+    keep_in_tray: bool = True
+    # Notifications, setup progress and auto-stop (until 0.3.0 these lived in connect-ui.json).
+    notifications: bool = True
+    notify_players: bool = True
+    guide_step: int = 0               # index into the setup guide's steps
+    guide_closed: bool = False        # finished or skipped: don't open the guide on launch again
+    setup_hidden: bool = False        # the Home "Get set up" card was hidden
+    welcomed: bool = False
+    invited: bool = False             # copied an invite, or a friend has played on a world here
+    hosted: bool = False              # a world has been hosted from this PC
+    auto_stop: bool = False
+    auto_stop_minutes: int = 30
+    idle_world: str | None = None     # world key that has had nobody playing since idle_since (epoch seconds)
+    idle_since: float | None = None
+    # News (until 0.3.0 in connect-news.json): ids opened on the News page, and ids ever loaded.
+    # news_known is None until a feed was first seen; that first feed is a baseline with no "What's new".
+    news_seen: tuple = ()
+    news_known: tuple | None = None
+
+
+DEFAULTS = asdict(Preferences())
+
+
+def news_ids(ids):
+    """``ids`` as stored: sorted, unique, at most NEWS_LIMIT."""
+    return tuple(sorted(set(ids)))[-NEWS_LIMIT:]
+
+
+def valid_preference(key, value):
+    if key not in DEFAULTS:
+        return False
+    if key == "auto_stop_minutes":
+        return type(value) is int and value in AUTO_STOP_CHOICES
+    if key == "guide_step":
+        return type(value) is int and 0 <= value < 32
+    if key == "idle_world":
+        return value is None or (type(value) is str and 0 < len(value) <= 200)
+    if key == "idle_since":
+        return value is None or (type(value) in (int, float) and value > 0)
+    if key in ("news_seen", "news_known"):
+        return (value is None and key == "news_known") or (
+            type(value) in (list, tuple) and len(value) <= NEWS_LIMIT
+            and all(type(item) is str and NEWS_ID.fullmatch(item) for item in value))
+    return type(value) is type(DEFAULTS[key])
+
+
+class StateError(Exception):
+    pass
+
+
+class PreferencesStore:
+    """preferences.json: a strict, versioned document written atomically.
+
+    Connect 0.2.x kept notification, setup-guide and auto-stop values in connect-ui.json next to
+    this file, and News read state in connect-news.json. load() moves them in once: values the
+    preferences document doesn't have yet are taken from the old files, the merged document is saved,
+    and only then are the old files removed. An old file that can't be read is left alone; one that
+    can be read but holds nothing valid is dropped.
+    """
+
+    VERSION = 1
+    LEGACY_UI = "connect-ui.json"
+    LEGACY_NEWS = "connect-news.json"
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    @property
+    def legacy_path(self):
+        return self.path.with_name(self.LEGACY_UI)
+
+    @property
+    def legacy_news_path(self):
+        return self.path.with_name(self.LEGACY_NEWS)
+
+    def load(self):
+        stored = self._read()
+        values = {**DEFAULTS, **stored}
+        found = []
+        for path, legacy in ((self.legacy_path, self._read_legacy()), (self.legacy_news_path, self._read_news())):
+            if legacy is not None:
+                values.update({key: value for key, value in legacy.items() if key not in stored})
+                found.append(path)
+        preferences = Preferences(**values)
+        if found:
+            try:
+                self.save(preferences)
+                for path in found:
+                    path.unlink(missing_ok=True)
+            except (OSError, StateError):
+                pass  # the old files stay and are read again next time
+        return preferences
+
+    def _read(self):
+        try:
+            with self.path.open("rb") as source:
+                data = source.read(16_385)
+        except FileNotFoundError:
+            return {}
+        except OSError as error:
+            raise StateError from error
+        try:
+            if len(data) > 16_384:
+                raise ValueError
+            doc = json.loads(data)
+            if type(doc) is not dict or type(doc.get("version")) is not int or doc["version"] != self.VERSION:
+                raise ValueError
+            values = doc["preferences"]
+            if type(values) is not dict:
+                raise ValueError
+            known = {key: value for key, value in values.items() if key in DEFAULTS}
+            if not all(valid_preference(key, value) for key, value in known.items()):
+                raise ValueError
+            return {key: news_ids(value) if key.startswith("news_") and value is not None else value
+                    for key, value in known.items()}
+        except (ValueError, KeyError) as error:
+            raise StateError from error
+
+    def _read_legacy(self):
+        """Valid values from connect-ui.json, {} when it holds none, None when there is no readable file."""
+        try:
+            with self.legacy_path.open("rb") as source:
+                data = source.read(16_385)
+        except OSError:
+            return None
+        try:
+            doc = json.loads(data)
+        except ValueError:
+            return {}
+        if type(doc) is not dict or doc.get("version") != 1 or type(doc.get("values")) is not dict:
+            return {}
+        return {key: value for key, value in doc["values"].items()
+                if key not in ("reduce_motion", "keep_in_tray") and valid_preference(key, value)}
+
+    def _read_news(self):
+        """News state from connect-news.json, {} when it holds none, None when there is no readable file."""
+        try:
+            with self.legacy_news_path.open("rb") as source:
+                data = source.read(64 * 1024)
+        except OSError:
+            return None
+        try:
+            doc = json.loads(data)
+        except ValueError:
+            return {}
+        if type(doc) is not dict or doc.get("version") != 1:
+            return {}
+        values = {}
+        for key, name in (("news_seen", "seen"), ("news_known", "known")):
+            items = doc.get(name, [])
+            if type(items) is list:
+                values[key] = news_ids(item for item in items if type(item) is str and NEWS_ID.fullmatch(item))
+        return values
+
+    def save(self, preferences: Preferences):
+        temp_path = None
+        try:
+            with NamedTemporaryFile(dir=self.path.parent, delete=False) as pending:
+                temp_path = Path(pending.name)
+                pending.write(json.dumps({"version": self.VERSION, "preferences": asdict(preferences)}).encode("utf-8"))
+                pending.flush()
+                os.fsync(pending.fileno())
+            temp_path.replace(self.path)
+        except OSError as error:
+            raise StateError from error
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+
+class Event(Enum):
+    STARTED = "app_started"
+    ACTIVATED = "app_activated"
+    TRAY = "window_hidden_to_tray"
+    EXIT = "app_exit"
+    STATE_READ_FAILED = "preferences_read_failed"
+    STATE_WRITE_FAILED = "preferences_write_failed"
+    WEB_OPEN_FAILED = "web_open_failed"
+    HOST_STATUS_UNAVAILABLE = "host_status_unavailable"
+    DEVICE_WAITING = "device_waiting"
+    DEVICE_CONNECTED = "device_connected"
+    DEVICE_LOST = "device_connection_lost"
+    DEVICE_RECONNECT = "device_reconnect_required"
+    ARK_JOIN = "ark_join"
+
+
+class Diagnostics:
+    """Events have no free-text fields, identifiers, paths, or exception messages."""
+
+    def __init__(self, file: Path):
+        self.sink = RotatingFileHandler(file, maxBytes=256 * 1024, backupCount=2, encoding="utf-8")
+
+    def record(self, event: Event, *, join_attempt=None, join_stage=None):
+        if not isinstance(event, Event):
+            raise TypeError("Diagnostics require an allowlisted event")
+        data = {
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "event": event.value,
+        }
+        if event is Event.ARK_JOIN:
+            from uuid import UUID
+
+            from .ark_join import JoinStage
+
+            if not isinstance(join_attempt, UUID) or not isinstance(join_stage, JoinStage):
+                raise TypeError("ARK join diagnostics require an attempt and an allowlisted stage")
+            data.update(attempt=join_attempt.hex, stage=join_stage.value[0])
+        self.sink.handle(logging.LogRecord("sharever", logging.INFO, "", 0, json.dumps(data), (), None))
+
+    def close(self):
+        self.sink.close()

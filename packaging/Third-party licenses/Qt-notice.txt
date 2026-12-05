@@ -1,0 +1,8 @@
+Sharever Connect uses the unmodified Qt 6.12.1 and Qt for Python 6.12.1 libraries under the GNU LGPL version 3. See LGPL-3.0.txt and GPL-3.0.txt.
+
+Corresponding upstream source for the distributed versions:
+Qt Base: https://github.com/qt/qtbase/tree/v6.12.1
+Qt SVG: https://github.com/qt/qtsvg/tree/v6.12.1
+Qt for Python and Shiboken: https://github.com/pyside/pyside-setup/tree/v6.12.1
+
+The installed libraries and Qt Python binary modules are separate files. The LGPL permits replacing those files with compatible modified versions and reverse engineering for debugging such changes.

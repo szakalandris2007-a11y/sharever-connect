@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "theme": "Obsidian & Crimson",
+  "colors": {
+    "canvas": "#080809",
+    "surface": "#101012",
+    "elevated": "#151518",
+    "hover": "#1C1C20",
+    "border": "#29292E",
+    "accent": "#E63946",
+    "accentAction": "#CF2F3F",
+    "accentHighlight": "#FF5252",
+    "text": "#F5F5F7",
+    "secondary": "#A1A1AA",
+    "subtle": "#8A8A93",
+    "muted": "#71717A",
+    "success": "#4ADE80",
+    "warning": "#FBBF24",
+    "error": "#F87171"
+  },
+  "typography": {
+    "desktop": "Geist",
+    "mono": "Geist Mono",
+    "fallback": "Segoe UI"
+  },
+  "desktop": {
+    "defaultWindow": [1080, 720],
+    "minimumWindow": [820, 560],
+    "sidebar": 224,
+    "compactSidebar": 68,
+    "compactBreakpoint": 940
+  }
+}

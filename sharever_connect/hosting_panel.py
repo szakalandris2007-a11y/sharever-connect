@@ -1,0 +1,921 @@
+"""A small Worlds panel backed by a serialized local hosting worker."""
+
+import logging
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QMessageBox, QProgressBar
+
+from .ark_client_settings import LAN, preset_filter
+from .ark_hosting import ArkHosting, Evidence, HOST_ERRORS, Phase
+from .ark_join import (
+    JOIN_WAIT, STEAM_LAUNCH, ClientState, JoinStage, active_steam_account, ark_client_state, check_client,
+)
+from .ark_worlds import MAPS
+from .components import Toggle, button, label
+from .game_discovery import discover
+from .handover import with_seconds_left
+from .local import Event
+from .network_link import NetworkLink, guest_port_map
+from .pages import surface
+from .preparation_io import PrepareError
+from .server_preparation import RECEIPT
+
+log = logging.getLogger("sharever_connect.hosting")
+
+
+class HostingJobs(QObject):
+    observed = Signal(object)
+    completed = Signal(object, str, bool)
+    changed = Signal()
+    join_checked = Signal(object, object, object)
+    join_observed = Signal(object, bool)
+    network_seen = Signal(object)
+    client_seen = Signal(object)
+    crew_seen = Signal(object, object)
+    assistant_seen = Signal(object, object)
+
+    def __init__(self, paths, preparation, parent=None, *, diagnostics=None, managed_authorized=lambda: False,
+                 network=None, network_firewall=None, crew=None, display_name=lambda: None,
+                 assistant=None):
+        """``network``: a factory for Sharever Network's supervisor (see network_link), or None for none.
+        ``network_firewall``: Sharever Network's firewall rule (network_firewall.FirewallRule). Connect only
+        asks Windows for it through allow_network_firewall().
+        ``crew``: returns the crew's joinable worlds from sharever.app (network/joinable; blocking, run on
+        its own thread), or None while that isn't available. ``display_name``: this PC's name for the crew.
+        ``assistant``: assistant.AssistantClient for Ask Sharever (search, ask, help_feedback), or None."""
+        super().__init__(parent)
+        self.preparation = preparation
+        self.state_dir = paths.state
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-host")
+        self.engine = ArkHosting(paths.state / "ark-local-worlds.json", self.observed.emit)
+        self.evidence = Evidence(process_running=None)
+        self.worlds = ()
+        self.busy = False
+        self.web_notice = ""
+        self.web_progress = None
+        self.pending = 0
+        self.closed = False
+        self.diagnostics = diagnostics
+        self.managed_authorized = managed_authorized
+        self.join_id = None
+        self.join_target = None
+        self.join_stage = None
+        self.join_deadline = 0.0
+        self.join_started = None
+        self.steam_handoff_until = 0.0
+        self.join_managed = False
+        self.join_preflight = None
+        self.guest_saw_client = False
+        self.handovers = ()
+        self.replica = None              # replication.ReplicaState of the running world
+        self.handover_retry = None       # set by CommandJobs: retries failed handover steps
+        self.handover_safe = lambda: False
+        self.network = (NetworkLink(network, self.network_seen.emit, network_firewall)
+                        if network is not None else None)
+        self.network_seen.connect(self._network_status, Qt.ConnectionType.QueuedConnection)
+        self.display_name = display_name
+        self.crew = crew
+        self.crew_worlds = []            # [{worldId, name, hostName, running, ports, map}], from refresh_crew_worlds()
+        self.transfer_samples = {}       # (transfer, direction) -> (monotonic time, bytes, bytes/s)
+        self.crew_error = ""
+        self.crew_fetching = False
+        self.crew_next = 0.0
+        self.crew_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-crew") if crew else None
+        self.crew_seen.connect(self._crew_received, Qt.ConnectionType.QueuedConnection)
+        # Ask Sharever: calls run on their own threads and answer through the caller's callback.
+        self.assistant = assistant
+        self.assistant_reader = (ThreadPoolExecutor(max_workers=2, thread_name_prefix="sharever-ask")
+                                 if assistant is not None else None)
+        self.assistant_seen.connect(self._assistant_received, Qt.ConnectionType.QueuedConnection)
+        self.client_seen.connect(self._client_seen, Qt.ConnectionType.QueuedConnection)
+        self.observed.connect(self._receive, Qt.ConnectionType.QueuedConnection)
+        self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
+        self.join_checked.connect(self._checked_join, Qt.ConnectionType.QueuedConnection)
+        self.join_observed.connect(self._observe_join, Qt.ConnectionType.QueuedConnection)
+        self.timer = QTimer(self)
+        self.timer.setInterval(2500)
+        self.timer.timeout.connect(self.poll)
+        QTimer.singleShot(0, self, self.initialize)
+
+    def active(self):
+        return self.busy or self.evidence.process_running
+
+    def initialize(self):
+        if not self.closed:
+            self.submit(self.engine.restore)
+            self.timer.start()
+
+    def _receive(self, evidence):
+        if self.network is not None:
+            self._sync_host(evidence)
+            evidence = replace(evidence, **self._network_fields(self.network.status))
+        evidence = self._with_handover(evidence)
+        self.evidence = evidence
+        self.changed.emit()
+
+    @property
+    def visit_target(self):
+        """The friend's world as ARK sees it on this PC: the join target with the ports netd really
+        mirrors here (moved aside while this PC hosts on the same ports), or the join target itself."""
+        target = self.join_target
+        if target is None or not target.remote or self.network is None:
+            return target
+        visit = self.network.status.world(target.world)
+        if visit is None or not visit.local_ports:
+            return target
+        game, query = visit.local_port(target.game_port), visit.local_port(target.query_port)
+        if (game, query) == (target.game_port, target.query_port):
+            return target
+        try:
+            return replace(target, game_port=game, query_port=query)
+        except ValueError:
+            return target
+
+    # Transfers for the UI ----------------------------------------------------------------------------
+    def _network_fields(self, status):
+        return {"network": self._named(status), "transfers": self._timed(status.transfers if status else ())}
+
+    def _timed(self, transfers):
+        """``transfers`` with seconds_left, from the rate seen between status reads (netd paces relay
+        transfers at 12 Mbit/s, which is the estimate until a rate has been seen)."""
+        from .network_link import RELAY_RATE
+
+        now = time.monotonic()
+        samples, timed = {}, []
+        for item in transfers:
+            key = (item["transfer"], item["direction"])
+            previous = self.transfer_samples.get(key)
+            rate = previous[2] if previous else None
+            if previous and now - previous[0] >= 1 and item["bytes"] > previous[1]:
+                seen = (item["bytes"] - previous[1]) / (now - previous[0])
+                rate = seen if rate is None else 0.7 * rate + 0.3 * seen
+                samples[key] = (now, item["bytes"], rate)
+            else:
+                samples[key] = previous if previous and item["bytes"] == previous[1] else (now, item["bytes"], rate)
+            left = None
+            if item["state"] in ("waiting", "running", "verifying") and item["size"] > item["bytes"]:
+                left = round((item["size"] - item["bytes"]) / (rate or RELAY_RATE))
+            timed.append(dict(item, seconds_left=left))
+        self.transfer_samples = samples
+        return tuple(timed)
+
+    # Names for the UI ------------------------------------------------------------------------------
+    def _named(self, status):
+        """``status`` with world_name/host_name filled in from local worlds, the join target and the crew list."""
+        if status is None or not status.worlds:
+            return status
+        named = []
+        for world in status.worlds:
+            key = uuid.UUID(world.world).hex
+            crew = next((item for item in self.crew_worlds if item["worldId"] == world.world), None)
+            if world.role == "host":
+                local = self.engine.worlds.get(key)
+                name = local.title if local is not None else crew["name"] if crew else None
+                host = self._self_name()
+            else:
+                target = self.join_target if self.join_target is not None and self.join_target.remote else None
+                name = (crew["name"] if crew else None) or (
+                    target.session if target is not None and uuid.UUID(target.world).hex == key else None)
+                host = (crew["hostName"] if crew and crew["hostName"] else None) or world.host_name
+            named.append(replace(world, world_name=world.world_name or name, host_name=host))
+        return replace(status, worlds=tuple(named))
+
+    def _self_name(self):
+        try:
+            name = self.display_name()
+        except Exception:
+            name = None
+        return name[:40] if isinstance(name, str) and name.strip() else None
+
+    # Crew worlds -----------------------------------------------------------------------------------
+    def refresh_crew_worlds(self):
+        """Ask sharever.app for the crew's joinable worlds, on its own thread. Returns False when it can't now
+        (no source, already asking, or asked in the last few seconds); the list lands in ``crew_worlds``."""
+        if self.closed or self.crew_reader is None or self.crew_fetching or time.monotonic() < self.crew_next:
+            return False
+        self.crew_fetching = True
+        self.crew_next = time.monotonic() + 5
+
+        def read():
+            try:
+                self.crew_seen.emit(self.crew(), None)
+            except Exception as error:
+                self.crew_seen.emit(None, error)
+
+        self.crew_reader.submit(read)
+        return True
+
+    def _crew_received(self, items, error):
+        self.crew_fetching = False
+        if self.closed:
+            return
+        if error is not None or items is None:
+            self.crew_error = "Couldn’t load your crew’s worlds. Connect tries again."
+        else:
+            self.crew_worlds = crew_worlds(items)
+            self.crew_error = ""
+        self.crew_next = time.monotonic() + 30
+        if self.network is not None:
+            self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(self.network.status)))
+        self.changed.emit()
+
+    # Ask Sharever ------------------------------------------------------------------------------------
+    # The Help page's EngineHelpBackend calls these. Callbacks run on the UI thread with
+    # (status, doc): the HTTP status, 0 when no answer came back, and the JSON reply or None.
+    # Questions, answers and context are never logged.
+    def can_ask(self):
+        return self.assistant is not None and self.assistant.device_token() is not None
+
+    def search(self, query, callback=lambda status, doc: None):
+        """Search the help pages. Returns False (and never calls back) when it can't run now."""
+        return self._assistant_job(lambda: self.assistant.search(query), callback)
+
+    def ask(self, question, context=None, conversation_id=None, callback=lambda status, doc: None):
+        """Ask the assistant. ``context`` comes from assistant.build_context and is checked again."""
+        return self._assistant_job(lambda: self.assistant.ask(question, context, conversation_id), callback)
+
+    def help_feedback(self, conversation_id, helpful):
+        """Whether an answer helped. Fire and forget."""
+        return self._assistant_job(lambda: self.assistant.feedback(conversation_id, helpful), lambda *reply: None)
+
+    def world_details(self):
+        """{"modIds", "settings"} of the running (or last shown) world for the Help page's context.
+
+        Settings are read from the world's own GameUserSettings.ini and Game.ini and are already
+        allowlisted (gameplay numbers and switches only, assistant.clean_settings); never a password,
+        name, message, port or path. Empty when there is no world or its files can't be read.
+        """
+        from .ark_studio_config import SAFE_INI_SIZE, Ini, decode_ini
+        from .assistant import MOD_ID, MOD_LIMIT, clean_settings
+
+        evidence = self.evidence
+        run = self.engine.run
+        key = run.world if run is not None else evidence.world
+        world = self.engine.worlds.get(key) if key else None
+        mods = evidence.studio_mods.mods if evidence.studio_mods is not None and evidence.world == key else ()
+        details = {"modIds": [mod for mod in mods if isinstance(mod, str) and MOD_ID.fullmatch(mod)][:MOD_LIMIT],
+                   "settings": {}}
+        if world is None:
+            return details
+        found, repeated = {}, set()
+        for name in ("GameUserSettings.ini", "Game.ini"):
+            path = world.server / "ShooterGame/Saved/Config/WindowsServer" / name
+            try:
+                with path.open("rb") as source:
+                    raw = source.read(SAFE_INI_SIZE + 1)
+                if len(raw) > SAFE_INI_SIZE:
+                    continue
+                lines = Ini(decode_ini(raw)[0]).lines
+            except Exception:
+                continue
+            for line in lines:
+                if line.key:
+                    folded = line.key.casefold()
+                    if folded in found or folded in repeated:
+                        repeated.add(folded)
+                        found.pop(folded, None)
+                    else:
+                        found[folded] = line.value.strip()
+        details["settings"] = clean_settings(found)
+        return details
+
+    def _assistant_job(self, work, callback):
+        if self.closed or self.assistant_reader is None:
+            return False
+
+        def run():
+            try:
+                reply = work()
+            except Exception:
+                reply = (0, None)
+            self.assistant_seen.emit(callback, reply)
+
+        try:
+            self.assistant_reader.submit(run)
+        except RuntimeError:
+            return False
+        return True
+
+    def _assistant_received(self, callback, reply):
+        if self.closed:
+            return
+        try:
+            callback(*reply)
+        except Exception as error:
+            log.warning("The Help page could not take a reply (%s)", type(error).__name__)  # no text: it may quote the question
+
+    # Host handover for the UI ----------------------------------------------------------------------
+    @property
+    def handoff(self):
+        """The handover the UI shows now (views.state.Handoff), or None. Active ones first."""
+        from .views.state import Handoff
+
+        statuses = self.handovers
+        if not statuses:
+            return None
+        status = next((item for item in reversed(statuses) if item.state not in ("superseded",)), statuses[-1])
+        key = uuid.UUID(status.world).hex
+        local = self.engine.worlds.get(key)
+        crew = next((item for item in self.crew_worlds if item["worldId"] == status.world), None)
+        name = local.title if local is not None else crew["name"] if crew else ""
+        if status.state == "failed":
+            return Handoff("failed", name, error=status.error)
+        if status.state in ("ready", "delivered"):
+            return Handoff("ready", name, step=status.message)
+        if status.state == "superseded":
+            return Handoff("superseded", name, step=status.message)
+        if status.state in ("sending", "fetching") and status.progress is not None:
+            left = with_seconds_left((status,), self.evidence.transfers)[0].seconds_left
+            return Handoff("progress", name, step=status.message, done=status.progress, seconds_left=left)
+        return Handoff("handing_off", name, step=status.message)
+
+    def set_handovers(self, statuses):
+        """Host handover statuses (handover.HandoverStatus) from CommandJobs, shown as evidence.handovers."""
+        if self.closed:
+            return
+        self.handovers = tuple(statuses)
+        self.evidence = self._with_handover(self.evidence)
+        self.changed.emit()
+
+    def set_replica(self, state):
+        """Crew replication state (replication.ReplicaState) from CommandJobs."""
+        if self.closed:
+            return
+        self.replica = state
+        self.evidence = self._with_handover(self.evidence)
+        self.changed.emit()
+
+    def _with_handover(self, evidence):
+        replica = self.replica
+        same = replica is not None and evidence.world is not None and replica.world is not None and (
+            uuid.UUID(replica.world).hex == evidence.world)
+        return replace(evidence, handovers=with_seconds_left(self.handovers, evidence.transfers),
+                       replica_last_sent=replica.last_sent if same else None,
+                       replica_targets=replica.targets if same else (),
+                       safe_to_shutdown=bool(self.handover_safe()) and evidence.process_running is not True)
+
+    def retry_handoff(self):
+        """Try a failed host handover step again now. Returns False when there is nothing to retry."""
+        if self.closed or self.handover_retry is None:
+            return False
+        return bool(self.handover_retry())
+
+    # Sharever Network --------------------------------------------------------------------------
+    @staticmethod
+    def network_world(key):
+        """The Sharever world id of a local world (its key is the id's hex form)."""
+        return str(uuid.UUID(hex=key))
+
+    def _sync_host(self, evidence):
+        """Share a Live world's game ports; stop sharing once its server is gone."""
+        target = evidence.join_target
+        if (evidence.process_running is True and evidence.phase in (Phase.READY, Phase.PLAYING)
+                and target is not None and not target.remote):
+            self.network.host(self.network_world(target.world), target.game_port, target.query_port)
+        elif evidence.process_running is False:
+            self.network.stop_host()
+
+    def _network_status(self, status):
+        if self.closed:
+            return
+        self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(status)))
+        self._follow_remote_join()
+        self.changed.emit()
+
+    def _follow_remote_join(self):
+        target = self.join_target
+        if target is None or not target.remote or self.join_stage is not JoinStage.IN_GAME:
+            return
+        status = self.network.status
+        visit = status.world(self.network.guest_world) if self.network.guest_world else None
+        if status.state == "error":
+            self.network.leave()
+            self._join_status(JoinStage.NETWORK_UNAVAILABLE)
+        elif visit is not None and visit.game_traffic == "on" and visit.active_game_sessions > 0:
+            self._join_status(JoinStage.CONNECTED)
+        elif time.monotonic() >= self.join_deadline:
+            # The friend's world stays mirrored: ARK may still be loading.
+            self._join_status(JoinStage.JOIN_UNCONFIRMED if visit is not None and visit.members_connected
+                              else JoinStage.NETWORK_UNAVAILABLE)
+
+    def allow_network_firewall(self):
+        """Ask Windows (one UAC prompt) for the "Sharever Network" firewall rule.
+
+        The UI calls this after explaining why, when ``evidence.network.firewall`` is "needs_permission"
+        or "declined" (a retry). Returns False when there is nothing to ask. The answer shows up as
+        ``evidence.network.firewall`` ("asking", then "ok" or "declined"). Sharever Network runs either
+        way; without the rule friends may connect through Sharever's relay only.
+        """
+        if self.network is None or self.closed:
+            return False
+        return self.network.allow_firewall()
+
+    def _client_seen(self, state):
+        """While mirroring a friend's world: leave once ARK has closed again."""
+        if self.closed or self.network is None or not self.network.guest:
+            return
+        if state is ClientState.CLOSED:
+            if self.guest_saw_client and time.monotonic() >= self.steam_handoff_until:
+                self.leave_friend()
+        else:
+            self.guest_saw_client = True
+
+    def local_ports(self):
+        """UDP ports this PC's own world uses (ARK's defaults while they aren't known yet)."""
+        evidence = self.evidence
+        if evidence.process_running is not True:
+            return set()
+        target = evidence.join_target
+        if target is not None and not target.remote:
+            return set(target.remote_ports)
+        if evidence.local_port is not None and evidence.local_query_port is not None:
+            return {evidence.local_port, evidence.local_port + 1, evidence.local_query_port}
+        return {7777, 7778, 27015}
+
+    def _complete(self, worlds, error, action):
+        self.pending -= 1
+        if action:
+            self.busy = False
+        self.worlds = worlds
+        self.changed.emit()
+
+    def submit(self, operation, *, action=False):
+        if self.closed or self.busy or (self.pending and not action):
+            return False
+        self.pending += 1
+        self.busy = action
+        self.changed.emit()
+
+        def run():
+            try:
+                operation()
+            except HOST_ERRORS as error:
+                # Preserve raw vendor output, paths, and credentials inside the worker.
+                problem = str(error) if isinstance(error, PrepareError) else (
+                    "Connect couldn’t complete the local server operation. Check that the game and your storage are available.")
+                self.engine.observe()
+            else:
+                problem = ""
+            self.completed.emit(tuple(world for world in self.engine.worlds.values() if not world.studio), problem, action)
+
+        self.worker.submit(run)
+        return True
+
+    def poll(self):
+        target = self.join_target
+        remote = target is not None and target.remote
+        attempt = self.join_id if self.join_stage is JoinStage.IN_GAME and not remote else None
+        guest = self.network is not None and self.network.guest
+        if self.network is not None:
+            self.network.refresh()
+            self._follow_remote_join()
+
+        def observe():
+            self.engine.observe()
+            if guest:
+                try:
+                    self.client_seen.emit(ark_client_state())
+                except HOST_ERRORS:
+                    pass
+            if attempt is not None:
+                confirmed = False
+                try:
+                    if ark_client_state() is ClientState.OPEN:
+                        confirmed = self.engine.joined_account(target, active_steam_account())
+                except HOST_ERRORS:
+                    pass
+                self.join_observed.emit(attempt, confirmed)
+
+        self.submit(observe)
+
+    @property
+    def joining(self):
+        return self.join_stage in (JoinStage.CHECKING, JoinStage.IN_GAME)
+
+    def _join_status(self, stage):
+        self.join_stage = stage
+        if self.diagnostics is not None:
+            self.diagnostics.record(Event.ARK_JOIN, join_attempt=self.join_id, join_stage=stage)
+        self.changed.emit()
+
+    def request_join(self):
+        """Open ARK through Steam and watch for this PC's Steam account on the server's roster.
+
+        The player picks the world in ARK's LAN list; Connect never injects a
+        connect command or a Steam invite.
+        """
+        target = self.evidence.join_target
+        if self.joining or self.closed or self.busy or target is None:
+            return
+        self.join_id, self.join_target = uuid.uuid4(), target
+        self.join_started = time.monotonic()  # for the elapsed time shown while waiting
+        if self.evidence.studio_mods is not None and not self.managed_authorized():
+            self._join_status(JoinStage.NOT_AUTHORIZED)
+            return
+        self._join_status(JoinStage.CHECKING)
+        attempt = self.join_id
+
+        def preflight():
+            client = None
+            try:
+                inventory = discover()
+                problem = check_client(inventory) or self.engine.check_join_target(target)
+                if problem is None:
+                    client = ark_client_state()
+                    if client is ClientState.CLOSED:
+                        # ARK opens on its LAN list with this world in it; the player clicks Join.
+                        preset_filter(inventory.installations, LAN, self.state_dir)
+            except HOST_ERRORS:
+                problem = JoinStage.SERVER_NOT_READY
+            self.join_checked.emit(attempt, problem, client)
+
+        self.join_preflight = self.worker.submit(preflight)
+
+    def request_join_friend(self, target):
+        """Join a friend's world on another PC through Sharever Network.
+
+        ``target`` is a remote JoinTarget (the Sharever world id, its LAN name and the host's
+        ports). Connect mirrors the world here, sets ARK's LAN filter and opens ARK; the player
+        picks "<name> [Sharever]" in the LAN list.
+        """
+        if self.network is None or not target.remote or self.joining or self.closed:
+            return False
+        self.join_id, self.join_target = uuid.uuid4(), target
+        self.join_started = time.monotonic()
+        self._join_status(JoinStage.CHECKING)
+        attempt = self.join_id
+
+        def preflight():
+            client = None
+            try:
+                inventory = discover()
+                problem = check_client(inventory)
+                if problem is None:
+                    client = ark_client_state()
+                    if client is ClientState.CLOSED:
+                        preset_filter(inventory.installations, LAN, self.state_dir)
+            except HOST_ERRORS:
+                problem = JoinStage.CLIENT_NOT_FOUND
+            self.join_checked.emit(attempt, problem, client)
+
+        self.join_preflight = self.worker.submit(preflight)
+        return True
+
+    def leave_friend(self):
+        """Stop mirroring a friend's world. This PC's own world, if Live, stays shared."""
+        if self.network is None or not self.network.guest:
+            return
+        self.network.leave()
+        self.guest_saw_client = False
+        if self.joining and self.join_target is not None and self.join_target.remote:
+            self._join_status(JoinStage.CANCELLED)
+
+    def _checked_join(self, attempt, problem, client):
+        if self.closed or attempt != self.join_id or self.join_stage is not JoinStage.CHECKING:
+            return
+        if self.join_target is not None and self.join_target.remote:
+            self._checked_remote_join(problem, client)
+            return
+        if problem is None:
+            if self.busy or self.evidence.join_target != self.join_target:
+                problem = JoinStage.WORLD_CHANGED
+            elif self.evidence.studio_mods is not None and not self.managed_authorized():
+                problem = JoinStage.NOT_AUTHORIZED
+        if problem is not None:
+            self._join_status(problem)
+            return
+        self.join_managed = self.evidence.studio_mods is not None
+        now = time.monotonic()
+        if client is ClientState.CLOSED and now >= self.steam_handoff_until:
+            if not QDesktopServices.openUrl(QUrl(STEAM_LAUNCH)):
+                self._join_status(JoinStage.STEAM_UNAVAILABLE)
+                return
+            # Don't ask Steam again while it is still starting ARK.
+            self.steam_handoff_until = now + 90
+        self.join_deadline = now + JOIN_WAIT
+        self._join_status(JoinStage.IN_GAME)
+
+    def _checked_remote_join(self, problem, client):
+        if problem is not None:
+            self._join_status(problem)
+            return
+        target = self.join_target
+        self.join_managed = False
+        self.guest_saw_client = client is not ClientState.CLOSED
+        self.network.join(target.world, target.remote_ports, guest_port_map(target.remote_ports, self.local_ports()))
+        if self.network.status.state == "error":
+            self._join_status(JoinStage.NETWORK_UNAVAILABLE)
+            return
+        now = time.monotonic()
+        if client is ClientState.CLOSED and now >= self.steam_handoff_until:
+            if not QDesktopServices.openUrl(QUrl(STEAM_LAUNCH)):
+                self.network.leave()
+                self._join_status(JoinStage.STEAM_UNAVAILABLE)
+                return
+            self.steam_handoff_until = now + 90
+        self.join_deadline = now + JOIN_WAIT
+        self._join_status(JoinStage.IN_GAME)
+
+    def _observe_join(self, attempt, confirmed):
+        if self.closed or attempt != self.join_id or self.join_stage is not JoinStage.IN_GAME:
+            return
+        if self.evidence.process_running is False or self.evidence.world != self.join_target.world:
+            self._join_status(JoinStage.WORLD_CHANGED)
+        elif self.join_managed and not self.managed_authorized():
+            self._join_status(JoinStage.NOT_AUTHORIZED)
+        elif confirmed:
+            self.steam_handoff_until = 0
+            self._join_status(JoinStage.JOINED)
+        elif time.monotonic() >= self.join_deadline:
+            self._join_status(JoinStage.JOIN_UNCONFIRMED)
+
+    def cancel_join(self):
+        if self.joining:
+            if self.join_target is not None and self.join_target.remote and self.network is not None:
+                self.network.leave()
+                self.guest_saw_client = False
+            self._join_status(JoinStage.CANCELLED)
+
+    def start(self, key, map_name, *, allow_steam_family_sharing=None):
+        if self.preparation.busy or self.active() is not False:
+            return False
+        root, manual = self.preparation.root, tuple(self.preparation.manual)
+        return self.submit(lambda: self.engine.start(root, key, map_name, manual=manual,
+                                                     allow_steam_family_sharing=allow_steam_family_sharing), action=True)
+
+    def save(self, *, stop=False):
+        return self.submit(lambda: self.engine.save(stop=stop), action=True)
+
+    def emergency_stop(self):
+        return self.submit(self.engine.emergency_stop, action=True)
+
+    def snapshots(self, world):
+        """Verified saved copies of a local world, newest first ([] when unavailable)."""
+        try:
+            return self.engine.snapshots(world)
+        except HOST_ERRORS:
+            return []
+
+    def restore(self, world, seq):
+        """Restore a saved copy as a hosting job. Refused while a world runs or another job is busy."""
+        if self.active() is not False:
+            return False
+        return self.submit(lambda: self.engine.restore_snapshot(world, seq), action=True)
+
+    def close(self):
+        self.closed = True
+        self.timer.stop()
+        for reader in (self.crew_reader, self.assistant_reader):
+            if reader is not None:
+                reader.shutdown(wait=False, cancel_futures=True)
+        self.worker.shutdown(wait=True, cancel_futures=True)
+        if self.network is not None:
+            self.network.close()
+
+
+def crew_worlds(items):
+    """Validated crew worlds from network/joinable: [{worldId, name, hostName, running, ports, map}], at most 32.
+
+    ``ports`` is (game, query) or None; ``hostDeviceId`` is kept for the join. Malformed entries are dropped.
+    A world listed twice (old and new host around a handover) shows once: the running entry wins, else the
+    first. Only True or "true" counts as running.
+    """
+    worlds = []
+    seen = {}
+    for item in items if isinstance(items, (list, tuple)) else ():
+        if not isinstance(item, dict):
+            continue
+        try:
+            world = str(uuid.UUID(str(item.get("worldId"))))
+        except ValueError:
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        raw = item.get("ports")
+        if isinstance(raw, dict):
+            raw = (raw.get("game"), raw.get("query"))
+        ports = None
+        if isinstance(raw, (list, tuple)) and len(raw) >= 2 and all(type(port) is int and 1 <= port <= 65535
+                                                                    for port in raw):
+            ports = (raw[0], raw[-1])
+        host = item.get("hostName")
+        device = item.get("hostDeviceId")
+        map_name = item.get("map") or item.get("mapId")
+        running = item.get("running")
+        entry = {"worldId": world, "name": name.strip()[:60],
+                 "hostName": host.strip()[:40] if isinstance(host, str) else "",
+                 "hostDeviceId": device if isinstance(device, str) and len(device) <= 64 else None,
+                 "running": running is True or (isinstance(running, str) and running.lower() == "true"),
+                 "ports": ports, "map": map_name if map_name in MAPS else ""}
+        if world in seen:
+            if entry["running"] and not worlds[seen[world]]["running"]:
+                worlds[seen[world]] = entry
+            continue
+        seen[world] = len(worlds)
+        worlds.append(entry)
+        if len(worlds) == 32:
+            break
+    return worlds
+
+
+def hosting_panel(jobs, parent):
+    panel, layout = surface()
+    layout.addWidget(label("Local worlds", "section"))
+    state = label("Checking local worlds…", "row-title")
+    detail = label("", "muted", wrap=True)
+    problem = label("", "error", wrap=True)
+    web_notice = label("", "muted", wrap=True)
+    web_progress = QProgressBar()
+    web_progress.setAccessibleName("Sharever web command progress")
+    join_notice = label("", "muted", wrap=True)
+    join_details = label("", "small", wrap=True)
+    layout.addWidget(state)
+    layout.addWidget(detail)
+    layout.addWidget(problem)
+    layout.addWidget(web_notice)
+    layout.addWidget(web_progress)
+    layout.addWidget(join_notice)
+    layout.addWidget(join_details)
+    problem.hide()
+    web_notice.hide()
+    web_progress.hide()
+    join_notice.hide()
+    join_details.hide()
+
+    choices = QHBoxLayout()
+    worlds = QComboBox()
+    worlds.setAccessibleName("Local world")
+    worlds.addItem("New local world", None)
+    maps = QComboBox()
+    maps.setAccessibleName("World map")
+    choices.addWidget(worlds, 1)
+    choices.addWidget(maps, 1)
+    layout.addLayout(choices)
+    sharing = Toggle("Allow Steam Family Sharing for this world")
+    sharing_title = label("Allow Steam Family Sharing", "small", wrap=True)
+    sharing_title.setBuddy(sharing)
+    sharing_row = QHBoxLayout()
+    sharing_row.addWidget(sharing_title, 1)
+    sharing_row.addWidget(sharing)
+    layout.addLayout(sharing_row)
+    sharing_selection = object()
+
+    controls = QHBoxLayout()
+    layout.addLayout(controls)
+
+    def refresh():
+        nonlocal sharing_selection
+        current = jobs.web_progress
+        message = current.stage if current else jobs.web_notice
+        web_notice.setText(message)
+        web_notice.setVisible(bool(message))
+        web_progress.setVisible(current is not None)
+        if current and current.total:
+            web_progress.setRange(0, 1000)
+            web_progress.setValue(max(0, min(1000, 1000 * (current.done or 0) // current.total)))
+            web_progress.setFormat("%p%")
+        else:
+            web_progress.setRange(0, 0)
+        evidence = jobs.evidence
+        root = jobs.preparation.root
+        available = (root / RECEIPT).is_file()
+        if tuple(worlds.itemData(index) for index in range(1, worlds.count())) != tuple(world.key for world in jobs.worlds):
+            selection = worlds.currentData()
+            worlds.blockSignals(True)
+            worlds.clear()
+            worlds.addItem("New local world", None)
+            for world in jobs.worlds:
+                worlds.addItem(world.title, world.key)
+            worlds.setCurrentIndex(max(0, worlds.findData(evidence.world or selection)))
+            worlds.blockSignals(False)
+        if evidence.world is not None and worlds.currentData() != evidence.world:
+            worlds.blockSignals(True)
+            worlds.setCurrentIndex(max(0, worlds.findData(evidence.world)))
+            worlds.blockSignals(False)
+        if not jobs.pending:
+            available_maps = jobs.engine.available_maps(root) if available else ()
+            if tuple(maps.itemData(index) for index in range(maps.count())) != available_maps:
+                selected = maps.currentData()
+                maps.clear()
+                for key in available_maps:
+                    maps.addItem(MAPS[key][0], key)
+                maps.setCurrentIndex(max(0, maps.findData(selected)))
+        selected_world = worlds.currentData()
+        active = jobs.active()
+        if selected_world != sharing_selection:
+            sharing_selection = selected_world
+            current = next((world for world in jobs.worlds if world.key == selected_world), None)
+            sharing.setChecked(current.allow_steam_family_sharing if current else jobs.preparation.allow_steam_family_sharing)
+        maps.setVisible(selected_world is None)
+        choices_visible = active is False
+        worlds.setVisible(choices_visible)
+        maps.setVisible(choices_visible and selected_world is None and available)
+        worlds.setEnabled(not jobs.preparation.busy and not jobs.busy)
+        maps.setEnabled(not jobs.preparation.busy and not jobs.busy)
+        for control in (sharing, sharing_title):
+            control.setVisible(choices_visible and (available or selected_world is not None))
+        sharing.setEnabled(not jobs.preparation.busy and not jobs.busy)
+        start.setVisible(choices_visible and (available or selected_world is not None))
+        start.setEnabled(not jobs.busy and not jobs.preparation.busy and (selected_world is not None or maps.count() > 0))
+        can_control = evidence.process_running is True and evidence.phase in (Phase.READY, Phase.PLAYING, Phase.ATTENTION)
+        for control in (save, stop):
+            control.setVisible(can_control)
+            control.setEnabled(not jobs.busy)
+        emergency.setVisible(evidence.process_running is True and evidence.phase is Phase.ATTENTION)
+        emergency.setEnabled(not jobs.busy)
+        can_join = evidence.join_target is not None
+        join.setVisible(can_join)
+        join.setEnabled(not jobs.busy and not jobs.joining)
+        cancel_join.setVisible(jobs.joining)
+        target = evidence.join_target or jobs.join_target
+        join_details_toggle.setVisible(target is not None)
+        details_visible = target is not None and join_details_toggle.isChecked()
+        join_details.setVisible(details_visible)
+        if target is not None:
+            join_details.setText(target.details)
+        stage = jobs.join_stage
+        join_notice.setText(stage.text(jobs.join_target) if stage is not None else "")
+        join_notice.setVisible(stage is not None)
+        state.setText(evidence.phase.label)
+        if evidence.message:
+            message = evidence.message
+        elif evidence.query_verified:
+            count = evidence.players
+            population = "Checking players…" if count is None else f"{count} {'player' if count == 1 else 'players'}"
+            map_title = MAPS[evidence.map][0] if evidence.map in MAPS else evidence.map
+            message = f"{map_title} · {population}"
+            if evidence.saved_at is not None and time.time() - evidence.saved_at < 20:
+                message += " · Save verified"
+        elif not available and selected_world is None:
+            message = "Prepare ARK SE below to host a local world."
+        else:
+            message = "Choose a world or start a new one on this PC."
+        detail.setText(message)
+
+    def clear_problem():
+        problem.hide()
+
+    def start_world():
+        key, map_name = worlds.currentData(), maps.currentData()
+        if key is None:
+            answer = QMessageBox.question(
+                parent, "Start a local world?",
+                "The world will run on this PC. On first start, Windows may ask to apply its firewall rules.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        clear_problem()
+        jobs.start(key, map_name, allow_steam_family_sharing=sharing.isChecked())
+
+    def save_world(stop_after=False):
+        clear_problem()
+        jobs.save(stop=stop_after)
+
+    def end_world():
+        answer = QMessageBox.warning(
+            parent, "End the local server?",
+            "Recent progress may be lost. Try Save and stop first if the server responds.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            clear_problem()
+            jobs.emergency_stop()
+
+    def done(world_list, error, action):
+        if error:
+            problem.setText(error)
+            problem.show()
+
+    start = button("Start", start_world, "primary")
+    join = button("Join world", jobs.request_join, "primary")
+    join.setToolTip("Opens ARK with the LAN filter set so you can pick this world")
+    cancel_join = button("Stop checking", jobs.cancel_join, "ghost")
+    join_details_toggle = button("Connection details", refresh, "ghost")
+    join_details_toggle.setCheckable(True)
+    save = button("Save", save_world)
+    stop = button("Save and stop", lambda: save_world(True))
+    emergency = button("End server…", end_world, "ghost")
+    for action in (start, join, cancel_join, save, stop, emergency):
+        controls.addWidget(action)
+    controls.addStretch()
+    details_actions = QHBoxLayout()
+    details_actions.addWidget(join_details_toggle)
+    details_actions.addStretch()
+    layout.addLayout(details_actions)
+    worlds.currentIndexChanged.connect(refresh)
+    jobs.changed.connect(refresh)
+    jobs.completed.connect(done)
+    jobs.preparation.discovered.connect(lambda *_: refresh())
+    jobs.preparation.finished.connect(lambda *_: refresh())
+    jobs.preparation.availability_changed.connect(refresh)
+    refresh()
+    return panel

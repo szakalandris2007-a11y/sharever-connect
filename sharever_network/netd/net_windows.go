@@ -1,0 +1,83 @@
+//go:build windows
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+
+	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/tun"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+)
+
+// A fixed adapter GUID keeps Windows from creating a new "Network 2, 3, ..." profile on every start.
+var adapterGUID = windows.GUID{Data1: 0x5a4e7e11, Data2: 0x5a7e, Data3: 0x4c0e, Data4: [8]byte{0x8a, 0x77, 0x53, 0x48, 0x41, 0x52, 0x45, 0x56}}
+
+const firewallRule = "Sharever Network"
+
+func requireAdmin() error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errors.New("run this from a command prompt opened with \"Run as administrator\"")
+	}
+	return nil
+}
+
+func createAdapter() (tun.Device, error) {
+	tun.WintunTunnelType = "Sharever"
+	g := adapterGUID
+	tun.WintunStaticRequestedGUID = &g
+	return tun.CreateTUN(adapterName, mtu)
+}
+
+func configureAdapter(dev tun.Device, self netip.Addr, overlay netip.Prefix, metric, port int) (func(), error) {
+	native, ok := dev.(*tun.NativeTun)
+	if !ok {
+		return nil, errors.New("unexpected adapter type")
+	}
+	luid := winipcfg.LUID(native.LUID())
+	if err := luid.SetIPAddressesForFamily(windows.AF_INET, []netip.Prefix{netip.PrefixFrom(self, overlay.Bits())}); err != nil {
+		return nil, fmt.Errorf("set address: %w", err)
+	}
+	iface, err := luid.IPInterface(windows.AF_INET)
+	if err != nil {
+		return nil, fmt.Errorf("read interface: %w", err)
+	}
+	iface.UseAutomaticMetric = false
+	iface.Metric = uint32(metric)
+	iface.NLMTU = mtu
+	iface.DadTransmits = 0
+	iface.RouterDiscoveryBehavior = winipcfg.RouterDiscoveryDisabled
+	if err := iface.Set(); err != nil {
+		return nil, fmt.Errorf("set interface options: %w", err)
+	}
+	// Steam's LAN browser sends to 255.255.255.255. Point that at Sharever Network too;
+	// the fan-out turns it into unicast copies for each friend.
+	_ = luid.AddRoute(netip.MustParsePrefix("255.255.255.255/32"), netip.IPv4Unspecified(), 0)
+
+	exe, _ := os.Executable()
+	removeFirewall()
+	rules := [][]string{
+		// Traffic between crew members on the overlay (game, query, ping).
+		{"name=" + firewallRule, "dir=in", "action=allow", "protocol=any", "profile=any",
+			"localip=" + overlay.String(), "remoteip=" + overlay.String()},
+		// The encrypted tunnel itself.
+		{"name=" + firewallRule, "dir=in", "action=allow", "protocol=UDP", "profile=any",
+			fmt.Sprintf("localport=%d", port), "program=" + exe},
+	}
+	for _, r := range rules {
+		args := append([]string{"advfirewall", "firewall", "add", "rule"}, r...)
+		if out, err := exec.Command("netsh", args...).CombinedOutput(); err != nil {
+			fmt.Printf("Warning: firewall rule failed: %s\n", strings.TrimSpace(string(out)))
+		}
+	}
+	return removeFirewall, nil
+}
+
+func removeFirewall() {
+	_ = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+firewallRule).Run()
+}

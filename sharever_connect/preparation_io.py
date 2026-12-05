@@ -1,0 +1,247 @@
+"""Cancellable I/O for the fixed, official preparation tools."""
+
+import ctypes
+import hashlib
+import os
+import queue
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from ctypes import wintypes
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+class PrepareError(Exception):
+    pass
+
+
+class PrepareCancelled(PrepareError):
+    pass
+
+
+def replace_file(staged, destination):
+    """Keep the original file until a transient Windows sharing lock releases."""
+    for attempt in range(8):
+        try:
+            staged.replace(destination)
+            return
+        except PermissionError as error:
+            if os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 7:
+                raise
+            time.sleep(0.06 * (attempt + 1))
+
+
+def check_cancel(cancel):
+    if cancel.is_set():
+        raise PrepareCancelled("Preparation canceled. Steam can reuse files it has already downloaded.")
+
+
+class _OfficialRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, hosts):
+        self.hosts = hosts
+
+    def require_official(self, url):
+        origin = urllib.parse.urlsplit(url)
+        if (origin.scheme != "https" or origin.hostname not in self.hosts
+                or origin.username is not None or origin.port not in (443, None)):
+            raise PrepareError("The vendor redirected to an unapproved download address.")
+
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        self.require_official(new_url)
+        return super().redirect_request(request, fp, code, message, headers, new_url)
+
+
+def download(url, destination, *, hosts, limit, cancel, progress=lambda count, total: None, sha256=None):
+    redirect = _OfficialRedirect(hosts)
+    redirect.require_official(url)
+    opener = urllib.request.build_opener(redirect)
+    digest = hashlib.sha256()
+    pending_path = None
+    try:
+        check_cancel(cancel)
+        with opener.open(url, timeout=15) as response:
+            redirect.require_official(response.geturl())
+            total = response.headers.get("Content-Length")
+            total = int(total) if total and total.isascii() and total.isdecimal() and len(total) <= 12 else None
+            if total is not None and not 0 < total <= limit:
+                raise PrepareError("The download size is outside the expected range.")
+            started = time.monotonic()
+            with NamedTemporaryFile(dir=destination.parent, delete=False) as pending:
+                pending_path = Path(pending.name)
+                count = 0
+                while True:
+                    check_cancel(cancel)
+                    block = response.read(128 * 1024)
+                    if not block:
+                        break
+                    count += len(block)
+                    if count > limit or time.monotonic() - started > 900:
+                        raise PrepareError("The download exceeded its size or time limit.")
+                    digest.update(block)
+                    pending.write(block)
+                    progress(count, total)
+                pending.flush()
+                os.fsync(pending.fileno())
+        if not count or (total is not None and count != total):
+            raise PrepareError("The vendor download was incomplete. Try again.")
+        if sha256 is not None and digest.hexdigest() != sha256:
+            raise PrepareError("The download did not match the expected file. Try again later.")
+        check_cancel(cancel)
+        pending_path.replace(destination)
+    except urllib.error.URLError as error:
+        raise PrepareError("The official download is unavailable. Check your connection and try again.") from error
+    finally:
+        if pending_path is not None:
+            pending_path.unlink(missing_ok=True)
+
+
+def extract_bootstrap(archive_path, destination):
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            entries = archive.infolist()
+            if (len(entries) != 1 or entries[0].filename != "steamcmd.exe"
+                    or not 1 <= entries[0].file_size <= 6 * 1024 * 1024
+                    or entries[0].external_attr >> 28 == 0xA):
+                raise PrepareError("The SteamCMD archive did not match Valve’s expected layout.")
+            # Never use the archive member as a filesystem path.
+            with archive.open(entries[0]) as source, destination.open("xb") as target:
+                target.write(source.read(6 * 1024 * 1024 + 1))
+    except (zipfile.BadZipFile, RuntimeError) as error:
+        raise PrepareError("The SteamCMD archive could not be verified.") from error
+
+
+def system_tool(relative):
+    return Path(os.environ["SystemRoot"]) / "System32" / relative
+
+
+def require_publisher(path, publishers):
+    binary = system_tool("WindowsPowerShell/v1.0/powershell.exe")
+    environment = os.environ | {
+        "SHAREVER_SIGNATURE_TARGET": str(path),
+        "PSModulePath": str(binary.parent / "Modules"),
+    }
+    script = (
+        "$s = Get-AuthenticodeSignature -LiteralPath $env:SHAREVER_SIGNATURE_TARGET; "
+        "if ($s.Status -ne 'Valid') { exit 1 }; "
+        "$s.SignerCertificate.GetNameInfo('SimpleName', $false)"
+    )
+    try:
+        result = subprocess.run([str(binary), "-NoProfile", "-NonInteractive", "-Command", script],
+                                env=environment, capture_output=True, timeout=40, check=False,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise PrepareError("Windows could not verify the vendor’s signature. Try again.") from error
+    if result.returncode or result.stdout.decode("ascii", errors="replace").strip() not in publishers:
+        raise PrepareError("Windows could not verify the expected publisher. The file was not run.")
+
+
+class _ShellExecuteInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE),
+    ]
+
+
+def run_setup(program, arguments, cancel, *, show=1):
+    """Run a verified Microsoft setup with normal UAC and let Windows finish it."""
+    check_cancel(cancel)
+    shell = ctypes.WinDLL("shell32", use_last_error=True)
+    launch = _ShellExecuteInfo(cbSize=ctypes.sizeof(_ShellExecuteInfo), fMask=0x40 | 0x100,
+                               lpVerb="runas", lpFile=str(program),
+                               lpParameters=subprocess.list2cmdline(arguments),
+                               lpDirectory=str(program.parent), nShow=show)
+    if not shell.ShellExecuteExW(ctypes.byref(launch)) or not launch.hProcess:
+        raise PrepareError("Windows did not start Microsoft setup. Approve the Windows prompt and try again.")
+    kernel = ctypes.windll.kernel32
+    process = ctypes.c_void_p(launch.hProcess)
+    try:
+        # A system setup might already be applying changes. A cancellation takes
+        # effect at the next safe boundary instead of killing Windows Installer.
+        if kernel.WaitForSingleObject(process, 0xFFFFFFFF) != 0:
+            raise PrepareError("Windows could not report the Microsoft setup result.")
+        outcome = wintypes.DWORD()
+        if not kernel.GetExitCodeProcess(process, ctypes.byref(outcome)):
+            raise PrepareError("Windows could not report the Microsoft setup result.")
+        check_cancel(cancel)
+        return outcome.value
+    finally:
+        kernel.CloseHandle(process)
+
+
+def _read_lines(pipe, events):
+    try:
+        with pipe:
+            data = bytearray()
+            while block := pipe.read1(8192):
+                data.extend(block.replace(b"\r", b"\n"))
+                lines = data.split(b"\n")
+                data = lines.pop()
+                for line in lines:
+                    if line.strip():
+                        events.put(line[:8192].decode("utf-8", errors="replace").strip("\0"))
+                if len(data) > 8192:
+                    data.clear()
+            if data:
+                events.put(data.decode("utf-8", errors="replace"))
+    except OSError:
+        pass
+    finally:
+        events.put(None)
+
+
+def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_timeout=600, activity=None):
+    check_cancel(cancel)
+    try:
+        process = subprocess.Popen([str(program), *arguments], cwd=program.parent, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError as error:
+        raise PrepareError("Windows could not start the official preparation tool.") from error
+    events = queue.Queue()
+    reader = threading.Thread(target=_read_lines, args=(process.stdout, events), daemon=True)
+    start = latest = time.monotonic()
+    reader.start()
+    try:
+        while True:
+            check_cancel(cancel)
+            now = time.monotonic()
+            if activity is not None and activity():
+                latest = now
+            if now - start > timeout or now - latest > silent_timeout:
+                raise PrepareError("The preparation tool stopped responding. Retry to resume.")
+            try:
+                line = events.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if line is None:
+                try:
+                    return process.wait(timeout=10)
+                except subprocess.TimeoutExpired as error:
+                    raise PrepareError("The preparation tool did not finish. Retry to resume.") from error
+            latest = now
+            on_line(line)
+    finally:
+        if process.poll() is None:
+            # SteamCMD can start a child while updating itself. Bound cleanup to
+            # the process we launched and its descendants.
+            try:
+                subprocess.run([str(system_tool("taskkill.exe")), "/PID", str(process.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if process.poll() is None:
+                process.kill()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired as error:
+                raise PrepareError("Windows did not close the preparation tool. Check it before retrying.") from error
+        reader.join(timeout=2)

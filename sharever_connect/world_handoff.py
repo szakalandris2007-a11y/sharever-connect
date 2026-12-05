@@ -1,0 +1,286 @@
+"""A world in one file, for moving it to another host: the ".sharever-world" handover package.
+
+The package is a zip archive (stored, not compressed, so it is written and checked at disk speed):
+
+    handoff.json      what the package holds (below)
+    saves/<name>      the save files of one verified snapshot (world_saves), unchanged
+
+handoff.json::
+
+    {"format": "sharever-world", "version": 1,
+     "worldId": <Sharever world id>, "hostEpoch": <int >= 1>, "seq": <snapshot seq>,
+     "map": ..., "title": ..., "sessionName": ... | null, "studio": bool,
+     "settings": {"AllowSharedConnections": bool},
+     "access": {"bans": [<Steam ID>, ...], "admins": [<Steam ID>, ...]},   (optional; v2.3)
+     "createdAt": <snapshot time>, "serverBuild": ... | null,
+     "files": [{"name", "size", "sha256", "mtimeNs"}, ...]}
+
+The package's own SHA-256 is computed over the exact archive bytes. It is what sharever.app records
+(snapshots/report) and what the target checks before it opens the archive. Reading a package checks
+that hash and size, every member's name, size and SHA-256, and refuses anything extra.
+
+The snapshot ``seq`` travels with the world, so the ordering stays monotonic from host to host:
+importing refuses a package whose seq is not newer than every seq this PC already used for the
+world (no forks), keeps the current local files first as a "pre-import" snapshot, and stores the
+received files as a "handoff" snapshot under the package's seq.
+"""
+
+import hashlib
+import json
+import os
+import re
+import uuid
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import world_config, world_saves
+from .ark_local_protocol import STEAM_ID
+from .ark_worlds import MAPS, current_map_file, save_stamp, valid_session_name
+from .preparation_io import PrepareError
+from .server_preparation import _check_path
+
+FORMAT = "sharever-world"
+VERSION = 1
+SUFFIX = ".sharever-world"
+METADATA = "handoff.json"
+SAVES = "saves/"
+MAX_FILES = 512
+MAX_METADATA = 256 * 1024
+MAX_BYTES = 64 * 1024**3   # snapshots/report's sizeBytes limit
+_CHUNK = 1024 * 1024
+_SHA = re.compile(r"[0-9a-f]{64}")
+
+
+class HandoffError(PrepareError):
+    """A package is damaged, incomplete or doesn't belong here. The message is user-facing."""
+
+
+class StaleHandoff(HandoffError):
+    """This PC already has the same or a newer save of the world."""
+
+
+@dataclass(frozen=True)
+class Package:
+    path: Path
+    sha256: str          # of the exact archive bytes
+    size: int            # archive bytes
+    world_id: str        # canonical lowercase UUID text
+    host_epoch: int
+    seq: int
+    map: str
+    title: str
+    session_name: str | None
+    studio: bool
+    allow_shared_connections: bool
+    created_at: str
+    server_build: str | None
+    files: tuple         # ((name, size, sha256, mtime_ns), ...)
+    access: dict | None = None   # {"bans": [...], "admins": [...]}: the world's own lists, or None
+
+    @property
+    def key(self):
+        return uuid.UUID(self.world_id).hex
+
+
+def file_digest(path, *, limit=MAX_BYTES):
+    """(sha256, size) of a file, reading it once."""
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as source:
+        while block := source.read(_CHUNK):
+            size += len(block)
+            if size > limit:
+                raise HandoffError("The world file is larger than Sharever allows.")
+            digest.update(block)
+    return digest.hexdigest(), size
+
+
+def export_package(world, snapshot, folder, *, world_id, host_epoch):
+    """Write ``snapshot`` of ``world`` into ``folder`` as one package. Returns the verified Package.
+
+    The snapshot is checked against its manifest first; the archive is written to a ``.partial``
+    file, fsynced, read back and verified in full, then renamed into place.
+    """
+    world_id = str(uuid.UUID(world_id))
+    if uuid.UUID(world_id).hex != world.key:
+        raise HandoffError("This package would carry a different world.")
+    if type(host_epoch) is not int or not 1 <= host_epoch < 2**53:
+        raise HandoffError("The handover has an invalid host epoch.")
+    world_saves.verify(snapshot)
+    folder = Path(folder)
+    _check_path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{world_id}-e{host_epoch}-s{snapshot.seq}{SUFFIX}"
+    staged = target.with_name(target.name + ".partial")
+    _check_path(target)
+    _check_path(staged)
+    metadata = {
+        "format": FORMAT, "version": VERSION, "worldId": world_id, "hostEpoch": host_epoch, "seq": snapshot.seq,
+        "map": world.map, "title": world.title, "sessionName": world.session_name, "studio": world.studio,
+        "settings": {"AllowSharedConnections": world.allow_steam_family_sharing},
+        "createdAt": snapshot.created_at, "serverBuild": snapshot.server_build,
+        # Bans and in-game admins move with the world. Older Connect versions ignore this key.
+        "access": world_config.access_lists(world),
+        "files": [{"name": name, "size": size, "sha256": digest, "mtimeNs": mtime}
+                  for name, size, digest, mtime in snapshot.files],
+    }
+    staged.unlink(missing_ok=True)
+    try:
+        with staged.open("xb") as raw:
+            with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+                archive.writestr(METADATA, json.dumps(metadata, ensure_ascii=True, separators=(",", ":")))
+                for name, size, digest, _ in snapshot.files:
+                    source = snapshot.path / name
+                    _check_path(source)
+                    copied = hashlib.sha256()
+                    length = 0
+                    with source.open("rb") as reader, archive.open(SAVES + name, "w", force_zip64=True) as writer:
+                        while block := reader.read(_CHUNK):
+                            length += len(block)
+                            copied.update(block)
+                            writer.write(block)
+                    if length != size or copied.hexdigest() != digest:
+                        raise HandoffError("The saved copy changed while Connect packed it.")
+            raw.flush()
+            os.fsync(raw.fileno())
+        digest, size = file_digest(staged)
+        read_package(staged, sha256=digest, size=size)  # read back what is on disk
+        target.unlink(missing_ok=True)
+        staged.rename(target)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return read_package(target, sha256=digest, size=size)
+
+
+def _metadata(data):
+    try:
+        metadata = json.loads(data, object_pairs_hook=_unique)
+        files = tuple((item["name"], item["size"], item["sha256"], item["mtimeNs"]) for item in metadata["files"])
+        settings = metadata["settings"]
+        world_id = str(uuid.UUID(metadata["worldId"]))
+        fields = (metadata["format"], metadata["version"], metadata["hostEpoch"], metadata["seq"], metadata["map"],
+                  metadata["title"], metadata["sessionName"], metadata["studio"], metadata["createdAt"],
+                  metadata["serverBuild"], settings["AllowSharedConnections"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise HandoffError("This world package is damaged.") from None
+    (kind, version, epoch, seq, map_name, title, session, studio, created, build, shared) = fields
+    if (kind != FORMAT or version != VERSION or metadata["worldId"] != world_id
+            or type(epoch) is not int or not 1 <= epoch < 2**53 or type(seq) is not int or not 1 <= seq < 2**53
+            or map_name not in MAPS or not isinstance(title, str) or not 1 <= len(title) <= 64
+            or session is not None and not valid_session_name(session)
+            or type(studio) is not bool or type(shared) is not bool
+            or not isinstance(created, str) or len(created) > 40
+            or build is not None and (not isinstance(build, str) or len(build) > 40)
+            or not 1 <= len(files) <= MAX_FILES
+            or len({name.casefold() for name, *_ in files}) != len(files)
+            or not all(world_saves._plain_name(name) and type(size) is int and 0 < size <= MAX_BYTES
+                       and isinstance(digest, str) and _SHA.fullmatch(digest) and type(mtime) is int
+                       for name, size, digest, mtime in files)):
+        raise HandoffError("This world package is damaged.")
+    access = metadata.get("access")
+    if access is not None and not (
+            isinstance(access, dict) and access.keys() <= {"bans", "admins"}
+            and all(isinstance(ids, list) and len(ids) <= world_config.ACCESS_LIMIT and len(set(ids)) == len(ids)
+                    and all(isinstance(value, str) and STEAM_ID.fullmatch(value) for value in ids)
+                    for ids in access.values())):
+        raise HandoffError("This world package is damaged.")
+    expected = map_name.casefold() + ".ark"
+    if not any(name.casefold() == expected for name, *_ in files):
+        raise HandoffError("This world package doesn’t contain the world’s map.")
+    return metadata, files
+
+
+def _unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate key")
+    return value
+
+
+def read_package(path, *, sha256=None, size=None):
+    """Open and fully verify a package. ``sha256``/``size``: what the sender reported (checked first)."""
+    path = Path(path)
+    _check_path(path)
+    try:
+        digest, length = file_digest(path)
+    except OSError:
+        raise HandoffError("The world package couldn’t be read.") from None
+    if sha256 is not None and digest != sha256 or size is not None and length != size:
+        raise HandoffError("The world package didn’t arrive intact.")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = archive.infolist()
+            names = [member.filename for member in members]
+            if len(names) != len(set(names)) or METADATA not in names:
+                raise HandoffError("This world package is damaged.")
+            info = archive.getinfo(METADATA)
+            if info.file_size > MAX_METADATA:
+                raise HandoffError("This world package is damaged.")
+            metadata, files = _metadata(archive.read(METADATA))
+            expected = {SAVES + name: (size_, digest_) for name, size_, digest_, _ in files}
+            if set(names) != {METADATA, *expected}:
+                raise HandoffError("This world package contains unexpected files.")
+            for member in members:
+                if member.flag_bits & 0x1 or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise HandoffError("This world package is damaged.")
+                if member.filename == METADATA:
+                    continue
+                want_size, want_digest = expected[member.filename]
+                if member.file_size != want_size:
+                    raise HandoffError("This world package is damaged.")
+                check = hashlib.sha256()
+                copied = 0
+                with archive.open(member) as reader:
+                    while block := reader.read(_CHUNK):
+                        copied += len(block)
+                        if copied > want_size:
+                            raise HandoffError("This world package is damaged.")
+                        check.update(block)
+                if copied != want_size or check.hexdigest() != want_digest:
+                    raise HandoffError("This world package is damaged.")
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError, ValueError):
+        raise HandoffError("This world package is damaged.") from None
+    return Package(path, digest, length, metadata["worldId"], metadata["hostEpoch"], metadata["seq"],
+                   metadata["map"], metadata["title"], metadata["sessionName"], metadata["studio"],
+                   metadata["settings"]["AllowSharedConnections"], metadata["createdAt"], metadata["serverBuild"],
+                   files, metadata.get("access"))
+
+
+def install_package(world, package, *, server_build=None):
+    """Make ``package`` the current save of ``world`` (stopped; the caller holds the install lock).
+
+    Refuses a package that isn't newer than this PC's copy. Keeps the current files first as a
+    "pre-import" snapshot, stores the package as a "handoff" snapshot with the package's seq, then
+    puts those files in place (world_saves.restore). Returns the handoff Snapshot.
+    """
+    if world.map != package.map:
+        raise HandoffError("This world package is for a different map.")
+    newest = world_saves.last_seq(world)
+    if package.seq <= newest:
+        raise StaleHandoff("This PC already has the same or a newer save of this world.")
+    current = save_stamp(world)
+    kept = None
+    if current:
+        kept, _ = world_saves.take(world, "pre-import", server_build=server_build, stamp=current, thin=False)
+        if kept.seq >= package.seq:
+            raise StaleHandoff("This PC already has the same or a newer save of this world.")
+    with zipfile.ZipFile(package.path) as archive:
+        snapshot = world_saves.receive(
+            world, package.seq, package.files, lambda name: archive.open(SAVES + name),
+            reason="handoff", server_build=package.server_build, created_at=package.created_at)
+    world_saves.restore(world, package.seq, server_build=server_build, kept=kept)
+    history = Path(world.install) / "worlds" / world.key / "history.jsonl"
+    _check_path(history)
+    with history.open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"event": "import", "seq": package.seq, "host_epoch": package.host_epoch,
+                              "sha256": package.sha256, "pre_import_seq": kept.seq if kept else None,
+                              "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")},
+                             separators=(",", ":")) + "\n")
+        log.flush()
+        os.fsync(log.fileno())
+    if current_map_file(world, save_stamp(world)) is None:
+        raise HandoffError("The imported world files did not verify.")
+    return snapshot

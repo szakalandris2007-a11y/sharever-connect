@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "games": [
+    {
+      "id": "ark-se",
+      "name": "ARK: Survival Evolved",
+      "status": "in-development",
+      "blurb": "First supported game. Settings studio, mods and local hosting via Connect.",
+      "features": ["Settings studio", "Workshop mods", "Local hosting", "Verified saves", "Sharever Network"]
+    },
+    {"id": "minecraft", "name": "Minecraft", "status": "planned", "blurb": "Planned candidate."},
+    {"id": "valheim", "name": "Valheim", "status": "planned", "blurb": "Planned candidate."},
+    {"id": "terraria", "name": "Terraria", "status": "planned", "blurb": "Planned candidate."},
+    {"id": "palworld", "name": "Palworld", "status": "planned", "blurb": "Planned candidate."}
+  ],
+  "news": [
+    {
+      "id": "connect-0.3.0",
+      "date": "2026-12-05",
+      "title": "Sharever Connect 0.3.0",
+      "tag": "release",
+      "body": "A big one for your crew. Connect has a fresh new look and a setup guide that walks you from a new PC to your first hosted world. Notifications tell you when a world is ready, when friends join and if something needs a hand. Auto-stop saves and stops a world after nobody has played for a while, and Worlds now shows verified backups you can restore in a click. There's a Support page if you'd like to help keep Sharever free. And Sharever Network lets friends join your world from anywhere, with no port forwarding.",
+      "url": "https://sharever.app/"
+    },
+    {
+      "id": "play-together",
+      "date": "2026-11-20",
+      "title": "Play together. Host together.",
+      "tag": "community",
+      "body": "Sharever is free and built with its community. Your worlds run on your own PCs, so there's no rented server and no monthly bill. Tell us which game you'd like next and help shape the roadmap.",
+      "url": "https://sharever.app/#roadmap"
+    }
+  ]
+}

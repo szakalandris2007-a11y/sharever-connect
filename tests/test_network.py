@@ -1,0 +1,875 @@
+"""Sharever Network wiring in Connect: NetworkLink and HostingJobs, with a fake supervisor."""
+
+import os
+import threading
+import time
+import unittest
+import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from sharever_connect.ark_hosting import Evidence, Phase
+from sharever_connect.ark_join import ClientState, JoinStage, JoinTarget
+from sharever_connect.network_link import OFF, PROBLEMS, NetworkLink, guest_port_map, summarize
+
+WORLD_KEY = "a" * 32
+WORLD_ID = str(uuid.UUID(hex=WORLD_KEY))
+FRIEND = "0b5c6c5e-9a43-4d62-9e9b-1d1f0c2a7e11"
+
+
+class FakeSupervisor:
+    def __init__(self, on_change):
+        self.on_change = on_change
+        self.calls = []
+        self.state = "stopped"
+        self.desired = {}           # world -> role, oldest first (like NetworkSupervisor 0.3)
+        self.raw = {}
+        self.fail_start = False
+
+    def start(self, world_id, role, ports=(), port_map=None):
+        if self.fail_start:
+            raise RuntimeError("netd missing")
+        self.calls.append(("start", world_id, role, list(ports), port_map))
+        self.desired.pop(world_id, None)
+        self.desired[world_id] = role
+        self.state = "running"
+
+    def stop(self, world_id=None, wait=True, timeout=8.0):
+        self.calls.append(("stop", world_id, wait))
+        if world_id is None:
+            self.desired.clear()
+        else:
+            self.desired.pop(world_id, None)
+        if not self.desired:
+            self.state = "stopped"
+        return True
+
+    def close(self):
+        self.calls.append(("close",))
+        self.desired.clear()
+        self.state = "stopped"
+
+    def status(self):
+        worlds = [{"worldId": world, "role": role, "backendError": None} for world, role in self.desired.items()]
+        raw = {"members": [], "sessions": [{"worldId": world} for world in self.desired]} | self.raw
+        return raw | {"supervisor": {"state": self.state, "worlds": worlds,
+                                     "worldId": worlds[-1]["worldId"] if worlds else None,
+                                     "role": worlds[-1]["role"] if worlds else None, "error": None,
+                                     "backendError": None, "restarts": 0, "pid": 1}}
+
+
+class FakeRule:
+    def __init__(self, state="needs_permission", allow=True):
+        self.current, self.answer, self.asked = state, allow, 0
+        self.answered = threading.Event()
+
+    def state(self):
+        return self.current
+
+    def allow(self):
+        self.asked += 1
+        if self.answer:
+            self.current = "ok"
+        self.answered.set()
+        return self.answer
+
+
+class Factory:
+    def __init__(self):
+        self.supervisor = None
+        self.fail = False
+
+    def __call__(self, on_change):
+        if self.fail:
+            raise OSError("no sharever_network")
+        self.supervisor = FakeSupervisor(on_change)
+        return self.supervisor
+
+
+def settle(link, published):
+    """Wait until the link's status reader has published at least once more."""
+    before = len(published)
+    link.refresh()
+    deadline = time.monotonic() + 5
+    while len(published) <= before and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return published[-1]
+
+
+class PortMapTests(unittest.TestCase):
+    def test_no_map_when_nothing_collides(self):
+        self.assertIsNone(guest_port_map((7777, 7778, 27015), set()))
+        self.assertIsNone(guest_port_map((7777, 7778, 27015), {7790, 7791, 27017}))
+
+    def test_moves_game_ports_and_keeps_query_in_steam_lan_range(self):
+        self.assertEqual(guest_port_map((7777, 7778, 27015), {7777, 7778, 27015}), "17777=7777,17778=7778,27016=27015")
+        self.assertEqual(guest_port_map((7777, 7778, 27016), {7777, 7778, 27015}), "17777=7777,17778=7778,27016=27016")
+        busy = {7777, 7778} | set(range(27015, 27021))
+        self.assertEqual(guest_port_map((7777, 7778, 27015), busy), "17777=7777,17778=7778,37015=27015")
+        self.assertEqual(guest_port_map((60000, 60001, 27015), {60000}), "50000=60000,50001=60001,27015=27015")
+
+
+class SummaryTests(unittest.TestCase):
+    def test_members_path_quality_and_traffic(self):
+        status = summarize({
+            "members": [
+                {"name": "Bea", "state": "connected", "path": "relay",
+                 "quality": {"pingMs": 120, "lossPct": 2, "rating": "ok", "warnings": ["relay"]}},
+                {"name": "Cy", "state": "searching", "path": "carrier-pigeon", "quality": {"pingMs": -4}},
+                "junk",
+            ],
+            "session": {"worldId": FRIEND, "role": "guest", "gameTraffic": "on", "activeGameSessions": 1},
+            "supervisor": {"state": "running", "worldId": FRIEND, "role": "guest", "restarts": 2},
+        })
+        self.assertEqual(status.state, "running")
+        visit = status.guest
+        self.assertEqual((visit.role, visit.world), ("guest", FRIEND))
+        self.assertIsNone(status.host)
+        self.assertEqual(len(status.members), 2)
+        bea, cy = status.members
+        self.assertEqual((bea.path, bea.ping_ms, bea.loss_percent, bea.rating, bea.warnings),
+                         ("relay", 120, 2, "ok", ("relay",)))
+        self.assertEqual((cy.path, cy.ping_ms, cy.rating), (None, None, "unknown"))
+        self.assertEqual((visit.game_traffic, visit.active_game_sessions, visit.members_connected), ("on", 1, 1))
+        self.assertEqual((status.problem, status.restarts, status.firewall), ("", 2, "unknown"))
+
+    def test_hosting_and_visiting_are_read_per_world(self):
+        status = summarize({
+            "members": [
+                {"name": "Bea", "state": "connected", "path": "direct", "worlds": [FRIEND]},
+                {"name": "Dan", "state": "searching", "worlds": [WORLD_ID]},
+                {"name": "Eve", "state": "connected", "worlds": [WORLD_ID, FRIEND]},
+            ],
+            "sessions": [{"worldId": WORLD_ID, "role": "host", "gameTraffic": "waiting_for_host"},
+                         {"worldId": FRIEND, "role": "guest", "gameTraffic": "on", "activeGameSessions": 2}],
+            "session": {"worldId": FRIEND, "role": "guest", "gameTraffic": "on", "activeGameSessions": 2},
+            "supervisor": {"state": "running", "worldId": FRIEND, "role": "guest",
+                           "worlds": [{"worldId": WORLD_ID, "role": "host", "backendError": "rate_limited"},
+                                      {"worldId": FRIEND, "role": "guest", "backendError": None}]},
+        })
+        own, visit = status.worlds
+        self.assertEqual((own.world, own.role), (WORLD_ID, "host"))
+        self.assertIs(status.host, own)
+        self.assertIs(status.guest, visit)
+        self.assertIs(status.world(FRIEND), visit)
+        self.assertEqual([member.name for member in own.members], ["Dan", "Eve"])
+        self.assertEqual([member.name for member in visit.members], ["Bea", "Eve"])
+        self.assertEqual((own.game_traffic, own.members_connected, own.problem),
+                         ("waiting_for_host", 1, PROBLEMS["rate_limited"]))
+        self.assertEqual((visit.game_traffic, visit.active_game_sessions, visit.members_connected, visit.problem),
+                         ("on", 2, 2, ""))
+        self.assertEqual(status.problem, PROBLEMS["rate_limited"])
+        self.assertEqual(len(status.members), 3)
+
+    def test_host_marks_in_own_and_visited_worlds(self):
+        status = summarize({
+            "members": [
+                {"name": "Bea", "role": "host", "worlds": [FRIEND]},                 # hosts the visited world
+                {"name": "Eve", "role": "host", "worlds": [WORLD_ID, FRIEND]},       # ambiguous: one role, two worlds
+                {"name": "Ann", "role": "host", "worlds": [WORLD_ID]},               # hosts this PC's world (handover)
+                {"name": "Dan", "role": "guest", "worlds": [WORLD_ID]},
+                {"name": "Kim", "role": "guest", "worlds": [WORLD_ID, FRIEND],
+                 "roles": {WORLD_ID: "host", FRIEND: "guest"}},                     # per-world roles decide
+            ],
+            "supervisor": {"state": "running",
+                           "worlds": [{"worldId": WORLD_ID, "role": "host"}, {"worldId": FRIEND, "role": "guest"}]},
+        })
+        hosts = {world.world: [member.name for member in world.members if member.is_host] for world in status.worlds}
+        self.assertEqual(hosts, {WORLD_ID: ["Ann", "Kim"], FRIEND: ["Bea", "Eve"]})
+        self.assertEqual(status.guest.host_name, "Bea")
+
+    def test_problems_are_short_and_never_raw(self):
+        cases = (
+            ({"state": "error", "error": r"cannot start sharever-netd (C:\x\netd.exe): WinError 2"}, PROBLEMS["start"]),
+            ({"state": "restarting", "error": "netd stopped (exit 3)"}, PROBLEMS["restarting"]),
+            ({"state": "running", "backendError": "unauthorized"}, PROBLEMS["unauthorized"]),
+            ({"state": "running", "backendError": "network"}, PROBLEMS["offline"]),
+            ({"state": "running", "backendError": "rate_limited"}, PROBLEMS["rate_limited"]),
+            ({"state": "running", "backendError": "backend: KeyError"}, PROBLEMS["backend"]),
+            ({"state": "running", "error": "netd: HTTP 500"}, PROBLEMS["netd"]),
+            ({"state": "stopped", "error": "anything"}, ""),
+        )
+        for supervisor, problem in cases:
+            with self.subTest(supervisor=supervisor):
+                self.assertEqual(summarize({"supervisor": supervisor}).problem, problem)
+        port = summarize({"session": {"gameTraffic": "error"},
+                          "supervisor": {"state": "running", "worldId": WORLD_ID, "role": "host"}})
+        self.assertEqual(port.problem, PROBLEMS["port"])
+        self.assertEqual(summarize(None), OFF)
+
+
+class NetworkLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.factory = Factory()
+        self.published = []
+        self.link = NetworkLink(self.factory, self.published.append)
+        self.addCleanup(self.link.close)
+
+    def test_nothing_starts_until_a_session_is_wanted(self):
+        self.link.stop_host()
+        self.link.leave()
+        self.assertIsNone(self.factory.supervisor)
+
+    def test_host_shares_game_and_query_ports_only_once(self):
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.assertEqual(self.factory.supervisor.calls, [("start", WORLD_ID, "host", [7777, 7778, 27015], None)])
+        status = settle(self.link, self.published)
+        self.assertEqual((status.state, status.host.world), ("running", WORLD_ID))
+        self.link.stop_host()
+        self.assertEqual(self.factory.supervisor.calls[-1], ("stop", None, False))  # no world left: netd stops
+        self.assertEqual(self.published[-1], OFF)
+
+    def test_host_and_visit_run_together(self):
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.link.join(FRIEND, (7777, 7778, 27015), "17777=7777,17778=7778,27016=27015")
+        supervisor = self.factory.supervisor
+        self.assertEqual(supervisor.calls, [
+            ("start", WORLD_ID, "host", [7777, 7778, 27015], None),
+            ("start", FRIEND, "guest", [], "17777=7777,17778=7778,27016=27015")])  # the host keeps running
+        self.assertTrue(self.link.guest)
+        status = settle(self.link, self.published)
+        self.assertEqual([(world.world, world.role) for world in status.worlds],
+                         [(WORLD_ID, "host"), (FRIEND, "guest")])
+
+    def test_leaving_the_visit_keeps_the_own_world(self):
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.link.join(FRIEND, (7777, 7778, 27015), "17777=7777,17778=7778,27016=27015")
+        supervisor = self.factory.supervisor
+        self.link.leave()
+        self.assertEqual(supervisor.calls[-1], ("stop", FRIEND, False))  # that world only
+        self.assertEqual(list(supervisor.desired), [WORLD_ID])
+        status = settle(self.link, self.published)
+        self.assertEqual([(world.world, world.role) for world in status.worlds], [(WORLD_ID, "host")])
+        self.assertIsNone(status.guest)
+        self.link.stop_host()
+        self.assertEqual(supervisor.calls[-1], ("stop", None, False))
+
+    def test_stopping_the_own_world_keeps_the_visit(self):
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.link.join(FRIEND, (7777, 7778, 27015), "17777=7777,17778=7778,27016=27015")
+        supervisor = self.factory.supervisor
+        self.link.stop_host()
+        self.assertEqual(supervisor.calls[-1], ("stop", WORLD_ID, False))
+        self.assertEqual(list(supervisor.desired), [FRIEND])
+        self.assertEqual(settle(self.link, self.published).guest.world, FRIEND)
+        self.link.leave()
+        self.assertEqual(supervisor.calls[-1], ("stop", None, False))
+        self.assertEqual(self.published[-1], OFF)
+
+    def test_failures_never_raise_and_show_a_problem(self):
+        self.factory.fail = True
+        self.link.host(WORLD_ID, 7777, 27015)  # no exception
+        self.assertEqual((self.published[-1].state, self.published[-1].problem), ("error", PROBLEMS["start"]))
+        self.factory.fail = False
+        self.link.stop_host()
+        self.assertEqual(self.published[-1], OFF)
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.assertEqual(settle(self.link, self.published).state, "running")
+        self.factory.supervisor.fail_start = True
+        self.link.join(FRIEND, (7777, 7778, 27015))
+        self.assertEqual(self.published[-1].problem, PROBLEMS["start"])
+        self.factory.supervisor.fail_start = False
+        self.link.leave()  # retried: the own world is pushed again, the visit is gone
+        self.assertEqual(self.factory.supervisor.calls[-1], ("start", WORLD_ID, "host", [7777, 7778, 27015], None))
+        self.assertEqual(settle(self.link, self.published).state, "running")
+
+    def test_close_stops_netd(self):
+        self.link.host(WORLD_ID, 7777, 27015)
+        supervisor = self.factory.supervisor
+        self.link.close()
+        self.assertEqual(supervisor.calls[-1], ("close",))
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.assertEqual(supervisor.calls[-1], ("close",))  # nothing restarts after exit
+
+
+class FirewallRuleTests(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.exe = folder / "network" / "sharever-netd.exe"
+        self.exe.parent.mkdir()
+        self.exe.write_bytes(b"MZ")
+
+    def test_rule_script_is_inbound_udp_for_netd_only(self):
+        from sharever_connect.network_firewall import RULE, apply_script
+
+        script = apply_script(r"C:\Users\O'Neil\AppData\Local\Sharever Connect\network\sharever-netd.exe")
+        self.assertEqual(RULE, "Sharever Network")
+        self.assertIn("$RULE = 'Sharever Network'", script)
+        self.assertIn(r"$EXE = 'C:\Users\O''Neil\AppData", script)  # quoted for PowerShell
+        self.assertIn("-Direction Inbound -Action Allow -Profile Any -Program $EXE", script)
+        self.assertIn("-Protocol UDP", script)
+        self.assertNotIn("TCP", script)
+        self.assertNotIn("Outbound", script)
+        self.assertNotIn("-LocalPort", script)  # any local port: netd moves between 51888 and 51897
+
+    @unittest.skipUnless(os.name == "nt", "Windows Firewall")
+    def test_prompts_only_when_the_rule_is_missing(self):
+        from sharever_connect.network_firewall import ensure_rule
+
+        prompts = []
+
+        def elevate(program, args):
+            prompts.append(args)
+            return 0
+
+        self.assertTrue(ensure_rule(str(self.exe), check=lambda exe: 0, elevate=elevate))
+        self.assertEqual(prompts, [])  # already in place: no Windows prompt
+        answers = iter((2, 0))
+        self.assertTrue(ensure_rule(str(self.exe), check=lambda exe: next(answers), elevate=elevate))
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("-EncodedCommand", prompts[0])
+        self.assertFalse(ensure_rule(str(self.exe), check=lambda exe: 2, elevate=lambda *_: 1223))  # declined
+        self.assertFalse(ensure_rule(str(self.exe), check=lambda exe: 3, elevate=elevate))  # firewall off
+
+        def broken(exe):
+            raise OSError("no powershell")
+
+        self.assertFalse(ensure_rule(str(self.exe), check=broken, elevate=elevate))
+        self.assertFalse(ensure_rule(str(self.exe.parent / "missing.exe"), check=lambda exe: 2, elevate=elevate))
+        self.assertEqual(len(prompts), 1)
+
+    def link(self, rule):
+        factory, published = Factory(), []
+        link = NetworkLink(factory, published.append, rule)
+        self.addCleanup(link.close)
+        return factory, published, link
+
+    def wait(self, link, published, firewall):
+        deadline = time.monotonic() + 5
+        while link.status.firewall != firewall and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(link.status.firewall, firewall)
+        return settle(link, published)
+
+    def test_state_is_checked_without_a_prompt(self):
+        rule = FakeRule("ok")
+        factory, published, link = self.link(rule)
+        link.host(WORLD_ID, 7777, 27015)
+        status = self.wait(link, published, "ok")
+        self.assertEqual(status.problem, "")
+        self.assertEqual(rule.asked, 0)
+        self.assertFalse(link.allow_firewall())  # nothing to ask
+        self.assertEqual(rule.asked, 0)
+
+    def test_missing_rule_waits_for_the_ui_and_the_network_runs_meanwhile(self):
+        rule = FakeRule("needs_permission")
+        factory, published, link = self.link(rule)
+        link.host(WORLD_ID, 7777, 27015)
+        link.stop_host()
+        link.host(WORLD_ID, 7777, 27015)
+        link.join(FRIEND, (7777, 7778, 27015))
+        status = self.wait(link, published, "needs_permission")
+        self.assertEqual(rule.asked, 0)  # never prompts on its own
+        self.assertEqual(status.state, "running")
+        self.assertEqual(status.problem, "")
+        self.assertTrue(link.allow_firewall())
+        rule.answered.wait(5)
+        self.assertEqual(self.wait(link, published, "ok").problem, "")
+        self.assertEqual(rule.asked, 1)
+
+    def test_declined_runs_relay_only_and_can_ask_again(self):
+        rule = FakeRule("needs_permission", allow=False)
+        factory, published, link = self.link(rule)
+        link.host(WORLD_ID, 7777, 27015)
+        self.wait(link, published, "needs_permission")
+        self.assertTrue(link.allow_firewall())
+        status = self.wait(link, published, "declined")
+        self.assertEqual(status.state, "running")  # the network runs anyway, through the relay
+        self.assertEqual(status.problem, PROBLEMS["firewall"])
+        self.assertEqual(factory.supervisor.calls[-1][0], "start")
+        factory.supervisor.raw = {"sessions": [{"worldId": WORLD_ID, "gameTraffic": "error"}]}
+        self.assertEqual(settle(link, published).problem, PROBLEMS["port"])  # a real problem wins
+        rule.answer = True
+        rule.answered.clear()
+        self.assertTrue(link.allow_firewall())  # retry after a decline
+        rule.answered.wait(5)
+        self.wait(link, published, "ok")
+        self.assertEqual(rule.asked, 2)
+
+    def test_firewall_state_survives_the_network_stopping(self):
+        rule = FakeRule("needs_permission", allow=False)
+        factory, published, link = self.link(rule)
+        link.host(WORLD_ID, 7777, 27015)
+        self.wait(link, published, "needs_permission")
+        link.allow_firewall()
+        self.wait(link, published, "declined")
+        link.stop_host()
+        self.assertEqual((published[-1].state, published[-1].firewall, published[-1].problem), ("off", "declined", ""))
+
+    def test_rule_state_never_prompts(self):
+        from sharever_connect.network_firewall import FirewallRule
+
+        prompts = []
+        for code, state in ((0, "ok"), (2, "needs_permission"), (3, "ok"), (1, "unknown")):
+            with self.subTest(code=code):
+                rule = FirewallRule(lambda: str(self.exe), check=lambda exe, code=code: code,
+                                    elevate=lambda *args: prompts.append(args))
+                self.assertEqual(rule.state(), state if os.name == "nt" else "unknown")
+        self.assertEqual(prompts, [])
+        self.assertEqual(FirewallRule(str(self.exe.parent / "missing.exe"), check=lambda exe: 0).state(), "unknown")
+
+    def test_uninstall_matches_the_network_rule(self):
+        from sharever_connect import uninstall
+
+        self.assertIn("$_.DisplayName -eq 'Sharever Network'", uninstall._FIREWALL_MATCH)
+        self.assertIn("$_.DisplayName -like 'Sharever Connect ARK *'", uninstall._FIREWALL_MATCH)
+
+
+class HostingWiringTests(unittest.TestCase):
+    def make(self, **options):
+        from PySide6.QtWidgets import QApplication
+
+        from sharever_connect.hosting_panel import HostingJobs
+        from sharever_connect.local import Paths
+
+        self.app = QApplication.instance() or QApplication([])
+        paths = Paths(Path(self.enterContext(TemporaryDirectory())))
+        paths.create()
+        self.factory = Factory()
+        jobs = HostingJobs(paths, SimpleNamespace(), self.app, network=self.factory, **options)
+        self.quiet(jobs)
+        self.addCleanup(jobs.deleteLater)
+        self.addCleanup(jobs.close)
+        return jobs
+
+    @staticmethod
+    def quiet(jobs):
+        """No real ARK here: the engine must not report "no server running" behind the test's back."""
+        jobs.engine.restore = jobs.engine.observe = lambda: None
+
+    def process(self, jobs, condition=lambda: True):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            jobs.network.refresh()
+            time.sleep(0.02)
+            self.app.processEvents()
+            if condition():
+                return
+
+    def live(self, phase=Phase.READY, running=True):
+        target = JoinTarget(WORLD_KEY, "Island Crew", "TheIsland", 7777, 27015)
+        return Evidence(phase=phase, process_running=running, world=WORLD_KEY, join_target=target,
+                        local_port=7777, local_query_port=27015)
+
+    def test_live_world_is_shared_until_it_stops(self):
+        jobs = self.make()
+        jobs._receive(Evidence(phase=Phase.RUNNING, process_running=True, world=WORLD_KEY))
+        self.assertIsNone(self.factory.supervisor)  # not Live yet
+        jobs._receive(self.live())
+        jobs._receive(self.live(Phase.PLAYING))
+        supervisor = self.factory.supervisor
+        self.assertEqual(supervisor.calls, [("start", WORLD_ID, "host", [7777, 7778, 27015], None)])
+        jobs._receive(Evidence(phase=Phase.SAVING, process_running=True, world=WORLD_KEY))
+        self.assertEqual(len(supervisor.calls), 1)  # saving keeps the network
+        self.process(jobs, lambda: jobs.evidence.network.state == "running")
+        self.assertEqual(jobs.evidence.network.host.world, WORLD_ID)
+        jobs._receive(Evidence(phase=Phase.STOPPED, process_running=False, message="World saved and stopped."))
+        self.assertEqual(supervisor.calls[-1], ("stop", None, False))
+        self.assertEqual(jobs.evidence.network, OFF)
+
+    def test_crash_stops_sharing_and_netd_failure_never_blocks_hosting(self):
+        jobs = self.make()
+        self.factory.fail = True
+        jobs._receive(self.live())
+        self.assertIs(jobs.evidence.phase, Phase.READY)
+        self.assertEqual(jobs.evidence.join_target.game_port, 7777)  # LAN play stays available
+        self.process(jobs, lambda: jobs.evidence.network.problem)
+        self.assertEqual(jobs.evidence.network.problem, PROBLEMS["start"])
+        self.factory.fail = False
+        jobs._receive(Evidence(phase=Phase.CRASHED, process_running=False, message="ARK closed unexpectedly."))
+        jobs._receive(self.live())
+        jobs._receive(Evidence(phase=Phase.CRASHED, process_running=False))
+        self.assertEqual(self.factory.supervisor.calls[-1], ("stop", None, False))
+
+    def test_app_exit_closes_the_network(self):
+        jobs = self.make()
+        jobs._receive(self.live())
+        supervisor = self.factory.supervisor
+        jobs.close()
+        self.assertEqual(supervisor.calls[-1], ("close",))
+
+    def friend(self):
+        return JoinTarget(FRIEND, "Bea's Island", "TheIsland", 7777, 27015, remote=True)
+
+    def join(self, jobs, target, client=ClientState.CLOSED):
+        inventory = SimpleNamespace(installations=("client",))
+        with patch("sharever_connect.hosting_panel.discover", return_value=inventory), \
+                patch("sharever_connect.hosting_panel.check_client", return_value=None), \
+                patch("sharever_connect.hosting_panel.ark_client_state", return_value=client), \
+                patch("sharever_connect.hosting_panel.preset_filter") as preset, \
+                patch("sharever_connect.hosting_panel.QDesktopServices.openUrl", return_value=True) as launch:
+            self.assertTrue(jobs.request_join_friend(target))
+            jobs.join_preflight.result(timeout=5)
+            self.process(jobs, lambda: jobs.join_stage is not JoinStage.CHECKING)
+        return preset, launch
+
+    def test_friend_world_joins_as_guest_with_lan_preset(self):
+        jobs = self.make()
+        target = self.friend()
+        preset, launch = self.join(jobs, target)
+        self.assertEqual(preset.call_count, 1)  # ARK opens on its LAN list
+        self.assertEqual(launch.call_count, 1)
+        self.assertIs(jobs.join_stage, JoinStage.IN_GAME)
+        self.assertEqual(self.factory.supervisor.calls, [("start", FRIEND, "guest", [], None)])
+        self.assertEqual(JoinStage.IN_GAME.text(target),
+                         "In ARK, choose Join ARK and pick “Bea's Island [Sharever]” from the LAN list. "
+                         "The first join can take a few minutes while ARK loads. It hasn’t frozen.")
+        self.assertIn("Bea's Island [Sharever]", target.details)
+        self.factory.supervisor.raw = {"sessions": [{"worldId": FRIEND, "gameTraffic": "on", "activeGameSessions": 1}]}
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.CONNECTED)
+        self.assertIs(jobs.join_stage, JoinStage.CONNECTED)
+        self.assertNotIn("Pro", JoinStage.CONNECTED.message)
+        jobs.leave_friend()
+        self.assertEqual(self.factory.supervisor.calls[-1], ("stop", None, False))
+
+    def test_hosting_and_visiting_together(self):
+        jobs = self.make()
+        jobs._receive(self.live())
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        supervisor = self.factory.supervisor
+        self.assertEqual(supervisor.calls, [
+            ("start", WORLD_ID, "host", [7777, 7778, 27015], None),
+            ("start", FRIEND, "guest", [], "17777=7777,17778=7778,27016=27015")])  # mirror on free ports
+        supervisor.raw = {"sessions": [{"worldId": WORLD_ID, "gameTraffic": "on", "activeGameSessions": 0},
+                                       {"worldId": FRIEND, "gameTraffic": "on", "activeGameSessions": 1}]}
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.CONNECTED)
+        self.assertIs(jobs.join_stage, JoinStage.CONNECTED)
+        network = jobs.evidence.network
+        self.assertEqual((network.host.world, network.guest.world), (WORLD_ID, FRIEND))
+        jobs.leave_friend()
+        self.assertEqual(supervisor.calls[-1], ("stop", FRIEND, False))  # the own world stays shared
+        self.assertEqual(list(supervisor.desired), [WORLD_ID])
+        jobs._receive(Evidence(phase=Phase.STOPPED, process_running=False, message="World saved and stopped."))
+        self.assertEqual(supervisor.calls[-1], ("stop", None, False))
+
+    def test_save_and_stop_while_visiting_leaves_only_the_own_world(self):
+        jobs = self.make()
+        jobs._receive(self.live())
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        supervisor = self.factory.supervisor
+        jobs._receive(Evidence(phase=Phase.STOPPED, process_running=False, message="World saved and stopped."))
+        self.assertEqual(supervisor.calls[-1], ("stop", WORLD_ID, False))
+        self.assertEqual(list(supervisor.desired), [FRIEND])
+        self.assertTrue(jobs.network.guest)
+        jobs.cancel_join()
+        self.assertEqual(supervisor.calls[-1], ("stop", None, False))
+        self.assertIs(jobs.join_stage, JoinStage.CANCELLED)
+
+    def test_firewall_permission_is_asked_only_through_the_jobs(self):
+        rule = FakeRule("needs_permission", allow=False)
+        jobs = self.make(network_firewall=rule)
+        jobs._receive(self.live())
+        self.process(jobs, lambda: jobs.evidence.network.firewall == "needs_permission")
+        self.assertEqual((jobs.evidence.network.firewall, rule.asked), ("needs_permission", 0))
+        self.assertTrue(jobs.allow_network_firewall())
+        self.process(jobs, lambda: jobs.evidence.network.firewall == "declined")
+        self.assertEqual(jobs.evidence.network.firewall, "declined")
+        self.assertEqual(jobs.evidence.network.problem, PROBLEMS["firewall"])
+        self.assertEqual(jobs.evidence.network.state, "running")
+        rule.answer = True
+        self.assertTrue(jobs.allow_network_firewall())
+        self.process(jobs, lambda: jobs.evidence.network.firewall == "ok")
+        self.assertEqual((jobs.evidence.network.firewall, rule.asked), ("ok", 2))
+        self.assertFalse(jobs.allow_network_firewall())
+
+    def test_unreachable_friend_and_ark_closing_end_the_guest_session(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        jobs.join_deadline = 0.0
+        self.process(jobs, lambda: jobs.join_stage is not JoinStage.IN_GAME)
+        self.assertIs(jobs.join_stage, JoinStage.NETWORK_UNAVAILABLE)  # nobody connected in time
+        self.assertTrue(jobs.network.guest)
+        jobs._client_seen(ClientState.CLOSED)  # ARK was open and has closed
+        self.assertFalse(jobs.network.guest)
+        self.assertEqual(self.factory.supervisor.calls[-1], ("stop", None, False))
+
+    def test_guest_network_failure_is_reported(self):
+        jobs = self.make()
+        self.factory.fail = True
+        self.join(jobs, self.friend())
+        self.assertIs(jobs.join_stage, JoinStage.NETWORK_UNAVAILABLE)
+        self.assertIn("Couldn’t reach your friend’s PC", jobs.join_stage.message)
+
+    def test_handover_and_replica_fields_reach_the_evidence(self):
+        from sharever_connect.handover import HandoverStatus
+        from sharever_connect.replication import ReplicaState
+
+        jobs = self.make()
+        self.assertFalse(jobs.retry_handoff())  # no handover worker yet
+        retried = []
+        jobs.handover_retry = lambda: retried.append(1) or True
+        self.assertTrue(jobs.retry_handoff())
+        jobs._receive(self.live())
+        status = HandoverStatus("h", WORLD_ID, "source", "sending")
+        jobs.set_handovers((status,))
+        jobs.set_replica(ReplicaState(WORLD_ID, 1234.0, 7, ("Bea",)))
+        evidence = jobs.evidence
+        self.assertEqual((evidence.handovers, evidence.replica_last_sent, evidence.replica_targets),
+                         ((status,), 1234.0, ("Bea",)))
+        jobs.handover_safe = lambda: True
+        jobs._receive(self.live())
+        self.assertFalse(jobs.evidence.safe_to_shutdown)  # a world still runs here
+        jobs._receive(Evidence(phase=Phase.STOPPED, process_running=False, message="World saved and stopped."))
+        self.assertTrue(jobs.evidence.safe_to_shutdown)
+        self.assertIsNone(jobs.evidence.replica_last_sent)  # no running world to show it for
+        self.assertEqual(jobs.evidence.handovers, (status,))
+
+    def test_without_a_network_factory_nothing_changes(self):
+        from PySide6.QtWidgets import QApplication
+
+        from sharever_connect.hosting_panel import HostingJobs
+        from sharever_connect.local import Paths
+
+        app = QApplication.instance() or QApplication([])
+        paths = Paths(Path(self.enterContext(TemporaryDirectory())))
+        paths.create()
+        jobs = HostingJobs(paths, SimpleNamespace(), app)
+        self.addCleanup(jobs.deleteLater)
+        self.addCleanup(jobs.close)
+        jobs._receive(self.live())
+        self.assertIsNone(jobs.evidence.network)
+        self.assertFalse(jobs.request_join_friend(self.friend()))
+        self.assertFalse(jobs.allow_network_firewall())
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+    def crew_jobs(self, items):
+        calls = []
+
+        def crew():
+            calls.append(1)
+            if isinstance(items, Exception):
+                raise items
+            return items
+
+        jobs = self.make(crew=crew, display_name=lambda: "Alex-PC")
+        return jobs, calls
+
+    def wait_crew(self, jobs):
+        deadline = time.monotonic() + 5
+        while jobs.crew_fetching and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.app.processEvents()
+
+    def test_crew_worlds_are_fetched_off_the_ui_thread_validated_and_throttled(self):
+        good = {"worldId": FRIEND, "name": " Bea's Island ", "hostDeviceId": "dev_1", "hostName": "Bea",
+                "running": True, "ports": {"game": 7777, "query": 27015}, "mapId": "TheIsland"}
+        items = [good, {"worldId": "not-a-uuid", "name": "x"}, {"worldId": WORLD_ID, "name": ""}, "junk",
+                 {"worldId": WORLD_ID, "name": "Bad ports", "ports": [0, 99999], "map": "Nowhere"}]
+        jobs, calls = self.crew_jobs(items)
+        self.assertEqual(jobs.crew_worlds, [])
+        self.assertTrue(jobs.refresh_crew_worlds())
+        self.assertFalse(jobs.refresh_crew_worlds())  # one read at a time
+        self.wait_crew(jobs)
+        self.assertEqual(jobs.crew_worlds, [
+            {"worldId": FRIEND, "name": "Bea's Island", "hostName": "Bea", "hostDeviceId": "dev_1",
+             "running": True, "ports": (7777, 27015), "map": "TheIsland"},
+            {"worldId": WORLD_ID, "name": "Bad ports", "hostName": "", "hostDeviceId": None,
+             "running": False, "ports": None, "map": ""}])
+        self.assertFalse(jobs.refresh_crew_worlds())  # throttled
+        self.assertEqual(len(calls), 1)
+
+    def test_crew_worlds_list_each_world_once_and_read_running_strictly(self):
+        from sharever_connect.hosting_panel import crew_worlds
+
+        old = {"worldId": FRIEND, "name": "Bea's Island", "hostName": "Bea", "running": False}
+        new = {"worldId": FRIEND.upper(), "name": "Bea's Island", "hostName": "Cid", "running": "true"}
+        out = crew_worlds([old, new])
+        self.assertEqual([(w["hostName"], w["running"]) for w in out], [("Cid", True)])  # the running host wins
+        out = crew_worlds([dict(new, running=True), dict(old, running=True)])
+        self.assertEqual([w["hostName"] for w in out], ["Cid"])  # both running: the first stays
+        out = crew_worlds([old, dict(new, running=False)])
+        self.assertEqual([w["hostName"] for w in out], ["Bea"])
+        for value in (1, "yes", "True ", "1", None, [True], {"x": 1}):
+            self.assertFalse(crew_worlds([dict(old, running=value)])[0]["running"], value)
+        for value in (True, "true", "TRUE"):
+            self.assertTrue(crew_worlds([dict(old, running=value)])[0]["running"], value)
+        many = [{"worldId": str(uuid.UUID(int=i + 1)), "name": f"W{i}"} for i in range(40)]
+        self.assertEqual(len(crew_worlds(many + many)), 32)
+
+    def test_crew_world_failure_keeps_the_last_list(self):
+        jobs, calls = self.crew_jobs(OSError("offline"))
+        jobs.crew_worlds = [{"worldId": FRIEND, "name": "Old", "hostName": "", "hostDeviceId": None,
+                             "running": False, "ports": None, "map": ""}]
+        self.assertTrue(jobs.refresh_crew_worlds())
+        self.wait_crew(jobs)
+        self.assertEqual(jobs.crew_worlds[0]["name"], "Old")
+        self.assertIn("Couldn’t load", jobs.crew_error)
+        jobs_without = self.make()
+        self.assertFalse(jobs_without.refresh_crew_worlds())  # no source yet: nothing to ask
+
+    def test_world_and_host_names_reach_the_network_status(self):
+        jobs, _ = self.crew_jobs([{"worldId": FRIEND, "name": "Bea's Island", "hostName": "Bea", "running": True}])
+        jobs.engine.worlds = {WORLD_KEY: SimpleNamespace(title="Island Crew")}
+        jobs.refresh_crew_worlds()
+        self.wait_crew(jobs)
+        jobs._receive(self.live())
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        self.process(jobs, lambda: jobs.evidence.network.guest is not None)
+        network = jobs.evidence.network
+        self.assertEqual((network.host.world_name, network.host.host_name), ("Island Crew", "Alex-PC"))
+        self.assertEqual((network.guest.world_name, network.guest.host_name), ("Bea's Island", "Bea"))
+
+    def test_guest_names_fall_back_to_the_join_target_and_host_member(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        self.factory.supervisor.raw = {
+            "members": [{"name": "Bea", "deviceId": "dev_1", "role": "host", "worlds": [FRIEND], "connected": True,
+                         "path": "direct", "pingMs": 31}],
+            "sessions": [{"worldId": FRIEND, "gameTraffic": "on", "activeGameSessions": 1}]}
+        self.process(jobs, lambda: jobs.evidence.network.guest is not None
+                     and jobs.evidence.network.guest.host_name is not None)
+        guest = jobs.evidence.network.guest
+        self.assertEqual((guest.world_name, guest.host_name), ("Bea's Island", "Bea"))
+
+    def test_handoff_maps_to_the_ui_state(self):
+        from sharever_connect.handover import HandoverStatus
+        from sharever_connect.views.state import Handoff
+
+        jobs = self.make()
+        jobs.engine.worlds = {WORLD_KEY: SimpleNamespace(title="Island Crew")}
+        self.assertIsNone(jobs.handoff)
+        cases = [(HandoverStatus("h", WORLD_ID, "source", "packing", message="Packing…"),
+                  Handoff("handing_off", "Island Crew", step="Packing…")),
+                 (HandoverStatus("h", WORLD_ID, "target", "fetching", 0.4, "Downloading…"),
+                  Handoff("progress", "Island Crew", step="Downloading…", done=0.4)),
+                 (HandoverStatus("h", WORLD_ID, "target", "ready", message="Ready"),
+                  Handoff("ready", "Island Crew", step="Ready")),
+                 (HandoverStatus("h", WORLD_ID, "source", "delivered", message="Safe"),
+                  Handoff("ready", "Island Crew", step="Safe")),
+                 (HandoverStatus("h", WORLD_ID, "source", "superseded", message="Moved"),
+                  Handoff("superseded", "Island Crew", step="Moved")),
+                 (HandoverStatus("h", WORLD_ID, "source", "failed", error="Nope"),
+                  Handoff("failed", "Island Crew", error="Nope"))]
+        for status, expected in cases:
+            jobs.handovers = (status,)
+            self.assertEqual(jobs.handoff, expected)
+        old = HandoverStatus("o", FRIEND, "source", "superseded")
+        jobs.handovers = (cases[1][0], old)
+        self.assertEqual(jobs.handoff.stage, "progress")  # the active one wins
+
+    def test_transfers_reach_the_evidence_with_an_eta(self):
+        from sharever_connect.handover import HandoverStatus
+        from sharever_connect.network_link import RELAY_RATE
+
+        jobs = self.make()
+        item = {"transfer": "ab" * 32, "world": FRIEND, "direction": "receive", "state": "running",
+                "bytes": 0, "size": RELAY_RATE * 100, "error": ""}
+        clock = [1000.0]
+        with patch("sharever_connect.hosting_panel.time.monotonic", lambda: clock[0]):
+            first = jobs._timed((item,))
+            self.assertEqual(first[0]["seconds_left"], 100)  # the relay pace until a rate is seen
+            clock[0] += 10
+            second = jobs._timed((dict(item, bytes=RELAY_RATE * 40),))  # 4x the relay pace: a direct link
+        self.assertEqual(second[0]["seconds_left"], 15)
+        self.assertIsNone(jobs._timed((dict(item, state="offered"),))[0]["seconds_left"])
+        jobs.evidence = jobs.evidence.__class__(transfers=second)
+        jobs.handovers = (HandoverStatus("h", FRIEND, "target", "fetching", 0.4, "Downloading…"),)
+        self.assertEqual(jobs.handoff.seconds_left, 15)
+
+    def test_handover_statuses_carry_the_eta_of_their_own_transfer(self):
+        from sharever_connect.handover import HandoverStatus, with_seconds_left
+
+        rows = ({"world": FRIEND, "direction": "send", "seconds_left": 40.0},
+                {"world": FRIEND, "direction": "receive", "seconds_left": 12},
+                {"world": WORLD_ID, "direction": "receive", "seconds_left": 99})
+        source = HandoverStatus("s", FRIEND, "source", "sending", 0.2)
+        target = HandoverStatus("t", FRIEND, "target", "fetching", 0.5)
+        waiting = HandoverStatus("w", FRIEND, "target", "approved")  # no file moving yet
+        failed = HandoverStatus("f", FRIEND, "target", "failed", 0.5, error="Nope")
+        other = HandoverStatus("o", "33333333-3333-3333-3333-333333333333", "target", "fetching", 0.1)
+        out = with_seconds_left((source, target, waiting, failed, other), rows)
+        self.assertEqual([s.seconds_left for s in out], [40.0, 12.0, None, None, None])
+        self.assertIs(with_seconds_left((waiting,), rows)[0], waiting)
+        bad = ({"world": FRIEND, "direction": "receive", "seconds_left": True},
+               {"world": FRIEND, "direction": "send", "seconds_left": -3})
+        self.assertEqual([s.seconds_left for s in with_seconds_left((source, target), bad)], [None, None])
+
+        jobs = self.make()
+        jobs.evidence = jobs.evidence.__class__(transfers=rows)
+        jobs.set_handovers((target,))
+        self.assertEqual(jobs.evidence.handovers[0].seconds_left, 12.0)
+        moved = (dict(rows[1], seconds_left=3),)
+        with patch.object(jobs, "_network_fields", lambda status: {"transfers": moved}):
+            jobs._network_status(None)
+        self.assertEqual(jobs.evidence.handovers[0].seconds_left, 3.0)
+
+    def test_the_visit_target_uses_the_ports_netd_mirrors_here(self):
+        jobs = self.make()
+        jobs._receive(self.live())
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        self.factory.supervisor.raw = {"sessions": [
+            {"worldId": FRIEND, "gameTraffic": "on", "localPorts": "17777=7777,17778=7778,27016=27015"}]}
+        self.process(jobs, lambda: jobs.network.status.world(FRIEND) is not None
+                     and jobs.network.status.world(FRIEND).local_ports)
+        target = jobs.visit_target
+        self.assertEqual((target.game_port, target.query_port), (17777, 27016))
+        self.assertEqual(target.listed_name, self.friend().listed_name)
+
+
+class NetworkFourTests(unittest.TestCase):
+    """Sharever Network 0.4: transfers, moved mirror ports, reserved ports and content-addressed fetches."""
+
+    SHA = "ab" * 32
+
+    def raw(self, **extra):
+        return {"supervisor": {"state": "running",
+                               "worlds": [{"worldId": WORLD_ID, "role": "host"}, {"worldId": FRIEND, "role": "guest"}]},
+                "sessions": [{"worldId": WORLD_ID, "role": "host", "gameTraffic": "on"},
+                             {"worldId": FRIEND, "role": "guest", "gameTraffic": "on",
+                              "localPorts": "17777=7777,17778=7778,27016=27015,bad"}]} | extra
+
+    def test_transfers_and_moved_mirror_ports_are_read(self):
+        status = summarize(self.raw(transfers=[
+            {"sha256": self.SHA.upper(), "worldId": FRIEND, "direction": "receive", "path": r"C:\Users\x\file",
+             "size": 100, "bytes": 40, "state": "running", "peer": "Bea"},
+            {"sha256": "cd" * 32, "worldId": WORLD_ID, "direction": "send", "size": 9, "bytes": 9, "state": "offered",
+             "timesServed": 1},
+            {"sha256": "ef" * 32, "worldId": FRIEND, "direction": "receive", "size": 5, "bytes": 0, "state": "failed",
+             "error": r"checksum mismatch at C:\x"},
+            {"sha256": "short", "worldId": FRIEND}, "junk"]))
+        self.assertEqual(status.transfers, (
+            {"transfer": self.SHA, "world": FRIEND, "direction": "receive", "state": "running", "bytes": 40,
+             "size": 100, "error": ""},
+            {"transfer": "cd" * 32, "world": WORLD_ID, "direction": "send", "state": "offered", "bytes": 9,
+             "size": 9, "error": ""},
+            {"transfer": "ef" * 32, "world": FRIEND, "direction": "receive", "state": "failed", "bytes": 0,
+             "size": 5, "error": "Couldn’t move the world file. Connect tries again."}))
+        visit = status.guest
+        self.assertEqual(visit.local_ports, ((17777, 7777), (17778, 7778), (27016, 27015)))
+        self.assertEqual((visit.local_port(7777), visit.local_port(27015), visit.local_port(1234)), (17777, 27016, 1234))
+        self.assertEqual(status.host.local_ports, ())
+
+    def test_supervisor_gets_the_reserved_ports(self):
+        from sharever_connect.network_link import RESERVED_PORTS, default_factory
+
+        built = []
+
+        class Supervisor:
+            def __init__(self, backend, **options):
+                built.append(options)
+
+        with patch("sharever_network.NetworkSupervisor", Supervisor):
+            default_factory(lambda: "token", lambda: "PC")(lambda: None)
+        self.assertEqual(built[0]["reserved_ports"], RESERVED_PORTS)
+        self.assertEqual(RESERVED_PORTS, (7777, 7778, 27015))
+
+    def test_handover_transport_fetches_from_any_member_and_cancels(self):
+        from sharever_connect.network_link import HandoverTransport
+
+        calls = []
+        supervisor = SimpleNamespace(
+            fetch_file=lambda *args: calls.append(("fetch",) + args) or "path",
+            offer_file=lambda *args: calls.append(("offer",) + args) or {"sha256": self.SHA, "size": 1},
+            cancel_transfer=lambda sha: calls.append(("cancel", sha)))
+        link = SimpleNamespace(supervisor=supervisor, _supervisor=lambda: supervisor)
+        transport = HandoverTransport(link)
+        transport.fetch_file(FRIEND, None, self.SHA, 10, Path("x"))
+        transport.cancel_transfer(self.SHA)
+        self.assertEqual(calls, [("fetch", FRIEND, "*", self.SHA, 10, "x"), ("cancel", self.SHA)])
+        HandoverTransport(SimpleNamespace(supervisor=None)).cancel_transfer(self.SHA)  # nothing running: no-op

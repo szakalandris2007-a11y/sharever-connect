@@ -1,0 +1,312 @@
+"""Local discovery and explicit hosting preparation on the Worlds page."""
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QMessageBox, QProgressBar
+
+from .components import Toggle, button, dialog, label
+from .game_discovery import discover
+from .pages import surface
+from .preparation_io import PrepareError
+from .server_preparation import GIB, MIN_FREE, Progress, prepare_server, windows_supported
+
+
+class PreparationJobs(QObject):
+    discovered = Signal(int, object)
+    updated = Signal(object)
+    finished = Signal(object, str)
+    availability_changed = Signal()
+
+    def __init__(self, paths, parent=None):
+        super().__init__(parent)
+        self.settings_path = paths.state / "game-folders.json"
+        self.root = paths.root / "hosting"
+        self.manual = []
+        # On by default: many players borrow ARK through Steam Family Sharing, and without it
+        # ARK refuses them with "Shared accounts can not play on this server". Can be turned off.
+        self.allow_steam_family_sharing = True
+        self.inventory = None
+        self.busy = False
+        self.can_prepare = lambda: True
+        self.closed = False
+        self.generation = 0
+        self.cancel = threading.Event()
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-prep")
+        try:
+            with self.settings_path.open("rb") as source:
+                data = source.read(16_385)
+            if len(data) <= 16_384:
+                settings = json.loads(data)
+                if isinstance(settings, dict) and settings.get("version") in (1, 2):
+                    manual = settings.get("manual", [])
+                    if isinstance(manual, list):
+                        self.manual = [Path(p) for p in manual[:16] if isinstance(p, str) and Path(p).is_absolute()]
+                    root = settings.get("hosting")
+                    if isinstance(root, str) and Path(root).is_absolute():
+                        self.root = Path(root)
+                    # Version 1 always stored the old off-by-default value, so only a version 2 choice counts.
+                    if settings.get("version") == 2:
+                        self.allow_steam_family_sharing = settings.get("allowSteamFamilySharing") is not False
+        except (OSError, ValueError):
+            pass
+
+    def save_paths(self):
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=self.settings_path.parent, delete=False, mode="w", encoding="utf-8") as file:
+                temporary = Path(file.name)
+                json.dump({"version": 2, "manual": [str(path) for path in self.manual], "hosting": str(self.root),
+                           "allowSteamFamilySharing": self.allow_steam_family_sharing}, file)
+                file.flush()
+                os.fsync(file.fileno())
+            temporary.replace(self.settings_path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def refresh(self):
+        if self.closed or self.busy:
+            return
+        self.generation += 1
+        request = self.generation
+        self.inventory = None
+        root, manual = self.root, tuple(self.manual)
+
+        def find():
+            try:
+                self.discovered.emit(request, discover(managed=root, manual=manual))
+            except (OSError, ValueError, RuntimeError):
+                self.discovered.emit(request, None)
+
+        self.worker.submit(find)
+
+    def start(self):
+        if self.closed or self.busy or self.inventory is None or not self.can_prepare():
+            return
+        self.busy = True
+        self.availability_changed.emit()
+        self.cancel.clear()
+        root, inventory = self.root, self.inventory
+        allow_steam_family_sharing = self.allow_steam_family_sharing
+        owned = {root / "server", root / "steamcmd"}
+        protected = (*inventory.steam_roots, *inventory.libraries,
+                     *(item.root for item in inventory.installations
+                       if item.root not in owned or item.kind not in ("Sharever-managed server", "tool")))
+
+        def run():
+            try:
+                result = prepare_server(root, protected=protected, allow_steam_family_sharing=allow_steam_family_sharing,
+                                        cancel=self.cancel, report=self.updated.emit)
+            except PrepareError as error:
+                self.finished.emit(None, str(error))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                self.finished.emit(None, "Preparation could not finish. Check the managed folder and try again.")
+            else:
+                self.finished.emit(result, "")
+
+        self.worker.submit(run)
+
+    def close(self):
+        self.closed = True
+        self.cancel.set()
+        self.worker.shutdown(wait=True, cancel_futures=True)
+
+
+def preparation_panel(jobs, parent):
+    panel, layout = surface()
+    layout.addWidget(label("On this PC", "section"))
+    inventory_text = label("Checking Steam and your game folders…", "muted", wrap=True)
+    layout.addWidget(inventory_text)
+    layout.addWidget(label("Server files are only needed if you want to host.", "small", wrap=True))
+    result_text = label("", "row-title", wrap=True)
+    result_text.hide()
+    layout.addWidget(result_text)
+    progress = QProgressBar()
+    progress.setAccessibleName("ARK server preparation progress")
+    progress.hide()
+    layout.addWidget(progress)
+    actions = QHBoxLayout()
+    layout.addLayout(actions)
+    details_group, details_layout = surface()
+    paths = label("", "small", wrap=True)
+    details_layout.addWidget(paths)
+    sharing = Toggle("Allow Steam Family Sharing")
+    sharing.setChecked(jobs.allow_steam_family_sharing)
+    sharing.setToolTip("Apply this setting to the managed ARK SE server when you prepare its files.")
+    sharing_row = QHBoxLayout()
+    sharing_label = label("Allow Steam Family Sharing", "row-title", wrap=True)
+    sharing_label.setBuddy(sharing)
+    sharing_row.addWidget(sharing_label, 1)
+    sharing_row.addWidget(sharing)
+    details_layout.addLayout(sharing_row)
+    selection = QHBoxLayout()
+    details_layout.addLayout(selection)
+    details_group.hide()
+    layout.addWidget(details_group)
+    detail_stage = ""
+
+    def show_paths():
+        rows = [f"Managed folder: {jobs.root}"]
+        if jobs.inventory is not None:
+            rows.append(f"Steam libraries found: {len(jobs.inventory.libraries)}")
+            for item in jobs.inventory.installations:
+                build = f" · build {item.build}" if item.build else ""
+                branch = f" · {item.branch}" if item.branch else ""
+                rows.append(f"{item.name} ({item.kind}){build}{branch}\n{item.root}")
+        if detail_stage:
+            rows.append(detail_stage)
+        paths.setText("\n\n".join(rows))
+
+    def found(request, inventory):
+        if request != jobs.generation:
+            return
+        jobs.inventory = inventory
+        if inventory is None:
+            inventory_text.setText("Connect couldn’t scan these folders. Try again or choose a folder.")
+        elif inventory.installations:
+            kinds = {(item.name, item.kind) for item in inventory.installations}
+            inventory_text.setText("Found " + ", ".join(sorted(name if kind != "Sharever-managed server"
+                                                               else "Sharever-managed ARK SE" for name, kind in kinds)) + ".")
+        else:
+            inventory_text.setText("No ARK installations found. You can choose a folder if your game is installed elsewhere.")
+        update_availability()
+        show_paths()
+
+    def scan():
+        prepare.setEnabled(False)
+        inventory_text.setText("Checking Steam and your game folders…")
+        jobs.refresh()
+
+    def save_paths():
+        try:
+            jobs.save_paths()
+        except OSError:
+            dialog(parent, "Couldn’t save your changes",
+                   "Connect can use these settings for this session. Check access to your Windows user folder.",
+                   warning=True)
+
+    def change_sharing(enabled):
+        jobs.allow_steam_family_sharing = enabled
+        save_paths()
+
+    def save_and_refresh():
+        save_paths()
+        scan()
+
+    def choose_installation():
+        selected = QFileDialog.getExistingDirectory(parent, "Choose a Steam, SteamCMD, or ARK folder")
+        if selected:
+            jobs.manual = ([Path(selected)] + [p for p in jobs.manual if p != Path(selected)])[:16]
+            save_and_refresh()
+
+    def choose_storage():
+        selected = QFileDialog.getExistingDirectory(parent, "Choose where managed server files should be stored")
+        if selected:
+            jobs.root = Path(selected) / "Sharever Connect Servers"
+            save_and_refresh()
+
+    def confirm():
+        if jobs.busy or not jobs.can_prepare():
+            return
+        root = jobs.root
+        try:
+            free = shutil.disk_usage(root if root.is_dir() else root.parent).free
+            available = f"{free / GIB:.0f} GiB free on this drive."
+        except OSError:
+            available = "Available space on this drive could not be checked."
+        sharing_status = "on" if jobs.allow_steam_family_sharing else "off"
+        message = (
+            f"Connect will prepare the Steam public build of the ARK: Survival Evolved dedicated server. "
+            f"Allow about {MIN_FREE // GIB} GiB of free space. {available}\n\n"
+            f"Folder: {root}\n\n"
+            f"Steam Family Sharing: {sharing_status}.\n\n"
+            "Connect will download from Valve and install any missing Microsoft runtimes. "
+            "Windows may ask you to approve those installers. Your game and saves stay in their current folders."
+        )
+        answer = QMessageBox.question(parent, "Prepare ARK SE server files?", message,
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                      QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Yes and jobs.can_prepare():
+            set_busy(True)
+            update(Progress("Checking storage"))
+            jobs.start()
+
+    def update_availability():
+        prepare.setEnabled(jobs.inventory is not None and not jobs.busy and jobs.can_prepare() and windows_supported())
+
+    def set_busy(active):
+        prepare.setEnabled(not active and jobs.inventory is not None and jobs.can_prepare() and windows_supported())
+        for control in (scan_button, browse, storage, sharing):
+            control.setEnabled(not active)
+        stop.setVisible(active)
+        stop.setEnabled(active)
+        progress.setVisible(active)
+
+    def cancel():
+        stop.setEnabled(False)
+        result_text.setText("Canceling after the current safe step…")
+        jobs.cancel.set()
+
+    def update(current):
+        nonlocal detail_stage
+        if not jobs.cancel.is_set():
+            result_text.setText(current.stage)
+            result_text.show()
+        if current.total:
+            progress.setRange(0, 1000)
+            progress.setValue(max(0, min(1000, 1000 * (current.done or 0) // current.total)))
+            unit, size = ("GiB", GIB) if current.total >= GIB else ("MiB", 1024**2)
+            progress.setFormat(f"%p%  ·  {(current.done or 0) / size:.1f} / {current.total / size:.1f} {unit}")
+        else:
+            progress.setRange(0, 0)
+        if current.detail:
+            detail_stage = current.detail
+            show_paths()
+
+    def finished(prepared, error):
+        jobs.busy = False
+        jobs.availability_changed.emit()
+        set_busy(False)
+        if prepared:
+            result_text.setText("Server files verified.")
+            result_text.show()
+            scan()
+        else:
+            result_text.setText(error)
+            result_text.show()
+
+    prepare = button("Prepare ARK SE", confirm, "primary")
+    prepare.setToolTip("Download dedicated server files for hosting" if windows_supported()
+                       else "Server preparation requires native Windows 11 x64.")
+    prepare.setEnabled(False)
+    stop = button("Cancel preparation", cancel)
+    stop.hide()
+    actions.addWidget(prepare)
+    actions.addWidget(stop)
+    details = button("Show details", None, "ghost")
+    details.setCheckable(True)
+    details.toggled.connect(details_group.setVisible)
+    details.toggled.connect(lambda expanded: details.setText("Hide details" if expanded else "Show details"))
+    actions.addWidget(details)
+    sharing.toggled.connect(change_sharing)
+    actions.addStretch()
+    scan_button = button("Scan again", scan, "ghost")
+    browse = button("Find installation…", choose_installation, "ghost")
+    storage = button("Choose storage…", choose_storage, "ghost")
+    for action in (scan_button, browse, storage):
+        selection.addWidget(action)
+    selection.addStretch()
+    jobs.discovered.connect(found, Qt.ConnectionType.QueuedConnection)
+    jobs.updated.connect(update, Qt.ConnectionType.QueuedConnection)
+    jobs.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+    jobs.availability_changed.connect(update_availability)
+    QTimer.singleShot(0, jobs, scan)
+    return panel

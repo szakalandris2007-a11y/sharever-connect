@@ -1,0 +1,106 @@
+"""HTTP client for the local sharever-netd control API (``sharever-netd serve``).
+
+Standard library only. All calls go to 127.0.0.1 and never through a proxy.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_API = "127.0.0.1:47771"
+
+
+class NetdError(Exception):
+    """The netd API answered with an error, or could not be reached."""
+
+    def __init__(self, message: str, status: int | None = None, code: str | None = None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def network_home() -> Path:
+    """Folder where netd keeps identity.json and api-token (same rule as netd)."""
+    override = os.environ.get("SHAREVER_NETWORK_HOME")
+    if override:
+        return Path(override)
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "Sharever" / "Network"
+    return Path.home() / ".config" / "Sharever" / "Network"
+
+
+def read_token(home: Path | None = None) -> str | None:
+    try:
+        token = ((home or network_home()) / "api-token").read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    return token if len(token) >= 32 else None
+
+
+class NetdClient:
+    def __init__(self, api: str = DEFAULT_API, token: str | None = None, timeout: float = 3.0):
+        host, _, _port = api.rpartition(":")
+        if host not in ("127.0.0.1", "localhost"):
+            raise ValueError("the netd API must be on 127.0.0.1")
+        self.base = f"http://{api}"
+        self.token = token
+        self.timeout = timeout
+        # Never send local API calls through a system or corporate proxy.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _call(self, method: str, path: str, body: Any = None, auth: bool = True, timeout: float | None = None) -> Any:
+        data = None
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        if auth:
+            if not self.token:
+                raise NetdError("no API token", code="unauthorized")
+            headers["Authorization"] = f"Bearer {self.token}"
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        try:
+            with self._opener.open(req, timeout=timeout or self.timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            code, detail = None, ""
+            try:
+                payload = json.loads(e.read() or b"{}")
+                code, detail = payload.get("error"), payload.get("detail", "")
+            except (ValueError, OSError):
+                pass
+            raise NetdError(f"netd {method} {path}: HTTP {e.code} {code or ''} {detail}".strip(), e.code, code) from None
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            raise NetdError(f"netd not reachable: {e}") from None
+        return json.loads(raw) if raw else None
+
+    def status(self) -> dict:
+        return self._call("GET", "/v1/status", auth=False)
+
+    def identity(self) -> dict:
+        return self._call("GET", "/v1/identity")
+
+    def put_session(self, session: dict) -> dict:
+        return self._call("PUT", "/v1/session", session)
+
+    def delete_session(self, world_id: str | None = None) -> None:
+        """Leave one world, or every world when world_id is None."""
+        from urllib.parse import quote
+        self._call("DELETE", "/v1/session" + (f"?worldId={quote(world_id, safe='')}" if world_id else ""))
+
+    def offer_file(self, world_id: str, path: str) -> dict:
+        """-> {"sha256", "size"}; hashing a large file takes a moment."""
+        return self._call("POST", "/v1/transfers/offer", {"worldId": world_id, "path": path}, timeout=120.0)
+
+    def fetch_file(self, world_id: str, from_peer: str, sha256: str, size: int, dest_path: str) -> dict:
+        return self._call("POST", "/v1/transfers/fetch", {
+            "worldId": world_id, "from": from_peer, "sha256": sha256, "size": int(size), "destPath": dest_path})
+
+    def cancel_transfer(self, sha256: str) -> None:
+        self._call("DELETE", f"/v1/transfers/{sha256}")

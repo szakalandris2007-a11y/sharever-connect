@@ -1,0 +1,476 @@
+"""Device pairing, heartbeat and rotation state machine, independent of Qt."""
+
+import platform
+import time
+from dataclasses import dataclass, field, replace
+from enum import Enum
+
+from .device_protocol import AGENT_VERSION, COMMAND_ENDPOINTS, HANDOVER_FEATURES, account_display_name, ADMIN_MINOR, command_types, MAJOR, MINOR, ProtocolError, Reply, new_pkce, timestamp
+from .device_store import Credential, CredentialStorageError
+
+
+class ConnectionState(Enum):
+    NOT_CONNECTED = "Not connected"
+    WAITING = "Waiting for approval"
+    CONNECTED = "Connected"
+    LOST = "Connection lost"
+    RECONNECT = "Reconnect required"
+
+
+@dataclass(frozen=True)
+class Connection:
+    state: ConnectionState = ConnectionState.NOT_CONNECTED
+    detail: str = "Link this PC from your Sharever account."
+    code: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class _Pairing:
+    id: str = field(repr=False)
+    verifier: str = field(repr=False)
+    code: str = field(repr=False)
+    deadline: float
+    interval: float
+    uncertain: bool = False
+
+
+class DeviceSession:
+    def __init__(self, store, transport, after, *, agent_version=AGENT_VERSION,
+                 monotonic=time.monotonic, wall_time=time.time, device_name=None):
+        self.store = store
+        self.transport = transport
+        self.after = after
+        self.agent_version = agent_version
+        self.now = monotonic
+        self.wall_time = wall_time
+        self.device_name = (device_name or platform.node()).strip()[:60] or "Windows PC"
+        self.connection = Connection()
+        self.on_change = lambda state: None
+        self.on_heartbeat = lambda body: None
+        self.reported_worlds = lambda: {}
+        self.command_worker_enabled = False
+        self.extra_features = lambda: ()
+        self.server_minor = None
+        # True once a heartbeat that advertised the v2.3 admin commands was refused: later heartbeats
+        # in this session advertise only the base commands, and the connection stays up.
+        self.admin_refused = False
+        self._advertised_admin = False
+        self.account_display_name = None  # in memory only; never persisted or logged
+        self._credential = None
+        self._pairing = None
+        self._cancel_request = None
+        self._cancel_timer = None
+        self._cancel_report = None
+        self._cancel_snapshot = None
+        self._report_not_before = 0
+        self._generation = 0
+        self._start_not_before = 0
+        self._rotate_not_before = 0
+        self._heartbeat_not_before = 0
+        self._verified_until = 0
+        self._expires = 0
+        self._retry = 5
+
+    @property
+    def has_current_authorization(self):
+        return (self._credential is not None and not self._credential.rotation_pending
+                and self.connection.state is ConnectionState.CONNECTED
+                and self.now() < min(self._expires, self._verified_until))
+
+    def network_token(self):
+        """The device token for Sharever Network's sharever.app calls, or None without current authorization.
+
+        Read from Sharever Network's own thread; it only reads the current credential.
+        """
+        credential = self._credential
+        if credential is None or not self.has_current_authorization:
+            return None
+        return credential.token
+
+    @property
+    def command_identity(self):
+        if (self.has_current_authorization and (self.server_minor or 0) >= 2
+                and {"commands:read", "commands:report"}.issubset(self._credential.scopes)):
+            return self._credential.device_id
+        return None
+
+    def command_request(self, endpoint, payload, callback):
+        if endpoint not in COMMAND_ENDPOINTS or self.command_identity is None:
+            return None
+        generation, token = self._generation, self._credential.token
+
+        def receive(reply):
+            if (generation != self._generation or self._credential is None
+                    or self._credential.token != token or self._credential.rotation_pending):
+                callback(Reply())
+                return
+            if reply.status == 401:
+                self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+            callback(reply)
+
+        return self.transport.request(endpoint, payload, token, receive)
+
+    def start(self):
+        try:
+            self._credential = self.store.load()
+        except CredentialStorageError:
+            self._publish(ConnectionState.RECONNECT, "This PC’s saved connection could not be opened. Link it again from Sharever Devices.")
+            return
+        if self._credential:
+            self._expires = self.now() + (timestamp(self._credential.expires_at) - self.wall_time())
+            self._publish(ConnectionState.LOST, "Checking this PC’s connection to Sharever.")
+            self._heartbeat()
+
+    def begin_pairing(self):
+        if self.connection.state not in (ConnectionState.NOT_CONNECTED, ConnectionState.RECONNECT):
+            return
+        if self.now() < self._start_not_before:
+            self._publish(self.connection.state, "Sharever is limiting requests. Wait before trying again.")
+            return
+        self._stop_pending()
+        self._set_account(None)
+        verifier, challenge = new_pkce()
+        self._publish(ConnectionState.WAITING, "Requesting a pairing code from Sharever.")
+        self._send("pair/start", {
+            "contract": MAJOR, "deviceName": self.device_name, "agentVersion": self.agent_version,
+            "platform": "windows", "codeChallenge": challenge, "codeChallengeMethod": "S256",
+        }, lambda reply: self._pair_started(reply, verifier))
+
+    def cancel_pairing(self):
+        if self.connection.state is not ConnectionState.WAITING:
+            return
+        self._stop_pending()
+        self._pairing = None
+        self._publish(ConnectionState.NOT_CONNECTED,
+                      "Pairing canceled. If you already approved it, check Sharever Devices for an unused entry.")
+
+    def close(self):
+        self._stop_pending()
+        self._pairing = None
+        self._credential = None
+        self._verified_until = 0
+        self.server_minor = None
+        self.account_display_name = None
+
+    def _set_account(self, name):
+        if name != self.account_display_name:
+            self.account_display_name = name
+            self.on_change(self.connection)
+
+    def _publish(self, state, detail, code=None):
+        current = Connection(state, detail, code)
+        if current != self.connection:
+            self.connection = current
+            self.on_change(current)
+
+    def _stop_pending(self):
+        self._generation += 1
+        for cancel in (self._cancel_request, self._cancel_timer, self._cancel_report, self._cancel_snapshot):
+            if cancel:
+                cancel()
+        self._cancel_request = self._cancel_timer = None
+        self._cancel_report = self._cancel_snapshot = None
+
+    def report_world(self, payload, callback):
+        """Send an actual observation for a caller-supplied authorized world."""
+        return self._report("worlds/report", 2, payload, callback)
+
+    def report_players(self, payload, callback):
+        """POST worlds/players (contract v2.3): the player list a world.players command read."""
+        return self._report("worlds/players", ADMIN_MINOR, payload, callback)
+
+    def _report(self, endpoint, minor, payload, callback):
+        if (not self.has_current_authorization or (self.server_minor or 0) < minor
+                or "commands:report" not in self._credential.scopes
+                or self._cancel_report or self.now() < self._report_not_before):
+            return False
+        generation, token = self._generation, self._credential.token
+        self._report_not_before = self.now() + 3.1
+
+        def receive(reply):
+            if generation != self._generation:
+                return
+            self._cancel_report = None
+            if self._credential is None or self._credential.token != token or self._credential.rotation_pending:
+                return
+            if reply.error == "unauthorized":
+                self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+            if reply.error == "rate_limited":
+                self._report_not_before = self.now() + (reply.retry_after or 60)
+            callback(reply)
+
+        self._cancel_report = self.transport.request(endpoint, payload, token, receive)
+        return True
+
+    def report_snapshot(self, payload, callback):
+        """POST snapshots/report (host handover): a source package or a verified replica.
+
+        Returns False when it can't be sent now (no current authorization, or one is in flight);
+        the caller tries again later. ``callback`` gets the Reply (body {"snapshotId"} on success).
+        """
+        if (not self.has_current_authorization or (self.server_minor or 0) < 2
+                or "commands:report" not in self._credential.scopes or self._cancel_snapshot):
+            return False
+        generation, token = self._generation, self._credential.token
+
+        def receive(reply):
+            if generation != self._generation:
+                return
+            self._cancel_snapshot = None
+            if self._credential is None or self._credential.token != token or self._credential.rotation_pending:
+                callback(Reply())
+                return
+            if reply.error == "unauthorized":
+                self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+            callback(reply)
+
+        self._cancel_snapshot = self.transport.request("snapshots/report", payload, token, receive)
+        return True
+
+    def _schedule(self, delay, action):
+        if self._cancel_timer:
+            self._cancel_timer()
+
+        def run():
+            self._cancel_timer = None
+            action()
+
+        self._cancel_timer = self.after(max(0, delay), run)
+
+    def _send(self, endpoint, data, handle, *, authenticated=False):
+        generation = self._generation
+
+        def receive(reply):
+            if generation == self._generation:
+                self._cancel_request = None
+                handle(reply)
+
+        self._cancel_request = self.transport.request(
+            endpoint, data, self._credential.token if authenticated else None, receive)
+
+    def _pair_started(self, reply, verifier):
+        if reply.error:
+            if reply.error == "rate_limited" or reply.retry_after:
+                self._start_not_before = self.now() + (reply.retry_after or 60)
+            detail = ("Sharever is limiting requests. Wait before trying again." if reply.error == "rate_limited"
+                      else "Sharever couldn’t issue a code. Try again when the service is available.")
+            self._publish(ConnectionState.NOT_CONNECTED, detail)
+            return
+        data = reply.body
+        try:
+            reference = reply.server_date if reply.server_date is not None else self.wall_time()
+            remaining = min(600, timestamp(data["expiresAt"]) - reference)
+        except ProtocolError:
+            remaining = 0
+        if remaining <= 0:
+            self._publish(ConnectionState.NOT_CONNECTED, "The pairing code expired. Request a new code.")
+            return
+        self._pairing = _Pairing(data["pairingId"], verifier, data["userCode"],
+                                 self.now() + remaining, data["pollIntervalSec"])
+        self._publish(ConnectionState.WAITING, "Enter this code in Sharever Devices and approve this PC.", data["userCode"])
+        self._schedule_poll(self._pairing.interval)
+
+    def _schedule_poll(self, delay):
+        self._schedule(min(delay, self._pairing.deadline - self.now()), self._poll)
+
+    def _poll(self):
+        pending = self._pairing
+        if self.now() >= pending.deadline:
+            self._end_pairing("The pairing code expired. Request a new code.")
+            return
+        self._send("pair/redeem", {"contract": MAJOR, "pairingId": pending.id, "codeVerifier": pending.verifier},
+                   self._pair_redeemed)
+        # A hanging request cannot extend the user's approval window.
+        self._schedule(pending.deadline - self.now(),
+                       lambda: self._end_pairing("The pairing code expired. Check Sharever Devices if you approved it."))
+
+    def _end_pairing(self, detail):
+        self._stop_pending()
+        self._pairing = None
+        self._publish(ConnectionState.NOT_CONNECTED, detail)
+
+    def _pair_redeemed(self, reply):
+        pending = self._pairing
+        if reply.error in ("invalid_grant", "expired", "forbidden", "unauthorized"):
+            detail = ("Approval could not be retrieved. If you approved this PC, check Sharever Devices "
+                      "for an unused entry before pairing again.") if pending.uncertain else (
+                      "This pairing was denied or is no longer valid. Request a new code to try again.")
+            self._end_pairing(detail)
+            return
+        if reply.error:
+            interval = pending.interval
+            if reply.error == "slow_down":
+                interval += 5
+            delay = max(interval, reply.retry_after)
+            if reply.error in ("connection_lost", "rate_limited"):
+                delay = max(delay, 30 if reply.error == "rate_limited" else 10)
+            if reply.error not in ("authorization_pending", "slow_down", "rate_limited", "connection_lost"):
+                self._end_pairing("Sharever couldn’t finish pairing. Check Sharever Devices before trying again.")
+                return
+            self._pairing = replace(pending, interval=interval, uncertain=pending.uncertain or reply.error == "connection_lost")
+            text = ("Sharever is temporarily unreachable. Connect will retry before the code expires."
+                    if reply.error == "connection_lost" else "Enter this code in Sharever Devices and approve this PC.")
+            self._publish(ConnectionState.WAITING, text, pending.code)
+            self._schedule_poll(delay)
+            return
+        self._stop_pending()
+        self._pairing = None
+        data = reply.body
+        credential = Credential(data["deviceId"], data["deviceCredential"], data["credentialExpiresAt"],
+                                tuple(data["scopes"]), self.agent_version)
+        reference = reply.server_date if reply.server_date is not None else self.wall_time()
+        try:
+            remaining = timestamp(credential.expires_at) - reference
+            if remaining <= 0 or "heartbeat" not in credential.scopes:
+                raise ProtocolError
+            self.store.save(credential)
+        except (ProtocolError, CredentialStorageError):
+            self._publish(ConnectionState.RECONNECT, "This PC couldn’t save or use the new connection. Check Sharever Devices and link it again.")
+            return
+        self._credential = credential
+        self._expires = self.now() + remaining
+        self._retry = 5
+        self._rotate_not_before = 0
+        self._heartbeat_not_before = 0
+        self._publish(ConnectionState.LOST, "Approval received. Checking this PC’s connection.")
+        self._heartbeat()
+
+    def _heartbeat(self):
+        if self.now() >= self._expires:
+            self._require_reconnect("This PC’s authorization expired. Link it again from Sharever Devices.")
+            return
+        if self.now() < self._heartbeat_not_before:
+            self._schedule(min(self._heartbeat_not_before, self._expires) - self.now(), self._heartbeat)
+            return
+        capabilities = {"contractMinor": MINOR}
+        if self.command_worker_enabled:
+            extra = [feature for feature in self.extra_features() if feature in HANDOVER_FEATURES]
+            commands = command_types(None if self.admin_refused else self.server_minor)
+            self._advertised_admin = len(commands) > len(command_types(None))
+            if self._advertised_admin:
+                extra.append("worldName")  # v2.3, so it falls back together with the admin commands
+            capabilities |= {"games": {"ark_se": {"branches": ["public"], "commands": list(commands)}},
+                             "features": ["worldReport", "commandLease", *extra]}
+        else:
+            self._advertised_admin = False
+        reported = {"capabilities": capabilities}
+        worlds = self.reported_worlds()
+        if worlds:
+            reported["worlds"] = worlds
+        self._send("heartbeat", {
+            "contract": MAJOR, "agentVersion": self.agent_version,
+            "reported": reported,
+        }, self._heartbeat_done, authenticated=True)
+
+    def _heartbeat_done(self, reply):
+        if reply.error in ("unauthorized", "forbidden", "expired"):
+            self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+            return
+        if reply.error in ("invalid_request", "protocol_error") and self._advertised_admin:
+            # The site (or Connect's own wire check) refused the admin command list. Keep the
+            # connection and send the base capabilities right away.
+            self.admin_refused = True
+            self._heartbeat_not_before = 0
+            self._schedule(1, self._heartbeat)
+            return
+        if reply.error:
+            self._connection_lost(reply)
+            return
+        data = reply.body
+        try:
+            seconds_left = timestamp(data["credentialExpiresAt"]) - timestamp(data["serverTime"])
+            interval = data["nextHeartbeatSec"]
+            if interval < 1:
+                raise ProtocolError
+        except ProtocolError:
+            self._connection_lost(reply)
+            return
+        if seconds_left <= 0:
+            self._require_reconnect("This PC’s authorization expired. Link it again from Sharever Devices.")
+            return
+        self._expires = self.now() + seconds_left
+        self._heartbeat_not_before = self.now() + interval
+        self.server_minor = min(MINOR, max(0, data.get("contractMinor", 0)))
+        recovered_rotation = self._credential.rotation_pending
+        changed = replace(self._credential, expires_at=data["credentialExpiresAt"], rotation_pending=False)
+        if changed != self._credential:
+            try:
+                self.store.save(changed)
+            except CredentialStorageError:
+                self._connection_lost(reply, "Connect couldn’t save the updated device authorization. It will retry.")
+                return
+            self._credential = changed
+        if recovered_rotation:
+            self._rotate_not_before = max(self._rotate_not_before, self.now() + 60)
+        self._retry = 5
+        self._verified_until = self.now() + interval + 12
+        self._publish(ConnectionState.CONNECTED, "This PC is linked to your Sharever account.")
+        self._set_account(account_display_name(data))
+        rotation_due = seconds_left < 14 * 86400 or self._credential.agent_version != self.agent_version
+        if rotation_due and self.now() >= self._rotate_not_before:
+            self._rotate()
+        else:
+            self._schedule(min(interval, seconds_left), self._heartbeat)
+            self.on_heartbeat(data)
+
+    def _rotate(self):
+        pending = replace(self._credential, rotation_pending=True)
+        try:
+            self.store.save(pending)
+        except CredentialStorageError:
+            self._connection_lost(None, "Connect couldn’t save the credential renewal. It will retry.")
+            return
+        self._credential = pending
+        self._send("credential/rotate", {}, self._rotation_done, authenticated=True)
+
+    def _rotation_done(self, reply):
+        if reply.error in ("unauthorized", "forbidden", "expired"):
+            self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+            return
+        if reply.error:
+            self._rotate_not_before = self.now() + (reply.retry_after or (3600 if reply.error == "rate_limited" else 60))
+            self._connection_lost(reply, "Checking whether Sharever completed the connection renewal.",
+                                  honor_retry=reply.error != "rate_limited" or bool(reply.retry_after))
+            return
+        data = reply.body
+        previous = self._credential
+        try:
+            if (data["deviceId"] != previous.device_id or data["deviceCredential"] == previous.token
+                    or timestamp(data["credentialExpiresAt"]) <= (reply.server_date if reply.server_date is not None else self.wall_time())):
+                raise ProtocolError
+            renewed = Credential(previous.device_id, data["deviceCredential"], data["credentialExpiresAt"],
+                                 tuple(data.get("scopes", previous.scopes)), self.agent_version)
+            if "heartbeat" not in renewed.scopes:
+                raise ProtocolError
+            self.store.save(renewed)
+        except (ProtocolError, CredentialStorageError):
+            self._require_reconnect("Sharever may have renewed this connection, but Connect couldn’t retain the result. Link this PC again.")
+            return
+        self._credential = renewed
+        self._verified_until = 0
+        reference = reply.server_date if reply.server_date is not None else self.wall_time()
+        self._expires = self.now() + timestamp(renewed.expires_at) - reference
+        self._publish(ConnectionState.LOST, "Checking the renewed connection to Sharever.")
+        self._heartbeat()
+
+    def _connection_lost(self, reply, detail="Connect will retry the connection to Sharever.", *, honor_retry=True):
+        self._verified_until = 0
+        self.server_minor = None
+        self._publish(ConnectionState.LOST, detail)
+        delay = self._retry
+        if reply and honor_retry:
+            delay = max(delay, reply.retry_after, 60 if reply.error == "rate_limited" and not reply.retry_after else 0)
+        self._retry = min(self._retry * 2, 120)
+        self._schedule(min(delay, self._expires - self.now()), self._heartbeat)
+
+    def _require_reconnect(self, detail):
+        self._stop_pending()
+        self._credential = None
+        self._verified_until = 0
+        self.server_minor = None
+        try:
+            self.store.save(None)
+        except CredentialStorageError:
+            detail += " Connect couldn’t clear the saved connection."
+        self.account_display_name = None
+        self._publish(ConnectionState.RECONNECT, detail)
