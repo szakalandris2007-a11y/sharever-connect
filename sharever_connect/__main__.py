@@ -5,7 +5,7 @@ import sys
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from . import app_identity
+from . import SITE_ORIGIN, app_identity
 from .assistant import AssistantClient
 from .command_qt import CommandJobs
 from .components import ASSETS, apply_theme, dialog
@@ -17,6 +17,8 @@ from .local import Diagnostics, Event, Paths, PreferencesStore
 from .network_link import crew_source, default_factory as network_factory
 from .platform import InstanceNotResponding, InstanceUnavailable, SingleInstance
 from .preparation_panel import PreparationJobs
+from .social import SocialClient
+from .social_qt import SocialModel
 from .window import MainWindow
 
 ALREADY_RUNNING = (
@@ -112,12 +114,14 @@ def main():
                                                   lambda: device.account_display_name or device.device_name),
                           network_firewall=network_firewall(), crew=crew_source(device.network_token),
                           display_name=lambda: device.account_display_name or device.device_name,
-                          assistant=AssistantClient(device.network_token))
+                          assistant=AssistantClient(device.network_token), unauthorized=device.check_now)
     hosting.changed.connect(preparation.availability_changed.emit)
+    social = SocialModel(SocialClient(SITE_ORIGIN, device.network_token), device, app,
+                         unauthorized=device.check_now)
     commands = None
     try:
         window = MainWindow(preferences, diagnostics,
-                            device_session=device, preparation=preparation, hosting=hosting)
+                            device_session=device, preparation=preparation, hosting=hosting, social=social)
         commands = CommandJobs(paths.state / "commands-v2.sqlite3", device, hosting, preparation, window,
                                transport=handover_transport(hosting))
         preparation.can_prepare = lambda: hosting.active() is False and not commands.reserving_host()
@@ -129,6 +133,7 @@ def main():
     finally:
         if commands is not None:
             commands.close()
+        social.close()
         device.close()
         hosting.close()
         preparation.close()

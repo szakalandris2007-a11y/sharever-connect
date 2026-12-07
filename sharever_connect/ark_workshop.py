@@ -274,7 +274,8 @@ class Workshop:
             ], cancel, watch, timeout=3600, silent_timeout=600, activity=verify_space)
         download = self.downloaded(number)
         if code or not completed or download is None:
-            raise PrepareError(f"Steam could not verify Workshop item {number}. Check access or availability and retry.")
+            raise PrepareError(f"Steam couldn’t download mod {number}. Check that it’s still public on the Steam "
+                               "Workshop, then try again.")
         source, version = download
         prior = self.installed(number, cancel)
         if prior and prior["version"] == version:

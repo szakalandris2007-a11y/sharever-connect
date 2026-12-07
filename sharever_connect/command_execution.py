@@ -204,6 +204,13 @@ class Execution:
                 **dict.fromkeys(ADMIN_KINDS, "The world's server didn't answer. Check that it is running and try again."),
             }[claim.kind], report)
 
+    def _note_web_world(self, claim, scope, map_id):
+        """Show the world in Worlds as soon as the site sets it up here; never fails the command."""
+        try:
+            self.host.note_web_world(self.root, scope, map_id, claim.world_name)
+        except (*HOST_ERRORS, AttributeError):
+            pass
+
     @staticmethod
     def _report(studio, configuration, runtime=None):
         try:
@@ -220,6 +227,7 @@ class Execution:
             raise PrepareError("This host’s copy of the Studio world was superseded.")
         if kind == "world.prepare":
             host._need_idle()
+            self._note_web_world(claim, scope, payload.map_id)
             lease.progress("Checking the server installation")
             if not (root / RECEIPT).is_file():
                 if not allow_install:
@@ -235,6 +243,7 @@ class Execution:
             return self._report(self.studio, Configuration(payload, payload.active_mods, (), ("", "")))
         if kind == "world.applyConfig":
             host._need_idle()
+            self._note_web_world(claim, scope, payload.preparation.map_id)
             check_install(root, payload.preparation.map_id, manual=self.manual)
             self.studio.apply(payload, lease, lease.progress)
             return self._report(self.studio, payload)

@@ -230,6 +230,11 @@ class Event(Enum):
     DEVICE_LOST = "device_connection_lost"
     DEVICE_RECONNECT = "device_reconnect_required"
     ARK_JOIN = "ark_join"
+    CREW_WORLDS_FAILED = "crew_worlds_failed"
+
+# Codes sharever_network.BackendError uses, plus "bad_answer" for a reply Connect couldn't read.
+CREW_ERROR_CODES = ("unauthorized", "forbidden", "rate_limited", "invalid_request", "server_error", "network",
+                    "not_supported", "bad_answer", "unknown")
 
 
 class Diagnostics:
@@ -238,7 +243,7 @@ class Diagnostics:
     def __init__(self, file: Path):
         self.sink = RotatingFileHandler(file, maxBytes=256 * 1024, backupCount=2, encoding="utf-8")
 
-    def record(self, event: Event, *, join_attempt=None, join_stage=None):
+    def record(self, event: Event, *, join_attempt=None, join_stage=None, code=None, status=None):
         if not isinstance(event, Event):
             raise TypeError("Diagnostics require an allowlisted event")
         data = {
@@ -253,6 +258,10 @@ class Diagnostics:
             if not isinstance(join_attempt, UUID) or not isinstance(join_stage, JoinStage):
                 raise TypeError("ARK join diagnostics require an attempt and an allowlisted stage")
             data.update(attempt=join_attempt.hex, stage=join_stage.value[0])
+        if event is Event.CREW_WORLDS_FAILED:
+            # Only an allowlisted code and the HTTP status: never the reply's text.
+            data.update(code=code if code in CREW_ERROR_CODES else "unknown",
+                        status=status if type(status) is int and 100 <= status <= 599 else None)
         self.sink.handle(logging.LogRecord("sharever", logging.INFO, "", 0, json.dumps(data), (), None))
 
     def close(self):

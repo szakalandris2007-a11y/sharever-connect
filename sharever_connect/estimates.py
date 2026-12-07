@@ -20,6 +20,7 @@ import psutil
 # Measured: 32 GB / 24 cores took 58-104 s to answer as ready.
 BASE_START_SECONDS = 75
 KEEP_STARTS = 5
+MOD_START_SECONDS = (10, 40)
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,12 @@ class Estimate:
 
     def text(self):
         return "about " + span_text(self.low, self.high)
+
+    def with_mods(self, count):
+        """ARK loads every mod at start: measured starts grow by roughly 10-40 s per mod."""
+        if count <= 0 or self.measured:
+            return self
+        return Estimate(self.low + MOD_START_SECONDS[0] * count, self.high + MOD_START_SECONDS[1] * count, False)
 
 
 def span_text(low, high):

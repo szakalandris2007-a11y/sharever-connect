@@ -44,7 +44,7 @@ class HostingJobs(QObject):
 
     def __init__(self, paths, preparation, parent=None, *, diagnostics=None, managed_authorized=lambda: False,
                  network=None, network_firewall=None, crew=None, display_name=lambda: None,
-                 assistant=None, preferences=None, power_off=None):
+                 assistant=None, preferences=None, power_off=None, unauthorized=None):
         """``network``: a factory for Sharever Network's supervisor (see network_link), or None for none.
         ``network_firewall``: Sharever Network's firewall rule (network_firewall.FirewallRule). Connect only
         asks Windows for it through allow_network_firewall().
@@ -52,7 +52,9 @@ class HostingJobs(QObject):
         its own thread), or None while that isn't available. ``display_name``: this PC's name for the crew.
         ``assistant``: assistant.AssistantClient for Ask Sharever (search, ask, help_feedback), or None.
         ``preferences``: returns the saved local.Preferences (or None); read for the idle auto-stop and
-        "Then shut down this PC". ``power_off``: power.PowerOff, replaced in tests."""
+        "Then shut down this PC". ``power_off``: power.PowerOff, replaced in tests.
+        ``unauthorized``: called when sharever.app refused this PC's token (HTTP 401) on a call of its own,
+        so the device session checks the link right away (DeviceSession.check_now)."""
         super().__init__(parent)
         self.preparation = preparation
         self.state_dir = paths.state
@@ -60,6 +62,8 @@ class HostingJobs(QObject):
         self.engine = ArkHosting(paths.state / "ark-local-worlds.json", self.observed.emit)
         self.evidence = Evidence(process_running=None)
         self.worlds = ()
+        self.web_worlds = ()          # worlds sharever.app runs here (Studio), shown but started from the site
+        self._web_snapshot = ()
         self.busy = False
         self.web_notice = ""
         self.web_progress = None
@@ -101,6 +105,7 @@ class HostingJobs(QObject):
         # Then shut down this PC (power.py). Connected before any UI handler of ``completed``, so a
         # clean idle auto-stop has scheduled the shutdown before the UI hears the stop finished.
         self.preferences = preferences or (lambda: None)
+        self.unauthorized = unauthorized or (lambda: None)
         self.power = power_off or power.PowerOff()
         self.idle_stop = None            # world the idle auto-stop is saving and stopping now
         self.idle_stopped_at = None      # monotonic time a clean idle auto-stop finished
@@ -206,10 +211,13 @@ class HostingJobs(QObject):
         return name[:40] if isinstance(name, str) and name.strip() else None
 
     # Crew worlds -----------------------------------------------------------------------------------
-    def refresh_crew_worlds(self):
+    def refresh_crew_worlds(self, force=False):
         """Ask sharever.app for the crew's joinable worlds, on its own thread. Returns False when it can't now
-        (no source, already asking, or asked in the last few seconds); the list lands in ``crew_worlds``."""
-        if self.closed or self.crew_reader is None or self.crew_fetching or time.monotonic() < self.crew_next:
+        (no source, already asking, or asked in the last few seconds unless ``force``); the list lands in
+        ``crew_worlds``."""
+        if self.closed or self.crew_reader is None or self.crew_fetching:
+            return False
+        if not force and time.monotonic() < self.crew_next:
             return False
         self.crew_fetching = True
         self.crew_next = time.monotonic() + 5
@@ -223,16 +231,43 @@ class HostingJobs(QObject):
         self.crew_reader.submit(read)
         return True
 
+    def device_linked(self, linked):
+        """This PC was linked to Sharever (again) or lost its link: fetch friends' worlds right away, or
+        say why the list can't load instead of a generic error."""
+        if self.closed:
+            return
+        if linked:
+            self.refresh_crew_worlds(force=True)
+            return
+        self.crew_worlds = []
+        self.crew_error = CREW_UNLINKED
+        if self.evidence.process_running:
+            # Never stopped for this: the world keeps running and saving here. Say what changed.
+            self.web_notice = ("This PC was unlinked from Sharever while your world is running. It keeps running "
+                               "here, but sharever.app can’t control it and friends can’t join through Sharever "
+                               "until you link this PC again. Use Save and stop when you’re done.")
+        self.changed.emit()
+
     def _crew_received(self, items, error):
         self.crew_fetching = False
         if self.closed:
             return
+        if error is None and items is not None and not isinstance(items, (list, tuple)):
+            error = ValueError("bad_answer")
         if error is not None or items is None:
-            self.crew_error = "Couldn’t load your crew’s worlds. Connect tries again."
+            code, status = crew_error_code(error)
+            self.crew_error = crew_error_message(code, status)
+            if self.diagnostics is not None:
+                self.diagnostics.record(Event.CREW_WORLDS_FAILED, code=code, status=status)
+            log.warning("Friends' worlds failed: %s %s", code, status or "")
+            if code == "unauthorized" and status == 401:
+                self.unauthorized()    # the site refused the token itself: the PC may be unlinked
+            # A missing link won't fix itself in 10 s; everything else is worth another try soon.
+            self.crew_next = time.monotonic() + (30 if code == "unauthorized" else 10)
         else:
             self.crew_worlds = crew_worlds(items)
             self.crew_error = ""
-        self.crew_next = time.monotonic() + 30
+            self.crew_next = time.monotonic() + 30
         if self.network is not None:
             self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(self.network.status)))
         self.changed.emit()
@@ -396,6 +431,8 @@ class HostingJobs(QObject):
     def _network_status(self, status):
         if self.closed:
             return
+        if getattr(status, "unauthorized", False):
+            self.unauthorized()    # throttled by the device session; it checks the link right away
         self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(status)))
         self._follow_remote_join()
         self.changed.emit()
@@ -465,6 +502,7 @@ class HostingJobs(QObject):
         if action:
             self.busy = False
         self.worlds = worlds
+        self.web_worlds = self._web_snapshot
         self.changed.emit()
         if action and self.idle_stop is not None:
             self.idle_stop = None
@@ -539,7 +577,9 @@ class HostingJobs(QObject):
                 self.engine.observe()
             else:
                 problem = ""
-            self.completed.emit(tuple(world for world in self.engine.worlds.values() if not world.studio), problem, action)
+            every = tuple(self.engine.worlds.values())
+            self._web_snapshot = tuple(world for world in every if world.studio)
+            self.completed.emit(tuple(world for world in every if not world.studio), problem, action)
 
         self.worker.submit(run)
         return True
@@ -736,6 +776,16 @@ class HostingJobs(QObject):
     def emergency_stop(self):
         return self.submit(self.engine.emergency_stop, action=True)
 
+    @property
+    def console_visible(self):
+        return bool(getattr(self.engine, "console_visible", False))
+
+    def show_console(self, show=True):
+        """Show or hide the server's own console window (a job: it finds the window on the worker)."""
+        if not self.evidence.process_running:
+            return False
+        return self.submit(lambda: self.engine.show_console(show))
+
     def snapshots(self, world):
         """Verified saved copies of a local world, newest first ([] when unavailable)."""
         try:
@@ -749,6 +799,35 @@ class HostingJobs(QObject):
             return False
         return self.submit(lambda: self.engine.restore_snapshot(world, seq), action=True)
 
+    def delete_world(self, world):
+        """Delete a stopped world as a hosting job; its saves are kept as a backup first."""
+        if self.active() is not False:
+            return False
+        return self.submit(lambda: self.engine.delete_world(world), action=True)
+
+    def deleted_worlds(self):
+        """Deleted worlds that can still come back: [(World, deleted_at, seq)], or [] when unavailable."""
+        installs = {world.install for world in (*self.worlds, *self.web_worlds)} | {str(self.preparation.root)}
+        try:
+            return self.engine.deleted_worlds(installs)
+        except HOST_ERRORS:
+            return []
+
+    def world_mods(self, world):
+        """[(id, name or None)] for a web world's prepared mods, in load order."""
+        if not world.studio:
+            return []
+        import uuid as _uuid
+        from .ark_studio import mod_name, world_mods
+        return [(number, mod_name(world.install, number))
+                for number in world_mods(world.install, str(_uuid.UUID(hex=world.key)))]
+
+    def restore_deleted(self, world):
+        """Bring back a deleted world (a World from deleted_worlds) as a hosting job."""
+        if self.active() is not False:
+            return False
+        return self.submit(lambda: self.engine.restore_deleted(world.install, world.key), action=True)
+
     def close(self):
         self.closed = True
         self.timer.stop()
@@ -758,6 +837,36 @@ class HostingJobs(QObject):
         self.worker.shutdown(wait=True, cancel_futures=True)
         if self.network is not None:
             self.network.close()
+
+
+CREW_UNLINKED = "Link this PC to Sharever again to see your friends’ worlds."
+
+
+def crew_error_code(error):
+    """(code, HTTP status) of a failed network/joinable call: BackendError's code, else "bad_answer"."""
+    code = getattr(error, "code", None)
+    status = getattr(error, "status", None)
+    if isinstance(code, str) and code:
+        return code, status if type(status) is int else None
+    if isinstance(error, (ValueError, TypeError, AttributeError, KeyError)):
+        return "bad_answer", None
+    return "unknown", None
+
+
+def crew_error_message(code, status=None):
+    """What the Friends' worlds list says when it couldn't load."""
+    if code == "unauthorized":
+        return CREW_UNLINKED
+    if code == "forbidden":
+        return "Sharever didn’t let this PC see your friends’ worlds. Link this PC again from Sharever Devices."
+    if code == "network":
+        return "Couldn’t reach Sharever. Check your internet connection. Connect tries again."
+    if code == "rate_limited":
+        return "Sharever is busy right now. Connect tries again in a moment."
+    if code in ("bad_answer", "invalid_request", "not_supported"):
+        return "Couldn’t read the friends’ worlds list from Sharever. Connect tries again. Updating Connect may help."
+    suffix = f" (error {status})" if status else ""
+    return f"Sharever couldn’t list your friends’ worlds right now{suffix}. Connect tries again."
 
 
 def crew_worlds(items):
@@ -854,7 +963,8 @@ def hosting_panel(jobs, parent):
     def refresh():
         nonlocal sharing_selection
         current = jobs.web_progress
-        message = current.stage if current else jobs.web_notice
+        message = ((current.stage + (f" · {current.detail}" if current.detail else "")) if current
+                   else jobs.web_notice)
         web_notice.setText(message)
         web_notice.setVisible(bool(message))
         web_progress.setVisible(current is not None)

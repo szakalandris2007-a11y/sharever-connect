@@ -127,5 +127,29 @@ link = node(shortcut, "Shortcut", Id="ConnectShortcut", Name="Sharever Connect",
             Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
 # The same AppUserModelID Connect sets for itself (app_identity.py): notifications show its name and icon.
 node(link, "ShortcutProperty", Key="System.AppUserModel.ID", Value="Sharever.Connect")
+
+# Uninstalling from Windows Settings also works when Connect itself can't start: Windows Installer
+# removes Connect's sign-in, settings, logs and Sharever Network's key, and the registry entries
+# Connect and Windows made for it. World saves and server files (Connect\hosting and any server
+# folder the user chose) are kept: only Remove Sharever Connect in the app deletes those, on request.
+# RemoveFolderEx reads each folder from a property; the paths are recorded at install time and read
+# back with a RegistrySearch, because directory properties aren't resolved yet when it runs.
+UTIL = "http://schemas.microsoft.com/wix/UtilExtension"
+ET.register_namespace("util", UTIL)
+CLEANUP = (("SC_STATE", "StateFolder", r"[LocalAppDataFolder]Sharever\Connect\state"),
+           ("SC_LOGS", "LogsFolder", r"[LocalAppDataFolder]Sharever\Connect\logs"),
+           ("SC_RUNTIME", "RuntimeFolder", r"[LocalAppDataFolder]Sharever\Connect\runtime"),
+           ("SC_NETWORK", "NetworkFolder", r"[AppDataFolder]Sharever\Network"))
+INSTALLER_KEY = r"Software\Sharever\ConnectInstaller"
+cleanup = component(install, "cleanup")
+for prop, name, value in CLEANUP:
+    node(cleanup, "RegistryValue", Root="HKCU", Key=INSTALLER_KEY, Name=name, Type="string", Value=value)
+    found = node(product, "Property", Id=prop, Secure="yes")
+    node(found, "RegistrySearch", Id=stable_id("S_", name), Root="HKCU", Key=INSTALLER_KEY, Name=name, Type="raw")
+    ET.SubElement(cleanup, f"{{{UTIL}}}RemoveFolderEx", {"Id": stable_id("X_", name), "On": "uninstall",
+                                                        "Property": prop})
+for key in (r"Software\Classes\AppUserModelId\Sharever.Connect",
+            r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Sharever.Connect"):
+    node(cleanup, "RemoveRegistryKey", Id=stable_id("K_", key), Root="HKCU", Key=key, Action="removeOnUninstall")
 ET.indent(root)
 ET.ElementTree(root).write(source, encoding="utf-8", xml_declaration=True)

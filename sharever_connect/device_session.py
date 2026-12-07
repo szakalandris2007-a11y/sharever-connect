@@ -9,6 +9,9 @@ from .device_protocol import AGENT_VERSION, COMMAND_ENDPOINTS, HANDOVER_FEATURES
 from .device_store import Credential, CredentialStorageError
 
 
+UNLINKED = "This PC was unlinked on sharever.app. Link it again to keep hosting and joining."
+
+
 class ConnectionState(Enum):
     NOT_CONNECTED = "Not connected"
     WAITING = "Waiting for approval"
@@ -51,6 +54,7 @@ class DeviceSession:
         self.command_worker_enabled = False
         self.extra_features = lambda: ()
         self.server_minor = None
+        self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
         # True once a heartbeat that advertised the v2.3 admin commands was refused: later heartbeats
         # in this session advertise only the base commands, and the connection stays up.
         self.admin_refused = False
@@ -67,6 +71,7 @@ class DeviceSession:
         self._start_not_before = 0
         self._rotate_not_before = 0
         self._heartbeat_not_before = 0
+        self._check_not_before = 0
         self._verified_until = 0
         self._expires = 0
         self._retry = 5
@@ -105,10 +110,23 @@ class DeviceSession:
                 callback(Reply())
                 return
             if reply.status == 401:
-                self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+                self._require_reconnect(UNLINKED)
             callback(reply)
 
         return self.transport.request(endpoint, payload, token, receive)
+
+    def check_now(self):
+        """Another sharever.app call (friends' worlds, Sharever Network, Ask Sharever) was refused with 401:
+        the device may have been unlinked on the site. Ask with a heartbeat now instead of at the next
+        scheduled one, so an unlinked PC says so within seconds. At most every 15 seconds."""
+        if (self.connection.state is not ConnectionState.CONNECTED or self._credential is None
+                or self._credential.rotation_pending or self._cancel_request is not None
+                or self.now() < self._check_not_before):
+            return False
+        self._check_not_before = self.now() + 15
+        self._heartbeat_not_before = 0
+        self._schedule(0, self._heartbeat)
+        return True
 
     def start(self):
         try:
@@ -150,6 +168,7 @@ class DeviceSession:
         self._credential = None
         self._verified_until = 0
         self.server_minor = None
+        self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
         self.account_display_name = None
 
     def _set_account(self, name):
@@ -194,7 +213,7 @@ class DeviceSession:
             if self._credential is None or self._credential.token != token or self._credential.rotation_pending:
                 return
             if reply.error == "unauthorized":
-                self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+                self._require_reconnect(UNLINKED)
             if reply.error == "rate_limited":
                 self._report_not_before = self.now() + (reply.retry_after or 60)
             callback(reply)
@@ -221,7 +240,7 @@ class DeviceSession:
                 callback(Reply())
                 return
             if reply.error == "unauthorized":
-                self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+                self._require_reconnect(UNLINKED)
             callback(reply)
 
         self._cancel_snapshot = self.transport.request("snapshots/report", payload, token, receive)
@@ -364,7 +383,7 @@ class DeviceSession:
 
     def _heartbeat_done(self, reply):
         if reply.error in ("unauthorized", "forbidden", "expired"):
-            self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+            self._require_reconnect(UNLINKED)
             return
         if reply.error in ("invalid_request", "protocol_error") and self._advertised_admin:
             # The site (or Connect's own wire check) refused the admin command list. Keep the
@@ -391,6 +410,10 @@ class DeviceSession:
         self._expires = self.now() + seconds_left
         self._heartbeat_not_before = self.now() + interval
         self.server_minor = min(MINOR, max(0, data.get("contractMinor", 0)))
+        minor = data.get("contractMinor", 0)
+        before, self.site_minor = self.site_minor, minor if type(minor) is int and 0 <= minor < 1000 else 0
+        if self.site_minor != before and self.connection.state is ConnectionState.CONNECTED:
+            self.on_change(self.connection)   # pages gated on the site's contract (Friends) look again
         recovered_rotation = self._credential.rotation_pending
         changed = replace(self._credential, expires_at=data["credentialExpiresAt"], rotation_pending=False)
         if changed != self._credential:
@@ -425,7 +448,7 @@ class DeviceSession:
 
     def _rotation_done(self, reply):
         if reply.error in ("unauthorized", "forbidden", "expired"):
-            self._require_reconnect("Sharever no longer authorizes this PC. Link it again from Sharever Devices.")
+            self._require_reconnect(UNLINKED)
             return
         if reply.error:
             self._rotate_not_before = self.now() + (reply.retry_after or (3600 if reply.error == "rate_limited" else 60))
@@ -456,6 +479,7 @@ class DeviceSession:
     def _connection_lost(self, reply, detail="Connect will retry the connection to Sharever.", *, honor_retry=True):
         self._verified_until = 0
         self.server_minor = None
+        self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
         self._publish(ConnectionState.LOST, detail)
         delay = self._retry
         if reply and honor_retry:
@@ -468,6 +492,7 @@ class DeviceSession:
         self._credential = None
         self._verified_until = 0
         self.server_minor = None
+        self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
         try:
             self.store.save(None)
         except CredentialStorageError:

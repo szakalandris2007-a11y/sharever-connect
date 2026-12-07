@@ -98,6 +98,23 @@ class DeviceTests(unittest.TestCase):
             "supersededWorlds": [], "contractMinor": minor, "handovers": [], **extra,
         })
 
+    def test_the_sites_own_contract_minor_is_kept_for_pages_that_need_it(self):
+        changes = []
+        self.session.on_change = changes.append
+        self.seed()
+        self.heartbeat(5, minor=3)
+        self.assertEqual(self.session.site_minor, 3)
+        self.f.advance(5)
+        before = len(changes)
+        self.heartbeat(5, minor=4)
+        self.assertEqual(self.session.site_minor, 4)    # Friends is gated on this
+        self.assertEqual(self.session.server_minor, MINOR)  # the command contract stays capped
+        self.assertGreater(len(changes), before)        # pages gated on it look again
+        self.f.advance(5)
+        before = len(changes)
+        self.heartbeat(5, minor=4)
+        self.assertEqual(len(changes), before)
+
     def test_account_name_from_heartbeat_is_optional_validated_and_memory_only(self):
         changes = []
         self.session.on_change = changes.append
@@ -125,6 +142,25 @@ class DeviceTests(unittest.TestCase):
         self.f.advance(5)
         self.reply("heartbeat", 401, {"error": "unauthorized"})  # revoked on the website
         self.assertIsNone(self.session.account_display_name)
+
+    def test_check_now_asks_right_away_at_most_every_15_seconds_and_says_unlinked(self):
+        # Two-PC test: a 401 from another Sharever call must not wait for the next scheduled heartbeat.
+        self.seed()
+        self.heartbeat(300)
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+        sent = len(self.f.requests)
+        self.assertTrue(self.session.check_now())
+        self.f.advance(0)
+        self.assertEqual((len(self.f.requests), self.f.requests[-1][0]), (sent + 1, "heartbeat"))
+        self.heartbeat(300)
+        self.assertFalse(self.session.check_now())  # at most every 15 seconds
+        self.f.advance(16)
+        self.assertTrue(self.session.check_now())
+        self.f.advance(0)
+        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
+        self.assertIn("unlinked on sharever.app", self.session.connection.detail)
+        self.assertFalse(self.session.check_now())  # nothing to check without a link
 
     def test_a_refused_admin_command_list_falls_back_without_dropping_the_connection(self):
         def commands():

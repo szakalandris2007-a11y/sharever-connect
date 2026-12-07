@@ -119,7 +119,7 @@ class WindowsUiTests(unittest.TestCase):
         self.assertIs(window.focusWidget(), window.nav[1])
         QTest.keyClick(window.nav[1], Qt.Key.Key_Space)
         self.assertEqual(window.stack.currentIndex(), 1)
-        QTest.keyClick(window, Qt.Key.Key_5, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(window, Qt.Key.Key_6, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(window.stack.currentIndex(), NEWS)  # Ctrl+N follows the sidebar order
 
     def test_tray_close_and_reopen(self):

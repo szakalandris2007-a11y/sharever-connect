@@ -351,7 +351,13 @@ class WindowsEnvironment:
             commands.append({"tree": f'rd /s /q "{path}"', "file": f'del /f /q "{path}"',
                              "empty": f'rd "{path}"'}[kind] + " 2>nul")
         if product_code:
-            commands.append(f"msiexec.exe /x {product_code} /passive")
+            # Wait for Windows Installer, then remove what it leaves: its own bookkeeping key and an
+            # install folder that still holds files Windows Installer didn't put there.
+            commands.append(f'start "" /wait msiexec.exe /x {product_code} /passive /norestart')
+            commands.append(r'reg delete "HKCU\Software\Sharever" /f >nul 2>&1')
+            install = _install_folder()
+            if install is not None and not (_CMD_UNSAFE & set(str(install))):
+                commands.append(f'rd /s /q "{install}" 2>nul')
         system = Path(os.environ["SystemRoot"]) / "System32"
         # CREATE_NO_WINDOW alone: with DETACHED_PROCESS Windows ignores it, and every console program the
         # script starts (ping, PowerShell) would open a window of its own.
@@ -360,6 +366,18 @@ class WindowsEnvironment:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
         return True
+
+
+def _install_folder():
+    """The installed app's folder (%LOCALAPPDATA%\\Sharever Connect), only when this is the installed app:
+    frozen, named "Sharever Connect", directly in %LOCALAPPDATA%, with Connect's exe in it."""
+    if not getattr(sys, "frozen", False) or not os.environ.get("LOCALAPPDATA"):
+        return None
+    folder = Path(sys.executable).parent
+    if (folder.name != PRODUCT_NAME or folder.parent != Path(os.environ["LOCALAPPDATA"])
+            or not (folder / f"{PRODUCT_NAME}.exe").is_file() or _is_link(folder)):
+        return None
+    return folder
 
 
 def legacy_paths(root):

@@ -216,12 +216,26 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.journal.receive("test-a", older), "stale_host_epoch")
         self.assertEqual(self.journal.superseded(), {WORLD: 1})
 
-    def test_expired_running_work_is_not_reported_as_failed_or_replayed(self):
+    def test_begun_work_outlives_a_missed_lease_and_still_reports(self):
+        # Two-PC test: a 12-minute setup lost its lease and ended as "needs review". Begun work keeps a
+        # local lease while Sharever can't be reached, then reports its result (late if need be).
+        work = self.start_claim()
+        self.device.requests.clear()
+        self.now += 240
+        self.worker.tick()
+        self.assertFalse(work.lease.is_set())
+        self.assertEqual(self.device.requests[-1][0], "commands/progress")
+        self.worker.complete(work, Outcome("succeeded", "done"))
+        row = self.journal.row(work.device, work.claim.command_id)
+        self.assertEqual((row["stage"], row["outcome"]), ("finished", "succeeded"))
+
+    def test_uncertain_running_work_is_not_reported_as_failed_or_replayed(self):
         work = self.start_claim()
         self.now += 240
         self.worker.tick()
-        self.assertTrue(work.lease.is_set())
         self.worker.complete(work, Outcome(None, "uncertain"))
+        self.device.requests.clear()
+        self.worker.inflight = None
         self.worker.tick()
         self.assertFalse(self.device.requests)
         row = self.journal.row(work.device, work.claim.command_id)
@@ -287,6 +301,50 @@ class Commands(unittest.TestCase):
         self.worker.tick()
         self.reply("result", {"ok": True, "late": False})
         self.assertEqual(self.journal.row("test-a", work.claim.command_id)["attempts"], 1)
+
+    def test_a_result_is_never_given_up_for_dropped_connections(self):
+        work = self.start_claim()
+        self.worker.complete(work, Outcome("succeeded", "verified"))
+        for _ in range(4):
+            self.worker.tick()
+            self.reply("result", error="connection_lost", status=0)
+            self.now += 6
+        self.worker.tick()
+        self.reply("result", {"ok": True, "late": True})
+        self.assertEqual(self.journal.row("test-a", work.claim.command_id)["acknowledged"], 1)
+
+    def test_begun_work_finishes_while_unlinked_and_an_earlier_links_result_is_not_sent(self):
+        # Relinking makes a new device on sharever.app; the old device's commands are gone with it.
+        work = self.start_claim()
+        self.device.command_identity = None  # unlinked on sharever.app mid-setup
+        self.now += 300
+        self.worker.tick()
+        self.assertFalse(work.lease.is_set())  # the setup is not cut off halfway
+        self.worker.complete(work, Outcome("succeeded", "verified"))
+        self.assertEqual(self.journal.row("test-a", work.claim.command_id)["outcome"], "succeeded")
+        self.device.command_identity = "test-b"  # linked again: a new device id
+        self.heartbeat(pending=0)
+        self.assertFalse([request for request in self.device.requests if request[0] == "commands/result"])
+
+    def test_progress_backs_off_at_most_one_renewal_interval(self):
+        from sharever_connect.command_worker import PROGRESS_EVERY
+
+        work = self.start_claim()
+        self.now += 35
+        self.worker.tick()
+        self.reply("progress", error="rate_limited", status=429, retry_after=600)
+        self.now += PROGRESS_EVERY
+        self.worker.tick()
+        self.assertEqual(self.device.requests[-1][0], "commands/progress")
+        self.assertFalse(work.lease.is_set())
+
+    def test_a_refused_renewal_does_not_stop_begun_work(self):
+        work = self.start_claim()
+        self.now += 35
+        self.worker.tick()
+        self.reply("progress", error="conflict", status=409)
+        self.assertFalse(work.lease.is_set())
+        self.assertIs(self.worker.work, work)
 
 
 class Backups(unittest.TestCase):

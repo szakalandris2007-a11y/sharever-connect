@@ -29,6 +29,7 @@ class Context:
     transfers: Any = None       # state.TransferModel or None
     feed: Any = None            # feed.FeedModel or None
     shutdown: Any = None        # shutdown.ShutdownAdapter or None
+    social: Any = None          # social_qt.SocialModel or None
     toast: Callable = lambda *args, **kwargs: None  # in-app toast: (title, body="", tone="info", action=None)
     open_help: Callable = lambda query="", problem_code=None: None  # Help page, search prefilled
 
@@ -37,6 +38,7 @@ HOME, WORLDS, HOSTING, SETTINGS, DIAGNOSTICS = range(5)
 SUPPORT = 5  # quiet sidebar entry, outside the main navigation
 GAMES, NEWS = 6, 7  # added after Support so the earlier page numbers never change
 HELP = 8  # quiet sidebar entry next to Support
+FRIENDS = 9
 
 
 def save_now(ctx):

@@ -19,10 +19,12 @@ from .device_session import ConnectionState
 from .local import Event, Preferences, StateError
 from .platform import set_dark_caption
 from .views.common import (
-    DIAGNOSTICS, GAMES, HELP, HOME, HOSTING, NEWS, SETTINGS, SUPPORT, WORLDS, Context, save_and_stop, save_now,
+    DIAGNOSTICS, FRIENDS, GAMES, HELP, HOME, HOSTING, NEWS, SETTINGS, SUPPORT, WORLDS, Context, save_and_stop,
+    save_now,
 )
 from .views.diagnostics import DiagnosticsView
 from .views.feed import FeedModel
+from .views.friends import FriendsView
 from .views.games import GamesView
 from .views.guide import SetupGuide, SetupProgress
 from .views.help import HelpView
@@ -40,7 +42,7 @@ from .views.ui_state import UiState
 from .views.worlds import WorldsView
 
 # (page, name) in the order the sidebar shows them. Page numbers never change; new pages are appended.
-NAVIGATION = ((HOME, "Home"), (WORLDS, "Worlds"), (GAMES, "Games"), (HOSTING, "Hosting"), (NEWS, "News"),
+NAVIGATION = ((HOME, "Home"), (WORLDS, "Worlds"), (FRIENDS, "Friends"), (GAMES, "Games"), (HOSTING, "Hosting"), (NEWS, "News"),
               (SETTINGS, "Settings"), (DIAGNOSTICS, "Diagnostics"))
 NAV_NAMES = dict(NAVIGATION)
 BOTTOM_NAVIGATION = DIAGNOSTICS  # sits at the bottom of the sidebar
@@ -71,9 +73,13 @@ def tray_icon(base, tone=None):
     return QIcon(image)
 
 
+# Status words too long for the sidebar's Hosting item; the tooltip keeps the full word.
+NAV_WORDS = {"Needs attention": "Attention"}
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store, diagnostics, host_activity=lambda: HostActivity.IDLE, *,
-                 device_session=None, preparation=None, hosting=None):
+                 device_session=None, preparation=None, hosting=None, social=None):
         super().__init__()
         self.store = store
         self.diagnostics = diagnostics
@@ -111,6 +117,7 @@ class MainWindow(QMainWindow):
                            toast=lambda *args, **kwargs: self.toasts.show(*args, **kwargs))
         self.tray_target = None
         folder = getattr(store, "path", None)
+        self.ctx.social = social
         self.ctx.feed = FeedModel(Path(folder).parent if folder else None, self, ui=self.ui)
         self.ctx.notifier = Notifier(self.ctx, self.ui, self.deliver, self)
         self.ctx.firewall = FirewallPrompt(self.ctx, self) if hosting is not None else None
@@ -137,11 +144,11 @@ class MainWindow(QMainWindow):
         self.shutdown_ui = ShutdownUi(self, self.ctx.shutdown) if self.ctx.shutdown is not None else None
         settings_view = SettingsView(self.ctx, self.preferences, self.change_preference, self.state_error)
         self.preferences_controls = settings_view.controls
-        # Indexed by page number: Home 0 … Support 5, then Games 6, News 7 and Help 8.
+        # Indexed by page number: Home 0 … Support 5, then Games 6, News 7, Help 8 and Friends 9.
         self.ctx.open_help = self.open_help
         self.views = (HomeView(self.ctx), WorldsView(self.ctx), HostingPage(self.ctx), settings_view,
                       DiagnosticsView(self.ctx), SupportView(self.ctx), GamesView(self.ctx), NewsView(self.ctx),
-                      HelpView(self.ctx))
+                      HelpView(self.ctx), FriendsView(self.ctx))
         for widget in self.views:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
@@ -281,7 +288,8 @@ class MainWindow(QMainWindow):
         word, tone, _ = view.status()
         live = word not in ("Stopped", "Checking")
         hosting_nav = self.nav[HOSTING]
-        text = "Hosting" if self.compact else (f"Hosting  ·  {word}" if live and word != "Hosting" else
+        short = NAV_WORDS.get(word, word)   # the sidebar is narrow: "Hosting · Attention", not a cut-off line
+        text = "Hosting" if self.compact else (f"Hosting  ·  {short}" if live and word != "Hosting" else
                                                ("Hosting  ·  Live" if word == "Hosting" else "Hosting"))
         hosting_nav.setText("" if self.compact else text)
         hosting_nav.setToolTip(f"Hosting · {word} · Ctrl+{nav_position(HOSTING)}")
@@ -347,6 +355,9 @@ class MainWindow(QMainWindow):
         }.get(state)
         if event is not None:
             self.diagnostics.record(event)
+        linked = getattr(self.hosting, "device_linked", None)
+        if callable(linked) and state in (ConnectionState.CONNECTED, ConnectionState.RECONNECT):
+            linked(state is ConnectionState.CONNECTED)   # friends' worlds follow the link right away
 
     @property
     def preferences(self):

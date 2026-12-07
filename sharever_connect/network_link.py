@@ -104,6 +104,8 @@ class NetworkStatus:
     # File transfers (host handovers), as dicts: transfer (sha256), world, direction ("send" | "receive"),
     # state (TRANSFER_STATES), bytes, size, error (short, "" when fine). No paths, no peers.
     transfers: tuple = ()
+    # sharever.app refused this PC's device token (the PC may have been unlinked on the site).
+    unauthorized: bool = False
 
     @property
     def active(self):
@@ -221,7 +223,8 @@ def summarize(raw):
     return NetworkStatus(
         state=state, worlds=tuple(worlds), members=tuple(members),
         problem=_problem(state, sup, worlds), restarts=_int(sup.get("restarts")) or 0,
-        transfers=_transfers(raw.get("transfers")))
+        transfers=_transfers(raw.get("transfers")),
+        unauthorized="unauthorized" in {sup.get("backendError"), *(item.get("backendError") for item in wanted)})
 
 
 def _local_ports(text):

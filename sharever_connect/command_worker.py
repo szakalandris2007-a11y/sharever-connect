@@ -15,6 +15,9 @@ from .preparation_io import PrepareError
 
 _LOCAL_ERRORS = (sqlite3.Error, OSError, CredentialStorageError, PrepareError, ProtocolError)
 _TRANSIENT = {"connection_lost", "rate_limited", "protocol_error"}
+PROGRESS_EVERY = 30      # seconds between lease renewals while a command runs
+PROGRESS_AT_LEAST = 120  # never longer than this without telling sharever.app, even after a refusal
+LOCAL_GRACE = 60         # begun work keeps a local lease this far ahead while Sharever can't be reached
 
 
 @dataclass
@@ -91,8 +94,10 @@ class CommandWorker:
             if self.closed or key != self.identity:
                 return
             if reply.error in _TRANSIENT:
-                self.not_before[endpoint] = max(self.not_before.get(endpoint, 0),
-                                                self.now() + max(5, reply.retry_after))
+                wait = max(5, reply.retry_after)
+                if endpoint == "commands/progress":
+                    wait = min(wait, PROGRESS_EVERY)  # a running command must keep its lease
+                self.not_before[endpoint] = max(self.not_before.get(endpoint, 0), self.now() + wait)
             try:
                 callback(reply)
             except _LOCAL_ERRORS:
@@ -114,20 +119,30 @@ class CommandWorker:
     def _tick(self):
         current = self.device.command_identity
         work = self.work
-        if work and (current != work.device or self.now() >= work.deadline
-                     or self.journal.blocker(work.device, work.claim.scope)):
+        if work and not work.begun and (current != work.device or self.now() >= work.deadline
+                                        or self.journal.blocker(work.device, work.claim.scope)):
             work.lease.cancel()
-            if not work.begun:
-                self.complete(work, Outcome("rejected", "Authorization or lease ended before execution."))
+            self.complete(work, Outcome("rejected", "Authorization or lease ended before execution."))
+        elif work and work.begun:
+            if self.journal.blocker(work.device, work.claim.scope):
+                work.lease.cancel()  # the world moved to a newer host or revision: stop here
+            elif self.now() >= work.deadline - LOCAL_GRACE / 2:
+                # Begun work is never cut off by a missed renewal or a lost link: stopping a download or a
+                # start halfway helps nobody. It finishes, and its result is reported (late if need be).
+                work.deadline = self.now() + LOCAL_GRACE
+                work.lease.renew(work.deadline)
         if current is None or current != self.identity or self.clock is None or self.inflight:
             return
         if self.work:
             work = self.work
-            if self.now() >= work.next_lease and not work.lease.is_set():
+            if work.device == current and self.now() >= work.next_lease and not work.lease.is_set():
                 progress = work.message() | {"detail": work.lease.detail()}
                 self._send("progress", progress, lambda reply: self._progress(work, reply))
             return
         self._report_worlds()
+        # Only this link's results: relinking makes a new device on sharever.app and deleting the old one
+        # deletes its commands, so an earlier link's result has nowhere to go (and a 401 for it would
+        # look like this link was removed).
         rows = self.journal.result_rows(current)
         if rows and self._send_result(rows[0]):
             return
@@ -181,9 +196,12 @@ class CommandWorker:
         if reply.error in _TRANSIENT:
             return
         if reply.error:
+            if work.begun:
+                # Keep the work going and its result for Sharever; ask again later.
+                work.next_lease = self.now() + PROGRESS_AT_LEAST
+                return
             work.lease.cancel()
-            if not work.begun:
-                self.complete(work, Outcome("rejected", "Sharever declined the claim lease."))
+            self.complete(work, Outcome("rejected", "Sharever declined the claim lease."))
             return
         try:
             expiry = timestamp(reply.body["expiresAt"])
@@ -199,7 +217,7 @@ class CommandWorker:
             return
         work.deadline = self._deadline(expiry, reply)
         work.lease.renew(work.deadline)
-        work.next_lease = self.now() + min(30, max(2, (work.deadline - self.now()) / 3))
+        work.next_lease = self.now() + min(PROGRESS_EVERY, max(2, (work.deadline - self.now()) / 3))
         if work.lease.is_set() or work.begun:
             return
         if self.journal.blocker(work.device, work.claim.scope):
@@ -233,21 +251,22 @@ class CommandWorker:
         command = row["id"]
         payload = {"contract": 2, "commandId": command, "claimToken": self.journal.token(row),
                    "state": row["outcome"], "detail": row["detail"]}
-        device = self.identity
+        owner = row["device"]
 
         def result(reply):
             if not reply.error:
-                self.journal.acknowledge(device, command)
+                self.journal.acknowledge(owner, command)
                 self.pending = max(1, self.pending)
-            elif reply.error == "rate_limited":
-                self.journal.redo_attempt(device, command)
-            elif reply.error not in _TRANSIENT:
-                self.journal.defer_result(device, command)
+            elif reply.error in _TRANSIENT:
+                # A result is only given up when Sharever refuses it, never for a dropped connection.
+                self.journal.redo_attempt(owner, command)
+            else:
+                self.journal.defer_result(owner, command)
 
         endpoint = "commands/result"
         if self.now() < self.not_before.get(endpoint, 0):
             return False
-        self.journal.attempt(device, command)
+        self.journal.attempt(owner, command)
         return self._send("result", payload, result)
 
     def _reconcile(self):

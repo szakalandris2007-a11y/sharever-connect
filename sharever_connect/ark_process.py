@@ -79,17 +79,25 @@ def sockets_owned(process, ports, *, require_rcon=False):
     return bool(rcon) and rcon.issubset(_CONTROL_ADDRESSES)
 
 
-def hide_server_console(process, slot):
-    """Some ARK builds create their own console despite CREATE_NO_WINDOW."""
+SERVER_PROCESS = "ShooterGameServer.exe"  # the name Task Manager shows for a running ARK server
+
+
+def server_console(process, slot, show):
+    """Show (and bring forward) or hide the console window ARK opened for this world's server.
+
+    Some ARK builds create their own console despite CREATE_NO_WINDOW. Returns True when the
+    server has such a window.
+    """
     user32 = ctypes.windll.user32
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    found = []
 
     @callback
     def inspect(window, _):
         window = wintypes.HWND(window)
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-        if owner.value != process.pid or not user32.IsWindowVisible(window):
+        if owner.value != process.pid or (not show and not user32.IsWindowVisible(window)):
             return True
         kind = ctypes.create_unicode_buffer(64)
         user32.GetClassNameW(window, kind, len(kind))
@@ -97,11 +105,21 @@ def hide_server_console(process, slot):
             return True
         title = ctypes.create_unicode_buffer(1024)
         user32.GetWindowTextW(window, title, len(title))
-        if f"[AltSaveDir={slot}]" in title.value and "ShooterGameServer.exe" in title.value:
-            user32.ShowWindowAsync(window, 0)
+        if f"[AltSaveDir={slot}]" in title.value and SERVER_PROCESS in title.value:
+            found.append(window)
+            if show:
+                user32.ShowWindowAsync(window, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(window)
+            else:
+                user32.ShowWindowAsync(window, 0)  # SW_HIDE
         return True
 
     user32.EnumWindows(inspect, 0)
+    return bool(found)
+
+
+def hide_server_console(process, slot):
+    return server_console(process, slot, False)
 
 
 def take_ports():

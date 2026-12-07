@@ -7,11 +7,11 @@ from PySide6.QtCore import (
     QAbstractAnimation, QByteArray, QEasingCurve, QElapsedTimer, QEvent, QLineF, QObject, QParallelAnimationGroup,
     QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractButton, QApplication, QCheckBox, QDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+    QLineEdit, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 ASSETS = Path(__file__).with_name("assets")
@@ -53,6 +53,8 @@ ICON_PATHS = {
     "Storage": '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
     "Info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5h.01"/>',
     "Close": '<path d="M6 6l12 12M18 6 6 18"/>',
+    "Friends": '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/>'
+               '<path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.2A6.5 6.5 0 0 1 21.5 20"/>',
     "Users": '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/>'
              '<path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.2A6.5 6.5 0 0 1 21.5 20"/>',
     "Download": '<path d="M12 4v11M7 10.5l5 5 5-5"/><path d="M4 19.5h16"/>',
@@ -1003,8 +1005,48 @@ def line_edit(placeholder=""):
     return widget
 
 
+class HoverGuard(QObject):
+    """Keeps buttons from looking hovered after the pointer has gone.
+
+    Qt only clears a widget's hover state on a Leave event. A button that is hidden, covered by a
+    dialog or menu, or moved out from under the pointer (a page switch, a collapsing section) gets
+    none, and keeps its hover color until something else is clicked. When a button is hidden or a
+    window becomes active again, its hover state is set from where the pointer really is."""
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind == QEvent.Type.Hide and isinstance(watched, QAbstractButton):
+            _set_hover(watched, False)
+        elif (kind in (QEvent.Type.Move, QEvent.Type.Resize) and isinstance(watched, QAbstractButton)
+              and watched.testAttribute(Qt.WidgetAttribute.WA_UnderMouse)):
+            # Moved by a layout or an animation: hovered only if the pointer is still over it.
+            _set_hover(watched, watched.rect().contains(watched.mapFromGlobal(QCursor.pos())))
+        elif (kind in (QEvent.Type.WindowActivate, QEvent.Type.Show) and isinstance(watched, QWidget)
+              and watched.isWindow()):
+            QTimer.singleShot(0, watched, lambda: sync_hover(watched))
+        return False
+
+
+def _set_hover(widget, inside):
+    if widget.testAttribute(Qt.WidgetAttribute.WA_UnderMouse) != inside:
+        widget.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, inside)
+        widget.update()
+
+
+def sync_hover(window):
+    """Match every button's hover state in ``window`` to the pointer's real position."""
+    position = QCursor.pos()
+    for control in window.findChildren(QAbstractButton):
+        inside = (control.isVisible() and control.isEnabled()
+                  and control.rect().contains(control.mapFromGlobal(position)))
+        if not inside:
+            _set_hover(control, False)
+
+
 def apply_theme(app):
     c = COLORS
+    if not any(isinstance(child, HoverGuard) for child in app.children()):
+        app.installEventFilter(HoverGuard(app))
     families = load_fonts()
     family = FONT_FAMILY if FONT_FAMILY in families else "Segoe UI"
     mono = MONO_FAMILY if MONO_FAMILY in families else "Consolas"
@@ -1123,6 +1165,12 @@ def apply_theme(app):
       QComboBox QAbstractItemView {{ background: {c['elevated']}; border: 1px solid {c['border']};
         selection-background-color: {c['hover']}; }}
       QCheckBox {{ spacing: 10px; }}
+      QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 2px solid {c['secondary']};
+        background: {c['elevated']}; }}
+      QCheckBox::indicator:hover {{ border-color: {c['text']}; }}
+      QCheckBox::indicator:checked {{ background: {c['accentAction']}; border-color: {c['accentAction']};
+        image: url("{(ASSETS / "check.svg").as_posix()}"); }}
+      QCheckBox::indicator:disabled {{ border-color: {c['muted']}; background: {c['surface']}; }}
       QProgressBar {{ border: 0; border-radius: 3px; background: {c['hover']}; max-height: 6px; color: transparent; }}
       QProgressBar::chunk {{ border-radius: 3px; background: {c['accent']}; }}
       QScrollArea {{ background: {c['canvas']}; border: 0; }}

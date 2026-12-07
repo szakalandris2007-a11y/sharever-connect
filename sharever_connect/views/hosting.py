@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
 
 from ..ark_join import JoinStage
+from ..ark_process import SERVER_PROCESS
 from ..components import Activity, Collapsible, Meter, Pill, Stepper, button, card, confirm, label
 from ..pages import header, page
 from ..server_preparation import GIB, windows_supported
@@ -14,6 +15,8 @@ from .state import (FIRST_JOIN_NOTE, JOIN_TIP, STEPS, ago, join_elapsed_text, ma
                     running_transfers_text, size_text, start_eta_text)
 
 TIMED_JOIN = (JoinStage.IN_GAME, JoinStage.CHECKING)
+CONSOLE_WARNING = ("ARK’s server window opens on your desktop. Don’t close it: closing that window stops the "
+                   "server without saving. Use Save and stop in Connect instead.")
 TRAFFIC = {"on": "On", "waiting_for_host": "Waiting for the host", "error": "Error"}
 
 LISTENING_TIP = ("The server answered on these addresses from this PC. "
@@ -240,6 +243,14 @@ class HostingView(QWidget):
             meter = Meter()
             resources_layout.addWidget(meter)
             self.meters[name] = (value, meter)
+        self.process_name = label(f"In Task Manager: {SERVER_PROCESS}", "small", wrap=True)
+        self.process_name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.process_name.setToolTip("The ARK server runs as its own program. Ending it in Task Manager stops "
+                                     "the server without saving.")
+        resources_layout.addWidget(self.process_name)
+        self.console = button("Show server console", self.toggle_console, "link")
+        self.console.setToolTip("Bring ARK’s own server window forward")
+        resources_layout.addWidget(self.console, 0, Qt.AlignmentFlag.AlignLeft)
         grid.addWidget(resources, 0, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
@@ -342,6 +353,15 @@ class HostingView(QWidget):
                    "Save and stop"):
             self.act(lambda: save_and_stop(self.ctx))
 
+    def toggle_console(self):
+        hosting = self.ctx.hosting
+        if getattr(hosting, "console_visible", False):
+            hosting.show_console(False)
+            return
+        if confirm(self.window(), "Show the server console?", CONSOLE_WARNING, "Show console"):
+            self.error = ""
+            hosting.show_console(True)
+
     def end_world(self):
         if confirm(self.window(), "End the server without saving?",
                    "Progress since the last save may be lost. Try Save and stop first if the server responds.",
@@ -401,7 +421,7 @@ class HostingView(QWidget):
         self.message.setVisible(bool(self.message.text()))
         self.last_save.setText(f"Last save {ago(evidence.saved_at).lower()}" if running else "")
         web = hosting.web_progress
-        notice = web.stage if web else hosting.web_notice
+        notice = (web.stage + (f" · {web.detail}" if web.detail else "")) if web else hosting.web_notice
         if notice and notice != self.message.text():
             self.message.setText(notice)
             self.message.setVisible(True)
@@ -428,6 +448,10 @@ class HostingView(QWidget):
             self.prepare.setVisible(preparing or not ready)
 
         self.live.setVisible(running)
+        self.console.setText("Hide server console" if getattr(hosting, "console_visible", False)
+                             else "Show server console")
+        self.console.setVisible(hasattr(hosting, "show_console"))
+        self.console.setEnabled(not busy)
         if running:
             self.players.setText(view.players_text())
             self.players_note.setText("Counted by the server itself." if evidence.query_verified

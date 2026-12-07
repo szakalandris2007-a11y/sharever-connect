@@ -637,9 +637,6 @@ class HostingWiringTests(unittest.TestCase):
         self.assertFalse(jobs.allow_network_firewall())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def crew_jobs(self, items):
         calls = []
 
@@ -701,9 +698,72 @@ if __name__ == "__main__":
         self.assertTrue(jobs.refresh_crew_worlds())
         self.wait_crew(jobs)
         self.assertEqual(jobs.crew_worlds[0]["name"], "Old")
-        self.assertIn("Couldn’t load", jobs.crew_error)
+        self.assertIn("Connect tries again", jobs.crew_error)
         jobs_without = self.make()
         self.assertFalse(jobs_without.refresh_crew_worlds())  # no source yet: nothing to ask
+
+    def test_crew_world_errors_say_what_went_wrong_and_an_unlinked_pc_is_checked_at_once(self):
+        from sharever_connect.local import Event
+        from sharever_network.backend import BackendError
+
+        checks, records = [], []
+        jobs, _ = self.crew_jobs(BackendError("unauthorized", 401))
+        jobs.unauthorized = lambda: checks.append(1)
+        jobs.diagnostics = SimpleNamespace(record=lambda event, **fields: records.append((event, fields)))
+        jobs.refresh_crew_worlds()
+        self.wait_crew(jobs)
+        self.assertIn("Link this PC", jobs.crew_error)
+        self.assertEqual(checks, [1])  # the device session asks Sharever right away
+        self.assertEqual(records, [(Event.CREW_WORLDS_FAILED, {"code": "unauthorized", "status": 401})])
+        for error, words in ((BackendError("forbidden", 403), "didn’t let"),
+                             (BackendError("network"), "internet connection"),
+                             (BackendError("rate_limited", 429), "busy"),
+                             (BackendError("server_error", 502), "(error 502)")):
+            jobs, _ = self.crew_jobs(error)
+            jobs.unauthorized = lambda: checks.append(2)
+            jobs.refresh_crew_worlds()
+            self.wait_crew(jobs)
+            self.assertIn(words, jobs.crew_error, error.code)
+        self.assertEqual(checks, [1])
+        jobs, _ = self.crew_jobs({"worlds": "not a list"})
+        jobs.refresh_crew_worlds()
+        self.wait_crew(jobs)
+        self.assertIn("Couldn’t read", jobs.crew_error)
+
+    def test_diagnostics_keep_only_an_allowlisted_code_and_a_status(self):
+        import json
+
+        from sharever_connect.local import Diagnostics, Event
+
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        log = Diagnostics(folder / "d.jsonl")
+        log.record(Event.CREW_WORLDS_FAILED, code="unauthorized", status=401)
+        log.record(Event.CREW_WORLDS_FAILED, code="secret <token>", status="401")
+        log.close()
+        lines = [json.loads(line) for line in (folder / "d.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(line["code"], line["status"]) for line in lines], [("unauthorized", 401), ("unknown", None)])
+
+    def test_linking_again_refetches_and_unlinking_says_so_without_stopping_the_world(self):
+        from dataclasses import replace
+
+        jobs, calls = self.crew_jobs([])
+        jobs.crew_next = time.monotonic() + 999  # throttled
+        jobs.device_linked(True)
+        self.wait_crew(jobs)
+        self.assertEqual(len(calls), 1)  # linked again: fetched right away
+        jobs.crew_worlds = [{"worldId": FRIEND, "name": "Old"}]
+        jobs.evidence = replace(jobs.evidence, process_running=True)
+        jobs.device_linked(False)
+        self.assertEqual(jobs.crew_worlds, [])
+        self.assertIn("Link this PC", jobs.crew_error)
+        self.assertIn("keeps running", jobs.web_notice)
+        self.assertIn("Save and stop", jobs.web_notice)
+
+    def test_network_refusing_the_device_token_marks_the_status_unauthorized(self):
+        status = summarize({"supervisor": {"state": "running", "worlds": [
+            {"worldId": WORLD_ID, "role": "host", "backendError": "unauthorized"}]}})
+        self.assertTrue(status.unauthorized)
+        self.assertFalse(summarize({"supervisor": {"state": "running"}}).unauthorized)
 
     def test_world_and_host_names_reach_the_network_status(self):
         jobs, _ = self.crew_jobs([{"worldId": FRIEND, "name": "Bea's Island", "hostName": "Bea", "running": True}])
@@ -1018,3 +1078,7 @@ class ShutdownAfterAutoStopTests(HostingWiringTests):
         self.stop()
         self.assertEqual(self.events, [])
         self.assertEqual(self.off.state, "failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

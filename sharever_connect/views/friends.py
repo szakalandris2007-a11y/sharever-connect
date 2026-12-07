@@ -1,0 +1,344 @@
+"""Friends: your Sharever friends, friend requests and crews, and the worlds they let you join.
+
+Everything here comes from sharever.app through social_qt.SocialModel. Names and handles are
+display text from other players: they are shown as plain text and never logged.
+"""
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+from ..components import Activity, Pill, button, card, icon, label, line_edit, row
+from ..pages import header, page
+from ..social import handle_text
+from ..social_qt import REFRESH_EVERY
+from .common import HOME
+from .network import CrewWorldsCard
+
+WEB_FRIENDS = "/app/friends"
+ROLE = {"owner": "Owner", "admin": "Admin", "member": "Member"}
+
+
+def clear(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        if item.widget() is not None:
+            item.widget().deleteLater()
+        elif item.layout() is not None:
+            clear(item.layout())
+
+
+def person_row(person, detail="", *actions):
+    """One line for a person: name, @handle and a detail, then the actions on the right."""
+    line = QWidget()
+    layout = QHBoxLayout(line)
+    layout.setContentsMargins(18, 10, 18, 10)
+    layout.setSpacing(12)
+    words = QVBoxLayout()
+    words.setSpacing(2)
+    words.addWidget(label(person.label, "row-title"))
+    info = " · ".join(part for part in (person.tag, detail) if part)
+    if info:
+        words.addWidget(label(info, "small"))
+    layout.addLayout(words, 1)
+    for action in actions:
+        layout.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
+    line.setAccessibleName(" ".join(part for part in (person.label, info) if part))
+    return line
+
+
+class FriendsView(QWidget):
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        self.social = getattr(ctx, "social", None)
+        widget, layout = page()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(widget)
+        _, _, actions = header(layout, "Friends",
+                               "Your Sharever friends and crews. Invite friends to your worlds from Worlds.")
+        self.reload = button("Refresh", lambda: self.refresh_now(), "ghost", "Refresh")
+        self.reload.setToolTip("Check sharever.app for new friends and requests")
+        actions.addWidget(self.reload)
+        web = button("Website", lambda: ctx.open_web(WEB_FRIENDS), "ghost", "External")
+        web.setToolTip("Manage friends, your handle and crews on sharever.app")
+        actions.addWidget(web)
+
+        # Shown instead of everything else while the page can't load.
+        self.gate, gate_layout = card(spacing=8, margins=(26, 24, 26, 24))
+        mark = label("", "body")
+        mark.setPixmap(icon("Users", "accent", 26).pixmap(26, 26))
+        gate_layout.addWidget(mark)
+        self.gate_title = label("", "section")
+        self.gate_text = label("", "muted", wrap=True)
+        gate_layout.addWidget(self.gate_title)
+        gate_layout.addWidget(self.gate_text)
+        self.gate_link = button("Link this PC", lambda: ctx.open_view(HOME), "primary", "Link")
+        self.gate_web = button("Open sharever.app", lambda: ctx.open_web(WEB_FRIENDS), "secondary", "External")
+        gate_layout.addLayout(row(self.gate_link, self.gate_web, None))
+        layout.addWidget(self.gate)
+
+        self.content = QWidget()
+        body = QVBoxLayout(self.content)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(16)
+        layout.addWidget(self.content)
+
+        self.activity = Activity("Loading friends")
+        self.activity.hide()
+        body.addWidget(self.activity)
+        self.problem = label("", "error", wrap=True)
+        self.problem.setAccessibleName("Friends problem")
+        self.problem.hide()
+        body.addWidget(self.problem)
+
+        # Add a friend by handle.
+        add_card, add_layout = card(spacing=8, margins=(18, 14, 18, 14))
+        add_layout.addWidget(label("Add a friend", "row-title"))
+        self.handle = line_edit("Their Sharever handle, like @alex")
+        self.handle.setAccessibleName("Friend’s handle")
+        self.handle.setMaxLength(41)
+        self.handle.returnPressed.connect(self.add_friend)
+        self.handle.textChanged.connect(self.update_buttons)
+        self.send = button("Send request", self.add_friend, "primary", "Plus")
+        add_layout.addLayout(row(self.handle, self.send, stretch_at=0))
+        self.add_note = label("", "small", wrap=True)
+        self.add_note.hide()
+        add_layout.addWidget(self.add_note)
+        body.addWidget(add_card)
+
+        # Friend requests, both ways.
+        self.requests_card, requests_layout = card(spacing=0, margins=(0, 6, 0, 6))
+        requests_layout.addLayout(self.group_title("Friend requests"))
+        self.requests = QVBoxLayout()
+        self.requests.setSpacing(0)
+        requests_layout.addLayout(self.requests)
+        self.requests_card.hide()
+        body.addWidget(self.requests_card)
+
+        # Friends.
+        friends_card, friends_layout = card(spacing=0, margins=(0, 6, 0, 6))
+        self.friends_title = self.group_title("Friends")
+        friends_layout.addLayout(self.friends_title)
+        self.friends_empty = label("No friends yet. Send a request with their Sharever handle, or share "
+                                   "yours from sharever.app.", "muted", wrap=True)
+        self.friends_empty.setContentsMargins(18, 4, 18, 12)
+        friends_layout.addWidget(self.friends_empty)
+        self.friends = QVBoxLayout()
+        self.friends.setSpacing(0)
+        friends_layout.addLayout(self.friends)
+        body.addWidget(friends_card)
+
+        # Crews, and joining one by its invite code.
+        crews_card, crews_layout = card(spacing=0, margins=(0, 6, 0, 10))
+        crews_layout.addLayout(self.group_title("Crews"))
+        self.crews_empty = label("You’re not in a crew yet. A crew shares worlds: everyone in it can join, "
+                                 "and members can host.", "muted", wrap=True)
+        self.crews_empty.setContentsMargins(18, 4, 18, 8)
+        crews_layout.addWidget(self.crews_empty)
+        self.crews = QVBoxLayout()
+        self.crews.setSpacing(0)
+        crews_layout.addLayout(self.crews)
+        join = QVBoxLayout()
+        join.setContentsMargins(18, 8, 18, 4)
+        join.setSpacing(8)
+        self.code = line_edit("Crew invite code")
+        self.code.setAccessibleName("Crew invite code")
+        self.code.setMaxLength(40)
+        self.code.returnPressed.connect(self.join_crew)
+        self.code.textChanged.connect(self.update_buttons)
+        self.join = button("Join crew", self.join_crew, "secondary", "Plus")
+        join.addLayout(row(self.code, self.join, stretch_at=0))
+        self.join_note = label("", "small", wrap=True)
+        self.join_note.hide()
+        join.addWidget(self.join_note)
+        crews_layout.addLayout(join)
+        body.addWidget(crews_card)
+
+        # Worlds friends and crews have shared with you, with Join.
+        self.worlds = None
+        if ctx.hosting is not None:
+            self.worlds = CrewWorldsCard(ctx, "Worlds you can join")
+            body.addWidget(self.worlds)
+            ctx.hosting.changed.connect(self.worlds.refresh)
+
+        layout.addStretch()
+
+        self.signature = None
+        self.timer = QTimer(self)
+        self.timer.setInterval(REFRESH_EVERY * 1000)
+        self.timer.timeout.connect(self.tick)
+        if self.social is not None:
+            self.social.changed.connect(self.render)
+        if ctx.device is not None:
+            ctx.device.changed.connect(self.device_changed)
+        self.render()
+
+    def group_title(self, text):
+        top = QHBoxLayout()
+        top.setContentsMargins(18, 8, 14, 8)
+        title = label(text, "group")
+        top.addWidget(title)
+        top.addStretch()
+        top.title = title
+        return top
+
+    # Loading ---------------------------------------------------------------------------------------
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.social is not None:
+            self.social.refresh()
+            self.timer.start()
+        self.render()
+        if self.worlds is not None:
+            self.worlds.refresh()
+
+    def tick(self):
+        if self.social is not None and not self.social.refresh():
+            self.render()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.timer.stop()
+
+    def device_changed(self, *_):
+        if self.social is not None and self.isVisible():
+            self.social.refresh()
+        self.render()
+
+    def refresh_now(self):
+        if self.social is not None:
+            self.social.refresh(force=True)
+        if self.worlds is not None:
+            self.worlds.ask()
+
+    # Drawing ---------------------------------------------------------------------------------------
+    def render(self, *_):
+        social = self.social
+        reason = social.gate() if social is not None else "Friends aren’t available in this build."
+        self.gate.setVisible(bool(reason))
+        self.content.setVisible(not reason)
+        self.reload.setVisible(not reason)
+        if reason:
+            linked = social is not None and social.linked
+            self.gate_title.setText("Update sharever.app" if linked else "Friends need a linked PC")
+            self.gate_text.setText(reason)
+            self.gate_link.setVisible(social is not None and not linked)
+            self.signature = None
+            return
+        self.activity.setVisible(social.loading and not social.loaded)
+        self.problem.setText(social.error)
+        self.problem.setVisible(bool(social.error))
+        self.update_buttons()
+        signature = (social.friends, social.crews)
+        if signature == self.signature:
+            return
+        self.signature = signature
+        self.draw_requests(social.friends)
+        self.draw_friends(social.friends.friends)
+        self.draw_crews(social.crews)
+
+    def draw_requests(self, friends):
+        clear(self.requests)
+        for person in friends.incoming:
+            accept = button("Accept", lambda checked=False, p=person: self.respond(p, True), "primary", "Check")
+            accept.setAccessibleName(f"Accept {person.label}")
+            decline = button("Decline", lambda checked=False, p=person: self.respond(p, False), "ghost")
+            decline.setAccessibleName(f"Decline {person.label}")
+            self.requests.addWidget(person_row(person, "Wants to be friends", decline, accept))
+        for person in friends.outgoing:
+            self.requests.addWidget(person_row(person, "You sent a request", Pill("Waiting", "neutral")))
+        self.requests_card.setVisible(bool(friends.incoming or friends.outgoing))
+
+    def draw_friends(self, people):
+        clear(self.friends)
+        self.friends_title.title.setText(f"Friends · {len(people)}" if people else "Friends")
+        for person in sorted(people, key=lambda p: p.label.casefold()):
+            self.friends.addWidget(person_row(person))
+        self.friends_empty.setVisible(not people)
+
+    def draw_crews(self, crews):
+        clear(self.crews)
+        for crew in crews:
+            line = QWidget()
+            layout = QVBoxLayout(line)
+            layout.setContentsMargins(18, 10, 18, 10)
+            layout.setSpacing(4)
+            title = row(label(crew.name or "Crew", "row-title"), None,
+                        Pill(ROLE.get(crew.role, crew.role.title() or "Member"), "neutral"))
+            layout.addLayout(title)
+            names = ", ".join(member.label for member in crew.members[:8])
+            if len(crew.members) > 8:
+                names += f" and {len(crew.members) - 8} more"
+            count = f"{len(crew.members)} member" + ("" if len(crew.members) == 1 else "s")
+            layout.addWidget(label(f"{count}: {names}" if names else count, "small", wrap=True))
+            worlds = ", ".join(name or "Unnamed world" for _, name in crew.worlds)
+            layout.addWidget(label(f"Worlds: {worlds}" if worlds else "No worlds shared with this crew yet.",
+                                   "small", wrap=True))
+            line.setAccessibleName(f"Crew {crew.name}, {count}")
+            self.crews.addWidget(line)
+        self.crews_empty.setVisible(not crews)
+
+    # Actions ---------------------------------------------------------------------------------------
+    def update_buttons(self, *_):
+        social = self.social
+        ready = social is not None and social.available
+        self.send.setEnabled(ready and handle_text(self.handle.text()) is not None)
+        self.join.setEnabled(ready and bool(self.code.text().strip()))
+
+    def note(self, widget, text, tone="small"):
+        widget.setProperty("role", tone)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.setText(text)
+        widget.setVisible(bool(text))
+
+    def add_friend(self):
+        handle = handle_text(self.handle.text())
+        if handle is None:
+            self.note(self.add_note, "A handle is 1 to 40 letters, numbers, dots, dashes or underscores.", "error")
+            return
+
+        def done(_, error):
+            self.send.setEnabled(True)
+            if error:
+                self.note(self.add_note, error, "error")
+                return
+            self.handle.clear()
+            self.note(self.add_note, f"Request sent to @{handle}. They’ll see it in Connect and on sharever.app.")
+            self.ctx.toast("Friend request sent", f"@{handle} can accept it on sharever.app or in Connect.", "success")
+
+        if self.social is not None and self.social.add_friend(handle, done):
+            self.send.setEnabled(False)
+            self.note(self.add_note, "Sending…")
+
+    def respond(self, person, accept):
+        def done(_, error):
+            if error:
+                self.ctx.toast("Couldn’t answer the request", error, "error")
+            elif accept:
+                self.ctx.toast(f"You and {person.label} are friends", "You can invite them to your worlds now.",
+                               "success")
+
+        if self.social is not None:
+            self.social.respond(person, accept, done)
+
+    def join_crew(self):
+        code = self.code.text().strip()
+
+        def done(result, error):
+            self.join.setEnabled(True)
+            if error:
+                self.note(self.join_note, error, "error")
+                return
+            self.code.clear()
+            name = result[1] if result else "the crew"
+            self.note(self.join_note, f"You joined {name}.")
+            self.ctx.toast(f"You joined {name}", "Its worlds show up under Worlds you can join.", "success")
+
+        if len(code) != 32 or any(ch not in "0123456789abcdefABCDEF" for ch in code):
+            self.note(self.join_note, "An invite code is 32 letters and numbers. Copy it from the invite.", "error")
+            return
+        if self.social is not None and self.social.join_crew(code, done):
+            self.join.setEnabled(False)
+            self.note(self.join_note, "Joining…")

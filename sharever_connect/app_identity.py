@@ -13,6 +13,8 @@ from pathlib import Path
 APP_USER_MODEL_ID = "Sharever.Connect"
 DISPLAY_NAME = "Sharever Connect"
 KEY = rf"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"
+# Windows keeps per-app notification settings (and a count) under this ID once Connect has notified.
+NOTIFICATION_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{APP_USER_MODEL_ID}"
 
 
 def set_process_identity(windll=None):
@@ -54,15 +56,18 @@ def register(icon, registry=None):
 
 
 def unregister(registry=None):
-    """Remove the key ``register`` wrote. True when it is gone (or never existed)."""
+    """Remove the key ``register`` wrote and the notification settings Windows kept for Connect.
+    True when both are gone (or never existed)."""
     if registry is None:
         if sys.platform != "win32":
             return True
         registry = _winreg()
-    try:
-        registry.DeleteKey(registry.HKEY_CURRENT_USER, KEY)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return True
+    gone = True
+    for key in (KEY, NOTIFICATION_KEY):
+        try:
+            registry.DeleteKey(registry.HKEY_CURRENT_USER, key)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            gone = False
+    return gone

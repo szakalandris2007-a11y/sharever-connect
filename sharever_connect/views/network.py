@@ -536,7 +536,7 @@ def crew_error_text(error):
     """The quiet note under the list. The engine's own words already say what failed when they start so."""
     if not error:
         return ""
-    if error.startswith(("Couldn’t", "Couldn't")):
+    if error.startswith(("Couldn’t", "Couldn't", "Link ", "Sharever couldn’t", "Sharever didn’t let", "Sharever is busy")):
         return error
     return f"{CREW_ERROR} {error}"
 

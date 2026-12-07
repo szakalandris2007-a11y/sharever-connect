@@ -19,8 +19,8 @@ from .ark_network import reachability as probe_reachability
 from .ark_local_protocol import (
     AdminCommand, LocalOperation, ObservationError, execute_admin, execute_local, query_game, query_mod_rules,
 )
-from .ark_process import hide_server_console, owned_process, sockets_owned, take_ports, uses_executable, watch_exit
-from .ark_studio import RuntimeMods, Start, StudioEngine
+from .ark_process import SERVER_PROCESS, hide_server_console, owned_process, server_console, sockets_owned, take_ports, uses_executable, watch_exit
+from .ark_studio import RuntimeMods, Start, StudioEngine, world_mods
 from .ark_studio_config import Scope, _ids, launch
 from .network_link import NetworkStatus
 from .ark_worlds import (
@@ -180,6 +180,38 @@ HOST_ERRORS = (OSError, ValueError, TypeError, KeyError, psutil.Error, Credentia
                PrepareError, ObservationError, subprocess.SubprocessError)
 
 
+def deleted_note(world):
+    return Path(world.install) / "worlds" / world.key / "deleted.json"
+
+
+def utc_now():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def remove_world_folder(world):
+    """Delete the world's own save folder (server/ShooterGame/Saved/Sharever-<key>) and nothing else.
+
+    Refuses links and junctions anywhere inside. Returns False when some files could not be removed.
+    """
+    import os
+    import shutil
+    directory = world.directory
+    if directory.name != world.slot or directory.parent != world.server / "ShooterGame/Saved":
+        raise PrepareError("Refusing to delete a folder outside the world.")
+    if not directory.exists():
+        return True
+    for base, folders, files in os.walk(directory):
+        for name in folders + files:
+            path = Path(base) / name
+            if path.is_symlink() or os.path.isjunction(path):
+                raise PrepareError("The world folder contains a link. Its files need to be reviewed first.")
+    if directory.is_symlink() or os.path.isjunction(directory):
+        raise PrepareError("The world folder is a link. Its files need to be reviewed first.")
+    shutil.rmtree(directory, ignore_errors=True)
+    return not directory.exists()
+
+
 class ArkHosting:
     """Single worker-owned state machine. Closing it never kills the game."""
 
@@ -205,6 +237,7 @@ class ArkHosting:
         self._autosave_seen = None   # (stamp, monotonic) of a save ARK wrote on its own
         self._snapshot_stamp = None  # stamp of the newest snapshot taken by this process
         self.save_notice = ""
+        self.console_visible = False  # the player asked to see ARK's own server console
         self._reach = {}
         self._reach_checked = None
         self.startup = StartupHistory(Path(path).parent / "startup-times.json")
@@ -271,7 +304,28 @@ class ArkHosting:
     def _expected_start(self, world):
         if world.install not in self._expected:
             self._expected[world.install] = self.startup.expected(world.install)
-        return self._expected[world.install]
+        estimate = self._expected[world.install]
+        if world.studio:
+            estimate = estimate.with_mods(len(world_mods(world.install, str(uuid.UUID(hex=world.key)))))
+        return estimate
+
+    def note_web_world(self, install, scope, map_id, title):
+        """List a world sharever.app is preparing on this PC before its first start ("Not started yet").
+
+        Adds nothing when the world is already here, the map is unknown or the record can't be written.
+        """
+        key = uuid.UUID(scope.world_id).hex
+        if (not self.storage_available or key in self.worlds or map_id not in MAPS or len(self.worlds) >= 64
+                or self._superseded(scope)):
+            return False
+        title = title if isinstance(title, str) and 1 <= len(title) <= 64 else "Sharever world"
+        self.worlds[key] = World(key, map_id, title, str(Path(install).absolute()), studio=True)
+        try:
+            self._write(run=self.run, last=self.last)
+        except BaseException:
+            self.worlds.pop(key, None)
+            raise
+        return True
 
     def _write(self, *, run, last=""):
         write_record(self.path, {"version": 1, "worlds": [asdict(world) for world in self.worlds.values()],
@@ -394,6 +448,7 @@ class ArkHosting:
         self.observe()
 
     def _launch(self, world, executable, *, studio=None, guard=lambda: None):
+        self.console_visible = False
         self.next_auto_save, self._autosave_seen, self.save_notice = None, None, ""
         self._reach, self._reach_checked = {}, None
         if studio is not None:
@@ -540,7 +595,8 @@ class ArkHosting:
             if run.pid is None:
                 run = replace(run, pid=process.pid, created=process.create_time())
                 self._write(run=run)
-            hide_server_console(process, world.slot)
+            if not self.console_visible:
+                hide_server_console(process, world.slot)
             if not self._safe_firewall(world, run.ports):
                 # Windows can refresh firewall policy while a world is running.
                 # Never leave a process with RCON enabled on an unprotected host.
@@ -803,6 +859,20 @@ class ArkHosting:
         self._snapshot(self.worlds[world.key], "pre-stop", final)
         self._emit(Phase.STOPPED, message=STOP_SAVED + (" " + self.save_notice if self.save_notice else ""))
 
+    def show_console(self, show=True):
+        """Bring the running server's own console window forward, or hide it again."""
+        run = self.run
+        world = self.worlds.get(run.world) if run is not None else None
+        process = self._process(run, world) if world is not None else None
+        if process is None:
+            raise PrepareError("No world is running here.")
+        found = server_console(process, world.slot, show)
+        self.console_visible = bool(show and found)
+        if show and not found:
+            raise PrepareError(f"This server has no console window. It runs in the background: Task Manager "
+                               f"shows it as {SERVER_PROCESS}.")
+        return found
+
     def emergency_stop(self):
         run = self.run
         if run is None:
@@ -839,6 +909,91 @@ class ArkHosting:
             self._write(run=None, last="")
         self.saved_stop = False
         self._emit(Phase.STOPPED, message=f"Restored backup #{seq}. Start your world to play it.")
+
+    def delete_world(self, world_key):
+        """Remove a stopped world from this PC. Its saves are first kept as a verified "pre-delete"
+        snapshot, and a deleted.json note beside the snapshots lets restore_deleted bring it back."""
+        self._need_idle()
+        world = self.worlds.get(world_key)
+        if world is None:
+            raise PrepareError("Couldn’t find that world on this PC.")
+        install = Path(world.install)
+        with install_lock(install):
+            if uses_executable(world.executable):
+                raise PrepareError("Stop your world before deleting it.")
+            kept = None
+            directory = world.directory
+            if directory.exists():
+                own_world_directory(world, allow_create=False)
+                stamp = save_stamp(world)
+                if current_map_file(world, stamp) is not None:
+                    kept, _ = world_saves.take(world, "pre-delete", server_build=server_build(install),
+                                               stamp=stamp, thin=False)
+            note = deleted_note(world)
+            note.parent.mkdir(parents=True, exist_ok=True)
+            write_record(note, {"version": 1, "world": asdict(world), "deleted_at": utc_now(),
+                                "seq": kept.seq if kept else None})
+            self.worlds.pop(world.key)
+            try:
+                self._write(run=None, last="")
+            except BaseException:
+                self.worlds[world.key] = world
+                note.unlink(missing_ok=True)
+                raise
+            removed = remove_world_folder(world)
+        self.saved_stop = False
+        self._emit(Phase.STOPPED, message=f"Deleted {world.title}. Its backup is kept on this PC."
+                   + ("" if removed else " Some of its files were in use and stay until Connect starts again."))
+
+    def deleted_worlds(self, installs):
+        """Worlds deleted from this PC that can still come back, newest first: (World, deleted_at, seq)."""
+        found = []
+        for install in {str(Path(item)) for item in installs if item}:
+            folder = Path(install) / "worlds"
+            try:
+                entries = list(folder.iterdir()) if folder.is_dir() else []
+            except OSError:
+                continue
+            for entry in entries[:256]:
+                try:
+                    note = read_record(entry / "deleted.json")
+                    if not isinstance(note, dict) or note.get("version") != 1:
+                        continue
+                    world = World.read(note["world"])
+                    seq, at = note.get("seq"), note.get("deleted_at")
+                    if (world.key != entry.name or Path(world.install) != Path(install) or world.key in self.worlds
+                            or seq is not None and type(seq) is not int or not isinstance(at, str) or len(at) > 40):
+                        continue
+                    found.append((world, at, seq))
+                except (OSError, ValueError, TypeError, KeyError, PrepareError):
+                    continue
+        return sorted(found, key=lambda item: item[1], reverse=True)
+
+    def restore_deleted(self, install, world_key):
+        """Bring a deleted world back from its pre-delete snapshot. Only while no world runs."""
+        self._need_idle()
+        if world_key in self.worlds:
+            raise PrepareError("That world is already on this PC.")
+        if len(self.worlds) >= 64:
+            raise PrepareError("This PC already holds as many worlds as it can.")
+        match = [item for item in self.deleted_worlds([install]) if item[0].key == world_key]
+        if not match:
+            raise PrepareError("Couldn’t find that deleted world on this PC.")
+        world, _, seq = match[0]
+        with install_lock(Path(world.install)):
+            own_world_directory(world, allow_create=True)
+            restored = False
+            if seq is not None and any(item.seq == seq for item in world_saves.snapshots(world)):
+                world_saves.restore(world, seq, server_build=server_build(Path(world.install)), kept=None)
+                restored = True
+            self.worlds[world.key] = replace(world, has_verified_save=restored)
+            try:
+                self._write(run=self.run, last=self.last)
+            except BaseException:
+                self.worlds.pop(world.key)
+                raise
+            deleted_note(world).unlink(missing_ok=True)
+        self._emit(Phase.STOPPED, message=f"{world.title} is back. Start it to play.")
 
     # Host handover -------------------------------------------------------------------------------
     def export_handover(self, world_key, folder, *, world_id, host_epoch):

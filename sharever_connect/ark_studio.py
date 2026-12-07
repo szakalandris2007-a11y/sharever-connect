@@ -1,21 +1,23 @@
 """Qt-independent preparation, transactional INI apply, and launch gating."""
 
 import hashlib
+import io
 import json
 import os
 import re
+import struct
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .ark_process import uses_executable
 from .ark_studio_config import (
-    FILES, SAFE_INI_SIZE, Configuration, Preparation, Scope, Ini, _identity, _ids, _keys,
+    FILES, MOD_ID, SAFE_INI_SIZE, Configuration, Preparation, Scope, Ini, _identity, _ids, _keys,
     decode_ini, launch, overlay,
 )
-from .ark_workshop import Workshop
+from .ark_workshop import Workshop, _metadata, _unreal_string
 from .ark_worlds import World, check_install, prepared_build, read_record, save_stamp, write_record
 from .device_protocol import validate
 from .preparation_io import PrepareError, PrepareCancelled, check_cancel, replace_file
@@ -87,6 +89,38 @@ def _json(path):
     return json.loads(data) if data is not None else None
 
 
+def numbered(report, index, total):
+    """Progress for mod ``index`` of ``total``: "Mod 2 of 5: Downloading Workshop item"."""
+    def forward(update):
+        if isinstance(update, Progress):
+            report(replace(update, stage=f"Mod {index} of {total}: {update.stage}"))
+        else:
+            report(Progress(f"Mod {index} of {total}: {update}"))
+    return forward
+
+
+def world_mods(install, world_id):
+    """The Workshop item ids prepared for a Studio world on this install, in load order ([] if none)."""
+    try:
+        receipt = read_record(Path(install) / "studio" / f"prepared-{world_id}.json")
+        order = receipt["plan"]["order"] if isinstance(receipt, dict) else []
+        return [item for item in order if isinstance(item, str) and MOD_ID.fullmatch(item)][:64]
+    except (OSError, ValueError, KeyError, TypeError, PrepareError):
+        return []
+
+
+def mod_name(install, number):
+    """The mod's own name from its installed mod.info, or None."""
+    try:
+        if not isinstance(number, str) or not MOD_ID.fullmatch(number):
+            return None
+        name, _ = _unreal_string(io.BytesIO(_metadata(
+            Path(install) / "server/ShooterGame/Content/Mods" / number / "mod.info")))
+        return " ".join(name.split())[:60] or None
+    except (OSError, ValueError, PrepareError, struct.error):
+        return None
+
+
 class StudioEngine:
     """The caller supplies the authorized world/revision. No remote action is inferred."""
 
@@ -143,11 +177,12 @@ class StudioEngine:
             # It must never authorize this requested revision.
             receipt_path.unlink(missing_ok=True)
             mods = []
-            for number in preparation.active_mods:
+            total = len(preparation.active_mods)
+            for index, number in enumerate(preparation.active_mods, 1):
                 check_cancel(cancel)
                 self.failed.discard(number)
                 try:
-                    mods.append(self.workshop.acquire(number, cancel, report))
+                    mods.append(self.workshop.acquire(number, cancel, numbered(report, index, total)))
                 except PrepareCancelled:
                     raise
                 except (OSError, ValueError, PrepareError):

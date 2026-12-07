@@ -34,7 +34,7 @@ KEEP_AUTOMATIC = 10            # newest automatic snapshots always kept
 KEEP_DAILY_DAYS = 7            # plus the newest automatic snapshot of each of the last 7 UTC days
 DISK_CAP_BYTES = 20 * 1024**3  # all snapshots of one world together
 AUTOMATIC = frozenset({"automatic", "autosave"})
-REASONS = frozenset({"manual", "pre-stop", "pre-restore", "handoff", "pre-import"}) | AUTOMATIC
+REASONS = frozenset({"manual", "pre-stop", "pre-restore", "handoff", "pre-import", "pre-delete"}) | AUTOMATIC
 
 MANIFEST = "manifest.json"
 _FOLDER = re.compile(r"([0-9]{6})-([0-9]{8}T[0-9]{6}Z)")

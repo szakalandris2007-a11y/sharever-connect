@@ -5,6 +5,7 @@ The redaction and context rules are tested on the engine, in tests/test_assistan
 import json
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -486,7 +487,8 @@ class HelpPageTests(unittest.TestCase):
         with patch.object(QScrollArea, "ensureWidgetVisible") as shown:
             self.backend._answered("Still broken", 429, {"error": "daily_limit", "resetsAt": "2000-01-01T00:00:00Z"})
             self.settle()
-        shown.assert_called_once_with(page.cards[-1], 0, 24)
+        # The reopened form may scroll itself in the same moment on a busy machine, before or after it.
+        self.assertIn(unittest.mock.call(page.cards[-1], 0, 24), shown.call_args_list)
 
     def test_world_details_are_read_and_sent_only_when_ticked(self):
         self.make()

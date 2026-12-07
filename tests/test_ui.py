@@ -148,7 +148,8 @@ class ScreenTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         apply_theme(cls.app)
 
-    def make(self, evidence, ready=True, state=ConnectionState.CONNECTED, account=None, folder=None, worlds=WORLD_LIST):
+    def make(self, evidence, ready=True, state=ConnectionState.CONNECTED, account=None, folder=None, worlds=WORLD_LIST,
+             social=None):
         folder = folder or Path(self.enterContext(TemporaryDirectory()))
         self.folder = folder
         paths = Paths(folder)
@@ -158,7 +159,7 @@ class ScreenTests(unittest.TestCase):
         self.hosting = Hosting(evidence, worlds)
         self.prep = Preparation(folder / "hosting", ready)
         window = MainWindow(PreferencesStore(paths.state / "p.json"), self.log, device_session=Session(state, account),
-                            preparation=self.prep, hosting=self.hosting)
+                            preparation=self.prep, hosting=self.hosting, social=social)
         self.addCleanup(window.tray.hide)
         self.addCleanup(window.hide)
         window.show()
@@ -842,7 +843,139 @@ class ScreenTests(unittest.TestCase):
             self.assertIn("Stop the world first", button.toolTip())
         dialog.restore(6)
         self.hosting.restore.assert_not_called()
-        self.assertEqual(len(self.buttons(window.views[WORLDS], "Backups…")), 2)
+        menus = [button.menu() for button in self.buttons(window.views[WORLDS], "More")]
+        self.assertEqual(len(menus), 2)
+        for menu in menus:
+            self.assertIn("Backups…", [action.text() for action in menu.actions()])
+
+    def test_tests_never_send_real_windows_notifications(self):
+        # A native test run once put "A player left · Island Crew" on the desktop, sent by "Python".
+        from PySide6.QtWidgets import QSystemTrayIcon
+
+        from sharever_connect.views.notify import Note
+        from tests import SYSTEM_NOTIFICATIONS
+
+        window = self.make(IDLE)
+        window.hide()
+        before = len(SYSTEM_NOTIFICATIONS)
+        with patch.object(window, "tray_available", return_value=True):
+            window.deliver(Note("left", "A player left", "Island Crew", "info"))
+        self.assertEqual(QSystemTrayIcon.showMessage.__name__, "_recorded")
+        self.assertEqual(SYSTEM_NOTIFICATIONS[before:], [("A player left", "Island Crew")])
+
+    def worlds_with(self, window, **extra):
+        for name, value in extra.items():
+            setattr(self.hosting, name, value)
+        view = window.views[WORLDS]
+        view.completed((), "", True)  # a finished job re-reads the lists
+        from PySide6.QtCore import QEvent
+
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)  # the rows it replaced
+        self.app.processEvents()
+        return view
+
+    def test_a_stopped_world_is_deleted_from_its_menu_after_confirming(self):
+        from sharever_connect.components import Dialog
+        from sharever_connect.views.worlds import DeleteWorldDialog
+
+        window = self.make(IDLE)
+        view = self.worlds_with(window, delete_world=MagicMock(return_value=True),
+                                deleted_worlds=MagicMock(return_value=[]), restore_deleted=MagicMock())
+        menu = self.buttons(view, "More")[1].menu()
+        delete = next(action for action in menu.actions() if action.text() == "Delete world…")
+        self.assertTrue(delete.isEnabled())
+        with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Rejected):
+            delete.trigger()
+        self.hosting.delete_world.assert_not_called()
+        with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Accepted):
+            delete.trigger()
+        self.hosting.delete_world.assert_called_once_with("duo")
+        dialog = DeleteWorldDialog(window, WORLD_LIST[1])
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("backup", dialog.detail.text())
+        self.assertIsNone(dialog.web)
+
+    def test_the_running_world_cannot_be_deleted(self):
+        window = self.make(LIVE)
+        view = self.worlds_with(window, delete_world=MagicMock(), deleted_worlds=MagicMock(return_value=[]))
+        menu = self.buttons(view, "More")[0].menu()
+        delete = next(action for action in menu.actions() if action.text() == "Delete world…")
+        self.assertFalse(delete.isEnabled())
+        self.assertIn("Stop this world first", delete.toolTip())
+
+    def test_deleting_a_web_world_explains_what_happens_on_sharever(self):
+        from sharever_connect.views.worlds import DeleteWorldDialog
+
+        window = self.make(IDLE)
+        web = World("d" * 32, "Ragnarok", "Crew Ragnarok", "x", studio=True, managed_epoch=2)
+        dialog = DeleteWorldDialog(window, web)
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("stays on sharever.app", dialog.web.text())
+
+    def test_web_worlds_show_before_their_first_start_with_their_mods(self):
+        window = self.make(IDLE)
+        fresh = World("d" * 32, "Ragnarok", "Crew Ragnarok", "x", studio=True)
+        mods = MagicMock(return_value=[("731604991", "Structures Plus"), ("123456", None)])
+        view = self.worlds_with(window, web_worlds=(fresh,), world_mods=mods,
+                                deleted_worlds=MagicMock(return_value=[]))
+        texts = [item.text() for item in view.findChildren(QLabel)]
+        self.assertIn("Crew Ragnarok", texts)
+        line = next(text for text in texts if "From sharever.app" in text)
+        self.assertIn("Not started yet", line)
+        self.assertIn("2 mods", line)
+        info = next(item for item in view.findChildren(QLabel) if item.text() == line)
+        self.assertIn("Structures Plus (731604991)", info.toolTip())
+        self.assertIn("Workshop item 123456", info.toolTip())
+        start = self.buttons(view, "Start on website")
+        self.assertEqual(len(start), 1)
+        self.assertEqual(len(self.buttons(view, "Host")), 2)  # only local worlds start here
+
+    def test_a_deleted_world_can_be_brought_back(self):
+        window = self.make(IDLE)
+        gone = World("e" * 32, "TheIsland", "Old Island", "x")
+        view = self.worlds_with(window, deleted_worlds=MagicMock(return_value=[(gone, "2026-12-07T10:00:00Z", 4)]),
+                                restore_deleted=MagicMock(return_value=True))
+        self.assertTrue(view.deleted_card.isVisibleTo(view))
+        back = self.buttons(view, "Bring back")
+        self.assertEqual(len(back), 1)
+        back[0].click()
+        self.hosting.restore_deleted.assert_called_once_with(gone)
+
+    def test_host_page_names_the_server_process_and_shows_its_console(self):
+        window = self.make(LIVE)
+        self.hosting.console_visible = False
+        self.hosting.show_console = MagicMock(return_value=True)
+        page = window.views[HOSTING]
+        page.refresh()
+        self.assertIn("ShooterGameServer.exe", page.process_name.text())
+        self.assertEqual(page.console.text(), "Show server console")
+        with patch("sharever_connect.views.hosting.confirm", return_value=False) as asked:
+            page.console.click()
+        self.assertIn("closing that window stops the server", asked.call_args.args[2])
+        self.hosting.show_console.assert_not_called()
+        with patch("sharever_connect.views.hosting.confirm", return_value=True):
+            page.console.click()
+        self.hosting.show_console.assert_called_once_with(True)
+        self.hosting.console_visible = True
+        page.refresh()
+        self.assertEqual(page.console.text(), "Hide server console")
+        page.console.click()
+        self.hosting.show_console.assert_called_with(False)
+
+    def test_checkboxes_are_clearly_visible(self):
+        sheet = self.app.styleSheet()
+        self.assertIn("QCheckBox::indicator", sheet)
+        self.assertIn("check.svg", sheet)
+
+    def test_hidden_buttons_do_not_stay_hovered(self):
+        from PySide6.QtCore import Qt
+
+        window = self.make(IDLE)
+        control = self.buttons(window.views[WORLDS], "New world")[0]
+        control.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+        control.hide()
+        self.app.processEvents()
+        self.assertFalse(control.testAttribute(Qt.WidgetAttribute.WA_UnderMouse))
 
     # Sharever Network ------------------------------------------------------------------------
     def firewall(self, window):

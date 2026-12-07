@@ -237,15 +237,16 @@ class PagesTests(unittest.TestCase):
         from sharever_connect.views import common
         from sharever_connect.window import NAVIGATION
         self.assertEqual((common.HOME, common.WORLDS, common.HOSTING, common.SETTINGS, common.DIAGNOSTICS,
-                          common.SUPPORT, common.GAMES, common.NEWS, common.HELP), tuple(range(9)))
+                          common.SUPPORT, common.GAMES, common.NEWS, common.HELP, common.FRIENDS), tuple(range(10)))
         self.assertEqual([name for _, name in NAVIGATION],
-                         ["Home", "Worlds", "Games", "Hosting", "News", "Settings", "Diagnostics"])
+                         ["Home", "Worlds", "Friends", "Games", "Hosting", "News", "Settings", "Diagnostics"])
         window = self.make()
-        self.assertEqual([type(view).__name__ for view in window.views[6:]], ["GamesView", "NewsView", "HelpView"])
+        self.assertEqual([type(view).__name__ for view in window.views[6:]], ["GamesView", "NewsView", "HelpView", "FriendsView"])
         window.nav[common.NEWS].click()
         self.assertEqual(window.stack.currentIndex(), common.NEWS)
-        self.assertIn("Ctrl+5", window.nav[common.NEWS].toolTip())
-        self.assertIn("Ctrl+4", window.nav[common.HOSTING].toolTip())
+        self.assertIn("Ctrl+6", window.nav[common.NEWS].toolTip())
+        self.assertIn("Ctrl+5", window.nav[common.HOSTING].toolTip())
+        self.assertIn("Ctrl+3", window.nav[common.FRIENDS].toolTip())
 
     def test_games_page_pills_and_host_button(self):
         from sharever_connect.views.common import GAMES, HOSTING, WORLDS
