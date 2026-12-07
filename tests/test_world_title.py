@@ -37,6 +37,7 @@ class StudioStartTitleTests(unittest.TestCase):
         host._launch = lambda world, *args, **kwargs: launched.append(world)
         host._need_idle = host.observe = host._emit = lambda *args, **kwargs: None
         host._superseded = lambda scope: False
+        host.web_deleted = lambda world_id: False
         request = SimpleNamespace(preparation=SimpleNamespace(map_id="TheIsland"))
         scope = Scope("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", 3, 1)
         with patch.multiple(ark_hosting, windows_supported=lambda: True, check_install=MagicMock(),

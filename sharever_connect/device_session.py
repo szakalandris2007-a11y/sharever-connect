@@ -37,6 +37,10 @@ class _Pairing:
     uncertain: bool = False
 
 
+# A heartbeat may arrive this much later than announced (a busy PC loading ARK, a slow network) before
+# commands and Sharever Network treat the link as unverified. 12 s was too tight on a loaded laptop.
+AUTHORIZATION_GRACE = 45
+
 class DeviceSession:
     def __init__(self, store, transport, after, *, agent_version=AGENT_VERSION,
                  monotonic=time.monotonic, wall_time=time.time, device_name=None):
@@ -83,12 +87,15 @@ class DeviceSession:
                 and self.now() < min(self._expires, self._verified_until))
 
     def network_token(self):
-        """The device token for Sharever Network's sharever.app calls, or None without current authorization.
+        """The device token for Sharever Network's (and Friends') sharever.app calls, or None.
 
-        Read from Sharever Network's own thread; it only reads the current credential.
+        Given while the link is up or only briefly lost: a heartbeat that is a few seconds late must not
+        read as "link this PC again" (0.3.4 two-PC test). sharever.app itself answers 401 for a removed
+        PC, and that checks the link at once. Read from other threads; it only reads the credential.
         """
         credential = self._credential
-        if credential is None or not self.has_current_authorization:
+        if (credential is None or credential.rotation_pending or self.now() >= self._expires
+                or self.connection.state not in (ConnectionState.CONNECTED, ConnectionState.LOST)):
             return None
         return credential.token
 
@@ -369,7 +376,7 @@ class DeviceSession:
             if self._advertised_admin:
                 extra.append("worldName")  # v2.3, so it falls back together with the admin commands
             capabilities |= {"games": {"ark_se": {"branches": ["public"], "commands": list(commands)}},
-                             "features": ["worldReport", "commandLease", *extra]}
+                             "features": ["worldReport", "commandLease", "deletedWorlds", *extra]}
         else:
             self._advertised_admin = False
         reported = {"capabilities": capabilities}
@@ -426,7 +433,7 @@ class DeviceSession:
         if recovered_rotation:
             self._rotate_not_before = max(self._rotate_not_before, self.now() + 60)
         self._retry = 5
-        self._verified_until = self.now() + interval + 12
+        self._verified_until = self.now() + interval + AUTHORIZATION_GRACE
         self._publish(ConnectionState.CONNECTED, "This PC is linked to your Sharever account.")
         self._set_account(account_display_name(data))
         rotation_due = seconds_left < 14 * 86400 or self._credential.agent_version != self.agent_version

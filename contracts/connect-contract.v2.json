@@ -400,7 +400,8 @@
                       "snapshotManifest",
                       "handoverSource",
                       "handoverTarget",
-                      "commandLease"
+                      "commandLease",
+                      "deletedWorlds"
                     ]
                   }
                 }
@@ -572,6 +573,28 @@
               "sourceSnapshot"
             ]
           }
+        },
+        "deletedWorlds": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "worldId",
+              "deletedAt"
+            ],
+            "properties": {
+              "worldId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "deletedAt": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          }
         }
       },
       "required": [
@@ -641,7 +664,8 @@
               "snapshotManifest",
               "handoverSource",
               "handoverTarget",
-              "commandLease"
+              "commandLease",
+              "deletedWorlds"
             ]
           }
         }
@@ -1438,6 +1462,72 @@
                   "null"
                 ],
                 "maxLength": 64
+              },
+              "presence": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "required": [
+                  "online"
+                ],
+                "properties": {
+                  "online": {
+                    "type": "boolean"
+                  },
+                  "lastSeenAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64
+                  },
+                  "activity": {
+                    "enum": [
+                      "idle",
+                      "preparing",
+                      "starting",
+                      "hosting",
+                      "playing",
+                      null
+                    ]
+                  },
+                  "world": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "worldId"
+                        ],
+                        "properties": {
+                          "worldId": {
+                            "type": "string",
+                            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "maxLength": 200
+                          },
+                          "running": {
+                            "type": "boolean"
+                          },
+                          "canJoin": {
+                            "type": "boolean"
+                          },
+                          "passwordProtected": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
               }
             }
           }
@@ -1747,11 +1837,78 @@
           }
         }
       }
+    },
+    "SocialPresence": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "online"
+      ],
+      "properties": {
+        "online": {
+          "type": "boolean"
+        },
+        "lastSeenAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "activity": {
+          "enum": [
+            "idle",
+            "preparing",
+            "starting",
+            "hosting",
+            "playing",
+            null
+          ]
+        },
+        "world": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "worldId"
+              ],
+              "properties": {
+                "worldId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 200
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "canJoin": {
+                  "type": "boolean"
+                },
+                "passwordProtected": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        }
+      }
     }
   },
   "social": {
     "contractMinor": 4,
     "rateLimitPerMinute": 30,
-    "note": "Contract 2.4 social endpoints (POST, Device auth). Connect calls them only when the heartbeat's contractMinor is 4 or higher."
+    "note": "Contract 2.4 social endpoints (POST, Device auth). Connect calls them only when the heartbeat's contractMinor is 4 or higher. From contract 2.5 each friend may carry presence {online, lastSeenAt, activity, world}; Connect shows it only when the heartbeat's contractMinor is 5 or higher.",
+    "presenceMinor": 5
   }
 }

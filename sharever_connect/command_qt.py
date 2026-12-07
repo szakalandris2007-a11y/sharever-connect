@@ -9,7 +9,13 @@ from PySide6.QtWidgets import QMessageBox
 
 from .command_execution import INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
 from .command_journal import CommandJournal
-from .command_worker import CommandWorker
+from .ark_hosting import Phase
+from .command_worker import NEEDS_REVIEW, CommandWorker
+
+STARTED = "ARK answered the local game and Workshop readiness checks."
+# What the heartbeat says about the web world running on this PC, by hosting phase.
+PROCESS = {Phase.STARTING: "starting", Phase.RUNNING: "starting", Phase.READY: "running", Phase.PLAYING: "running",
+           Phase.SAVING: "running", Phase.STOPPING: "stopping"}
 from . import uninstall
 from .handover import HandoverWorker, thread_runner
 from .replication import ReplicaSender, ReplicaStore
@@ -35,12 +41,14 @@ class CommandJobs(QObject):
         self.confirmed = set()
         self.fence_identity = None
         self.next_fence_attempt = 0
+        self.settled = None
         try:
             if not windows_supported():
                 return
             self.journal = CommandJournal(path)
             self.journal.settle_interrupted(SAFE_TO_FAIL, INTERRUPTED, time.time())
             self.hosting.engine.mark_superseded(self.journal.superseded())
+            self.hosting.engine.mark_web_deleted(self.journal.deleted())
         except (OSError, sqlite3.Error, PrepareError):
             if self.journal is not None:
                 self.journal.close()
@@ -102,9 +110,12 @@ class CommandJobs(QObject):
             return
         try:
             self.hosting.engine.mark_superseded(self.journal.superseded())
+            deleted = self.hosting.engine.mark_web_deleted(self.journal.deleted())
         except sqlite3.Error:
             self.worker.fault()
             return
+        if deleted:
+            self.hosting.changed.emit()   # Worlds shows it as a local copy now
         identity = self.worker.identity
         fences = {entry["worldId"].lower(): entry["hostEpoch"] for entry in data["supersededWorlds"]}
         if identity != self.fence_identity or fences != self.fences:
@@ -120,13 +131,45 @@ class CommandJobs(QObject):
         if self.fence_identity == identity:
             self.confirmed.update(world for world, epoch in worlds.items() if self.fences.get(world) == epoch)
 
+    def _running_scope(self):
+        run = getattr(getattr(self.hosting, "engine", None), "run", None)
+        scope = getattr(run, "studio_scope", None)
+        return scope if scope is not None and isinstance(getattr(scope, "world_id", None), str) else None
+
+    def _settle_started(self):
+        scope, device = self._running_scope(), self.worker.device.command_identity
+        if scope is None or device is None or (self.worker.work and self.worker.work.begun):
+            return
+        if self.settled == (device, scope):
+            return
+        self.settled = (device, scope)
+        try:
+            if self.journal.settle_started(device, scope.world_id, scope.epoch, STARTED, time.time()):
+                self.worker.pending = max(1, self.worker.pending)
+        except sqlite3.Error:
+            self.worker.fault()
+
     def reported_worlds(self):
+        """Heartbeat ``reported.worlds``: fenced worlds as stopped, and the web world running here."""
         if self.fence_identity != self.worker.device.command_identity:
-            return {}
-        return {world: {"process": "stopped"} for world in sorted(self.confirmed)[:32]}
+            worlds = {}
+        else:
+            worlds = {world: {"process": "stopped"} for world in sorted(self.confirmed)[:32]}
+        scope = self._running_scope()
+        evidence = getattr(self.hosting, "evidence", None)
+        if scope is not None and evidence is not None and self.worker.device.command_identity is not None:
+            process = PROCESS.get(evidence.phase)
+            if process is not None and not self.hosting.engine.web_deleted(scope.world_id):
+                worlds[scope.world_id] = {"process": process, "appliedRevision": scope.revision}
+        return worlds
 
     def tick(self):
         self.worker.tick()
+        evidence = getattr(self.hosting, "evidence", None)
+        if evidence is not None and evidence.phase in (Phase.READY, Phase.PLAYING) and not self.worker.closed:
+            self._settle_started()
+            if self.hosting.web_notice == NEEDS_REVIEW:
+                self.warning("")  # the world came up after all, and sharever.app gets the late result
         self.ticks += 1
         if self.ticks % 4 == 0 and not self.worker.closed:
             try:

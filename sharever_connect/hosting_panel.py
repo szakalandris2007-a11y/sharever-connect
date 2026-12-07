@@ -813,6 +813,11 @@ class HostingJobs(QObject):
         except HOST_ERRORS:
             return []
 
+    def web_deleted(self, world):
+        """True for a world from sharever.app that was deleted there; its saves stay here."""
+        import uuid as _uuid
+        return bool(world.studio) and self.engine.web_deleted(str(_uuid.UUID(hex=world.key)))
+
     def world_mods(self, world):
         """[(id, name or None)] for a web world's prepared mods, in load order."""
         if not world.studio:

@@ -172,6 +172,7 @@ REACH_SECONDS = 15
 EXIT_TIMEOUT_SECONDS = 60
 
 STOP_SAVED = "World saved and stopped."
+DELETED_ON_WEB = "This world was deleted on sharever.app. Its saves stay on this PC, but the website can’t run it anymore."
 STOP_UNCONFIRMED = "Stopped, but the last save couldn’t be confirmed. Your earlier saves are safe."
 EMERGENCY_STOPPED = "Your world was stopped without saving (unsafe stop). Anything since the last save may be lost."
 
@@ -233,6 +234,7 @@ class ArkHosting:
         self._sampled_process = None
         self._fence_lock = Lock()
         self._retired_epochs = {}
+        self._web_deleted = {}        # world id -> when sharever.app deleted it; saves stay, commands don't
         self.next_auto_save = None
         self._autosave_seen = None   # (stamp, monotonic) of a save ARK wrote on its own
         self._snapshot_stamp = None  # stamp of the newest snapshot taken by this process
@@ -243,6 +245,17 @@ class ArkHosting:
         self.startup = StartupHistory(Path(path).parent / "startup-times.json")
         self._expected = {}        # install -> Estimate, cached until the next measured start
         self._timed_nonce = None   # the run this process launched and has not timed yet
+
+    def mark_web_deleted(self, worlds):
+        """Note worlds deleted on sharever.app. Returns True when one is new."""
+        with self._fence_lock:
+            new = set(worlds) - set(self._web_deleted)
+            self._web_deleted.update(worlds)
+            return bool(new)
+
+    def web_deleted(self, world_id):
+        with self._fence_lock:
+            return world_id in self._web_deleted
 
     def mark_superseded(self, worlds):
         with self._fence_lock:
@@ -316,7 +329,7 @@ class ArkHosting:
         """
         key = uuid.UUID(scope.world_id).hex
         if (not self.storage_available or key in self.worlds or map_id not in MAPS or len(self.worlds) >= 64
-                or self._superseded(scope)):
+                or self._superseded(scope) or self.web_deleted(scope.world_id)):
             return False
         title = title if isinstance(title, str) and 1 <= len(title) <= 64 else "Sharever world"
         self.worlds[key] = World(key, map_id, title, str(Path(install).absolute()), studio=True)
@@ -416,6 +429,8 @@ class ArkHosting:
         self._need_idle()
         if self._superseded(scope):
             raise PrepareError("This PC’s copy of your Studio world is out of date.")
+        if self.web_deleted(scope.world_id):
+            raise PrepareError(DELETED_ON_WEB)
         request = Start.parse(scope, payload)
         if not windows_supported() or not isinstance(title, str) or not 1 <= len(title) <= 64:
             raise PrepareError("To start a Studio world, this PC must pass the hosting checks and the world needs a name.")

@@ -18,7 +18,7 @@ MAJOR = _CONTRACT["contract"]
 # checked-in v2.2 export. Connect offers them only to a server that answers with contractMinor >= 3.
 MINOR = max(_CONTRACT["contractMinor"], 3)
 ADMIN_MINOR = 3
-AGENT_VERSION = "0.3.4"
+AGENT_VERSION = "0.3.5"
 COMMAND_ENDPOINTS = ("commands/claim", "commands/progress", "commands/result", "commands/reconcile")
 ENDPOINTS = ("pair/start", "pair/redeem", "heartbeat", "credential/rotate", "worlds/report", "snapshots/report",
              "worlds/players", *COMMAND_ENDPOINTS)

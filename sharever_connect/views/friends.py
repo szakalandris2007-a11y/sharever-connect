@@ -7,15 +7,21 @@ display text from other players: they are shown as plain text and never logged.
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from ..components import Activity, Pill, button, card, icon, label, line_edit, row
+from ..components import Activity, Dialog, Dot, Pill, button, card, icon, label, line_edit, row
 from ..pages import header, page
 from ..social import handle_text
 from ..social_qt import REFRESH_EVERY
 from .common import HOME
-from .network import CrewWorldsCard
+from .network import CrewWorldsCard, join_friend
 
 WEB_FRIENDS = "/app/friends"
 ROLE = {"owner": "Owner", "admin": "Admin", "member": "Member"}
+WORLDS_EMPTY = ("Friends’ worlds appear here once the host invites you or shares the world with your crew. "
+                "Ask the host to invite you: on their PC, Worlds › More › Invite friends…")
+HOW_TO_JOIN = ("To play in {name}’s world, they invite you from Connect (Worlds › More › Invite friends…) or "
+               "on sharever.app, or share it with a crew you’re both in. It then shows up under Worlds you can "
+               "join, with Join, whenever it’s running.")
+PASSWORD_NOTE = "This world has a password. ARK asks for it when you join; ask {name} for it."
 
 
 def clear(layout):
@@ -27,12 +33,14 @@ def clear(layout):
             clear(item.layout())
 
 
-def person_row(person, detail="", *actions):
+def person_row(person, detail="", *actions, dot=None):
     """One line for a person: name, @handle and a detail, then the actions on the right."""
     line = QWidget()
     layout = QHBoxLayout(line)
     layout.setContentsMargins(18, 10, 18, 10)
     layout.setSpacing(12)
+    if dot is not None:
+        layout.addWidget(dot, 0, Qt.AlignmentFlag.AlignVCenter)
     words = QVBoxLayout()
     words.setSpacing(2)
     words.addWidget(label(person.label, "row-title"))
@@ -159,8 +167,11 @@ class FriendsView(QWidget):
         self.worlds = None
         if ctx.hosting is not None:
             self.worlds = CrewWorldsCard(ctx, "Worlds you can join")
+            self.worlds.empty_text.setText(WORLDS_EMPTY)
             body.addWidget(self.worlds)
             ctx.hosting.changed.connect(self.worlds.refresh)
+            ctx.hosting.changed.connect(self.update_joins)
+        self.friend_joins = {}
 
         layout.addStretch()
 
@@ -230,13 +241,15 @@ class FriendsView(QWidget):
         self.problem.setText(social.error)
         self.problem.setVisible(bool(social.error))
         self.update_buttons()
-        signature = (social.friends, social.crews)
+        signature = (social.friends, social.crews, social.presence)
         if signature == self.signature:
+            self.update_joins()
             return
         self.signature = signature
         self.draw_requests(social.friends)
         self.draw_friends(social.friends.friends)
         self.draw_crews(social.crews)
+        self.update_joins()
 
     def draw_requests(self, friends):
         clear(self.requests)
@@ -252,10 +265,77 @@ class FriendsView(QWidget):
 
     def draw_friends(self, people):
         clear(self.friends)
-        self.friends_title.title.setText(f"Friends · {len(people)}" if people else "Friends")
-        for person in sorted(people, key=lambda p: p.label.casefold()):
-            self.friends.addWidget(person_row(person))
+        self.friend_joins = {}
+        presence = self.social is not None and self.social.presence
+        online = sum(1 for p in people if presence and p.presence and p.presence.online)
+        title = f"Friends · {len(people)}" if people else "Friends"
+        self.friends_title.title.setText(f"{title} · {online} online" if online else title)
+
+        def order(person):
+            seen = person.presence if presence and person.presence else None
+            return (not (seen and seen.online), person.label.casefold())
+
+        for person in sorted(people, key=order):
+            seen = person.presence if presence else None
+            if seen is None:
+                how = button("How to join", lambda checked=False, p=person: self.how_to_join(p), "ghost")
+                how.setAccessibleName(f"How to join {person.label}")
+                self.friends.addWidget(person_row(person, "", how))
+                continue
+            detail = seen.text()
+            if seen.password and seen.world_id:
+                detail += " · Password"
+            join = button("Join", lambda checked=False, p=person: self.join_world(p), "primary", "Play")
+            join.setAccessibleName(f"Join {person.label}")
+            join.setMinimumWidth(96)
+            line = person_row(person, detail, join, dot=Dot("success" if seen.online else "neutral", 8))
+            self.friend_joins[person.user_id] = (join, person)
+            self.friends.addWidget(line)
         self.friends_empty.setVisible(not people)
+
+    def joinable(self, person):
+        """(crew world to join or None, why not). Join goes through the same path as Worlds you can join."""
+        seen = person.presence
+        if seen is None or not seen.online or not seen.world_id:
+            return None, f"{person.label} isn’t hosting or playing in a world right now."
+        if not seen.running:
+            return None, f"{seen.world_name or 'Their world'} isn’t running yet."
+        if not seen.can_join:
+            return None, (f"{person.label} hasn’t invited you to {seen.world_name or 'this world'} yet. "
+                          "Ask them to invite you.")
+        model = getattr(self.ctx, "crew_worlds", None)
+        world = next((w for w in (model.worlds() if model is not None else ()) if w.world_id == seen.world_id), None)
+        if world is None or world.running is not True or world.target() is None:
+            return None, "Connect is still finding the way in. Try again in a moment."
+        if getattr(self.ctx.hosting, "joining", False):
+            return None, "Finish joining the other world first."
+        return world, ""
+
+    def update_joins(self, *_):
+        for join, person in self.friend_joins.values():
+            try:
+                world, why = self.joinable(person)
+            except RuntimeError:   # a row being replaced
+                continue
+            join.setVisible(bool(person.presence and person.presence.world_id and person.presence.running))
+            join.setEnabled(world is not None)
+            tip = why or f"Join {world.name} through Sharever Network"
+            if person.presence and person.presence.password:
+                tip += "\n" + PASSWORD_NOTE.format(name=person.label)
+            join.setToolTip(tip)
+
+    def join_world(self, person):
+        world, why = self.joinable(person)
+        if world is None:
+            self.ctx.toast("Can’t join yet", why, "info")
+            return
+        if person.presence.password:
+            self.ctx.toast(f"{world.name} has a password", PASSWORD_NOTE.format(name=person.label), "info")
+        join_friend(self.ctx, world)
+
+    def how_to_join(self, person):
+        Dialog(self.window(), f"Play with {person.label}", HOW_TO_JOIN.format(name=person.label),
+               confirm="Got it", cancel=None).exec()
 
     def draw_crews(self, crews):
         clear(self.crews)

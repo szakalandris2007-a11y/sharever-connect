@@ -930,6 +930,25 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(len(start), 1)
         self.assertEqual(len(self.buttons(view, "Host")), 2)  # only local worlds start here
 
+    def test_a_world_deleted_on_sharever_stays_as_a_local_copy(self):
+        from sharever_connect.views.worlds import DeleteWorldDialog
+
+        window = self.make(IDLE)
+        gone = World("d" * 32, "Ragnarok", "Crew Ragnarok", "x", studio=True, managed_epoch=2)
+        view = self.worlds_with(window, web_worlds=(gone,), world_mods=MagicMock(return_value=[]),
+                                deleted_worlds=MagicMock(return_value=[]),
+                                web_deleted=lambda world: world.key == gone.key)
+        line = next(item.text() for item in view.findChildren(QLabel) if "Deleted on sharever.app" in item.text())
+        self.assertNotIn("From sharever.app", line)
+        self.assertEqual(self.buttons(view, "Start on website"), [])
+        self.assertEqual(len(self.buttons(view, "Backups")), 1)
+        menu = self.buttons(view, "More")[-1].menu()
+        self.assertNotIn("Invite friends…", [action.text() for action in menu.actions()])
+        dialog = DeleteWorldDialog(window, gone, True)
+        self.addCleanup(dialog.deleteLater)
+        self.assertIsNone(dialog.web)          # nothing left on sharever.app to explain
+        del self.hosting.web_deleted
+
     def test_a_deleted_world_can_be_brought_back(self):
         window = self.make(IDLE)
         gone = World("e" * 32, "TheIsland", "Old Island", "x")

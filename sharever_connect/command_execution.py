@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import BadZipFile
 
-from .ark_hosting import HOST_ERRORS, Phase
+from .ark_hosting import DELETED_ON_WEB, HOST_ERRORS, Phase
 from .ark_local_protocol import AdminAction, AdminCommand, chat_message, steam_id
 from .ark_studio import Start, StudioEngine
 from .ark_studio_config import Configuration, Preparation, _identity, _ids, _keys
@@ -26,6 +26,19 @@ class Outcome:
     state: str | None
     detail: str
     report: dict | None = None
+
+
+START_WAIT = (900, 2700)  # seconds a web start waits for ARK: at least 15 min, at most 45 min
+
+
+def start_wait(host, key):
+    """How long a web start waits for the world to answer. A first start with mods often takes
+    10-20 minutes; giving up earlier left a running world as "needs review"."""
+    try:
+        expected = host._expected_start(host.worlds[key]).high
+    except Exception:
+        expected = 0
+    return min(START_WAIT[1], max(START_WAIT[0], 2 * expected))
 
 
 class UncertainOperation(Exception):
@@ -225,6 +238,8 @@ class Execution:
             raise PrepareError("The local hosting journal is unavailable.")
         if host._superseded(scope):
             raise PrepareError("This host’s copy of the Studio world was superseded.")
+        if host.web_deleted(scope.world_id):
+            raise PrepareError(DELETED_ON_WEB)
         if kind == "world.prepare":
             host._need_idle()
             self._note_web_world(claim, scope, payload.map_id)
@@ -248,9 +263,14 @@ class Execution:
             self.studio.apply(payload, lease, lease.progress)
             return self._report(self.studio, payload)
         if kind == "world.start":
-            lease.progress("Starting the selected ARK world")
+            # The same world, host epoch and revision already running here (a start that outlived its
+            # command, or a repeated start): adopt it and report it once ready. Never launch a second copy.
+            active = host.run.studio_scope if host.run is not None else None
+            adopt = active == scope
+            lease.progress("Your world is already running here" if adopt else "Starting the selected ARK world")
             # Preflight while the world is still idle, including the exact revision and fingerprints.
-            host._need_idle()
+            if not adopt:
+                host._need_idle()
             check_install(root, payload.preparation.map_id, manual=self.manual)
             studio = self.studio
             studio.require_start(payload)
@@ -260,17 +280,21 @@ class Execution:
             if previous and (not previous.studio or previous.managed_epoch not in (None, scope.epoch)
                              or previous.map != payload.preparation.map_id or Path(previous.install) != root):
                 raise PrepareError("The saved world belongs to another installation, map or host epoch.")
-            try:
-                host.start_studio(root, scope, claim.payload, claim.world_name or "Sharever world", guard=lambda: check_cancel(lease))
-            except HOST_ERRORS as error:
-                if host.run is not None:
-                    raise UncertainOperation from error
-                raise
+            if not adopt:
+                try:
+                    host.start_studio(root, scope, claim.payload, claim.world_name or "Sharever world",
+                                      guard=lambda: check_cancel(lease))
+                except HOST_ERRORS as error:
+                    if host.run is not None:
+                        raise UncertainOperation from error
+                    raise
             lease.progress("Waiting for ARK to be ready")
-            deadline = time.monotonic() + 300
+            deadline = time.monotonic() + start_wait(host, key)
             while time.monotonic() < deadline:
                 check_cancel(lease)
-                if host.run is None or host.run.studio_scope != scope:
+                if host.run is None:
+                    raise PrepareError("ARK closed before the world was ready. Check the server log on the host PC.")
+                if host.run.studio_scope != scope:
                     break
                 host.observe()
                 if host.evidence.phase in (Phase.READY, Phase.PLAYING):
@@ -317,6 +341,8 @@ class Execution:
             raise PrepareError("The local hosting journal is unavailable.")
         if host._superseded(scope):
             raise PrepareError("This host’s copy of the Studio world was superseded.")
+        if host.web_deleted(scope.world_id):
+            raise PrepareError(DELETED_ON_WEB)
         world = host.worlds.get(uuid.UUID(scope.world_id).hex)
         if (world is None or not world.studio or world.managed_epoch != scope.epoch or root != Path(world.install)
                 or world.map != claim.payload["mapId"]):

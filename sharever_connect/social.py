@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 from .device_protocol import _CONTRACT
 
 SOCIAL_MINOR = 4  # the site answers social/* from contract 2.4 on
+PRESENCE_MINOR = 5  # friends carry presence (online, activity, world) from contract 2.5 on
 TIMEOUT = 15
 MAX_REPLY = 512 * 1024
 ENDPOINTS = {
@@ -85,6 +86,45 @@ def handle_text(value):
     return value if _HANDLE.fullmatch(value) else None
 
 
+ACTIVITY = {"idle": "Online", "preparing": "Getting their PC ready", "starting": "Starting a world",
+            "hosting": "Hosting", "playing": "Playing"}
+
+
+@dataclass(frozen=True)
+class Presence:
+    """What a friend is doing on Sharever right now (contract 2.5). Plain text only."""
+    online: bool = False
+    last_seen: str = ""
+    activity: str = ""
+    world_id: str = ""
+    world_name: str = ""
+    running: bool = False
+    can_join: bool = False
+    password: bool = False   # the world asks for a password in ARK; Connect never sees it
+
+    @classmethod
+    def read(cls, item):
+        if not isinstance(item, dict):
+            return None
+        world = item.get("world") if isinstance(item.get("world"), dict) else {}
+        activity = item.get("activity")
+        return cls(item.get("online") is True, plain(item.get("lastSeenAt"), 40),
+                   activity if activity in ACTIVITY else "", (world.get("worldId") or "").lower(),
+                   plain(world.get("name")), world.get("running") is True, world.get("canJoin") is True,
+                   world.get("passwordProtected") is True)
+
+    def text(self):
+        """"Hosting Crew Ragnarok", "Playing in TestWorld", "Online" or "Offline"."""
+        if not self.online:
+            return "Offline"
+        words = ACTIVITY.get(self.activity, "Online")
+        if self.world_name and self.activity in ("hosting", "starting"):
+            return f"{words} {self.world_name}" if self.activity == "hosting" else f"Starting {self.world_name}"
+        if self.world_name and self.activity == "playing":
+            return f"Playing in {self.world_name}"
+        return words
+
+
 @dataclass(frozen=True)
 class Person:
     user_id: str
@@ -94,6 +134,7 @@ class Person:
     can_host: bool = False
     request_id: str = ""
     created_at: str = ""
+    presence: Presence | None = None
 
     @property
     def label(self):
@@ -107,7 +148,8 @@ class Person:
     def read(cls, item):
         return cls(item["userId"].lower(), plain(item.get("displayName")), plain(item.get("handle"), 40),
                    plain(item.get("role"), 20), item.get("canHost") is True,
-                   (item.get("requestId") or "").lower(), plain(item.get("createdAt"), 40))
+                   (item.get("requestId") or "").lower(), plain(item.get("createdAt"), 40),
+                   Presence.read(item.get("presence")))
 
 
 @dataclass(frozen=True)

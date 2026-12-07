@@ -132,6 +132,11 @@ class CommandJournal:
                 """)
             elif version != 3:
                 raise sqlite3.DatabaseError("Unsupported command journal schema.")
+            # Worlds deleted on sharever.app (contract v2, optional). A table of its own, outside the
+            # versioned schema, so an older Connect still opens this journal.
+            self.database.execute("CREATE TABLE IF NOT EXISTS deleted_worlds "
+                                  "(world TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)")
+            self.database.commit()
         except BaseException:
             self.database.close()
             raise
@@ -178,6 +183,25 @@ class CommandJournal:
 
     def superseded(self):
         return dict(self.database.execute("SELECT world,epoch FROM retired_epochs").fetchall())
+
+    def mark_deleted(self, worlds):
+        """Remember worlds sharever.app deleted. Never forgotten: a deleted world can't come back."""
+        rows = []
+        for entry in worlds:
+            world, deleted_at = entry["worldId"], entry["deletedAt"]
+            if not isinstance(world, str) or not isinstance(deleted_at, str) or len(deleted_at) > 64:
+                raise ProtocolError
+            try:
+                world = str(uuid.UUID(world))
+            except ValueError:
+                raise ProtocolError from None
+            rows.append((world, deleted_at))
+        if rows:
+            with self._transaction():
+                self.database.executemany("INSERT OR IGNORE INTO deleted_worlds VALUES(?,?)", rows)
+
+    def deleted(self):
+        return dict(self.database.execute("SELECT world,deleted_at FROM deleted_worlds").fetchall())
 
     # Host handovers --------------------------------------------------------------------------
     def highest_epoch(self, device, world):
@@ -282,6 +306,16 @@ class CommandJournal:
             return self.database.execute(
                 f"UPDATE commands SET stage='finished', outcome='failed', detail=?, finished_at=? "
                 f"WHERE stage='uncertain' AND kind IN ({marks})", (detail, now, *kinds)).rowcount
+
+    def settle_started(self, device, world, epoch, detail, now):
+        """A web start whose outcome Connect couldn't confirm in time, for a world now running and
+        answering here with the same host epoch: it did succeed. Its result is then sent like any other
+        (sharever.app accepts a late result for an uncertain command). Returns how many were settled."""
+        with self._transaction():
+            return self.database.execute(
+                "UPDATE commands SET stage='finished', outcome='succeeded', detail=?, finished_at=? "
+                "WHERE device=? AND world=? AND epoch=? AND kind='world.start' AND stage='uncertain' "
+                "AND acknowledged=0", (detail, now, device, world, epoch)).rowcount
 
     def incomplete(self, device, command):
         with self._transaction():

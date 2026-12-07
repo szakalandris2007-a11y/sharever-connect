@@ -125,11 +125,11 @@ def delete_blocked_reason(ctx, world, is_current):
 class DeleteWorldDialog(Dialog):
     """Confirm deleting one world; says what happens to its saves and, for web worlds, on the site."""
 
-    def __init__(self, parent, world):
+    def __init__(self, parent, world, deleted_on_web=False):
         super().__init__(parent, f"Delete {world.title}?", DELETE_TEXT.format(title=world.title),
                          confirm="Delete world", destructive=True)
         self.web = None
-        if world.studio:
+        if world.studio and not deleted_on_web:
             self.web = label(DELETE_WEB_TEXT, "small", wrap=True)
             self.body.addWidget(self.web)
 
@@ -144,10 +144,23 @@ def web_world_id(world):
         return None
 
 
+def deleted_on_web(ctx, world):
+    """True when sharever.app deleted this web world; Connect keeps it as a local copy of the saves."""
+    hosting = getattr(ctx, "hosting", None)
+    if not world.studio or hosting is None or not hasattr(hosting, "web_deleted"):
+        return False
+    try:
+        return hosting.web_deleted(world) is True
+    except Exception:
+        return False
+
+
 def invite_blocked_reason(ctx, world):
     social = getattr(ctx, "social", None)
     if web_world_id(world) is None:
         return "Only worlds from sharever.app can have invited friends. Create one on the website."
+    if deleted_on_web(ctx, world):
+        return "This world was deleted on sharever.app."
     if social is None:
         return "Friends aren’t available in this build."
     return social.gate()
@@ -405,7 +418,7 @@ class WorldsView(QWidget):
         current = evidence.world if evidence is not None and evidence.process_running else None
         reason = self.blocked_reason()
         signature = (tuple((w.key, w.title, w.map, w.has_verified_save, w.allow_steam_family_sharing, w.studio,
-                            w.managed_epoch) for w in worlds),
+                            w.managed_epoch, deleted_on_web(ctx, w)) for w in worlds),
                      current, evidence.phase if evidence else None, reason)
         prep = ctx.preparation
         self.new.setEnabled(hosting is not None and (not reason or (prep is not None and not prep.ready)))
@@ -456,7 +469,10 @@ class WorldsView(QWidget):
         words.addWidget(label(world.title, "row-title"))
         details = [map_name(world.map)]
         fresh = world.studio and world.managed_epoch is None and not world.has_verified_save
-        if world.studio:
+        deleted = deleted_on_web(self.ctx, world)
+        if deleted:
+            details.append("Deleted on sharever.app")
+        elif world.studio:
             details.append("From sharever.app")
         details.append("Not started yet" if fresh else "Verified save" if world.has_verified_save else "Not saved yet")
         if world.allow_steam_family_sharing:
@@ -475,6 +491,11 @@ class WorldsView(QWidget):
             layout.addWidget(Pill(*word), 0, Qt.AlignmentFlag.AlignVCenter)
             action = button("Open", lambda: self.ctx.open_view(HOSTING), "secondary")
             action.setToolTip("See who’s playing, saves and server details")
+        elif deleted:
+            layout.addWidget(Pill("Local copy", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
+            action = button("Backups", lambda checked=False, w=world: self.show_backups(w), "secondary")
+            action.setToolTip("This world was deleted on sharever.app. Its saves stay on this PC until you "
+                              "delete it here.")
         elif world.studio:
             layout.addWidget(Pill("Not started yet" if fresh else "Stopped", "neutral"), 0,
                              Qt.AlignmentFlag.AlignVCenter)
@@ -491,7 +512,7 @@ class WorldsView(QWidget):
         more.setAccessibleName(f"More for {world.title}")
         more.setToolTip("Invite friends, backups and delete")
         menu = QMenu(more)
-        if world.studio:
+        if world.studio and not deleted:
             invite = menu.addAction("Invite friends…")
 
             def check(action=invite, w=world):   # the link and the site can change while the list stays
@@ -531,7 +552,7 @@ class WorldsView(QWidget):
         ctx = self.ctx
         if delete_blocked_reason(ctx, world, False):
             return
-        if DeleteWorldDialog(self.window(), world).exec() != Dialog.DialogCode.Accepted:
+        if DeleteWorldDialog(self.window(), world, deleted_on_web(ctx, world)).exec() != Dialog.DialogCode.Accepted:
             return
         self.problem.hide()
         if ctx.hosting.delete_world(world.key):

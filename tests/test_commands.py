@@ -242,6 +242,22 @@ class Commands(unittest.TestCase):
         self.assertEqual(row["stage"], "uncertain")
         self.assertIsNone(row["outcome"])
 
+    def test_a_start_that_outlasted_its_wait_is_reported_succeeded_once_the_world_runs(self):
+        # 0.3.4 two-PC test: the first start with a mod took longer than Connect waited; the world came up,
+        # but its command stayed uncertain and sharever.app stopped the play run.
+        payload = PREPARE | {"launch": {}, "requires": {"preparedRevision": 3, "appliedRevision": 3}}
+        start = Claim.parse(envelope("world.start", idem="start", payload=payload))
+        self.journal.receive("test-a", start)
+        self.journal.begun("test-a", start.command_id, NOW)
+        self.journal.incomplete("test-a", start.command_id)
+        self.assertEqual(self.journal.settle_started("test-a", WORLD, 2, "ok", NOW), 0)   # another host epoch
+        self.assertEqual(self.journal.settle_started("test-b", WORLD, 1, "ok", NOW), 0)   # another link
+        self.assertEqual(self.journal.settle_started("test-a", WORLD, 1, "ok", NOW), 1)
+        row = self.journal.row("test-a", start.command_id)
+        self.assertEqual((row["stage"], row["outcome"]), ("finished", "succeeded"))
+        self.assertEqual([r["id"] for r in self.journal.result_rows("test-a")], [start.command_id])
+        self.assertEqual(self.journal.settle_started("test-a", WORLD, 1, "ok", NOW), 0)   # only once
+
     def test_an_interrupted_preparation_is_reported_failed_instead_of_unknown(self):
         from sharever_connect.command_execution import INTERRUPTED, SAFE_TO_FAIL
 
@@ -301,6 +317,20 @@ class Commands(unittest.TestCase):
         self.worker.tick()
         self.reply("result", {"ok": True, "late": False})
         self.assertEqual(self.journal.row("test-a", work.claim.command_id)["attempts"], 1)
+
+    def test_a_result_the_owner_already_settled_is_dropped_quietly(self):
+        # sharever.app's "reset stuck world" (or deleting the world) answers a late result with 409/404.
+        for error, status in (("conflict", 409),):
+            work = self.start_claim(envelope(idem=error))
+            self.worker.complete(work, Outcome("succeeded", "verified"))
+            self.worker.tick()
+            self.warnings.clear()
+            self.reply("result", error=error, status=status)
+            row = self.journal.row("test-a", work.claim.command_id)
+            self.assertEqual((row["acknowledged"], row["attempts"]), (1, 1))
+            self.assertEqual(self.warnings, [])
+            self.worker.tick()
+            self.assertFalse(any(endpoint == "commands/result" for endpoint, *_ in self.device.requests))
 
     def test_a_result_is_never_given_up_for_dropped_connections(self):
         work = self.start_claim()

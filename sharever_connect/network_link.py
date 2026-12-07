@@ -39,6 +39,8 @@ PROBLEMS = {
     "restarting": "Sharever Network stopped. Reconnecting…",
     "port": "Another program is using a game port. Connect keeps trying.",
     "unauthorized": "Link this PC to Sharever again to use Sharever Network.",
+    "forbidden": ("Waiting for sharever.app to see the world running. Connect keeps trying; friends can "
+                  "join as soon as it does."),
     "offline": "Can’t reach Sharever right now. Your crew stays connected and Connect keeps trying.",
     "rate_limited": "Sharever is busy. Connect tries again in a minute.",
     "backend": "Couldn’t update your crew list. Connect keeps trying.",
@@ -277,8 +279,10 @@ def _hosts(member, world, own_role, where, roles):
 def _world_problem(traffic, backend):
     if traffic == "error":
         return PROBLEMS["port"]
-    if backend in ("unauthorized", "forbidden"):
+    if backend == "unauthorized":
         return PROBLEMS["unauthorized"]
+    if backend in ("forbidden", "not_running", "world_not_running"):
+        return PROBLEMS["forbidden"]
     if backend in ("network", "server_error"):
         return PROBLEMS["offline"]
     if backend == "rate_limited":

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.5
+
+### Friends
+- With sharever.app contract 2.5, friends show whether they're online and what they're doing
+  (hosting, starting a world, playing), online friends first, with Join when you can join their world.
+- A world with a password says so; ARK asks for the password when you join.
+- Without presence, each friend has "How to join", and "Worlds you can join" explains that the host
+  invites you or shares the world with your crew.
+
+### Web worlds
+- A world started from the website waits up to 45 minutes for a first start with mods (it gave up
+  after 5 and ended as "needs review"). If the world comes up anyway, Connect tells sharever.app the
+  start succeeded and clears the notice.
+- If ARK closes before the world is ready, the start is reported as failed instead of uncertain.
+- The heartbeat reports the web world running on this PC.
+- A start for a world that's already running here takes over the running world instead of failing or
+  launching ARK a second time.
+- When sharever.app has already moved on from a command (it answers "conflict", "not found" or
+  "expired"), Connect stops resending that late result.
+- A world deleted on sharever.app stays in Worlds as a local copy marked "Deleted on sharever.app",
+  with its saves and backups. The website can't run commands for it anymore, and it isn't set up
+  again on this PC.
+
+### Sharever Network
+- A heartbeat that arrives a little late on a busy PC no longer pauses web commands or shows
+  "Link this PC to Sharever again". Only a PC sharever.app really refused is asked to link again.
+
 ## 0.3.4
 
 Includes the fixes from 0.3.3, which was not released on its own.

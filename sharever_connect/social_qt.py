@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QObject, Signal
 
 from .device_session import ConnectionState
-from .social import SOCIAL_MINOR, Friends, SocialError, message
+from .social import PRESENCE_MINOR, SOCIAL_MINOR, Friends, SocialError, message
 
 log = logging.getLogger("sharever.social")
 
@@ -51,6 +51,11 @@ class SocialModel(QObject):
     @property
     def supported(self):
         return (getattr(self.session, "site_minor", 0) or 0) >= SOCIAL_MINOR
+
+    @property
+    def presence(self):
+        """True when sharever.app sends friends' presence (contract 2.5)."""
+        return (getattr(self.session, "site_minor", 0) or 0) >= PRESENCE_MINOR
 
     @property
     def available(self):

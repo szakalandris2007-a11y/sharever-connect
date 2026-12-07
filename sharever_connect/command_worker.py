@@ -34,6 +34,10 @@ class Work:
         return {"contract": 2, "commandId": self.claim.command_id, "claimToken": self.claim.token}
 
 
+NEEDS_REVIEW = ("Connect couldn’t confirm how the website’s last command ended. Check your world here; "
+                "sharever.app catches up on its own.")
+
+
 class CommandWorker:
     def __init__(self, journal, device, dispatch, available, warning, *, now=time.monotonic):
         self.journal, self.device, self.dispatch = journal, device, dispatch
@@ -67,6 +71,7 @@ class CommandWorker:
             server = timestamp(data["serverTime"])
             identity = self.device.command_identity
             self.journal.supersede(identity, data["supersededWorlds"])
+            self.journal.mark_deleted(data.get("deletedWorlds", ()))
         except _LOCAL_ERRORS:
             self.fault()
             return
@@ -237,7 +242,7 @@ class CommandWorker:
         try:
             if result.state is None:
                 self.journal.incomplete(work.device, work.claim.command_id)
-                self.warning("A web command needs review. Connect could not verify its outcome.")
+                self.warning(NEEDS_REVIEW)
             elif not self.journal.finish(work.device, work.claim.command_id, result.state, result.detail, time.time()):
                 raise sqlite3.DatabaseError("Command outcome was not committed.")
             if result.report is not None and work.device == self.identity:
@@ -260,6 +265,10 @@ class CommandWorker:
             elif reply.error in _TRANSIENT:
                 # A result is only given up when Sharever refuses it, never for a dropped connection.
                 self.journal.redo_attempt(owner, command)
+            elif reply.error in ("conflict", "not_found", "expired"):
+                # Settled on sharever.app already: the owner reset a stuck world, or deleted it. Nothing
+                # is left to tell; drop the entry quietly instead of keeping it.
+                self.journal.acknowledge(owner, command)
             else:
                 self.journal.defer_result(owner, command)
 

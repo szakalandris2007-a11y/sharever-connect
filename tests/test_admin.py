@@ -114,7 +114,7 @@ class PayloadTests(unittest.TestCase):
         # dropped the connection once a v2.3 server unlocked the admin types.
         heartbeat = {"contract": 2, "agentVersion": "0.3.0", "reported": {"capabilities": {
             "contractMinor": 3, "games": {"ark_se": {"branches": ["public"], "commands": list(command_types(3))}},
-            "features": ["worldReport", "commandLease", "worldName"]}}}
+            "features": ["worldReport", "commandLease", "deletedWorlds", "worldName"]}}}
         encode_request("heartbeat", heartbeat)
         heartbeat["reported"]["capabilities"]["features"].append("worldUnknown")
         with self.assertRaises(ProtocolError):
@@ -139,6 +139,9 @@ class FakeHost:
         self.run = SimpleNamespace(world=KEY, studio_scope=SCOPE) if running else None
         self.online = list(online)
         self.sent = []
+
+    def web_deleted(self, world_id):
+        return False
 
     def _superseded(self, scope):
         return False

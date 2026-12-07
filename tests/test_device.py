@@ -219,15 +219,15 @@ class DeviceTests(unittest.TestCase):
         self.session.command_worker_enabled = True
         self.session.start()
         features = self.f.requests[-1][1]["reported"]["capabilities"]["features"]
-        self.assertEqual(features, ["worldReport", "commandLease"])  # no transport: no handover features
+        self.assertEqual(features, ["worldReport", "commandLease", "deletedWorlds"])  # no transport: no handover features
         self.session.extra_features = lambda: ("snapshotManifest", "handoverSource", "handoverTarget", "bogus")
         self.heartbeat(5)
         self.f.advance(6)
         while self.f.requests[-1][0] != "heartbeat":
             self.f.advance(1)
         features = self.f.requests[-1][1]["reported"]["capabilities"]["features"]
-        self.assertEqual(features, ["worldReport", "commandLease", "snapshotManifest", "handoverSource",
-                                    "handoverTarget"])
+        self.assertEqual(features, ["worldReport", "commandLease", "deletedWorlds", "snapshotManifest",
+                                    "handoverSource", "handoverTarget"])
         self.heartbeat(60)
         body = {"contract": 2, "worldId": ID, "hostEpoch": 1, "role": "source", "sha256": "a" * 64, "sizeBytes": 10}
         results = []
