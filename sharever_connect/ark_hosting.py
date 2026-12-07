@@ -471,7 +471,9 @@ class ArkHosting:
                 raise PrepareError("This PC’s copy of your Studio world is out of date.")
             StudioEngine(Path(world.install)).require_applied(studio)
         previous = self.worlds.get(world.key)
-        new = previous is None
+        # A web world listed before its first start ("Not started yet") has no folder yet either.
+        new = previous is None or (previous.studio and previous.managed_epoch is None
+                                   and not previous.has_verified_save and not world.directory.exists())
         if world.session_name is None:
             world = replace(world, session_name=session_name(world.title, world.key))
         if new:

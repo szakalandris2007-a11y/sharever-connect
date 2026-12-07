@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.6
+
+### Web worlds
+- A new world created on sharever.app starts the first time again. Since 0.3.4 its first start
+  stopped with "The world folder could not be verified", because Connect listed the world before
+  its folder existed. A folder with files Connect doesn't recognize still stops the start, and
+  nothing in it is changed.
+
 ## 0.3.5
 
 ### Friends
