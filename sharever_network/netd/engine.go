@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -320,6 +321,15 @@ type fwdState struct {
 	err   string
 	maps  []PortMap // guest: local=remote ports actually mirrored
 	stats MirrorStats
+	// Host: overlay addresses of this world's members. Swapped on every session change, so a
+	// friend removed from the world is cut off at once without restarting the share.
+	members atomic.Pointer[map[netip.Addr]bool]
+}
+
+// allows reports whether a packet from addr may reach this world.
+func (f *fwdState) allows(addr netip.Addr) bool {
+	m := f.members.Load()
+	return m != nil && (*m)[addr]
 }
 
 // SetSession adds or updates the session of one world. Other worlds' sessions stay.
@@ -451,7 +461,7 @@ func (e *Engine) reconcileLocked() error {
 }
 
 // forwardPlan says what one session needs: a share (host) or a mirror of its host (guest).
-func (e *Engine) forwardPlan(s *SessionSpec) (string, []PortMap, func(*MirrorStats) ([]*forwarder, error)) {
+func (e *Engine) forwardPlan(s *SessionSpec) (string, []PortMap, func(*fwdState) ([]*forwarder, error)) {
 	tag := e.cfg.Tag
 	if s.Tag != nil {
 		tag = *s.Tag
@@ -459,8 +469,8 @@ func (e *Engine) forwardPlan(s *SessionSpec) (string, []PortMap, func(*MirrorSta
 	switch s.Role {
 	case "host":
 		ports := slices.Clone(s.Ports)
-		return fmt.Sprintf("host|%v", ports), nil, func(st *MirrorStats) ([]*forwarder, error) {
-			return startHostShare(e.tnet, e.self, ports, st)
+		return fmt.Sprintf("host|%v", ports), nil, func(f *fwdState) ([]*forwarder, error) {
+			return startHostShare(e.tnet, e.self, ports, &f.stats, f.allows)
 		}
 	case "guest":
 		for _, p := range s.Peers {
@@ -486,8 +496,8 @@ func (e *Engine) forwardPlan(s *SessionSpec) (string, []PortMap, func(*MirrorSta
 				maps = autoPortMap(remote, e.avoidPortsLocked(s.WorldID))
 			}
 			addr := OverlayAddress(k)
-			return fmt.Sprintf("guest|%s|%v|%q", addr, maps, tag), maps, func(st *MirrorStats) ([]*forwarder, error) {
-				return startMirror(e.tnet, addr, maps, tag, st)
+			return fmt.Sprintf("guest|%s|%v|%q", addr, maps, tag), maps, func(f *fwdState) ([]*forwarder, error) {
+				return startMirror(e.tnet, addr, maps, tag, &f.stats)
 			}
 		}
 	}
@@ -509,6 +519,7 @@ func (e *Engine) applyForwardersLocked() {
 			f = &fwdState{}
 			e.fwds[w] = f
 		}
+		f.members.Store(e.worldMembersLocked(e.sessions[w]))
 		if key == f.key && f.err == "" && (key == "" || len(f.fs) > 0) {
 			continue
 		}
@@ -517,13 +528,38 @@ func (e *Engine) applyForwardersLocked() {
 		if key == "" {
 			continue
 		}
-		fs, err := start(&f.stats)
+		fs, err := start(f)
 		if err != nil {
 			f.err = err.Error()
 			continue
 		}
 		f.fs = fs
 	}
+}
+
+// peerLabel names a friend in the log without their name or address: logs are shared in
+// support bundles, so they carry only a short, stable fragment of the device key.
+func peerLabel(k Key) string {
+	return "friend " + k.Hex()[:8]
+}
+
+// pathKind says how a friend is reached, without their address.
+func pathKind(endpoint string) string {
+	if strings.HasPrefix(endpoint, relayEndpoint_) {
+		return "the Sharever Relay"
+	}
+	return "a direct link"
+}
+
+// worldMembersLocked lists the overlay addresses of the members of one world (never this PC).
+func (e *Engine) worldMembersLocked(s *SessionSpec) *map[netip.Addr]bool {
+	m := map[netip.Addr]bool{}
+	for _, p := range s.Peers {
+		if k, err := ParseKey(p.PublicKey); err == nil && k != e.pub {
+			m[OverlayAddress(k)] = true
+		}
+	}
+	return &m
 }
 
 func joinPorts(ps []uint16) string {
@@ -577,9 +613,9 @@ func (e *Engine) loop() {
 			if fresh && !m.connected {
 				m.since = time.Now()
 				m.everUp = true
-				e.cfg.Logf("Connected to %q via %s", m.spec.DisplayName, describePath(s.endpoint))
+				e.cfg.Logf("Connected to %s via %s", peerLabel(m.key), pathKind(s.endpoint))
 			} else if !fresh && m.connected {
-				e.cfg.Logf("Lost %q, searching again", m.spec.DisplayName)
+				e.cfg.Logf("Lost %s, searching again", peerLabel(m.key))
 			}
 			m.connected = fresh
 			if !fresh && len(m.endpoints) > 1 && time.Since(m.tried) > rotateEvery {

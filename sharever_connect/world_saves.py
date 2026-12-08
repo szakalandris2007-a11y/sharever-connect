@@ -180,13 +180,13 @@ def _copy_stream(reader, target, expected_size):
         while block := reader.read(_CHUNK):
             copied += len(block)
             if copied > expected_size:
-                raise PrepareError("The world changed while Connect copied it.")
+                raise PrepareError("The world changed while Connect copied it. Try again.")
             digest.update(block)
             writer.write(block)
         writer.flush()
         os.fsync(writer.fileno())
     if copied != expected_size:
-        raise PrepareError("The world changed while Connect copied it.")
+        raise PrepareError("The world changed while Connect copied it. Try again.")
     return digest.hexdigest()
 
 
@@ -220,7 +220,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True):
         raise ValueError("Unknown snapshot reason.")
     stamp = save_stamp(world) if stamp is None else stamp
     if current_map_file(world, stamp) is None:
-        raise PrepareError("The world has no saved map yet.")
+        raise PrepareError("The world hasn’t been saved yet. Play for a bit or press Save, then try again.")
     if not all(_plain_name(name) for name, *_ in stamp):
         raise PrepareError("The world contains an invalid save name.")
     folder = root(world)
@@ -234,7 +234,8 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True):
         return existing[-1], False
     size = sum(entry[1] for entry in stamp)
     if shutil.disk_usage(folder).free < size + 512 * 1024**2:
-        raise PrepareError("Free some storage to keep a copy of this world save.")
+        raise PrepareError("There isn’t enough free space to keep a copy of this save. Free some space and try "
+                           "again.")
     seq = _next_seq(folder, existing)
     moment = now or datetime.now(timezone.utc)
     name = f"{seq:06d}-{moment.strftime('%Y%m%dT%H%M%SZ')}"
@@ -248,7 +249,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True):
             files.append({"name": entry, "size": length, "sha256": _copy(source, staged / entry, length),
                           "mtime_ns": mtime})
         if save_stamp(world) != stamp:
-            raise PrepareError("ARK wrote the world again while Connect copied it.")
+            raise PrepareError("ARK saved the world again while Connect copied it. Try again.")
         manifest = {"version": 1, "world": world.key, "slot": world.slot, "map": world.map,
                     "server_build": server_build, "seq": seq,
                     "parent": existing[-1].seq if existing else None,
@@ -256,7 +257,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True):
         _write_json(staged / MANIFEST, manifest)
         for item in files:  # re-read what is on disk, not what was written
             if _hash(staged / item["name"]) != item["sha256"]:
-                raise PrepareError("A world copy did not verify.")
+                raise PrepareError("A world copy didn’t pass Connect’s check.")
         staged.rename(folder / name)
     except BaseException:
         try:
@@ -266,7 +267,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True):
         raise
     snapshot = _read_manifest(folder / name, world)
     if snapshot is None:
-        raise PrepareError("A world copy did not verify.")
+        raise PrepareError("A world copy didn’t pass Connect’s check.")
     if thin:
         prune(world)
     return snapshot, True
@@ -298,7 +299,8 @@ def receive(world, seq, files, open_file, *, reason="handoff", server_build=None
             or current_map_file(world, tuple((name, size, mtime, 0) for name, size, _, mtime in files)) is None):
         raise PrepareError("The world copy doesn’t contain this world’s map.")
     if shutil.disk_usage(folder).free < sum(item[1] for item in files) + 512 * 1024**2:
-        raise PrepareError("Free some storage to keep a copy of this world save.")
+        raise PrepareError("There isn’t enough free space to keep a copy of this save. Free some space and try "
+                           "again.")
     moment = now or datetime.now(timezone.utc)
     name = f"{seq:06d}-{moment.strftime('%Y%m%dT%H%M%SZ')}"
     staged = folder / (name + ".partial")
@@ -307,7 +309,7 @@ def receive(world, seq, files, open_file, *, reason="handoff", server_build=None
         for entry, size, digest, _ in files:
             with open_file(entry) as reader:
                 if _copy_stream(reader, staged / entry, size) != digest:
-                    raise PrepareError("A world file did not verify.")
+                    raise PrepareError("A world file didn’t pass Connect’s check.")
         manifest = {"version": 1, "world": world.key, "slot": world.slot, "map": world.map,
                     "server_build": server_build, "seq": seq,
                     "parent": existing[-1].seq if existing else None,
@@ -317,7 +319,7 @@ def receive(world, seq, files, open_file, *, reason="handoff", server_build=None
         _write_json(staged / MANIFEST, manifest)
         for entry, _, digest, _ in files:
             if _hash(staged / entry) != digest:
-                raise PrepareError("A world copy did not verify.")
+                raise PrepareError("A world copy didn’t pass Connect’s check.")
         _write_json(folder / "sequence.json", {"version": 1, "last": seq})
         staged.rename(folder / name)
     except BaseException:
@@ -328,7 +330,7 @@ def receive(world, seq, files, open_file, *, reason="handoff", server_build=None
         raise
     snapshot = _read_manifest(folder / name, world)
     if snapshot is None:
-        raise PrepareError("A world copy did not verify.")
+        raise PrepareError("A world copy didn’t pass Connect’s check.")
     return snapshot
 
 
@@ -410,7 +412,7 @@ def restore(world, seq, *, server_build=None, kept=_TAKE):
             _check_path(target)
             target.unlink(missing_ok=True)
             if _copy(chosen.path / name, target, size) != digest:
-                raise PrepareError("A restored file did not verify.")
+                raise PrepareError("A restored file didn’t pass Connect’s check.")
             staged.append((target, directory / name))
         wanted = {name.casefold() for name, *_ in chosen.files}
         for target, final in staged:
@@ -428,10 +430,10 @@ def restore(world, seq, *, server_build=None, kept=_TAKE):
             target.unlink(missing_ok=True)
     after = save_stamp(world)
     if {name.casefold() for name, *_ in after} != wanted:
-        raise PrepareError("The restored world files did not verify.")
+        raise PrepareError("The restored world files didn’t pass Connect’s check.")
     for name, size, digest, _ in chosen.files:
         if _hash(directory / name) != digest:
-            raise PrepareError("The restored world files did not verify.")
+            raise PrepareError("The restored world files didn’t pass Connect’s check.")
     history = Path(world.install) / "worlds" / world.key / "history.jsonl"
     _check_path(history)
     with history.open("a", encoding="utf-8") as log:

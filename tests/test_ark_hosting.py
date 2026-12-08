@@ -96,7 +96,11 @@ class NetworkTests(unittest.TestCase):
         self.assertTrue(control.startswith("Sharever Connect ARK ") and control.endswith(" control"))
         self.assertIn("$PORTS = @('7777','7778','27015')", script)
         self.assertIn("O''Brien", script)  # quoted, not injectable
-        self.assertIn("-Action Allow -Profile Any -Program $EXE `\n    -Protocol UDP -LocalPort $PORTS", script)
+        # Private to Sharever Network: the game ports answer only 127.0.0.1, where sharever-netd delivers friends.
+        self.assertIn("-Action Block -Profile Any -Program $EXE `\n    -Protocol UDP -RemoteAddress $REMOTE",
+                      script)
+        self.assertNotIn("-Action Allow", script)
+        self.assertIn("'Block' 'UDP' @('Any')", ark_firewall._CHECK)   # every UDP port, not just three
         self.assertIn("-Action Block -Profile Any -Program $EXE `\n    -Protocol TCP -RemoteAddress $REMOTE", script)
         self.assertNotIn("32330", script)  # the control port is blocked whatever it is
         self.assertIn("Sharever Connect Local ARK ", script)  # legacy local-only rule is removed
@@ -339,6 +343,37 @@ class HostingTests(unittest.TestCase):
             self.host.observe()
             self.assertEqual(self.host.evidence.phase, Phase.PLAYING)
             self.assertEqual(self.host.evidence.players, 3)
+
+    def test_save_controls_starting_up_is_a_calm_wait_then_a_clear_problem(self):
+        """The laptop's "Your world is up, but its save controls aren't answering": RCON opens after the server list."""
+        from sharever_connect import ark_hosting
+
+        clock = [1000.0]
+        with (patch.object(self.host, "_process", return_value=Mock()),
+              patch.object(self.host, "_safe_firewall", return_value=True),
+              patch.object(self.host, "_command", side_effect=OSError("refused")),
+              patch("sharever_connect.ark_hosting.hide_server_console"),
+              patch("sharever_connect.ark_hosting.sockets_owned", return_value=True),
+              patch("sharever_connect.ark_hosting.time.time", return_value=50),
+              patch("sharever_connect.ark_hosting.time.monotonic", side_effect=lambda: clock[0]),
+              patch("sharever_connect.ark_hosting.query_game", return_value=GameQuery(self.run.session, "TheIsland", 0))):
+            self.host.observe()
+            self.assertEqual(self.host.evidence.phase, Phase.RUNNING)
+            self.assertEqual(self.host.evidence.message, ark_hosting.RCON_WAIT)
+            clock[0] += ark_hosting.RCON_GRACE_S + 1
+            self.host.observe()
+            self.assertEqual(self.host.evidence.phase, Phase.ATTENTION)
+            self.assertEqual(self.host.evidence.message, ark_hosting.RCON_STUCK)
+        with (patch.object(self.host, "_process", return_value=Mock()),
+              patch.object(self.host, "_safe_firewall", return_value=True),
+              patch.object(self.host, "_command", return_value=0),
+              patch("sharever_connect.ark_hosting.hide_server_console"),
+              patch("sharever_connect.ark_hosting.sockets_owned", return_value=True),
+              patch("sharever_connect.ark_hosting.time.time", return_value=50),
+              patch("sharever_connect.ark_hosting.query_game", return_value=GameQuery(self.run.session, "TheIsland", 0))):
+            self.host.observe()
+        self.assertEqual(self.host.evidence.phase, Phase.READY)
+        self.assertIsNone(self.host._rcon_wait)
 
     def test_join_preflight_refuses_changed_host_and_unverified_firewall(self):
         target = JoinTarget(self.world.key, self.run.session, self.world.map, self.run.ports.game, self.run.ports.query)

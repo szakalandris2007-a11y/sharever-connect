@@ -15,7 +15,7 @@ $root = (Get-Location).Path
 & $python -m PyInstaller --noconfirm --onedir --windowed --noupx --name "Sharever Connect" `
     --icon "$root\sharever_connect\assets\sharever.ico" `
     --add-data "$root\sharever_connect\assets;sharever_connect/assets" `
-    --add-data "$root\contracts\connect-contract.v2.json;contracts" `
+    --add-data "$root\contracts\connect-wire.v2.json;contracts" `
     --distpath "$root\dist" --workpath "$root\build" --specpath "$root\build" `
     "$root\packaging\entry.py"
 ```

@@ -278,6 +278,55 @@ class SupervisorTests(unittest.TestCase):
         finally:
             s.close()
 
+    def test_unlinked_pc_drops_every_peer(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+            assert calls(tmp_path, "put")[-1]["body"]["peers"]
+            b.fail = "unauthorized"
+            wait_for(lambda: s.status()["supervisor"]["backendError"] == "unauthorized")
+            assert wait_for(lambda: not calls(tmp_path, "put")[-1]["body"]["peers"]), "an unlinked PC keeps nobody in"
+        finally:
+            s.close()
+
+    def test_http_backend_never_follows_a_redirect(self):
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path.startswith("/elsewhere"):
+                    b = b'{"peers": []}'
+                    self.send_response(200)
+                elif self.path.endswith("network/peers"):
+                    b = b""
+                    self.send_response(307)
+                    self.send_header("Location", "/elsewhere")
+                else:
+                    b = b""
+                    self.send_response(401)
+                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            hb = HttpBackend(f"http://127.0.0.1:{srv.server_port}", lambda: "shvd_" + "0" * 64)
+            with self.assertRaises(BackendError) as cm:
+                hb.peers(WORLD)
+            assert cm.exception.status == 307
+            assert [p for p, _ in seen] == ["/api/public/connect/v1/network/peers"]   # the credential stayed put
+            with self.assertRaises(BackendError) as cm:
+                hb.leave(WORLD)
+            assert cm.exception.code == "unauthorized"   # a bare 401 still says what it is
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_host_and_visit_at_once(self):
         tmp_path = self.tmp
         b = FakeBackend(peers=[GUEST_PEER])
@@ -333,6 +382,23 @@ class SupervisorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.start(*args)
         s.close()
+
+    def test_status_carries_the_token_and_needs_one(self):
+        from unittest.mock import patch
+        from sharever_network.client import NetdError
+        seen = []
+
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"{}"
+
+        client = NetdClient("127.0.0.1:47771", "t" * 43)
+        with patch.object(client._opener, "open", lambda req, timeout=None: seen.append(req) or Resp()):
+            client.status()
+        self.assertEqual(seen[0].get_header("Authorization"), "Bearer " + "t" * 43)
+        with self.assertRaises(NetdError):
+            NetdClient("127.0.0.1:47771").status()      # no token: never asks
 
     def test_client_refuses_remote_api(self):
         tmp_path = self.tmp

@@ -85,7 +85,7 @@ class ParsingTests(unittest.TestCase):
         self.assertTrue(parse_error(401, {"error": "unauthorized"}).relink)
         self.assertIn("untick world info", parse_error(413, {"error": "too_large"}).message)
         self.assertIn("untick world info", parse_error(400, None).message)
-        self.assertIn("taking a break", parse_error(502, {"error": "ai_unavailable"}).message)
+        self.assertIn("isn’t available right now", parse_error(502, {"error": "ai_unavailable"}).message)
         self.assertTrue(parse_error(404, {"error": "whatever", "message": "Not here"}).dark)
         self.assertEqual(parse_error(0, None).message, help_api.OFFLINE)
         self.assertEqual(parse_error(429, {"error": "daily_limit", "message": "Back at midnight."}).message,
@@ -282,13 +282,11 @@ class HelpPageTests(unittest.TestCase):
         page.question.setPlainText(text)
         page.send.click()
 
-    def test_nav_entry_sits_by_support(self):
+    def test_help_is_first_in_help_and_more(self):
         window = self.make()
-        self.assertEqual(window.help_button.text(), "Help")
-        self.assertTrue(window.help_button.isChecked())
-        side = window.sidebar.layout()
-        widgets = [side.itemAt(i).widget() for i in range(side.count())]
-        self.assertEqual(widgets.index(window.help_button) + 1, widgets.index(window.support_button))
+        texts = [action.text() for action in window.more_menu.actions() if action.text()]
+        self.assertEqual(texts[:2], ["Help", "Diagnostics"])
+        self.assertTrue(window.more_button.isChecked())   # the Help page is open
         self.assertNotIn(HELP, window.nav)  # not in the main list
 
     def test_search_waits_for_typing_to_pause(self):
@@ -399,7 +397,7 @@ class HelpPageTests(unittest.TestCase):
         self.assertEqual(len(page.cards), 2)  # the earlier Q&A stays
         self.assertEqual(page.cards[-1].source.text(), "From the help pages")
         self.assertTrue(self.visible(page.budget))
-        self.assertEqual(page.budget.text(), "Community AI budget is running low this month.")
+        self.assertEqual(page.budget.text(), "Sharever Help’s free monthly budget is running low. Answers may stop until next month.")
         page.restart.click()
         self.assertEqual(page.ask_title.text(), "Ask Sharever Help")
         self.ask("New thing")
@@ -546,7 +544,7 @@ class HelpPageTests(unittest.TestCase):
         self.ask()
         self.backend._answered("Q", 503, {"error": "monthly_limit"})
         self.assertEqual(page.cards[-1].text.text(),
-                         "The community AI budget for this month is used up. Try Help or Discord.")
+                         "Sharever Help’s free monthly budget is used up. It’s back next month. Until then, search the help pages or ask on Discord.")
         self.assertTrue(page.cards[-1].relink.isHidden())
 
     def test_unauthorized_offers_to_link_again(self):

@@ -15,7 +15,7 @@ from unittest.mock import patch
 from sharever_connect import ed25519, updates
 from sharever_connect.updates import (
     PUBLIC_KEY, Update, UpdateError, allowed_url, file_matches, install_after_exit, newer, parse_manifest,
-    signed_text)
+    notes_text, signed_text)
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET = bytes(range(32))                      # a test key; Connect trusts only the release key
@@ -23,10 +23,11 @@ PUBLIC = ed25519.public_key(SECRET)
 URL = "https://sharever.app/downloads/Sharever-Connect-Setup-x64-9.0.0.msi"
 
 
-def manifest(version="9.0.0", url=URL, size=5, sha256="a" * 64, secret=SECRET, **extra):
+def manifest(version="9.0.0", url=URL, size=5, sha256="a" * 64, secret=SECRET, notes="Faster starts.", **extra):
     signature = ed25519.sign(secret, signed_text(version, size, sha256, url)).hex()
+    notes_signature = ed25519.sign(secret, notes_text(version, notes, extra.get("sections"))).hex()
     return json.dumps({"version": version, "url": url, "size": size, "sha256": sha256,
-                       "notes": "Faster starts.", "signature": signature, **extra}).encode()
+                       "notes": notes, "signature": signature, "notesSignature": notes_signature, **extra}).encode()
 
 
 class SignatureTests(unittest.TestCase):
@@ -62,6 +63,24 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(update.sections, (("New", ("Start here",)), ("Better", ("Faster",))))
         odd = parse_manifest(manifest(sections={"new": ["<script>x</script>"]}), PUBLIC)
         self.assertEqual(odd.sections, ())
+
+    def test_notes_show_only_when_signed(self):
+        signed = json.loads(manifest(sections={"new": ["Start here"]}))
+        self.assertEqual(parse_manifest(json.dumps(signed).encode(), PUBLIC).notes, "Faster starts.")
+        for change in ({"notes": "Download the fix from evil.example"}, {"sections": {"new": ["Other"]}},
+                       {"notesSignature": "0" * 128}, {"notesSignature": None}):
+            with self.subTest(change):
+                doc = {**signed, **change}
+                update = parse_manifest(json.dumps(doc).encode(), PUBLIC)   # the update itself still counts
+                self.assertEqual((update.version, update.notes, update.sections), ("9.0.0", "", ()))
+        # Notes signed for another version don't carry over.
+        other = json.loads(manifest(version="9.0.1"))
+        doc = {**json.loads(manifest()), "notesSignature": other["notesSignature"]}
+        self.assertEqual(parse_manifest(json.dumps(doc).encode(), PUBLIC).notes, "")
+        # A manifest from the older signing tool (no notesSignature) still updates.
+        old = json.loads(manifest())
+        del old["notesSignature"]
+        self.assertEqual(parse_manifest(json.dumps(old).encode(), PUBLIC).sha256, "a" * 64)
 
     def test_anything_unsigned_or_off_site_is_refused(self):
         bad = [manifest(secret=bytes(32)),                                       # someone else's key

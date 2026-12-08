@@ -252,7 +252,7 @@ class UpdateModel(QObject):
         if self.state == "downloading":
             return title, f"Downloading… {int(self.progress * 100)}%"
         if self.state == "ready":
-            return title, "Downloaded and checked. Connect closes, installs it and opens again."
+            return title, "Downloaded and verified. Connect will close, install it and open again."
         if self.state == "failed":
             return title, self.problem
         return title, f"You have {self.current}. " + (self.update.notes or "Your link and settings stay as they are.")

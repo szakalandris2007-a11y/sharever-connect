@@ -77,41 +77,44 @@ def _plain(info):
 def _check_path(path):
     for ancestor in (*reversed(path.parents), path):
         if os.path.lexists(ancestor) and not _plain(ancestor.lstat()):
-            raise PrepareError("Choose a local folder that is not redirected or linked.")
+            raise PrepareError("Choose a normal folder on this PC, not a shortcut or a network folder.")
 
 
 def _check_tree(root, cancel):
     def unreadable(error):
-        raise PrepareError("Connect could not inspect the existing managed files.") from error
+        raise PrepareError("Connect couldn’t check the server files already in this folder. Choose another folder, "
+                           "or try again.") from error
 
     for path, folders, files in os.walk(root, followlinks=False, onerror=unreadable):
         check_cancel(cancel)
         for name in (*folders, *files):
             if not _plain((Path(path) / name).lstat()):
-                raise PrepareError("The managed installation contains a linked or redirected file. Choose a new folder.")
+                raise PrepareError("The server folder contains a shortcut to another place. Choose a new empty "
+                                   "folder.")
 
 
 def _require_space(path, minimum):
     free = shutil.disk_usage(path).free
     if free < minimum:
-        raise PrepareError(f"About {minimum / GIB:.0f} GiB must be free here. Free up space or choose another drive.")
+        raise PrepareError(f"About {minimum / GIB:.0f} GB must be free here. Free up space or choose another drive.")
 
 
 def open_managed_root(root, protected):
     if not root.is_absolute() or str(root).startswith("\\\\") or root == root.parent:
-        raise PrepareError("Choose a dedicated folder on a local Windows drive.")
+        raise PrepareError("Choose an empty folder on a drive inside this PC.")
     if os.name == "nt":
         if ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3:
-            raise PrepareError("Choose a local fixed drive for server files.")
+            raise PrepareError("Choose a drive inside this PC, not a USB or network drive.")
         filesystem = ctypes.create_unicode_buffer(32)
         if (not ctypes.windll.kernel32.GetVolumeInformationW(root.anchor, None, 0, None, None, None,
                                                             filesystem, len(filesystem))
                 or filesystem.value not in ("NTFS", "ReFS")):
-            raise PrepareError("Choose a local NTFS or ReFS volume for server files.")
+            raise PrepareError("This drive’s format isn’t supported. Choose a drive formatted as NTFS (most Windows "
+                               "drives are).")
     _check_path(root)
     root = root.resolve()
     if any(root.is_relative_to(path.resolve()) for path in protected):
-        raise PrepareError("Choose a folder outside existing Steam libraries, game installations and saves.")
+        raise PrepareError("Choose a folder that isn’t inside a Steam library, a game folder or a save folder.")
     if not root.parent.is_dir():
         raise PrepareError("The parent folder is unavailable. Choose a location that already exists.")
     root.mkdir(exist_ok=True)
@@ -171,7 +174,8 @@ def steam_tool_path(root):
             return
         finally:
             kernel.DefineDosDeviceW(1 | 2 | 4 | 8, device, target)
-    raise PrepareError("No temporary drive letter was available for SteamCMD. Choose a shorter location with ASCII characters.")
+    raise PrepareError("Steam’s download tool can’t use this folder path. Choose a folder with a shorter path, "
+                       "using only English letters and numbers.")
 
 
 def _number(value):
@@ -196,7 +200,8 @@ def public_build(output):
             raise ValueError
         return SteamBuild(build, manifest["gid"], size, transfer)
     except (KeyError, TypeError, ValueError) as error:
-        raise PrepareError("Steam did not provide verifiable public ARK SE metadata. No other branch was tried.") from error
+        raise PrepareError("Steam didn’t send the ARK server details Connect needs. Try again in a few "
+                           "minutes.") from error
 
 
 def _bootstrap(root, cancel, report):
@@ -204,20 +209,22 @@ def _bootstrap(root, cancel, report):
     tools.mkdir(exist_ok=True)
     executable = tools / "steamcmd.exe"
     if not executable.exists():
-        report(Progress("Downloading SteamCMD"))
+        report(Progress("Downloading Steam’s download tool (SteamCMD)"))
         with TemporaryDirectory(prefix="bootstrap-", dir=tools) as folder:
             package = Path(folder) / "steamcmd.zip"
             temporary = Path(folder) / "steamcmd.exe"
             download(BOOTSTRAP_URL, package, hosts={"steamcdn-a.akamaihd.net"}, limit=8 * 1024**2,
                      cancel=cancel,
-                     progress=lambda count, total: report(Progress("Downloading SteamCMD", count, total)))
+                     progress=lambda count, total: report(Progress("Downloading Steam’s download tool "
+                                                                   "(SteamCMD)", count, total)))
             extract_bootstrap(package, temporary)
             # Valve updates steamcmd.zip without notice, so trust is the Authenticode
             # signature of the extracted executable, not a pinned archive hash.
             require_publisher(temporary, VALVE)
             temporary.replace(executable)
     if pe_machine(executable) not in (0x14C, 0x8664):
-        raise PrepareError("SteamCMD is damaged. Choose a new folder or restore the Sharever-managed tool.")
+        raise PrepareError("Steam’s download tool (SteamCMD) is damaged. Choose a new folder in Settings → "
+                           "Files on this PC → Server storage → Change…, then try again.")
     require_publisher(executable, VALVE)
 
 
@@ -244,7 +251,8 @@ def _query_build(tool, server, cancel):
         # The updated tool is re-verified before the retry.
         require_publisher(tool, VALVE)
     else:
-        raise PrepareError(f"Steam could not read the public server build (exit {code}). Check your connection and retry.")
+        raise PrepareError(f"Steam couldn’t check the latest ARK server version (code {code}). Check your internet "
+                           "connection and try again.")
     return public_build("\n".join(output))
 
 
@@ -262,9 +270,10 @@ def verified_executable(server, build):
     executable = server / APPS[ASE_SERVER][1]
     _check_path(executable)
     if not _installed_matches(state, build):
-        raise PrepareError("The installed build or content manifest did not match Steam’s public branch. Retry to recheck.")
+        raise PrepareError("The downloaded server files don’t match Steam’s latest version. Try again so Connect "
+                           "can check them again.")
     if pe_machine(executable) != 0x8664:
-        raise PrepareError("Steam did not install a valid Windows x64 ARK server executable.")
+        raise PrepareError("Steam didn’t install a working ARK server program. Try again.")
     return executable
 
 
@@ -280,8 +289,8 @@ def _download_server(tool, server, cancel, report):
             error = re.search(r"\(([^()]{1,80})\)\s*$", line)
             steam_error = error[1] if error else "Steam rejected the request"
         if match := _DOWNLOAD_PROGRESS.search(line):
-            stage = {"download": "Downloading ARK SE", "preallocat": "Reserving storage",
-                     "staging": "Applying server files"}.get(match[1].lower(), "Validating server files")
+            stage = {"download": "Downloading the ARK server", "preallocat": "Reserving storage",
+                     "staging": "Installing the server files"}.get(match[1].lower(), "Validating server files")
             now = time.monotonic()
             if now - last_progress >= 0.25:
                 last_progress = now
@@ -307,8 +316,9 @@ def _download_server(tool, server, cancel, report):
     code = run_tool(tool, [*_common_arguments(server), "+app_update", ASE_SERVER, "validate", "+quit"],
                     cancel, changed, activity=activity)
     if code or steam_error:
-        detail = f" ({steam_error}, exit {code})" if steam_error else f" (exit {code})"
-        raise PrepareError(f"Steam could not install the public ARK SE server{detail}. Check storage and connectivity, then retry.")
+        detail = f" ({steam_error}, code {code})" if steam_error else f" (code {code})"
+        raise PrepareError(f"Steam couldn’t install the ARK server{detail}. Check your free space and internet "
+                           "connection, then try again.")
 
 
 def manifest_progress(state):
@@ -322,9 +332,9 @@ def manifest_progress(state):
     except ValueError:
         return None
     if download_size and downloaded < download_size:
-        return Progress("Downloading ARK SE", downloaded, download_size)
+        return Progress("Downloading the ARK server", downloaded, download_size)
     if stage_size and staged <= stage_size:
-        return Progress("Applying server files", staged, stage_size)
+        return Progress("Installing the server files", staged, stage_size)
     return None
 
 
@@ -413,7 +423,7 @@ def edit_server_settings(server, values, *, settings_version=None):
 
 def prepare_server(root, *, protected=(), allow_steam_family_sharing=False, cancel, report):
     if not windows_supported():
-        raise PrepareError("Server preparation requires native Windows 11 x64.")
+        raise PrepareError("Hosting needs Windows 10 or 11, 64-bit.")
     check_cancel(cancel)
     report(Progress("Checking storage"))
     try:
@@ -429,33 +439,35 @@ def prepare_server(root, *, protected=(), allow_steam_family_sharing=False, canc
 
 
 def _prepare(root, allow_steam_family_sharing, cancel, report):
-    report(Progress("Checking the managed folder"))
+    report(Progress("Checking the server folder"))
     _check_tree(root, cancel)
     (root / RECEIPT).unlink(missing_ok=True)
     server = root / "server"
     server.mkdir(exist_ok=True)
     prior = read_manifest(server / "steamapps", ASE_SERVER)
     if prior and manifest_branch(prior) != BRANCH:
-        raise PrepareError("This managed folder contains another Steam branch. Choose a new empty folder for public.")
+        raise PrepareError("This folder has a different (beta) version of the ARK server. Choose a new empty "
+                           "folder.")
     _require_space(root, 2 * GIB if prior else MIN_FREE)
     _bootstrap(root, cancel, report)
     with steam_tool_path(root) as tool_root:
         tool = tool_root / "steamcmd" / "steamcmd.exe"
-        report(Progress("Checking the public build on Steam"))
+        report(Progress("Checking the latest ARK server version on Steam"))
         build = _query_build(tool, tool_root / "server", cancel)
         # A current installation only needs validation headroom; partial copies
         # remain in place and SteamCMD reuses them on the next attempt.
         current = _installed_matches(prior, build)
         required = 8 * GIB if current else max(MIN_FREE, build.installed_bytes + build.download_bytes + 5 * GIB)
         _require_space(root, required)
-        report(Progress("Preparing ARK SE", detail=f"Steam build {build.build} · public"))
+        report(Progress("Preparing the ARK server", detail=f"Steam build {build.build} · public"))
         _download_server(tool, tool_root / "server", cancel, report)
-        report(Progress("Verifying the installed build", detail=f"Steam build {build.build} · public"))
+        report(Progress("Checking the downloaded files", detail=f"Steam build {build.build} · public"))
         executable = verified_executable(server, build)
     # UAC can use a separate logon token and cannot rely on SteamCMD's drive alias.
     imports = ensure_dependencies(executable, root / "steamcmd", cancel,
                                   lambda stage: report(Progress(stage)),
-                                  lambda count, total: report(Progress("Downloading Windows dependencies", count, total)))
+                                  lambda count, total: report(Progress("Downloading Windows components the server "
+                                                                       "needs", count, total)))
     check_cancel(cancel)
     with executable.open("rb") as image:
         checksum = hashlib.file_digest(image, "sha256").hexdigest()

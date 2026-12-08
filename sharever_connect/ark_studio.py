@@ -146,7 +146,7 @@ class StudioEngine:
     def _writable(self, preparation):
         executable = check_install(self.install, preparation.map_id)
         if uses_executable(executable):
-            raise PrepareError("Save and stop ARK before preparing or changing Studio files.")
+            raise PrepareError("Save and stop the world before changing its mods or settings.")
         _check_path(self.state)
         self.state.mkdir(exist_ok=True)
         self.workshop.recover()
@@ -171,7 +171,7 @@ class StudioEngine:
                 except PrepareError:
                     pass
                 else:
-                    report(Progress("Existing Studio preparation verified"))
+                    report(Progress("World and mods already checked"))
                     return verified
             # An interrupted refresh may leave an older mod version installed.
             # It must never authorize this requested revision.
@@ -191,23 +191,24 @@ class StudioEngine:
             check_cancel(cancel)
             receipt = {"version": 1, "plan": self._plan(preparation), "mods": mods}
             write_record(receipt_path, receipt)
-            report(Progress("Studio preparation verified"))
+            report(Progress("World and mods checked"))
             return receipt
 
     def _check_revision(self, preparation, old):
         if old is not None:
             identity, revision, epoch = old["plan"]["scope"]
             if identity == preparation.scope.world_id and (epoch, revision) > (preparation.scope.epoch, preparation.scope.revision):
-                raise PrepareError("A newer Studio world revision or host epoch already exists on this PC.")
+                raise PrepareError("This PC already has a newer version of this world’s settings.")
 
     def _require_prepared(self, preparation):
         receipt = read_record(self._prepared_path(preparation))
         if (not receipt or receipt["plan"] != self._plan(preparation)
                 or [item["id"] for item in receipt["mods"]] != list(preparation.active_mods)):
-            raise PrepareError("Prepare this exact Studio revision and its ordered Workshop items first.")
+            raise PrepareError("This world’s mods aren’t ready yet. Start the world again so Connect can "
+                               "download them.")
         for item in receipt["mods"]:
             if self.workshop.installed(item["id"]) != item:
-                raise PrepareError(f"Workshop item {item['id']} needs to be prepared again.")
+                raise PrepareError(f"Mod {item['id']} needs to be downloaded again. Start the world again.")
         return receipt
 
     def apply(self, configuration, cancel, report):
@@ -230,7 +231,7 @@ class StudioEngine:
             changes, revised = [], []
             for i, original in enumerate(originals):
                 check_cancel(cancel)
-                report(Progress("Validating Studio configuration", detail=FILES[i]))
+                report(Progress("Checking the world’s settings", detail=FILES[i]))
                 updated, entries = overlay(original or b"", configuration.documents[i],
                                            old["changes"][i] if old else (), settings_file=i == 0)
                 if len(updated) > SAFE_INI_SIZE:
@@ -253,7 +254,7 @@ class StudioEngine:
                 raise PrepareError("The staged Studio configuration did not pass readback.")
         self._checkpoint_removal(configuration.preparation, previous, stage, cancel, report)
         check_cancel(cancel)
-        report(Progress("Applying Studio configuration"))
+        report(Progress("Applying the world’s settings"))
         write_record(self.pending, {"job": job, "before": before, "after": after})
         receipt = {"version": 1, "job": job, "plan": self._plan(configuration.preparation),
                    "flags": list(configuration.flags), "desired": list(configuration.desired_ids),
@@ -274,7 +275,7 @@ class StudioEngine:
         except BaseException:
             self._recover_config()
             raise
-        report(Progress("Studio configuration verified"))
+        report(Progress("World settings checked"))
         return receipt
 
     def _checkpoint_removal(self, prep, previous, stage, cancel, report):
@@ -291,7 +292,7 @@ class StudioEngine:
         if not before:
             return
         _require_space(stage, 16 * 1024**2 + sum(size for _, size, _, _ in before))
-        report(Progress("Backing up the saved world before removing Workshop items"))
+        report(Progress("Backing up the world before removing mods"))
         checkpoint = stage / "world-before-removal"
         checkpoint.mkdir()
         saved = {}
@@ -307,10 +308,11 @@ class StudioEngine:
             with original.open("rb") as source, target.open("rb") as copied:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
                 if target.stat().st_size != size or digest != hashlib.file_digest(copied, "sha256").hexdigest():
-                    raise PrepareError("The world checkpoint did not verify. Keep the current mod list until the save is backed up.")
+                    raise PrepareError("Connect couldn’t back up the world before changing its mods, so the mods "
+                                       "stay as they are. Try again.")
             saved[name] = digest
         if save_stamp(world) != before:
-            raise PrepareError("The world changed during the pre-removal checkpoint.")
+            raise PrepareError("The world was saved again while Connect backed it up. Try again.")
         write_record(checkpoint / "manifest.json", {"version": 1, "plan": plan, "files": saved})
 
     def _recover_config(self):
@@ -343,7 +345,8 @@ class StudioEngine:
         """Call inside the same installation lock as the process launch."""
         prep = request.preparation
         if os.path.lexists(self.pending) or os.path.lexists(self.workshop.intent):
-            raise PrepareError("Complete the interrupted Studio preparation before starting.")
+            raise PrepareError("Connect was interrupted while setting up this world. Start it again so Connect can "
+                               "finish.")
         prepared = self._require_prepared(prep)
         self.require_applied(request)
         return tuple((item["id"], item["version"]) for item in prepared["mods"])
@@ -352,13 +355,15 @@ class StudioEngine:
         prep = request.preparation
         applied = _json(self.applied)
         if not applied or applied["plan"] != self._plan(prep) or applied["flags"] != list(request.flags):
-            raise PrepareError("Apply this exact Studio revision before starting.")
+            raise PrepareError("This world’s settings aren’t applied yet. Start the world again.")
         if list(map(_digest, (_raw(self.config / name) for name in FILES))) != applied["fingerprints"]:
-            raise PrepareError("ARK configuration changed on disk. Apply this Studio revision again before starting.")
+            raise PrepareError("The world’s ARK settings files were changed outside Connect. Start the world again "
+                               "to put "
+                               "its settings back.")
         raw = _raw(self.config / FILES[0])
         active = Ini(decode_ini(raw)[0]).values(("serversettings", "activemods"))
         if active != ([",".join(prep.active_mods)] if prep.active_mods else []):
-            raise PrepareError("The on-disk Workshop load order did not verify.")
+            raise PrepareError("The world’s mod order didn’t pass Connect’s check. Start the world again to fix it.")
         return tuple(applied["desired"])
 
     def stored_configuration(self, preparation, flags):

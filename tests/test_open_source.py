@@ -117,7 +117,7 @@ class OpenSourceRowTests(unittest.TestCase):
         notices = rows[2]
         self.assertFalse(notices.isEnabled())
         self.assertFalse(notices.button.isEnabled())
-        self.assertEqual(notices.toolTip(), "License texts weren’t found in this install.")
+        self.assertEqual(notices.toolTip(), "License texts weren’t found in this install. Reinstall Connect to get them back, or read them on GitHub.")
         with patch("sharever_connect.views.settings.QDesktopServices.openUrl") as opened:
             notices.button.click()  # disabled: nothing happens
         opened.assert_not_called()
@@ -136,6 +136,11 @@ class PageTests(unittest.TestCase):
         self.addCleanup(self.screens.doCleanups)
         window = self.screens.make(IDLE)
         window.guide.close_guide()
+        from sharever_connect.components import Collapsible
+        from sharever_connect.views.common import SETTINGS as page
+        for folded in window.views[page].findChildren(Collapsible):
+            if folded.header.text() == "More":
+                folded.header.setChecked(True)   # the open-source rows sit in Settings › More
         return window
 
     def check(self, page, rows):
@@ -159,7 +164,7 @@ class PageTests(unittest.TestCase):
         page = window.views[SETTINGS]
         titles = [row.title.text() for row in page.findChildren(SettingRow) if row.isVisibleTo(page)]
         start = titles.index("Source code")
-        self.assertEqual(titles[start - 1], f"Sharever Connect {AGENT_VERSION}")
+        self.assertEqual(titles[start - 1], "Release notes")
         self.assertEqual(titles[start:start + 3], TITLES)
 
     def test_about_titles_are_not_repeated(self):
@@ -168,10 +173,7 @@ class PageTests(unittest.TestCase):
         rows = [row for row in page.findChildren(SettingRow) if row.isVisibleTo(page)]
         titles = [row.title.text() for row in rows]
         self.assertEqual(titles.count("Support Sharever"), 1)  # the GitHub Sponsors row
-        everything = rows[titles.index("All ways to support")]
-        self.assertEqual(everything.detail.text(), "Patreon, Buy Me a Coffee and GitHub Sponsors")
-        everything.findChild(QPushButton).click()
-        self.assertEqual(window.stack.currentIndex(), SUPPORT)
+        self.assertNotIn("All ways to support", titles)   # Support Sharever is under Help & more (0.3.9)
 
     def test_support_page_is_unchanged(self):
         window = self.make()

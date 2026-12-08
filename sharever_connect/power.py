@@ -44,7 +44,7 @@ def after_auto_stop(enabled, *, stop_verified, evidence=None, visiting=False):
             return Decision(False, "A world is still running, so this PC stays on.")
         if any(getattr(item, "state", "") not in ("done", "delivered", "failed", "superseded")
                for item in getattr(evidence, "handovers", None) or ()):
-            return Decision(False, "A host handoff is under way, so this PC stays on.")
+            return Decision(False, "A world is changing host, so this PC stays on.")
         if any(isinstance(item, dict) and item.get("state") in BUSY_STATES
                for item in getattr(evidence, "transfers", None) or ()):
             return Decision(False, "A world copy is still moving, so this PC stays on.")

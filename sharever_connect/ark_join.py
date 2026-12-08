@@ -27,12 +27,15 @@ class JoinStage(Enum):
     WORLD_CHANGED = ("world_changed", "The world stopped or changed. Wait until it’s ready, then try again.")
     SERVER_NOT_READY = ("server_not_ready", "The world isn’t ready yet. Try again in a moment.")
     QUERY_UNVERIFIED = ("query_unverified", "ARK didn’t answer as this world yet. Give it a moment and try again.")
-    SOCKETS_UNVERIFIED = ("sockets_unverified", "Couldn’t check the world’s game and Steam ports. Try again or check Help.")
-    CONTENT_UNVERIFIED = ("content_unverified", "Couldn’t check which Workshop mods the world is running. Try again or check Help.")
+    SOCKETS_UNVERIFIED = ("sockets_unverified", "Couldn’t check the world’s network connection. Try again in a "
+                                                "moment, or look it up in Help.")
+    CONTENT_UNVERIFIED = ("content_unverified", "Couldn’t check which mods the world is running. Try again in a "
+                                                "moment, or look it up in Help.")
     NOT_AUTHORIZED = ("not_authorized", "Link this PC to Sharever again to join this world from Connect.")
     FIREWALL_UNVERIFIED = ("firewall_unverified", "Windows couldn’t confirm the firewall rules for this world. Try again or check Help.")
     CLIENT_NOT_FOUND = ("client_not_found", "Install ARK: Survival Evolved in Steam, then choose Scan again.")
-    CLIENT_INCOMPATIBLE = ("client_incompatible", "Your ARK is on a beta branch. Leave ARK betas in Steam, then try again.")
+    CLIENT_INCOMPATIBLE = ("client_incompatible", "Your ARK is a beta (test) version. In Steam, open ARK’s "
+                                                  "Properties → Betas, choose None, let ARK update, then try again.")
     STEAM_UNAVAILABLE = ("steam_unavailable", "Couldn’t open Steam. Open it yourself and try again.")
     # Steam was asked to open ARK (or it is already open); the player picks the world in ARK.
     IN_GAME = ("in_game", "In ARK, choose Join ARK and pick {session} from the LAN list. "
@@ -41,9 +44,9 @@ class JoinStage(Enum):
     JOINED = ("joined", "You’re in! The world saw your Steam account join.")
     CANCELLED = ("cancelled", "Stopped checking this join.")
     # A friend's world, reached through Sharever Network.
-    NETWORK_UNAVAILABLE = ("network_unavailable", "Couldn’t reach your friend’s PC. Their network might block direct "
-                                                  "connections. Try again or check Help.")
-    CONNECTED = ("connected", "You’re in! You’re playing on your crew’s world.")
+    NETWORK_UNAVAILABLE = ("network_unavailable", "Couldn’t reach your friend’s PC. Their router or firewall may "
+                                                  "be blocking the connection. Try again, or look it up in Help.")
+    CONNECTED = ("connected", "You’re in! You’re playing on your friend’s world.")
 
     @property
     def message(self):

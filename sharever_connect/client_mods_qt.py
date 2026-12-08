@@ -1,0 +1,472 @@
+"""The mods a friend's world needs, on this PC: what's missing, the offer to download them, and progress.
+
+Qt side of client_mods. Filesystem work and downloads run on worker threads; every result comes back
+on the GUI thread through ``_done``. The world's mod list comes from sharever.app (worlds/get, which a
+crew player may read); names, sizes and versions come from the Steam Workshop.
+"""
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+
+from .client_mods import (ARK_OPEN, BUILT_IN, MISSING, READY, SERVER_RUNNING, UPDATE, ClientMods, ModInfo,
+                          ModState, ServerMods, fetch_details, mod_ids)
+from .estimates import span_text
+from .preparation_io import PrepareCancelled, PrepareError
+
+log = logging.getLogger(__name__)
+
+REFRESH = 300.0          # seconds between asking sharever.app for a world's mods again
+DETAILS_REFRESH = 900.0  # seconds between asking Steam for sizes and versions again
+SLOW, FAST = 5 * 1024**2, 25 * 1024**2   # download speeds (bytes/s) for the time estimate
+GAME, SERVER = "game", "server"          # mods for playing here / for the server of a world this PC hosts
+
+
+def size_text(size):
+    if size is None:
+        return ""
+    if size >= 1024**3:
+        return f"{size / 1024**3:.1f} GB"
+    if size >= 1024**2:
+        return f"{max(1, round(size / 1024**2))} MB"
+    return "under 1 MB"
+
+
+def time_text(size):
+    """"about 5–20 min" for ``size`` bytes, from a slow and a fast home connection."""
+    if not size:
+        return ""
+    return "about " + span_text(size / FAST, size / SLOW)
+
+
+def count_text(count):
+    return f"{count} mod" + ("" if count == 1 else "s")
+
+
+@dataclass
+class Job:
+    world_id: str
+    numbers: tuple
+    index: int = 0              # the mod being downloaded, from 0
+    title: str = ""
+    done: int = 0               # bytes of this mod so far
+    total: int | None = None    # bytes of all mods in the job
+    finished: int = 0           # bytes of the mods already installed
+    kind: str = "game"          # GAME or SERVER
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def fraction(self):
+        if not self.total:
+            return None
+        return max(0.0, min(1.0, (self.finished + self.done) / self.total))
+
+
+@dataclass(frozen=True)
+class WorldMods:
+    """What one world needs on this PC. ``states`` is [client_mods.ModState] in load order."""
+
+    states: tuple
+    job: Job | None = None
+    error: str = ""
+
+    @property
+    def needed(self):
+        return tuple(item for item in self.states if item.state in (MISSING, UPDATE))
+
+    @property
+    def missing(self):
+        return tuple(item for item in self.states if item.state == MISSING)
+
+    @property
+    def updates(self):
+        return tuple(item for item in self.states if item.state == UPDATE)
+
+    @property
+    def size(self):
+        """Download size of the mods still needed, or None when Steam didn't say."""
+        sizes = [item.size for item in self.needed]
+        return None if not sizes or any(size is None for size in sizes) else sum(sizes)
+
+    @property
+    def ready(self):
+        return bool(self.states) and not self.needed
+
+    def status(self):
+        """One short line: "Mods ready ✓", "2 mods missing · 1.2 GB", "Downloading mods… 40%"."""
+        if self.job is not None:
+            fraction = self.job.fraction
+            step = f"mod {self.job.index + 1} of {len(self.job.numbers)}"
+            return (f"Downloading mods… {int(fraction * 100)}% · {step}" if fraction is not None
+                    else f"Downloading mods… {step}")
+        if self.ready:
+            return "Mods ready ✓"
+        parts = []
+        if self.missing:
+            parts.append(f"{count_text(len(self.missing))} missing")
+        if self.updates:
+            parts.append(f"{count_text(len(self.updates))} to update")
+        size = size_text(self.size)
+        return " · ".join(parts + ([size] if size else []))
+
+    def offer(self, name):
+        """The question for Download now / Later."""
+        size, wait = size_text(self.size), time_text(self.size)
+        bits = ", ".join(part for part in (size, wait) if part)
+        amount = f" ({bits})" if bits else ""
+        if self.missing:
+            what = f"{count_text(len(self.missing))} you don’t have"
+            if self.updates:
+                what += f" and {count_text(len(self.updates))} with an update"
+        else:
+            what = f"{count_text(len(self.updates))} with an update"
+        return (f"{name} uses {what}{amount}. Download now? Then ARK doesn’t have to download them when you "
+                "join, which can take a long time or fail.")
+
+
+def server_status(mods):
+    """The server line: "Server mods ready ✓", "Server: 2 mods to download · 1.1 GB", or progress."""
+    if mods.job is not None:
+        return "Getting the server ready… " + mods.status().removeprefix("Downloading mods… ")
+    if mods.ready:
+        return "Server mods ready ✓"
+    size = size_text(mods.size)
+    return f"Server: {count_text(len(mods.needed))} to download" + (f" · {size}" if size else "")
+
+
+def server_offer(mods, files_ready=True):
+    """Get ready now: what the first Start would otherwise download, and how long it takes."""
+    size, wait = size_text(mods.size), time_text(mods.size)
+    bits = ", ".join(part for part in (size, wait) if part)
+    mods_part = count_text(len(mods.needed)) + (f" ({bits})" if bits else "")
+    if not files_ready:
+        return (f"Get ready now: download the ARK server files (about 40 GB) and {mods_part}. Then the first "
+                "Start is quick.")
+    return f"Get ready now: download {mods_part} for the server. Then the first Start is quick."
+
+
+class ClientModsModel(QObject):
+    """One per window (ctx.client_mods). ``social`` makes the worlds/get call; ``tools`` is Connect's
+    folder for Steam's download tool; ``find_game()`` returns ARK SE's folder or None.
+
+    Two kinds of mods: GAME, for playing (ARK's own Mods folder), and SERVER, for a world this PC hosts
+    (the Mods folder of Connect's ARK server files). ``server_root()`` returns the server files' folder
+    once they're ready, else None."""
+
+    changed = Signal()
+    _done = Signal(object, object)   # (callback, result), emitted on a worker thread
+
+    def __init__(self, social, tools, find_game=None, parent=None, *, details=fetch_details, now=time.monotonic,
+                 engine=None, server_root=None, server_engine=None):
+        super().__init__(parent)
+        self.social = social
+        self.tools = Path(tools) if tools else None
+        self.find_game = find_game or _find_game
+        self.fetch = details
+        self.now = now
+        self.engine_factory = engine or (lambda tools, root: ClientMods(tools, root))
+        self.server_root = server_root or (lambda: None)
+        self.server_factory = server_engine or (lambda root: ServerMods(root))
+        self.quick = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-mods")
+        self.slow = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-mods-download")
+        self._done.connect(lambda callback, result: None if self.closed else callback(result))
+        self.closed = False
+        self.game = None              # ARK SE's folder, once looked for
+        self.looked = False
+        self.engine = None
+        self.servers = {}             # server files folder -> ServerMods
+        self.lists = {}               # world id -> (mod ids, when read)
+        self.asked = {}               # world id -> when worlds/get was last sent
+        self.details = {}             # mod id -> ModInfo
+        self.details_at = 0.0
+        self.states = {}              # world id -> tuple of ModState (GAME)
+        self.server_states = {}       # world id -> tuple of ModState (SERVER), for worlds this PC hosts
+        self.hosted = set()           # world ids this PC hosts or is likely to host
+        self.errors = {}              # (kind, world id) -> last download problem
+        self.dismissed = set()        # world ids the player said Later to (this session)
+        self.job = None
+        self.queue = []               # (world id, mod ids, kind) waiting behind the job
+        self.inventory = None         # [(id, size, source)] for Settings, once read
+        self.names = {}               # world id -> world name, for "Used by"
+
+    # Reading ----------------------------------------------------------------------------------
+    def _run(self, pool, work, callback):
+        def run():
+            try:
+                result = work()
+            except Exception:   # never let a worker error vanish
+                log.exception("Client mods work failed")
+                result = None
+            if not self.closed:
+                self._done.emit(callback, result)
+        pool.submit(run)
+
+    def available(self):
+        return self.tools is not None and getattr(self.social, "parity", False) is True
+
+    def track(self, worlds, hosted=None):
+        """Keep the mod lists of ``worlds`` ([(world id, name)]) fresh. Cheap to call on every refresh.
+        ``hosted`` (world ids) are the worlds this PC hosts: their server mods are checked too."""
+        if not self.available():
+            return
+        if hosted is not None and set(hosted) != self.hosted:
+            self.hosted = set(hosted)
+            if self.lists:
+                self.check()
+        now = self.now()
+        for world_id, name in worlds:
+            if not isinstance(world_id, str):
+                continue
+            self.names[world_id] = name
+            read = self.lists.get(world_id)
+            asked = self.asked.get(world_id)
+            if (read is None or now - read[1] >= REFRESH) and (asked is None or now - asked >= REFRESH):
+                self.asked[world_id] = now
+                self.social.call("worlds/get", {"worldId": world_id},
+                                 lambda reply, error, code, w=world_id: self._listed(w, reply, error), "read the world’s mods")
+
+    def _listed(self, world_id, reply, error):
+        if error is not None or not isinstance(reply, dict):
+            log.info("World mods not read: %s", error)
+            return
+        numbers = mod_ids(reply.get("mods") or ())
+        log.info("World mods read: %d", len(numbers))
+        old = self.lists.get(world_id)
+        self.lists[world_id] = (numbers, self.now())
+        if old is None or old[0] != numbers or not self.states.get(world_id):
+            self.check()
+
+    def check(self, refresh_details=False):
+        """Look at the Mods folders (and Steam, when the sizes are old) for every tracked world."""
+        lists = {world: numbers for world, (numbers, _) in self.lists.items()}
+        hosted = {world: numbers for world, numbers in lists.items() if world in self.hosted}
+        wanted = sorted({number for numbers in lists.values() for number in numbers})
+        stale = refresh_details or self.now() - self.details_at >= DETAILS_REFRESH or any(
+            number not in self.details for number in wanted)
+        root = self.server_root()
+
+        def work():
+            details = dict(self.details)
+            if stale and wanted:
+                details.update(self.fetch(wanted))
+            engine = self._engine()
+            states = {world: tuple(engine.states(numbers, details)) if engine is not None else ()
+                      for world, numbers in lists.items()}
+            server = self._server(root)
+            # Without server files every mod is still to download; Get ready now fetches the files first.
+            servers = {world: tuple(server.states(numbers, details)) if server is not None else tuple(
+                ModState(number, (details.get(number) or ModInfo(number)).title,
+                         (details.get(number) or ModInfo(number)).size, MISSING) for number in numbers
+                if number not in BUILT_IN) for world, numbers in hosted.items()}
+            return details, states, servers, stale and bool(wanted)
+
+        def done(result):
+            if result is None:
+                return
+            details, states, servers, fetched = result
+            self.details = details
+            if fetched:
+                self.details_at = self.now()
+            self.states.update(states)
+            self.server_states = servers
+            self.changed.emit()
+
+        self._run(self.quick, work, done)
+
+    def _engine(self):
+        """ClientMods for ARK's folder (found once), or None when ARK SE isn't on this PC. Worker thread."""
+        if not self.looked:
+            self.looked = True
+            try:
+                self.game = self.find_game()
+            except Exception:
+                log.exception("Couldn't look for ARK")
+                self.game = None
+            if self.game is not None and self.tools is not None:
+                self.engine = self.engine_factory(self.tools, self.game)
+        return self.engine
+
+    def _server(self, root):
+        if root is None:
+            return None
+        if root not in self.servers:
+            self.servers[root] = self.server_factory(root)
+        return self.servers[root]
+
+    def _mods(self, world_id, kind):
+        states = (self.states if kind == GAME else self.server_states).get(world_id)
+        if not states:
+            return None
+        job = self.job if self.job is not None and (self.job.world_id, self.job.kind) == (world_id, kind) else None
+        return WorldMods(states, job, self.errors.get((kind, world_id), ""))
+
+    def world(self, world_id):
+        """WorldMods for playing a world here, or None while its mods aren't known or it has none."""
+        return self._mods(world_id, GAME)
+
+    def server(self, world_id):
+        """WorldMods for the server files, for a world this PC hosts; None otherwise."""
+        return self._mods(world_id, SERVER) if world_id in self.hosted else None
+
+    def server_files_ready(self):
+        return self.server_root() is not None
+
+    def should_offer(self, world_id, kind=GAME):
+        mods = self._mods(world_id, kind)
+        return (mods is not None and bool(mods.needed) and mods.job is None and not mods.error
+                and (kind, world_id) not in self.dismissed and not self.queued(world_id, kind))
+
+    def queued(self, world_id, kind=GAME):
+        return any((world, what) == (world_id, kind) for world, _, what in self.queue)
+
+    def later(self, world_id, kind=GAME):
+        self.dismissed.add((kind, world_id))
+        self.changed.emit()
+
+    # Downloading --------------------------------------------------------------------------------
+    def download(self, world_id, kind=GAME):
+        """Download what ``world_id`` still needs (for playing, or for its server). False when there's
+        nothing to do."""
+        mods = self._mods(world_id, kind)
+        engine = self.engine if kind == GAME else self._server(self.server_root())
+        if mods is None or not mods.needed or engine is None:
+            return False
+        if (self.job is not None and (self.job.world_id, self.job.kind) == (world_id, kind)) or self.queued(
+                world_id, kind):
+            return True
+        self.errors.pop((kind, world_id), None)
+        self.dismissed.discard((kind, world_id))
+        numbers = tuple(item.id for item in mods.needed)
+        if self.job is not None:
+            self.queue.append((world_id, numbers, kind))
+            self.changed.emit()
+            return True
+        self._start(world_id, numbers, kind)
+        return True
+
+    def _start(self, world_id, numbers, kind=GAME):
+        engine = self.engine if kind == GAME else self._server(self.server_root())
+        if engine is None:
+            return
+        sizes = [(self.details.get(number).size if self.details.get(number) else None) for number in numbers]
+        job = Job(world_id, numbers, total=None if any(size is None for size in sizes) else sum(sizes), kind=kind)
+        self.job = job
+        self.changed.emit()
+
+        def work():
+            problem = None
+            for index, number in enumerate(numbers):
+                info = self.details.get(number)
+                job.index, job.title, job.done = index, info.title if info else "", 0
+                self._done.emit(lambda _: self.changed.emit(), None)
+                start = engine.downloaded_bytes()
+
+                def progress():
+                    job.done = max(0, engine.downloaded_bytes() - start)
+                    if info is not None and info.size:
+                        job.done = min(job.done, info.size)
+                    self._done.emit(lambda _: self.changed.emit(), None)
+
+                try:
+                    engine.install(number, job.cancel, lambda step: None, progress)
+                except PrepareCancelled:
+                    return "cancelled"
+                except PrepareError as error:
+                    problem = str(error)
+                    break
+                job.finished += info.size if info is not None and info.size else 0
+                job.done = 0
+            return problem
+
+        self._run(self.slow, work, lambda problem: self._finished(job, problem))
+
+    def _finished(self, job, problem):
+        if self.job is not job:
+            return
+        self.job = None
+        if problem and problem != "cancelled":
+            name = self.names.get(job.world_id) or "this world"
+            if problem == ARK_OPEN:
+                problem = "ARK was opened, so Connect stopped adding mods. Close ARK, then press Download now again."
+            elif problem == SERVER_RUNNING:
+                problem = "The world was started, so Connect stopped. Its Start downloads the rest of the mods."
+            elif job.kind == SERVER:
+                problem = f"Not all server mods for {name} downloaded. {problem}"
+            else:
+                problem = f"Not all mods for {name} downloaded. {problem}"
+            self.errors[(job.kind, job.world_id)] = problem
+        self.inventory = None
+        if self.queue:
+            world_id, numbers, kind = self.queue.pop(0)
+            self._start(world_id, numbers, kind)
+        self.check()
+
+    def cancel(self):
+        """Stop the download. Mods already finished stay; the one in progress is left out."""
+        self.queue.clear()
+        if self.job is not None:
+            self.job.cancel.set()
+        self.changed.emit()
+
+    # Settings -----------------------------------------------------------------------------------
+    def read_inventory(self):
+        """Read ARK's Mods folder for Settings (sizes on disk take a moment), then emit changed."""
+        known = set(self.details)
+
+        def work():
+            engine = self._engine()
+            items = engine.installed() if engine is not None else []
+            unnamed = [number for number, _, _ in items if number not in known and number not in BUILT_IN]
+            return items, (self.fetch(unnamed) if unnamed else {})
+
+        def done(result):
+            items, names = result if result is not None else ([], {})
+            for number, info in names.items():
+                self.details.setdefault(number, info)   # cached: names are asked for once per mod
+            self.inventory = items
+            self.changed.emit()
+
+        self._run(self.quick, work, done)
+
+    def used_by(self, number):
+        """Names of the worlds you can see that use mod ``number``."""
+        return [self.names.get(world) or "A world" for world, (numbers, _) in self.lists.items() if number in numbers]
+
+    def title(self, number):
+        info = self.details.get(number)
+        return info.title if info is not None and info.title else BUILT_IN.get(number, "")
+
+    def folder(self):
+        return self.engine.folder if self.engine is not None else None
+
+    def open_folder(self):
+        folder = self.folder()
+        if folder is None:
+            return False
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def close(self):
+        self.closed = True
+        if self.job is not None:
+            self.job.cancel.set()
+        self.quick.shutdown(wait=False, cancel_futures=True)
+        self.slow.shutdown(wait=False, cancel_futures=True)
+
+
+def _find_game():
+    """ARK: Survival Evolved's folder on this PC (public branch first), or None."""
+    from .game_discovery import ASE_CLIENT, discover
+
+    clients = [item for item in discover().installations if item.kind == "client" and item.app_id == ASE_CLIENT]
+    clients.sort(key=lambda item: item.branch != "public")
+    return clients[0].root if clients else None

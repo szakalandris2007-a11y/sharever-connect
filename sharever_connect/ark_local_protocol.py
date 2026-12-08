@@ -127,11 +127,11 @@ def _read(sock, size, deadline):
     while len(buffer) < size:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError("Local ARK control timed out.")
+            raise TimeoutError("The ARK server didn’t answer Connect in time. Try again in a moment.")
         sock.settimeout(remaining)
         chunk = sock.recv(size - len(buffer))
         if not chunk:
-            raise ObservationError("The local ARK control connection closed.")
+            raise ObservationError("The connection to the ARK server closed. Try again in a moment.")
         buffer.extend(chunk)
     return bytes(buffer)
 
@@ -161,10 +161,12 @@ def _control(port, password, body, *, reply=True):
             request_id, kind, _ = _receive(sock, deadline)
             if kind == 2:
                 if request_id != auth_id:
-                    raise ObservationError("The local ARK server rejected control authentication.")
+                    raise ObservationError("The ARK server didn’t accept Connect’s admin password. Save and stop "
+                                           "the world, then start it again.")
                 break
         else:
-            raise ObservationError("The local ARK server did not acknowledge control authentication.")
+            raise ObservationError("The ARK server didn’t accept Connect’s admin password. Save and stop the world, "
+                                   "then start it again.")
         _send(sock, command_id, 2, body)
         if not reply:
             return None
@@ -179,7 +181,7 @@ def _roster(payload):
                  if separator and index.strip().isdigit())
     if rows or b"no players" in payload.lower():
         return rows
-    raise ObservationError("ARK did not return a recognizable player count.")
+    raise ObservationError("ARK didn’t report how many players are online. Try again in a moment.")
 
 
 def execute_local(port, password, operation, *, steam_account=None):
@@ -214,8 +216,9 @@ def steam_id(value):
 
 def chat_message(value):
     if (not isinstance(value, str) or not 1 <= len(value) <= MESSAGE_LIMIT or value != value.strip()
-            or not value.isprintable()):
-        raise ValueError("A message is 1 to 200 printable characters on one line.")
+            or not value.isprintable() or "|" in value):
+        # ARK's console runs "a|b" as two commands: a "|" would turn a chat message into any admin command.
+        raise ValueError("Use plain text on one line, up to 200 characters, without “|”.")
     return value
 
 

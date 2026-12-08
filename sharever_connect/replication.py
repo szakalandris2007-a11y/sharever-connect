@@ -70,6 +70,8 @@ class ReplicaSender:
         self.not_before = 0.0
         self.paused = False    # the player turned crew copies off
         self.state = ReplicaState()
+        self.recovered = False  # the packages already on disk were read back (after a restart)
+        self.backlog = []       # keys of stopped web worlds hosted here whose last save may not have gone out
 
     def _world(self, evidence):
         """(world, running) to copy now, or (None, False)."""
@@ -79,16 +81,24 @@ class ReplicaSender:
         if running:
             key = run.world
         elif (run is None and evidence.process_running is not True and evidence.phase.name == "STOPPED"
-              and self.last_world is not None):
+              and (self.last_world is not None or self.backlog)):
             # Saved and stopped (STOPPED comes after the final copy is kept): that save still goes to the crew.
+            # After a restart, each stopped web world hosted here gets its last save out once too, so
+            # sharever.app learns the latest save and the crew can continue it without starting it here.
+            if self.last_world is None:
+                self.last_world = self.backlog.pop(0)
             key = self.last_world
         else:
             return None, False
         world = self.engine.worlds.get(key)
         if world is None or not world.studio or not world.managed_epoch:
+            if not running:
+                self.last_world = None
             return None, False
         retired = getattr(self.engine, "_epoch_retired", None)
         if callable(retired) and retired(str(uuid.UUID(hex=key)), world.managed_epoch):
+            if not running:
+                self.last_world = None
             return None, False   # another PC hosts it now: never pack or send it again
         if running:
             self.last_world = key
@@ -97,6 +107,9 @@ class ReplicaSender:
     def tick(self, evidence):
         """Called with the current hosting evidence (UI thread)."""
         if self.busy or self.paused:
+            return
+        if not self.recovered:
+            self.recover()
             return
         world, running = self._world(evidence)
         if world is None:
@@ -162,6 +175,53 @@ class ReplicaSender:
             if transport is None:
                 return
             self._set(ReplicaState(world_id, self.clock(), package.seq, self._targets(world_id)))
+
+        self.spawn(work, done)
+
+    def recover(self):
+        """Read back the newest package of each world from disk (on a thread): after Connect restarts,
+        the heartbeat reports the latest save again and no copy is packed twice. Then queue every
+        stopped web world hosted here, so a last save that never went out still does."""
+        self.recovered = True
+        self.busy = True
+        folder = self.folder
+
+        def work():
+            found = {}
+            try:
+                folders = [item for item in folder.iterdir() if item.is_dir()] if folder.is_dir() else []
+            except OSError:
+                folders = []
+            for world_folder in folders[:64]:
+                packages = []
+                for item in world_folder.glob("*" + world_handoff.SUFFIX):
+                    try:
+                        _, epoch, seq = item.name[:-len(world_handoff.SUFFIX)].rsplit("-", 2)
+                        packages.append((int(epoch.lstrip("e")), int(seq.lstrip("s")), item))
+                    except ValueError:
+                        continue
+                for _, _, path in sorted(packages, reverse=True)[:1]:
+                    try:
+                        package = world_handoff.read_package(path)
+                    except HandoffError:
+                        continue
+                    if package.world_id == world_folder.name.lower():
+                        found[package.world_id] = package
+            return found
+
+        def done(found, error):
+            self.busy = False
+            if error is not None:
+                log.warning("Crew copies on disk couldn’t be read (%s)", type(error).__name__)
+            for world_id, package in (found or {}).items():
+                self.latest.setdefault(world_id, fingerprint(package))
+                key = package.key
+                if self.sent.get(key, (0, None))[0] < package.seq:
+                    self.sent[key] = (package.seq, None)
+            running = getattr(self.engine.run, "world", None)
+            self.backlog = [key for key, world in sorted(self.engine.worlds.items())
+                            if key != running and getattr(world, "studio", False) and getattr(world, "managed_epoch", None)
+                            ][:32]
 
         self.spawn(work, done)
 

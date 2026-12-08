@@ -27,7 +27,8 @@ def direct_imports(executable):
                 raise ValueError
             return names
     except (OSError, ValueError, AttributeError, pefile.PEFormatError) as error:
-        raise PrepareError("Windows could not verify the downloaded ARK executable’s dependencies.") from error
+        raise PrepareError("Windows couldn’t check the extra files the ARK server needs. Restart your PC, then try "
+                           "again.") from error
 
 
 def missing_imports(executable, names):
@@ -41,9 +42,12 @@ def _install_vc(url, name, directory, cancel, progress):
     require_publisher(package, _MICROSOFT)
     code = run_setup(package, ["/install", "/quiet", "/norestart"], cancel)
     if code in (1641, 3010):
-        raise PrepareError("Microsoft’s runtime requires a Windows restart. Restart Windows, then resume preparation.")
+        raise PrepareError("A Microsoft component Connect installed needs a Windows restart. Restart your PC, then "
+                           "press "
+                           "Get this PC ready on Home again.")
     if code not in (0, 1638):
-        raise PrepareError(f"The Microsoft runtime installer returned {code}. Approve any Windows prompt and retry.")
+        raise PrepareError(f"A Microsoft component didn’t install (code {code}). Approve the Windows prompt if one "
+                           "appears, then try again.")
 
 
 def _install_directx(directory, cancel, progress):
@@ -57,18 +61,19 @@ def _install_directx(directory, cancel, progress):
     code = run_tool(package, ["/Q", "/C", f"/T:{payload}"], cancel, lambda _: None, timeout=600)
     setup = payload / "DXSETUP.exe"
     if code or not setup.is_file():
-        raise PrepareError("Microsoft’s DirectX package could not be extracted.")
+        raise PrepareError("Connect couldn’t unpack Microsoft’s DirectX files. Check free space, then try again.")
     require_publisher(setup, _MICROSOFT)
     code = run_setup(setup, ["/silent"], cancel)
     if code:
-        raise PrepareError(f"Microsoft’s DirectX setup returned {code}. Approve any Windows prompt and retry.")
+        raise PrepareError(f"Microsoft DirectX setup didn’t finish (code {code}). Approve the Windows prompt if one "
+                           "appears, then try again.")
 
 
 def ensure_dependencies(executable, managed_tools, cancel, stage, progress):
     names = direct_imports(executable)
     missing = missing_imports(executable, names)
     if unknown := missing - _VC12 - _VC14 - _DIRECTX:
-        raise PrepareError("ARK is missing a required x64 library: " + ", ".join(sorted(unknown)))
+        raise PrepareError("The ARK server is missing a Windows file it needs: " + ", ".join(sorted(unknown)))
     if missing:
         with TemporaryDirectory(prefix="runtime-", dir=managed_tools) as folder:
             directory = Path(folder)
@@ -83,5 +88,6 @@ def ensure_dependencies(executable, managed_tools, cancel, stage, progress):
                 _install_directx(directory, cancel, progress)
     check_cancel(cancel)
     if missing := missing_imports(executable, names):
-        raise PrepareError("A required x64 library is still missing after setup: " + ", ".join(sorted(missing)))
+        raise PrepareError("A Windows file the ARK server needs is still missing after setup: "
+                           "" + ", ".join(sorted(missing)))
     return names

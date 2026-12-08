@@ -27,20 +27,18 @@ class Context:
     crew_worlds: Any = None     # state.CrewWorldsModel or None
     handoff: Any = None         # state.HandoffModel or None
     transfers: Any = None       # state.TransferModel or None
-    feed: Any = None            # feed.FeedModel or None
     shutdown: Any = None        # shutdown.ShutdownAdapter or None
     social: Any = None          # social_qt.SocialModel or None
     updates: Any = None         # update_qt.UpdateModel or None
     crew: Any = None            # crew_hosting.CrewHosting or None (Start here on crew copies)
+    client_mods: Any = None     # client_mods_qt.ClientModsModel or None (mods for friends' worlds)
     toast: Callable = lambda *args, **kwargs: None  # in-app toast: (title, body="", tone="info", action=None)
     open_help: Callable = lambda query="", problem_code=None: None  # Help page, search prefilled
 
 
 HOME, WORLDS, HOSTING, SETTINGS, DIAGNOSTICS = range(5)
-SUPPORT = 5  # quiet sidebar entry, outside the main navigation
-GAMES, NEWS = 6, 7  # added after Support so the earlier page numbers never change
-HELP = 8  # quiet sidebar entry next to Support
-FRIENDS = 9
+SUPPORT = 5  # in the sidebar's Help & more menu
+HELP = 6     # in the sidebar's Help & more menu
 
 
 def save_now(ctx):
@@ -145,10 +143,10 @@ class LinkCard(QWidget):
         self.code.setVisible(bool(connection.code))
         self.copy.setVisible(bool(connection.code))
         self.copy.setText("Copy code")
-        self.link.setText("Link again" if state is ConnectionState.RECONNECT else "Link this PC")
+        self.link.setText("Link this PC again" if state is ConnectionState.RECONNECT else "Link this PC")
         self.link.setVisible(state in (ConnectionState.NOT_CONNECTED, ConnectionState.RECONNECT))
         self.cancel.setVisible(state is ConnectionState.WAITING)
-        self.web.setText("Manage devices" if connected else "Open sharever.app")
+        self.web.setText("Your PCs on sharever.app" if connected else "Open sharever.app")
         self.web.setVisible(bool(connection.code) or state in (
             ConnectionState.CONNECTED, ConnectionState.LOST, ConnectionState.RECONNECT))
 

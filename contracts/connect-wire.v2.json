@@ -1,0 +1,3473 @@
+{
+  "name": "sharever-connect",
+  "contract": 2,
+  "contractMinor": 2,
+  "baseUrl": "https://ark-local-world-keeper.lovable.app/api/public/connect/v1/",
+  "auth": {
+    "header": "Authorization: Device shvd_<64 hex>",
+    "unauthenticated": [
+      "pair/start",
+      "pair/redeem"
+    ]
+  },
+  "limits": {
+    "requestBodyBytes": 16384,
+    "claimResponseMaxBytes": 1048576
+  },
+  "endpoints": {
+    "pair/start": [
+      "PairStartRequest",
+      "PairStartResponse"
+    ],
+    "pair/redeem": [
+      "PairRedeemRequest",
+      "PairRedeemResponse"
+    ],
+    "heartbeat": [
+      "Heartbeat",
+      "HeartbeatResponse"
+    ],
+    "commands/claim": [
+      null,
+      "ConnectCommand (wrapped: {claimToken, command} | {command:null})"
+    ],
+    "commands/result": [
+      "CommandReport",
+      "{ok:true, late:boolean}"
+    ],
+    "commands/progress": [
+      "CommandProgress",
+      "{expiresAt, leaseCapAt}"
+    ],
+    "commands/reconcile": [
+      "ReconcileRequest",
+      "ReconcileResponse"
+    ],
+    "worlds/report": [
+      "WorldReport",
+      "{ok:true}"
+    ],
+    "snapshots/report": [
+      "SnapshotReport",
+      "{snapshotId}"
+    ],
+    "credential/rotate": [
+      null,
+      "PairRedeemResponse"
+    ],
+    "social/friends": [
+      "SocialEmptyRequest",
+      "SocialFriendsResponse"
+    ],
+    "social/friend-request": [
+      "SocialFriendRequest",
+      "SocialRequestResponse"
+    ],
+    "social/friend-respond": [
+      "SocialFriendRespond",
+      "SocialOkResponse"
+    ],
+    "social/crews": [
+      "SocialEmptyRequest",
+      "SocialCrewsResponse"
+    ],
+    "social/crew-join": [
+      "SocialCrewJoin",
+      "SocialCrewJoinResponse"
+    ],
+    "worlds/invite": [
+      "WorldInvite",
+      "SocialOkResponse"
+    ],
+    "worlds/members": [
+      "WorldMembersRequest",
+      "SocialMembersResponse"
+    ]
+  },
+  "errors": {
+    "invalid_request": 400,
+    "invalid_grant": 400,
+    "authorization_pending": 400,
+    "slow_down": 400,
+    "unauthorized": 401,
+    "forbidden": 403,
+    "not_found": 404,
+    "conflict": 409,
+    "expired": 410,
+    "rate_limited": 429,
+    "server_error": 500
+  },
+  "commandTypes": [
+    "world.prepare",
+    "world.applyConfig",
+    "world.start",
+    "world.save",
+    "world.stop",
+    "world.backup"
+  ],
+  "startBlockers": [
+    "host_fenced",
+    "uncertain_command",
+    "already_running",
+    "not_prepared",
+    "not_applied"
+  ],
+  "handoverBlockers": [
+    "not_accepted",
+    "expired",
+    "host_changed",
+    "host_fenced",
+    "target_not_eligible",
+    "pending_commands",
+    "no_stop_evidence",
+    "started_after_stop",
+    "no_source_snapshot",
+    "no_verified_replica"
+  ],
+  "modStates": [
+    "downloaded",
+    "installed",
+    "active",
+    "missing",
+    "failed"
+  ],
+  "schemas": {
+    "PairStartRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "agentVersion": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "platform": {
+          "type": "string",
+          "const": "windows"
+        },
+        "codeChallenge": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43,128}$"
+        },
+        "codeChallengeMethod": {
+          "type": "string",
+          "const": "S256"
+        }
+      },
+      "required": [
+        "contract",
+        "deviceName",
+        "agentVersion",
+        "platform",
+        "codeChallenge",
+        "codeChallengeMethod"
+      ]
+    },
+    "PairStartResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "pairingId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "userCode": {
+          "type": "string",
+          "pattern": "^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "pollIntervalSec": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "pairingId",
+        "userCode",
+        "expiresAt",
+        "pollIntervalSec"
+      ]
+    },
+    "PairRedeemRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "pairingId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "codeVerifier": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._~-]{43,128}$"
+        }
+      },
+      "required": [
+        "contract",
+        "pairingId",
+        "codeVerifier"
+      ]
+    },
+    "PairRedeemResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "deviceCredential": {
+          "type": "string",
+          "pattern": "^shvd_[0-9a-f]{64}$"
+        },
+        "credentialExpiresAt": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "commands:read",
+              "commands:report",
+              "heartbeat"
+            ]
+          }
+        }
+      },
+      "required": [
+        "deviceId",
+        "deviceCredential",
+        "credentialExpiresAt",
+        "scopes"
+      ]
+    },
+    "Heartbeat": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "agentVersion": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "reported": {
+          "type": "object",
+          "properties": {
+            "prerequisites": {
+              "type": "object",
+              "properties": {
+                "freeDiskGb": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "freeMemoryGb": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "osSupported": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "games": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "installed": {
+                    "type": "boolean"
+                  },
+                  "buildId": {
+                    "type": "string",
+                    "maxLength": 40
+                  }
+                },
+                "required": [
+                  "installed"
+                ]
+              }
+            },
+            "worlds": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "process": {
+                    "type": "string",
+                    "enum": [
+                      "stopped",
+                      "starting",
+                      "running",
+                      "stopping",
+                      "crashed"
+                    ]
+                  },
+                  "appliedRevision": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "passwordProtected": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "process"
+                ]
+              }
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "contractMinor": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 99
+                },
+                "games": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "maxLength": 32
+                  },
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "branches": {
+                        "maxItems": 8,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_-]{1,32}$"
+                        }
+                      },
+                      "commands": {
+                        "maxItems": 6,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "world.prepare",
+                            "world.applyConfig",
+                            "world.start",
+                            "world.save",
+                            "world.stop",
+                            "world.backup"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "branches",
+                      "commands"
+                    ]
+                  }
+                },
+                "features": {
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "worldReport",
+                      "snapshotManifest",
+                      "handoverSource",
+                      "handoverTarget",
+                      "commandLease",
+                      "deletedWorlds"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "contractMinor"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "contract",
+        "agentVersion"
+      ]
+    },
+    "HeartbeatResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "serverTime": {
+          "type": "string"
+        },
+        "pendingCommands": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "nextHeartbeatSec": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "credentialExpiresAt": {
+          "type": "string"
+        },
+        "uncertainCommands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "commandId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "idempotencyKey": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "world.prepare",
+                  "world.applyConfig",
+                  "world.start",
+                  "world.save",
+                  "world.stop",
+                  "world.backup"
+                ]
+              },
+              "worldId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "commandId",
+              "idempotencyKey",
+              "type",
+              "worldId"
+            ]
+          }
+        },
+        "supersededWorlds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "worldId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "hostEpoch": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "worldId",
+              "hostEpoch"
+            ]
+          }
+        },
+        "contractMinor": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "handovers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "handoverId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "worldId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "source",
+                  "target"
+                ]
+              },
+              "hostEpoch": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "expiresAt": {
+                "type": "string"
+              },
+              "sourceSnapshot": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "snapshotId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "sha256": {
+                        "type": "string"
+                      },
+                      "sizeBytes": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "snapshotId",
+                      "sha256",
+                      "sizeBytes"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "handoverId",
+              "worldId",
+              "role",
+              "hostEpoch",
+              "expiresAt",
+              "sourceSnapshot"
+            ]
+          }
+        },
+        "deletedWorlds": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "worldId",
+              "deletedAt"
+            ],
+            "properties": {
+              "worldId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "deletedAt": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "serverTime",
+        "pendingCommands",
+        "nextHeartbeatSec",
+        "credentialExpiresAt",
+        "uncertainCommands",
+        "supersededWorlds"
+      ]
+    },
+    "Capabilities": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contractMinor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 99
+        },
+        "games": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "branches": {
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_-]{1,32}$"
+                }
+              },
+              "commands": {
+                "maxItems": 6,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "world.prepare",
+                    "world.applyConfig",
+                    "world.start",
+                    "world.save",
+                    "world.stop",
+                    "world.backup"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "branches",
+              "commands"
+            ]
+          }
+        },
+        "features": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "worldReport",
+              "snapshotManifest",
+              "handoverSource",
+              "handoverTarget",
+              "commandLease",
+              "deletedWorlds"
+            ]
+          }
+        }
+      },
+      "required": [
+        "contractMinor"
+      ],
+      "additionalProperties": false
+    },
+    "ConnectCommand": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "contract": {
+              "type": "number",
+              "const": 2
+            },
+            "payload": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "commandId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128
+            },
+            "worldId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worldRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hostEpoch": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "issuedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "type": {
+              "type": "string",
+              "const": "world.prepare"
+            }
+          },
+          "required": [
+            "contract",
+            "payload",
+            "commandId",
+            "idempotencyKey",
+            "worldId",
+            "worldRevision",
+            "hostEpoch",
+            "issuedAt",
+            "expiresAt",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "contract": {
+              "type": "number",
+              "const": 2
+            },
+            "payload": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "commandId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128
+            },
+            "worldId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worldRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hostEpoch": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "issuedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "type": {
+              "type": "string",
+              "const": "world.start"
+            }
+          },
+          "required": [
+            "contract",
+            "payload",
+            "commandId",
+            "idempotencyKey",
+            "worldId",
+            "worldRevision",
+            "hostEpoch",
+            "issuedAt",
+            "expiresAt",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "contract": {
+              "type": "number",
+              "const": 2
+            },
+            "payload": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "commandId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128
+            },
+            "worldId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worldRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hostEpoch": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "issuedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "type": {
+              "type": "string",
+              "const": "world.save"
+            }
+          },
+          "required": [
+            "contract",
+            "payload",
+            "commandId",
+            "idempotencyKey",
+            "worldId",
+            "worldRevision",
+            "hostEpoch",
+            "issuedAt",
+            "expiresAt",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "contract": {
+              "type": "number",
+              "const": 2
+            },
+            "payload": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "commandId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128
+            },
+            "worldId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worldRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hostEpoch": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "issuedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "type": {
+              "type": "string",
+              "const": "world.stop"
+            }
+          },
+          "required": [
+            "contract",
+            "payload",
+            "commandId",
+            "idempotencyKey",
+            "worldId",
+            "worldRevision",
+            "hostEpoch",
+            "issuedAt",
+            "expiresAt",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "contract": {
+              "type": "number",
+              "const": 2
+            },
+            "payload": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "commandId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128
+            },
+            "worldId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worldRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hostEpoch": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "issuedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "type": {
+              "type": "string",
+              "const": "world.applyConfig"
+            }
+          },
+          "required": [
+            "contract",
+            "payload",
+            "commandId",
+            "idempotencyKey",
+            "worldId",
+            "worldRevision",
+            "hostEpoch",
+            "issuedAt",
+            "expiresAt",
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "contract": {
+              "type": "number",
+              "const": 2
+            },
+            "payload": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "commandId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 128
+            },
+            "worldId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "worldRevision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "hostEpoch": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "issuedAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "expiresAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "type": {
+              "type": "string",
+              "const": "world.backup"
+            }
+          },
+          "required": [
+            "contract",
+            "payload",
+            "commandId",
+            "idempotencyKey",
+            "worldId",
+            "worldRevision",
+            "hostEpoch",
+            "issuedAt",
+            "expiresAt",
+            "type"
+          ]
+        }
+      ]
+    },
+    "CommandReport": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "commandId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "claimToken": {
+          "type": "string",
+          "pattern": "^shvc_[0-9a-f]{64}$"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "rejected"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "contract",
+        "commandId",
+        "claimToken",
+        "state"
+      ]
+    },
+    "CommandProgress": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "commandId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "claimToken": {
+          "type": "string",
+          "pattern": "^shvc_[0-9a-f]{64}$"
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "contract",
+        "commandId",
+        "claimToken"
+      ]
+    },
+    "ReconcileRequest": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "entries": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "commandId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "claimToken": {
+                "type": "string",
+                "pattern": "^shvc_[0-9a-f]{64}$"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "succeeded",
+                  "failed",
+                  "not_executed"
+                ]
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "commandId",
+              "claimToken",
+              "outcome"
+            ]
+          }
+        }
+      },
+      "required": [
+        "contract",
+        "entries"
+      ]
+    },
+    "ReconcileResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "commandId": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string",
+                "enum": [
+                  "reconciled",
+                  "conflict",
+                  "forbidden",
+                  "still_open",
+                  "invalid_request"
+                ]
+              }
+            },
+            "required": [
+              "commandId",
+              "result"
+            ]
+          }
+        }
+      },
+      "required": [
+        "results"
+      ]
+    },
+    "WorldReport": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "worldId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "hostEpoch": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,32}$"
+        },
+        "buildId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "mods": {
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^\\d{5,12}$"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "downloaded",
+                  "installed",
+                  "active",
+                  "missing",
+                  "failed"
+                ]
+              },
+              "version": {
+                "type": "string",
+                "maxLength": 40
+              }
+            },
+            "required": [
+              "id",
+              "state"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "contract",
+        "worldId",
+        "hostEpoch",
+        "branch",
+        "mods"
+      ]
+    },
+    "SnapshotReport": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "number",
+          "const": 2
+        },
+        "worldId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "hostEpoch": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "source",
+            "replica"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 68719476736
+        },
+        "sourceSnapshotId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "contract",
+        "worldId",
+        "hostEpoch",
+        "role",
+        "sha256",
+        "sizeBytes"
+      ]
+    },
+    "SocialEmptyRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {}
+    },
+    "SocialFriendRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "handle"
+      ],
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        }
+      }
+    },
+    "SocialFriendRespond": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "accept"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "accept": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SocialCrewJoin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inviteCode"
+      ],
+      "properties": {
+        "inviteCode": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      }
+    },
+    "WorldInvite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "worldId",
+        "userId"
+      ],
+      "properties": {
+        "worldId": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "userId": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      }
+    },
+    "WorldMembersRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "worldId"
+      ],
+      "properties": {
+        "worldId": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      }
+    },
+    "SocialFriendsResponse": {
+      "type": "object",
+      "required": [
+        "friends",
+        "incoming",
+        "outgoing"
+      ],
+      "properties": {
+        "friends": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "required": [
+              "userId"
+            ],
+            "properties": {
+              "userId": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "displayName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 200
+              },
+              "handle": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              },
+              "presence": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "required": [
+                  "online"
+                ],
+                "properties": {
+                  "online": {
+                    "type": "boolean"
+                  },
+                  "lastSeenAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64
+                  },
+                  "activity": {
+                    "enum": [
+                      "idle",
+                      "preparing",
+                      "starting",
+                      "hosting",
+                      "playing",
+                      null
+                    ]
+                  },
+                  "world": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "worldId"
+                        ],
+                        "properties": {
+                          "worldId": {
+                            "type": "string",
+                            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "maxLength": 200
+                          },
+                          "running": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "canJoin": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "passwordProtected": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "incoming": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "required": [
+              "requestId",
+              "userId"
+            ],
+            "properties": {
+              "requestId": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "userId": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "displayName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 200
+              },
+              "handle": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              },
+              "createdAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              }
+            }
+          }
+        },
+        "outgoing": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "required": [
+              "requestId",
+              "userId"
+            ],
+            "properties": {
+              "requestId": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "userId": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "displayName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 200
+              },
+              "handle": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              },
+              "createdAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              }
+            }
+          }
+        }
+      }
+    },
+    "SocialRequestResponse": {
+      "type": "object",
+      "required": [
+        "ok",
+        "requestId"
+      ],
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      }
+    },
+    "SocialOkResponse": {
+      "type": "object",
+      "required": [
+        "ok"
+      ],
+      "properties": {
+        "ok": {
+          "const": true
+        }
+      }
+    },
+    "SocialCrewsResponse": {
+      "type": "object",
+      "required": [
+        "crews"
+      ],
+      "properties": {
+        "crews": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "required": [
+              "crewId",
+              "name",
+              "members",
+              "worlds"
+            ],
+            "properties": {
+              "crewId": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 32
+              },
+              "members": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "userId"
+                  ],
+                  "properties": {
+                    "userId": {
+                      "type": "string",
+                      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 200
+                    },
+                    "handle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 64
+                    },
+                    "role": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 32
+                    },
+                    "canHost": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              },
+              "worlds": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "worldId",
+                    "name"
+                  ],
+                  "properties": {
+                    "worldId": {
+                      "type": "string",
+                      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "SocialCrewJoinResponse": {
+      "type": "object",
+      "required": [
+        "ok",
+        "crewId",
+        "name"
+      ],
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "crewId": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "SocialMembersResponse": {
+      "type": "object",
+      "required": [
+        "members"
+      ],
+      "properties": {
+        "privacy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 32
+        },
+        "crewId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "crewName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "members": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "required": [
+              "userId"
+            ],
+            "properties": {
+              "userId": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "displayName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 200
+              },
+              "handle": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 64
+              },
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 32
+              },
+              "canHost": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "SocialPresence": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "online"
+      ],
+      "properties": {
+        "online": {
+          "type": "boolean"
+        },
+        "lastSeenAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "activity": {
+          "enum": [
+            "idle",
+            "preparing",
+            "starting",
+            "hosting",
+            "playing",
+            null
+          ]
+        },
+        "world": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "worldId"
+              ],
+              "properties": {
+                "worldId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 200
+                },
+                "running": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "canJoin": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "passwordProtected": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "social": {
+    "contractMinor": 4,
+    "rateLimitPerMinute": 30,
+    "note": "Contract 2.4 social endpoints (POST, Device auth). Connect calls them only when the heartbeat's contractMinor is 4 or higher. From contract 2.5 each friend may carry presence {online, lastSeenAt, activity, world}; Connect shows it only when the heartbeat's contractMinor is 5 or higher.",
+    "presenceMinor": 5
+  },
+  "parity": {
+    "contractMinor": 8,
+    "feature": "appParity",
+    "rateLimitPerMinute": 30,
+    "note": "Contract 2.8 app parity (POST /api/public/connect/v1/<path>, Device auth). Connect calls these only when it advertised appParity in the heartbeat (contractMinor 8). Requests are strict; replies may add fields.",
+    "endpoints": {
+      "worlds/list": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "worlds"
+          ],
+          "properties": {
+            "worlds": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "required": [
+                  "worldId",
+                  "name",
+                  "status",
+                  "role"
+                ],
+                "properties": {
+                  "worldId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "game": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "mapId": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "status": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "statusLabel": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "role": {
+                    "type": "string",
+                    "maxLength": 20
+                  },
+                  "privacy": {
+                    "enum": [
+                      "private",
+                      "crew",
+                      "invite"
+                    ]
+                  },
+                  "crewId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64
+                  },
+                  "crewName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "hostDeviceId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64
+                  },
+                  "hostIsThisDevice": {
+                    "type": "boolean"
+                  },
+                  "hostName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "maxPlayers": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 255
+                  },
+                  "pve": {
+                    "type": "boolean"
+                  },
+                  "modsCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000
+                  },
+                  "passwordProtected": {
+                    "type": "boolean"
+                  },
+                  "updatedAt": {
+                    "type": "string",
+                    "maxLength": 40
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "worlds/get": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "worldId",
+            "name",
+            "revision",
+            "canEdit"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "game": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "mapId": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "privacy": {
+              "enum": [
+                "private",
+                "crew",
+                "invite"
+              ]
+            },
+            "crewId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 64
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "preset": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 20
+            },
+            "settings": {
+              "type": "object",
+              "maxProperties": 400,
+              "propertyNames": {
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+              },
+              "additionalProperties": {
+                "type": [
+                  "boolean",
+                  "integer",
+                  "number",
+                  "string"
+                ]
+              }
+            },
+            "mods": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "enabled"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9]{5,12}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "launch": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "branch"
+              ],
+              "properties": {
+                "branch": {
+                  "const": "public"
+                },
+                "flags": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                }
+              }
+            },
+            "role": {
+              "type": "string",
+              "maxLength": 20
+            },
+            "canEdit": {
+              "type": "boolean"
+            },
+            "catalogVersion": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ]
+            },
+            "iniOverrides": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 65536
+            },
+            "gameIniOverrides": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 65536
+            }
+          }
+        }
+      },
+      "worlds/create": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "mapId",
+            "privacy"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "mapId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "privacy": {
+              "enum": [
+                "private",
+                "crew",
+                "invite"
+              ]
+            },
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            },
+            "preset": {
+              "enum": [
+                "custom",
+                "relaxed",
+                "boosted"
+              ]
+            },
+            "settings": {
+              "type": "object",
+              "maxProperties": 400,
+              "propertyNames": {
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+              },
+              "additionalProperties": {
+                "type": [
+                  "boolean",
+                  "integer",
+                  "number",
+                  "string"
+                ]
+              }
+            },
+            "mods": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "enabled"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9]{5,12}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "hostThisDevice": {
+              "type": "boolean"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "worldId",
+            "revision"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      },
+      "worlds/update": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "expectedRevision"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "mapId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "settings": {
+              "type": "object",
+              "maxProperties": 400,
+              "propertyNames": {
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+              },
+              "additionalProperties": {
+                "type": [
+                  "boolean",
+                  "integer",
+                  "number",
+                  "string"
+                ]
+              }
+            },
+            "mods": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "enabled"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9]{5,12}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "launch": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "branch"
+              ],
+              "properties": {
+                "branch": {
+                  "const": "public"
+                },
+                "flags": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                }
+              }
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "revision"
+          ],
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      },
+      "worlds/privacy": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "privacy"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "privacy": {
+              "enum": [
+                "private",
+                "crew",
+                "invite"
+              ]
+            },
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "worlds/delete": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "confirmName"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "confirmName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "worlds/member-role": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "userId",
+            "role"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            },
+            "role": {
+              "enum": [
+                "player",
+                "admin"
+              ]
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "worlds/member-remove": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "userId"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "worlds/leave": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "worlds/backup": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "idempotencyKey"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "commandId": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        }
+      },
+      "worlds/snapshots": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "snapshots"
+          ],
+          "properties": {
+            "snapshots": {
+              "type": "array",
+              "maxItems": 10,
+              "items": {
+                "type": "object",
+                "required": [
+                  "snapshotId",
+                  "createdAt"
+                ],
+                "properties": {
+                  "snapshotId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_.:-]+$"
+                  },
+                  "role": {
+                    "enum": [
+                      "source",
+                      "replica",
+                      "crew_replica"
+                    ]
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "sizeBytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "hostEpoch": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "maxLength": 40
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "worlds/admin": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "action",
+            "idempotencyKey"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "action": {
+              "enum": [
+                "kick",
+                "ban",
+                "unban",
+                "broadcast",
+                "players"
+              ]
+            },
+            "steamId": {
+              "type": "string",
+              "pattern": "^7656119[0-9]{10}$"
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\r\\n]+$"
+            },
+            "idempotencyKey": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "kick",
+                      "ban",
+                      "unban"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "steamId"
+                ],
+                "not": {
+                  "required": [
+                    "message"
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "broadcast"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "message"
+                ],
+                "not": {
+                  "required": [
+                    "steamId"
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "players"
+                  }
+                }
+              },
+              "then": {
+                "allOf": [
+                  {
+                    "not": {
+                      "required": [
+                        "steamId"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "required": [
+                        "message"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "commandId": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        }
+      },
+      "worlds/admins": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "admins"
+          ],
+          "properties": {
+            "admins": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "required": [
+                  "userId"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_.:-]+$"
+                  },
+                  "displayName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "steamIdSet": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "worlds/steam-id": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId",
+            "steamId"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            },
+            "steamId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^7656119[0-9]{10}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "worlds/mark-stopped": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "worldId"
+          ],
+          "properties": {
+            "worldId": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "crews/create": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "crewId"
+          ],
+          "properties": {
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        }
+      },
+      "crews/delete": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "crewId"
+          ],
+          "properties": {
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "crews/leave": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "crewId"
+          ],
+          "properties": {
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "crews/kick": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "crewId",
+            "userId"
+          ],
+          "properties": {
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            },
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "crews/invite": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "crewId"
+          ],
+          "properties": {
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "inviteCode"
+          ],
+          "properties": {
+            "inviteCode": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 64
+            }
+          }
+        }
+      },
+      "crews/invite-rotate": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "crewId"
+          ],
+          "properties": {
+            "crewId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "inviteCode"
+          ],
+          "properties": {
+            "inviteCode": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 64
+            }
+          }
+        }
+      },
+      "social/friend-remove": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "userId"
+          ],
+          "properties": {
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "social/block": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "userId"
+          ],
+          "properties": {
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "social/unblock": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "userId"
+          ],
+          "properties": {
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      },
+      "social/blocked": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "blocked"
+          ],
+          "properties": {
+            "blocked": {
+              "type": "array",
+              "maxItems": 500,
+              "items": {
+                "type": "object",
+                "required": [
+                  "userId"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_.:-]+$"
+                  },
+                  "displayName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "handle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 40
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "social/search": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 40
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "players"
+          ],
+          "properties": {
+            "players": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "required": [
+                  "userId"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_.:-]+$"
+                  },
+                  "displayName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "handle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 40
+                  },
+                  "isFriend": {
+                    "type": "boolean"
+                  },
+                  "pending": {
+                    "enum": [
+                      "incoming",
+                      "outgoing",
+                      null
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "account/profile": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "displayName"
+          ],
+          "properties": {
+            "displayName": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 80
+            },
+            "handle": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 40
+            },
+            "appearOffline": {
+              "type": "boolean"
+            },
+            "hostOptOut": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "account/profile-set": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "displayName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "handle": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{3,20}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object"
+        }
+      },
+      "devices/list": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "devices"
+          ],
+          "properties": {
+            "devices": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "required": [
+                  "deviceId",
+                  "name"
+                ],
+                "properties": {
+                  "deviceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9_.:-]+$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "isThisDevice": {
+                    "type": "boolean"
+                  },
+                  "lastSeenAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 40
+                  },
+                  "online": {
+                    "type": "boolean"
+                  },
+                  "agentVersion": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 40
+                  },
+                  "revoked": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "devices/revoke": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deviceId"
+          ],
+          "properties": {
+            "deviceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "ok"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

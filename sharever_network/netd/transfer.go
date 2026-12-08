@@ -260,7 +260,7 @@ func (e *Engine) runFetch(ctx context.Context, j *fetchJob) {
 		return
 	}
 	j.set("done", "")
-	e.cfg.Logf("Received %s (%s) from %s", filepath.Base(j.dest), human(uint64(j.size)), j.from)
+	e.cfg.Logf("Received a world save (%s)", human(uint64(j.size)))
 }
 
 type fatalErr struct{ msg string }

@@ -142,7 +142,7 @@ def _receipt(root):
             or not isinstance(receipt.get("depotManifest"), str) or not receipt["depotManifest"].isdigit()
             or not isinstance(receipt.get("executableSha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", receipt["executableSha256"])):
-        raise PrepareError("Prepare ARK SE before starting a local world.")
+        raise PrepareError("Download the ARK server files first: press Get this PC ready on Home.")
     return SteamBuild(receipt["buildId"], receipt["depotManifest"], 0, 0), receipt["executableSha256"]
 
 
@@ -173,7 +173,7 @@ def build_note(root, *, manual=()):
     if not builds or server in builds:
         return ""
     return (f"Your ARK game (Steam build {', '.join(builds)}) and this server (build {server}) differ. "
-            "If ARK refuses to join, update ARK and prepare the server again.")
+            "If ARK won’t join, update ARK in Steam, then press Get this PC ready on Home again.")
 
 
 def check_install(root, map_name, *, manual=()):
@@ -181,7 +181,7 @@ def check_install(root, map_name, *, manual=()):
     if root.resolve() != root:
         raise PrepareError("Choose the direct path of the Sharever-managed installation before starting.")
     if not managed_marker_matches(root):
-        raise PrepareError("Prepare a Sharever-managed ARK SE installation first.")
+        raise PrepareError("Download the ARK server files first: press Get this PC ready on Home.")
     receipt_build, expected_image = _receipt(root)
     server = root / "server"
     # The install must still be exactly what preparation verified: a complete
@@ -190,9 +190,10 @@ def check_install(root, map_name, *, manual=()):
     with executable.open("rb") as data:
         digest = hashlib.file_digest(data, "sha256").hexdigest()
     if digest != expected_image:
-        raise PrepareError("The managed ARK executable changed. Prepare it again before starting.")
+        raise PrepareError("The ARK server files changed since Connect checked them. Press Get this PC ready on "
+                           "Home again, then start the world.")
     if not map_available(server, map_name):
-        raise PrepareError("Steam did not install the files for this map. Prepare ARK SE again.")
+        raise PrepareError("Steam didn’t download the files for this map. Press Get this PC ready on Home again.")
     return executable
 
 
@@ -220,7 +221,7 @@ def save_stamp(world):
         _check_path(path)
         info = path.stat()
         if not path.is_file() or info.st_size <= 0:
-            raise OSError("ARK is still writing a save file.")
+            raise OSError("ARK is still writing a save file. Try again in a few seconds.")
         files.append((path.name, info.st_size, info.st_mtime_ns, info.st_ino))
     return tuple(sorted(files))
 

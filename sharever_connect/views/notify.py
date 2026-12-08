@@ -11,7 +11,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Signal
 
-from .common import DIAGNOSTICS, HOSTING, NEWS, WORLDS
+from .common import DIAGNOSTICS, HOSTING, WORLDS
 
 
 @dataclass(frozen=True)
@@ -58,10 +58,6 @@ class Notifier(QObject):
         if prep is not None:
             prep.changed.connect(self.check_preparation)
             self.preparing = prep.busy
-        feed = getattr(ctx, "feed", None)
-        if feed is not None:
-            feed.changed.connect(self.check_news)
-            self.check_news()
         self.check()
 
     # Player intent ---------------------------------------------------------------------------
@@ -106,13 +102,16 @@ class Notifier(QObject):
         before, was_running, old_world, old_players = previous
         title = view.world_title() or "Your world"
         if before == "Starting" and word == "Hosting":
-            self.emit(Note("ready", "Your world is ready", f"{title} is live. Your crew can join now.", "success",
+            from .state import live_line
+            line = live_line(self.ctx)
+            text = f"{title} is live. " + ("Friends can join now." if line == "Friends can join." else line)
+            self.emit(Note("ready", "Your world is ready", text, "success",
                            "Join world", self.join, HOSTING))
         elif was_running is True and running is False:
             planned = self.stop_expected or self.saw_stopping or self.ctx.hosting.busy
             self.stop_expected = self.saw_stopping = False
             if not planned:
-                message = view.evidence.message or "The server closed without being asked to."
+                message = view.evidence.message or "The ARK server closed by itself."
                 self.emit(Note("crashed", "Server stopped unexpectedly", message, "error", "View details",
                                lambda: self.ctx.open_view(DIAGNOSTICS), DIAGNOSTICS))
                 return
@@ -154,8 +153,8 @@ class Notifier(QObject):
                  for member in world.members if member.state == "connected" and member.path}
         for key, path in paths.items():
             if path == "relay" and self.paths.get(key) == "direct":
-                self.emit(Note("relay", f"{key[1]} is on the relay now. Ping may be higher.", "", "info",
-                               page=HOSTING))
+                self.emit(Note("relay", f"{key[1]} is connected through the Sharever Relay, a backup route through "
+                                        "Sharever’s servers. Ping may be a bit higher.", "", "info", page=HOSTING))
         self.paths = paths
         problem = network.problem or next((world.problem for world in network.worlds if world.problem), "")
         before, self.network_problem = self.network_problem, problem
@@ -199,15 +198,6 @@ class Notifier(QObject):
                 name = handoff.world_name(item.get("world")) if handoff is not None else ""
                 self.emit(Note("copy_received", "World copy received", name, "success", page=HOSTING))
         self.copies = seen
-
-    def check_news(self):
-        """One "What's new" when a new release note arrives. The very first feed Connect sees is a baseline."""
-        feed = self.ctx.feed
-        new = feed.memory.remember(feed.feed.news_ids)
-        releases = [item for item in feed.feed.news if item.id in new and item.tag == "release"]
-        if releases:
-            self.emit(Note("whats_new", "What’s new in Sharever", releases[0].title, "info", "Open News",
-                           lambda: self.ctx.open_view(NEWS), NEWS, lifetime=8000))
 
     def completed(self, worlds, error, action):
         if not action:

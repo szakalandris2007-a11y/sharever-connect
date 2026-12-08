@@ -19,7 +19,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 log = logging.getLogger("sharever_connect.network")
 
@@ -36,17 +36,22 @@ MAX_TRANSFERS = 16
 STATES = ("off", "starting", "running", "restarting", "error")
 
 PROBLEMS = {
-    "start": "Sharever Network couldn’t start. Friends on your LAN can still join.",
-    "restarting": "Sharever Network stopped. Reconnecting…",
-    "port": "Another program is using a game port. Connect keeps trying.",
+    "start": "Sharever Network couldn’t start. Friends on your home network can still join. Restart Connect to try "
+             "again.",
+    "restarting": "Sharever Network stopped. Reconnecting, usually within a few seconds…",
+    "port": "Another program is using a network port the game needs. Connect keeps trying. Closing other game "
+            "servers may help.",
     "unauthorized": "Link this PC to Sharever again to use Sharever Network.",
-    "forbidden": ("Waiting for sharever.app to see the world running. Connect keeps trying; friends can "
-                  "join as soon as it does."),
-    "offline": "Can’t reach Sharever right now. Your crew stays connected and Connect keeps trying.",
+    "forbidden": ("sharever.app doesn’t let this PC into this world. Check on sharever.app that you’re a "
+                  "member of it; Connect keeps trying."),
+    "not_running": ("Waiting for sharever.app to see the world running. Connect keeps asking; friends can "
+                    "join as soon as it does."),
+    "offline": "Can’t reach Sharever right now. Your friends stay connected and Connect keeps trying.",
     "rate_limited": "Sharever is busy. Connect tries again in a minute.",
-    "backend": "Couldn’t update your crew list. Connect keeps trying.",
+    "backend": "Couldn’t update the list of friends who can connect. Connect keeps trying.",
     "netd": "Sharever Network isn’t answering. Connect keeps trying.",
-    "firewall": "Windows Firewall may block direct links. Your crew can still connect through Sharever’s relay.",
+    "firewall": "Windows Firewall may block direct connections. Your friends can still connect through the Sharever "
+                "Relay, a backup route with a slightly higher ping.",
 }
 
 
@@ -80,6 +85,7 @@ class WorldNetwork:
     self_path: str | None = None  # guest only: this PC's link to the host, "direct" | "relay"
     self_ping_ms: int | None = None   # guest only: ping to the host
     local_ports: tuple = ()       # guest only: (local, remote) port pairs netd actually mirrors on this PC
+    backend_error: str | None = None  # sharever.app's short error code for this world, None when fine
 
     def local_port(self, remote):
         """The port on this PC that mirrors the friend's ``remote`` port (the same one when not moved)."""
@@ -254,13 +260,21 @@ def summarize(raw):
             host_name=host.name if host is not None else None,
             self_path=host.path if host is not None and host.state == "connected" else None,
             self_ping_ms=host.ping_ms if host is not None and host.state == "connected" else None,
-            local_ports=_local_ports(session.get("localPorts")) if item["role"] == "guest" else ()))
+            local_ports=_local_ports(session.get("localPorts")) if item["role"] == "guest" else (),
+            backend_error=_code(item.get("backendError")) if state == "running" else None))
 
     return NetworkStatus(
         state=state, worlds=tuple(worlds), members=tuple(members),
         problem=_problem(state, sup, worlds), restarts=_int(sup.get("restarts")) or 0,
         transfers=_transfers(raw.get("transfers")),
         unauthorized="unauthorized" in {sup.get("backendError"), *(item.get("backendError") for item in wanted)})
+
+
+def _code(value):
+    """A backend error code as a short plain word (never free text from a reply), or None."""
+    if isinstance(value, str) and value and len(value) <= 40 and value.replace("_", "").isalnum():
+        return value
+    return "backend" if value else None
 
 
 def _local_ports(text):
@@ -315,8 +329,10 @@ def _world_problem(traffic, backend):
         return PROBLEMS["port"]
     if backend == "unauthorized":
         return PROBLEMS["unauthorized"]
-    if backend in ("forbidden", "not_running", "world_not_running"):
+    if backend == "forbidden":
         return PROBLEMS["forbidden"]
+    if backend in ("not_running", "world_not_running"):
+        return PROBLEMS["not_running"]
     if backend in ("network", "server_error"):
         return PROBLEMS["offline"]
     if backend == "rate_limited":

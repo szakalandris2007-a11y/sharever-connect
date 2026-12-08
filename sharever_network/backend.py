@@ -13,6 +13,21 @@ import urllib.request
 from typing import Callable, Protocol
 
 
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the device credential to wherever it points: refuse every one (HTTP error)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_RefuseRedirects())
+
+
+def open_without_redirects(request, timeout=None):
+    """``urlopen`` for calls that carry the device credential: a 3xx answer is an error, never followed."""
+    return _OPENER.open(request, timeout=timeout)
+
+
 class BackendError(Exception):
     def __init__(self, code: str, status: int | None = None):
         super().__init__(code)
@@ -53,10 +68,12 @@ class HttpBackend:
             headers={"Content-Type": "application/json", "Authorization": f"Device {token}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with open_without_redirects(req, timeout=self.timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
-            code = "server_error"
+            # The body's own code wins; without one, the HTTP status still says what happened.
+            code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "rate_limited"}.get(
+                e.code, "server_error")
             try:
                 code = json.loads(e.read() or b"{}").get("error") or code
             except (ValueError, OSError):

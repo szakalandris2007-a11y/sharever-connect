@@ -34,6 +34,7 @@ log = logging.getLogger("sharever_connect.crew_hosting")
 
 NOT_READY = "Get this PC ready to host first: Connect needs the ARK server files."
 NO_PEER = "None of your crew’s PCs with the newest save are online right now."
+NEWER_AGAIN = "The world was saved again on another PC while Connect fetched it. Try again to get that save."
 PULL_STALL = 3 * 60      # seconds without progress before Connect stops waiting for a crew PC
 PULL_LIMIT = 4 * 60 * 60  # a whole pull never takes longer than this
 
@@ -188,9 +189,13 @@ class CrewHosting:
         when = saved_text(copy.get("savedAt"), now) if copy else ""
         return f"Your copy is {when}" if when else "No copy on this PC yet"
 
-    def start_here(self, world_id, callback, *, continue_from_last=False):
+    def start_here(self, world_id, callback, *, continue_from_last=False, need_copy=True):
         """Bring in the copy, then claim the host. ``callback(epoch, error text, error code)`` on the UI thread.
-        Returns False when it can't start now (another one runs, a world runs here, no server files)."""
+        Returns False when it can't start now (another one runs, a world runs here, no server files).
+
+        Without ``need_copy`` (a world started from the sharever.app list) a PC with no copy claims right
+        away: a world that never ran needs none, and for one that ran, sharever.app answers
+        needs_latest_save with the save to fetch from the crew first."""
         if self.starting is not None or not self.available:
             return False
         engine = self.engine
@@ -201,7 +206,7 @@ class CrewHosting:
         if install is None:
             callback(None, NOT_READY, "not_ready")
             return False
-        if self.store.newest(world_id) is None:
+        if self.store.newest(world_id) is None and need_copy:
             callback(None, "There’s no copy of this world on this PC yet.", "no_copy")
             return False
         self.starting = world_id
@@ -244,6 +249,12 @@ class CrewHosting:
                 self.pulling = (world_id, None)
                 self.spawn(lambda: self._pull(world_id, latest), got)
                 return
+            if code == "needs_latest_save" and latest is not None and not continue_from_last:
+                # Don't promise a fetch that isn't coming: say what actually happened.
+                error = (NEWER_AGAIN if pulled else
+                         "Your copy isn’t the world’s newest save, and Connect can’t fetch saves from your crew on "
+                         "this PC right now. Start it on the PC that hosted it last, or try again after "
+                         "restarting Connect.")
             finish(epoch, error, code)
 
         def brought_in(_, error):
@@ -258,6 +269,8 @@ class CrewHosting:
         def start():
             if engine.run is not None:
                 finish(None, "Save and stop the world running on this PC first.", "busy")
+            elif self.store.newest(world_id) is None:   # nothing to bring in: claim (need_copy=False only)
+                brought_in(None, None)
             elif not self.submit(bring_in, brought_in):
                 finish(None, "Connect is busy with another step. Try again in a moment.", "busy")
                 return False

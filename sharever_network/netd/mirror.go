@@ -271,8 +271,26 @@ func closeAll(fs []*forwarder) {
 	}
 }
 
-// startHostShare forwards overlay traffic on the given ports to the local world.
-func startHostShare(tnet *netstack.Net, self netip.Addr, ports []uint16, stats *MirrorStats) ([]*forwarder, error) {
+// senderFilter turns an address check into a check of a UDP packet's sender (nil: everyone).
+func senderFilter(allow func(netip.Addr) bool) func(net.Addr) bool {
+	if allow == nil {
+		return nil
+	}
+	return func(a net.Addr) bool {
+		ua, ok := a.(*net.UDPAddr)
+		if !ok {
+			return false
+		}
+		ip, ok := netip.AddrFromSlice(ua.IP)
+		return ok && allow(ip.Unmap())
+	}
+}
+
+// startHostShare forwards overlay traffic on the given ports to the local world. With allow set,
+// only packets from those overlay addresses reach the world (the members of that world); every
+// other device on the Sharever Network is dropped.
+func startHostShare(tnet *netstack.Net, self netip.Addr, ports []uint16, stats *MirrorStats, allow func(netip.Addr) bool) ([]*forwarder, error) {
+	from := senderFilter(allow)
 	var out []*forwarder
 	for _, p := range ports {
 		l, err := tnet.ListenUDPAddrPort(netip.AddrPortFrom(self, p))
@@ -287,7 +305,7 @@ func startHostShare(tnet *netstack.Net, self netip.Addr, ports []uint16, stats *
 				return nil, err
 			}
 			return udpConnAdapter{c}, nil
-		}, nil, stats, nil))
+		}, from, stats, nil))
 	}
 	return out, nil
 }

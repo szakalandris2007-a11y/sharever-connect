@@ -127,7 +127,8 @@ class CommandWorker:
         if work and not work.begun and (current != work.device or self.now() >= work.deadline
                                         or self.journal.blocker(work.device, work.claim.scope)):
             work.lease.cancel()
-            self.complete(work, Outcome("rejected", "Authorization or lease ended before execution."))
+            self.complete(work, Outcome("rejected", "The request timed out before Connect could run it. Try again "
+                                                    "on sharever.app."))
         elif work and work.begun:
             if self.journal.blocker(work.device, work.claim.scope):
                 work.lease.cancel()  # the world moved to a newer host or revision: stop here
@@ -179,11 +180,14 @@ class CommandWorker:
         try:
             payload = parse_payload(claim)
         except CatalogVersionMismatch:
-            invalid = "Sharever Game Studio sent an unsupported ARK catalog version."
+            invalid = ("This world uses settings this version of Connect doesn’t know yet. Update Connect in "
+                       "Settings, then try again.")
         except (PrepareError, ValueError, TypeError, RecursionError):
-            invalid = "Unsupported command or invalid payload."
+            invalid = ("Connect didn’t understand that request from sharever.app. Update Connect in Settings, then "
+                       "try again.")
         if deadline <= self.now():
-            invalid = "The claim expired before execution."
+            invalid = ("The request from sharever.app timed out before Connect could run it. Try again on "
+                       "sharever.app.")
         blocker = self.journal.receive(self.identity, claim, valid=invalid is None)
         if blocker == "seen":
             return
@@ -206,7 +210,8 @@ class CommandWorker:
                 work.next_lease = self.now() + PROGRESS_AT_LEAST
                 return
             work.lease.cancel()
-            self.complete(work, Outcome("rejected", "Sharever declined the claim lease."))
+            self.complete(work, Outcome("rejected", "Sharever didn’t let this PC run that request. Nothing was "
+                                                    "changed here."))
             return
         try:
             expiry = timestamp(reply.body["expiresAt"])
@@ -216,7 +221,8 @@ class CommandWorker:
         except ProtocolError:
             work.lease.cancel()
             if not work.begun:
-                self.complete(work, Outcome("rejected", "Sharever returned an invalid claim lease."))
+                self.complete(work, Outcome("rejected", "Sharever sent an answer Connect couldn’t read. Nothing was "
+                                                        "changed here. Try again."))
             return
         if work.lease.is_set() or self.device.command_identity != work.device:
             return
@@ -229,10 +235,12 @@ class CommandWorker:
             self.complete(work, Outcome("rejected", "This world moved to a newer host or revision."))
             return
         if not self.journal.begun(work.device, work.claim.command_id, time.time()):
-            raise sqlite3.DatabaseError("Command intent was not committed.")
+            raise sqlite3.DatabaseError("Connect couldn’t record the request before running it. Nothing was "
+                                        "changed. Try again.")
         work.begun = True
         if not self.dispatch(work):
-            self.complete(work, Outcome("rejected", "The local game engine is busy. Try again."))
+            self.complete(work, Outcome("rejected", "Connect is busy with another server task. Try again in a "
+                                                    "moment."))
 
     def complete(self, work, result):
         if self.closed or self.work is not work:
@@ -244,7 +252,8 @@ class CommandWorker:
                 self.journal.incomplete(work.device, work.claim.command_id)
                 self.warning(NEEDS_REVIEW)
             elif not self.journal.finish(work.device, work.claim.command_id, result.state, result.detail, time.time()):
-                raise sqlite3.DatabaseError("Command outcome was not committed.")
+                raise sqlite3.DatabaseError("Connect couldn’t record how the request ended. Check the world’s "
+                                            "status on sharever.app.")
             if result.report is not None and work.device == self.identity:
                 world = work.claim.scope.world_id
                 # A players list (v2.3) and a world report are kept apart.

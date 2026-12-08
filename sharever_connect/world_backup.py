@@ -32,7 +32,7 @@ def backup_world(root, world, scope, command_id, cancel, progress):
     if destination.exists():
         raise PrepareError("A local backup already exists for this command.")
     if shutil.disk_usage(folder).free < sum(entry[1] for entry in stamp) + 32 * 1024**2:
-        raise PrepareError("Free some storage before making a world backup.")
+        raise PrepareError("There isn’t enough free space for a backup. Free some space and try again.")
     staged = None
     entries = []
     try:
@@ -51,11 +51,11 @@ def backup_world(root, world, scope, command_id, cancel, progress):
                         for block in _chunks(source, cancel):
                             copied += len(block)
                             if copied > length:
-                                raise PrepareError("The world changed during backup.")
+                                raise PrepareError("The world changed during the backup. Try again.")
                             digest.update(block)
                             target.write(block)
                     if copied != length:
-                        raise PrepareError("The world changed during backup.")
+                        raise PrepareError("The world changed during the backup. Try again.")
                     entries.append({"name": name, "size": length, "sha256": digest.hexdigest()})
                 metadata = json.dumps({"version": 1, "worldId": scope.world_id, "revision": scope.revision,
                                        "hostEpoch": scope.epoch, "map": world.map, "files": entries},
@@ -63,10 +63,10 @@ def backup_world(root, world, scope, command_id, cancel, progress):
                 archive.writestr("backup.json", metadata)
             file.flush()
             os.fsync(file.fileno())
-        progress("Verifying world backup")
+        progress("Checking the backup")
         with ZipFile(staged) as archive:
             if archive.read("backup.json") != metadata:
-                raise PrepareError("The backup manifest did not verify.")
+                raise PrepareError("The backup didn’t pass Connect’s check. Try again.")
             for entry in entries:
                 check_cancel(cancel)
                 digest = hashlib.sha256()
@@ -74,9 +74,9 @@ def backup_world(root, world, scope, command_id, cancel, progress):
                     for block in _chunks(source, cancel):
                         digest.update(block)
                 if digest.hexdigest() != entry["sha256"]:
-                    raise PrepareError("The backup contents did not verify.")
+                    raise PrepareError("The backup didn’t pass Connect’s check. Try again.")
         if stamp != save_stamp(world):
-            raise PrepareError("The world changed during backup.")
+            raise PrepareError("The world changed during the backup. Try again.")
         check_cancel(cancel)
         # Windows rename is exclusive when the destination already exists.
         if os.name == "nt":

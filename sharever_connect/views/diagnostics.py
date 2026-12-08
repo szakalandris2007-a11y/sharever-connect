@@ -80,6 +80,22 @@ class CheckRow(QWidget):
         self.setAccessibleName(f"{title}: {detail}")
 
 
+PRIVATE_OK = "Only friends through Sharever Network can reach it"
+PRIVATE_UNKNOWN = "Checked each time a world starts"
+PRIVATE_BAD = "Connect couldn’t confirm it’s closed to the internet. Stop the world and start it again"
+
+
+def privacy_check(ctx):
+    """("Private world", ...): the running server's ports answer only Sharever Network (ark_firewall)."""
+    engine = getattr(getattr(ctx, "hosting", None), "engine", None)
+    if engine is None or not hasattr(engine, "protection_ok"):
+        return None
+    if getattr(engine, "run", None) is None:
+        return ("Private world", PRIVATE_UNKNOWN, "neutral")
+    return ("Private world", PRIVATE_OK, "success") if engine.protection_ok is True else (
+        "Private world", PRIVATE_BAD, "warning")
+
+
 class DiagnosticsView(QWidget):
     def __init__(self, ctx):
         super().__init__()
@@ -100,7 +116,7 @@ class DiagnosticsView(QWidget):
         checks, checks_layout = card(spacing=0, margins=(0, 4, 0, 4))
         grid = QGridLayout()
         grid.setSpacing(0)
-        self.rows = [CheckRow() for _ in range(6)]
+        self.rows = [CheckRow() for _ in range(8)]
         for index, item in enumerate(self.rows):
             grid.addWidget(item, index // 2, index % 2)
         grid.setColumnStretch(0, 1)
@@ -187,7 +203,10 @@ class DiagnosticsView(QWidget):
             results.append(("Notification area", "Available" if QSystemTrayIcon.isSystemTrayAvailable()
                             else "Unavailable. Closing the window quits Connect", "success"
                             if QSystemTrayIcon.isSystemTrayAvailable() else "warning"))
-        return results[:6]
+        privacy = privacy_check(ctx)
+        if privacy is not None:
+            results.append(privacy)
+        return results[:8]
 
     def refresh(self, *_):
         self.results = self.checks()

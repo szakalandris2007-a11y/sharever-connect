@@ -90,7 +90,7 @@ class PayloadTests(unittest.TestCase):
         self.assertIsNone(parse_payload(claim("world.players")).command.argument)
         bad = [claim("world.kick"), claim("world.kick", steamId=ALICE, extra=1), claim("world.kick", steamId=12),
                claim("world.ban", steamId="123"), claim("world.broadcast", message="two\nlines"),
-               claim("world.broadcast", message=5), claim("world.players", steamId=ALICE),
+               claim("world.broadcast", message=5), claim("world.broadcast", message="hi|DoExit"), claim("world.players", steamId=ALICE),
                claim("world.admins", steamIds=[ALICE, ALICE]), claim("world.admins", steamIds=ALICE),
                claim("world.admins", steamIds=[f"7656119{index:010d}" for index in range(51)]),
                SimpleNamespace(kind="world.kick", scope=SCOPE, payload=BASE | {"hostEpoch": 3, "steamId": ALICE})]
@@ -203,7 +203,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual((outcome.state, outcome.detail), ("failed", "This world is not running on this PC."))
         host = FakeHost(self.root)
         host.worlds[KEY] = World(KEY, "TheIsland", "Crew Island", str(self.root), studio=True, managed_epoch=1)
-        self.assertEqual(self.run_command(host, "world.players").detail, "This PC has no matching Studio world.")
+        self.assertEqual(self.run_command(host, "world.players").detail, "This PC doesn’t have this world yet. Start the world to set it up here.")
 
     def test_admin_list_goes_to_the_studio_worlds_own_copy(self):
         configs = WorldConfigs(self.root)

@@ -7,27 +7,33 @@ A visit names its world and host (world_name, host_name) and this PC's link to t
 Crew worlds come from HostingJobs.crew_worlds and handovers from evidence.handovers.
 """
 
+import time
+
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..components import Activity, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label
+from ..local import Event
 from .common import map_badge
-from .state import (RELAY_COPY_NOTE, TRANSFER_TITLES, TRANSFER_WORDS, map_name, replica_text, seconds_left_text,
+from .state import (OFFLINE_JOIN, appearing_offline, RELAY_COPY_NOTE, TRANSFER_TITLES, TRANSFER_WORDS, map_name, replica_text, seconds_left_text,
                     transfer_detail, transfer_tip)
 
-RELAY_TIP = "Going through the Sharever Relay. Works fine, a bit more ping."
-DIRECT_TIP = "A direct link between your PCs."
+RELAY_TIP = ("Connected through the Sharever Relay, a backup route through Sharever’s servers. It works fine, with "
+             "a slightly higher ping (delay).")
+DIRECT_TIP = "A direct connection between your PCs."
 
 FIREWALL_TITLE = "Sharever Network needs one-time Windows permission"
-FIREWALL_BODY = "It only lets Sharever’s network program through the firewall. It does not open your PC."
-FIREWALL_DECLINED = "Without it, friends may connect through the Sharever Relay only (higher ping)."
-FIREWALL_WAITING = "Waiting for Windows…"
+FIREWALL_BODY = "It only lets Sharever’s network program through the firewall. It doesn’t open your PC to the internet."
+FIREWALL_DECLINED = ("Without it, friends can still connect, but only through the Sharever Relay, a backup route "
+                     "with a slightly higher ping.")
+FIREWALL_WAITING = "Waiting for you to answer the Windows prompt…"
 FIREWALL_DONE = "Network permission set. Direct connections are on."
 FIREWALL_UNASKED = "Windows didn’t ask this time. Try again in a moment."
-FIREWALL_ROW = "Allow Sharever Network through Windows Firewall so your crew can connect directly."
-FIREWALL_ROW_DECLINED = "Windows Firewall permission is off. Your crew connects through the Sharever Relay."
+FIREWALL_ROW = "Allow Sharever Network through Windows Firewall so your friends can connect directly."
+FIREWALL_ROW_DECLINED = ("Windows Firewall permission is off, so your friends connect through the Sharever Relay, a "
+                         "backup route with a slightly higher ping.")
 
-EMPTY_CREW = "No one’s here yet. Share your world and your crew shows up here."
+EMPTY_CREW = "No one’s here yet. When friends join, they show up here."
 
 MEMBER_STATES = {
     "connected": ("Connected", "success"),
@@ -38,7 +44,7 @@ MEMBER_STATES = {
 WARNINGS = {
     "relay": "Going through the Sharever Relay",
     "high_ping": "High ping",
-    "very_high_ping": "Very high ping",
+    "very_high_ping": "Very high ping (delay)",
     "packet_loss": "Some data is getting lost",
     "unstable": "The connection is unstable",
 }
@@ -90,8 +96,20 @@ def host_of(visit):
     return host.name if host is not None else ""
 
 
-def visit_state(visit):
+# sharever.app answers that settle by themselves while a join gets going: no red until this long.
+# "forbidden" isn't one of them since 2.10: it means this player isn't allowed in, and says so at once.
+SETTLING_CODES = ("not_running", "world_not_running")
+JOIN_GRACE_S = 60
+SETTLING_TEXT = "Getting connection details from sharever.app… usually under 30 seconds"
+SETTLING_TIP = ("Connect asks sharever.app for the host PC’s address, then connects to it directly or through "
+                "the Sharever Relay. This usually takes 10–30 seconds after the world shows as Running.")
+STUCK_HINT = " If it stays like this, ask {host} to check the world is running in their Connect, then leave and join again."
+
+
+def visit_state(visit, settling=False):
     """(word, tone) for the friend's world this PC visits."""
+    if settling:
+        return "Connecting…", "warning"
     if visit.problem:
         return "Needs attention", "error"
     if visit.game_traffic == "on" and visit.active_game_sessions > 0:
@@ -119,8 +137,8 @@ def visit_link(visit):
     return path, (max(pings) if pings else None)
 
 
-PORTS_TIP = ("Sharever Network mirrors your friend’s world on these ports of this PC, "
-             "so it never clashes with a world you host yourself.")
+PORTS_TIP = ("Sharever Network gives your friend’s world its own ports (network numbers) on this PC, so it "
+             "never clashes with a world you host yourself.")
 
 
 def port_lines(visit, target=None):
@@ -469,6 +487,29 @@ class VisitCard(QWidget):
         self.technical = Collapsible("Technical details", ports)
         self.technical.setObjectName("")  # sits inside this card, not a card of its own
         layout.addWidget(self.technical)
+        self.since = {}        # world id -> when this PC started visiting it (monotonic seconds)
+        self.reported = {}     # world id -> the backend code last written to Diagnostics
+        self.grace = QTimer(self)
+        self.grace.setSingleShot(True)
+        self.grace.timeout.connect(self.refresh)
+
+    def settling(self, visit):
+        """True while sharever.app's "not yet" is a normal short wait, not a problem worth red text."""
+        started = self.since.setdefault(visit.world, time.monotonic())
+        left = JOIN_GRACE_S - (time.monotonic() - started)
+        if visit.backend_error in SETTLING_CODES and visit.members_connected == 0 and left > 0:
+            self.grace.start(int(left * 1000) + 50)
+            return True
+        return False
+
+    def report(self, visit):
+        """One Diagnostics line each time sharever.app's answer for the visited world changes."""
+        code = visit.backend_error or "ok"
+        if self.reported.get(visit.world, "ok") != code:
+            self.reported[visit.world] = code
+            diagnostics = getattr(self.ctx, "diagnostics", None)
+            if diagnostics is not None:
+                diagnostics.record(Event.NETWORK_BACKEND, code=code, role="guest")
 
     def leave_or_cancel(self):
         network = network_of(self.ctx)
@@ -509,21 +550,28 @@ class VisitCard(QWidget):
         self.leave.setText("Leave world")
         name = visit_name(self.ctx, visit)
         self.title.setText(f"Visiting {name}")
-        word, tone = visit_state(visit)
+        self.report(visit)
+        settling = self.settling(visit)
+        word, tone = visit_state(visit, settling)
         self.pill.set(word, tone)
         host = host_of(visit)
         count = visit.members_connected
-        crew = f"{count} {'player' if count == 1 else 'players'} connected" if count else "Nobody connected yet"
+        crew = (SETTLING_TEXT if settling else
+                f"{count} {'player' if count == 1 else 'players'} connected" if count else "Nobody connected yet")
         self.meta.setText(f"Hosted by {host} · {crew}" if host else crew)
+        self.meta.setToolTip(SETTLING_TIP if settling else "")
         path, ping = visit_link(visit)
         set_path(self.path, path)
         self.ping.setText(ping_text(ping))
         self.ping.setVisible(bool(self.ping.text()))
-        self.problem.setText(visit.problem)
-        self.problem.setVisible(bool(visit.problem))
+        problem = "" if settling else visit.problem
+        if problem and visit.backend_error in SETTLING_CODES:
+            problem += STUCK_HINT.format(host=host or "the host")
+        self.problem.setText(problem)
+        self.problem.setVisible(bool(problem))
         leavable = can_leave(self.ctx.hosting)
         self.leave.setEnabled(leavable)
-        self.leave.setToolTip("Stops visiting. Your own world keeps running." if leavable else "Coming soon")
+        self.leave.setToolTip("Leave this world. Your own world keeps running." if leavable else "Coming soon")
         lines = port_lines(visit, getattr(self.ctx.hosting, "join_target", None))
         self.ports.setText("\n".join(lines))
         self.technical.setVisible(bool(lines))
@@ -546,10 +594,16 @@ def crew_error_text(error):
 
 def join_friend(ctx, world):
     """Join a friend's world through Sharever Network; the visit card takes over from here."""
+    from .state import appearing_offline
     hosting = ctx.hosting
     target = world.target()
     join = getattr(hosting, "request_join_friend", None)
+    if appearing_offline(ctx):
+        return False
     if target is None or not callable(join) or getattr(hosting, "joining", False):
+        return False
+    from .mods import check_before_join
+    if not check_before_join(ctx, world.world_id, world.name, ctx.window):
         return False
     started = bool(join(target))
     if started and hasattr(hosting, "changed"):
@@ -578,7 +632,7 @@ class CrewWorldsCard(QWidget):
         empty_layout.setSpacing(6)
         self.empty_text = label(CREW_EMPTY, "muted", wrap=True)
         empty_layout.addWidget(self.empty_text)
-        self.web = button("Open Sharever web", lambda: ctx.open_web("/app/worlds"), "link")
+        self.web = button("Open sharever.app", lambda: ctx.open_web("/app/worlds"), "link")
         self.web.setToolTip("See and share worlds on sharever.app")
         empty_layout.addWidget(self.web, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.empty)
@@ -590,7 +644,15 @@ class CrewWorldsCard(QWidget):
         self.error.setAccessibleName("Crew worlds note")
         layout.addWidget(self.error)
         self.joins = {}
+        self.mods = {}
         self.shown = None
+        model = getattr(ctx, "client_mods", None)
+        if model is not None:
+            model.changed.connect(self.refresh_mods)
+
+    def refresh_mods(self):
+        for line in self.mods.values():
+            line.refresh()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -621,14 +683,19 @@ class CrewWorldsCard(QWidget):
                 if item.widget():
                     item.widget().deleteLater()
             self.joins = {}
+            self.mods = {}
             for world in worlds:
                 self.rows.addWidget(divider())
                 self.rows.addWidget(self.row(world))
         for world in worlds:
-            self.update_join(self.joins[world.world_id], world, joining)
+            self.update_join(self.joins[world.world_id], world, joining, self.ctx)
+        mods = getattr(self.ctx, "client_mods", None)
+        if mods is not None:
+            mods.track([(world.world_id, world.name) for world in worlds])
+        self.refresh_mods()
 
     @staticmethod
-    def update_join(join, world, joining):
+    def update_join(join, world, joining, ctx=None):
         """Join is on only for a world that is running (exactly True) and reachable (ports known)."""
         host = world.host_name or "Your friend"
         if world.running is not True:
@@ -636,7 +703,10 @@ class CrewWorldsCard(QWidget):
             join.setToolTip(f"{host} isn’t hosting right now.")
         elif world.target() is None:
             join.setEnabled(False)
-            join.setToolTip("Connect can’t reach this world yet. Try again in a moment.")
+            join.setToolTip("Connect can’t reach this world yet. Try again in a few seconds.")
+        elif ctx is not None and appearing_offline(ctx):
+            join.setEnabled(False)
+            join.setToolTip(OFFLINE_JOIN)
         else:
             join.setEnabled(not joining)
             join.setToolTip("Finish joining the other world first" if joining else
@@ -656,6 +726,10 @@ class CrewWorldsCard(QWidget):
             words.addWidget(label(NOT_RUNNING, "small"))
         detail = [f"hosted by {world.host_name}" if world.host_name else "", map_name(world.map) if world.map else ""]
         words.addWidget(label(" · ".join(part for part in detail if part), "small"))
+        from .mods import ModsLine
+        mods = ModsLine(self.ctx, world.world_id, world.name)
+        words.addWidget(mods)
+        self.mods[world.world_id] = mods
         layout.addLayout(words, 1)
         state = QHBoxLayout()
         state.setSpacing(6)
@@ -666,7 +740,7 @@ class CrewWorldsCard(QWidget):
         join = button("Join", lambda checked=False, w=world: join_friend(self.ctx, w), "primary", "Play")
         join.setMinimumWidth(96)
         join.setAccessibleName(f"Join {world.name}")
-        self.update_join(join, world, bool(getattr(self.ctx.hosting, "joining", False)))  # never enabled by default
+        self.update_join(join, world, bool(getattr(self.ctx.hosting, "joining", False)), self.ctx)  # never enabled by default
         layout.addWidget(join)
         self.joins[world.world_id] = join
         line.setAccessibleName(f"{world.name}, {'online' if running else 'offline'}")
@@ -686,10 +760,10 @@ def handoff_words(handoff):
     """(title, detail, tone) for a Handoff."""
     world = handoff.world or "this world"
     if handoff.stage == "handing_off":
-        return "Handing off…", handoff.step or f"Getting {world} ready for its next host.", "warning"
+        return "Changing host…", handoff.step or f"Getting {world} ready for its next host.", "warning"
     if handoff.stage == "progress":
         parts = [f"{round(100 * (handoff.done or 0))}%", handoff.step, seconds_left_text(handoff.seconds_left)]
-        title = f"Receiving {world}" if handoff.role == "target" else f"Handing off {world}"
+        title = f"Receiving {world}" if handoff.role == "target" else f"Sending {world} to its new host"
         return title, " · ".join(part for part in parts if part), "warning"
     if handoff.stage == "ready":
         if handoff.role == "source":
@@ -700,7 +774,7 @@ def handoff_words(handoff):
     error = handoff.error or "Nothing was lost. Try again."
     if handoff.retrying:
         return HANDOFF_RETRYING, error, "warning"
-    return "The handoff didn’t finish", error, "error"
+    return "The host change didn’t finish", error, "error"
 
 
 class HandoffRow(QWidget):
@@ -729,10 +803,10 @@ class HandoffRow(QWidget):
         line.addWidget(self.open, 0, Qt.AlignmentFlag.AlignVCenter)
         line.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
-        self.activity = Activity("Handoff in progress")
+        self.activity = Activity("Host change in progress")
         layout.addWidget(self.activity)
         self.meter = Meter()
-        self.meter.setAccessibleName("Handoff progress")
+        self.meter.setAccessibleName("Host change progress")
         layout.addWidget(self.meter)
         self.handoff = None
 
@@ -756,7 +830,7 @@ class HandoffRow(QWidget):
         self.open.setVisible(handoff.stage == "ready" and handoff.role != "source")
         self.retry.setVisible(handoff.stage == "failed")
         self.retry.setEnabled(not handoff.retrying)
-        self.retry.setToolTip("Connect is already trying again" if handoff.retrying else "Try the handoff again now")
+        self.retry.setToolTip("Connect is already trying again" if handoff.retrying else "Try the host change again now")
         self.setAccessibleName(" · ".join(part for part in (title, detail) if part))
 
 
@@ -778,7 +852,7 @@ class HandoffCard(QWidget):
         top.addWidget(self.eyebrow)
         top.addStretch()
         self.safe = Pill(SAFE_PILL, "success")
-        self.safe.setToolTip("Your crew has your world. Turning off this PC won’t interrupt anyone.")
+        self.safe.setToolTip("Your crew has a copy of your world, so turning off this PC won’t interrupt anyone.")
         top.addWidget(self.safe)
         layout.addLayout(top)
         self.list = QVBoxLayout()

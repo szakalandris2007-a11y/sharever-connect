@@ -82,7 +82,7 @@ CASES = {
 class SchemaTests(unittest.TestCase):
     def test_every_endpoint_has_cases_and_is_pinned(self):
         self.assertEqual(set(CASES), set(V28))
-        pinned = json.loads((ROOT / "contracts" / "connect-contract.v2.json").read_text(encoding="utf-8"))["parity"]
+        pinned = json.loads((ROOT / "contracts" / "connect-wire.v2.json").read_text(encoding="utf-8"))["parity"]
         self.assertEqual(pinned["contractMinor"], 8)
         self.assertEqual(pinned["feature"], "appParity")
         for path, (request, reply) in V28.items():

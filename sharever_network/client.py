@@ -81,7 +81,7 @@ class NetdClient:
         return json.loads(raw) if raw else None
 
     def status(self) -> dict:
-        return self._call("GET", "/v1/status", auth=False)
+        return self._call("GET", "/v1/status")   # netd 0.4.1+ requires the token here too
 
     def identity(self) -> dict:
         return self._call("GET", "/v1/identity")

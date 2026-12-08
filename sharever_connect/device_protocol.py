@@ -11,14 +11,18 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-_CONTRACT_PATH = Path(__file__).resolve().parents[1] / "contracts" / "connect-contract.v2.json"
+# Connect checks the wire against connect-wire.v2.json: the v2.2 export plus the additions below. It
+# stays tolerant on purpose (a newer site may add fields; an older one leaves out later ones).
+# contracts/connect-contract.v2.json is the site's own current export (2.10), pinned for the tests,
+# which check that everything Connect sends is valid there too.
+_CONTRACT_PATH = Path(__file__).resolve().parents[1] / "contracts" / "connect-wire.v2.json"
 _CONTRACT = json.loads(_CONTRACT_PATH.read_text(encoding="utf-8"))
 MAJOR = _CONTRACT["contract"]
 # Contract v2.3 (docs/admin-commands-v2.3.md) adds the admin commands and worlds/players on top of the
 # checked-in v2.2 export. Connect offers them only to a server that answers with contractMinor >= 3.
 MINOR = max(_CONTRACT["contractMinor"], 3)
 ADMIN_MINOR = 3
-AGENT_VERSION = "0.3.8"
+AGENT_VERSION = "0.4.4"
 COMMAND_ENDPOINTS = ("commands/claim", "commands/progress", "commands/result", "commands/reconcile")
 ENDPOINTS = ("pair/start", "pair/redeem", "heartbeat", "credential/rotate", "worlds/report", "snapshots/report",
              "worlds/players", *COMMAND_ENDPOINTS)
@@ -38,6 +42,9 @@ CREW_MINOR = 7
 V27_FEATURES = ("crewReplicas",)
 PARITY_MINOR = 8                       # contract 2.8: manage worlds, crews, friends, profile and devices from Connect
 V28_FEATURES = ("appParity",)
+# Contract 2.10: hostOnline/canJoin on worlds, reason words on 401/403/409/410, baseUrl + basePath.
+# Connect reads all of them, so it says so to a site that speaks 2.10.
+SITE_MINOR = 10
 ADMIN_COMMAND_TYPES = ("world.players", "world.kick", "world.ban", "world.unban", "world.broadcast", "world.admins")
 
 
@@ -164,6 +171,7 @@ class Reply:
     error: str = "connection_lost"
     retry_after: float = 0
     server_date: float | None = None
+    reason: str | None = None   # 2.10: why a credential was refused, "revoked" or "expired"
 
 
 def new_pkce():
@@ -250,6 +258,16 @@ def _invalid_constant(_):
     raise ValueError("Invalid JSON number")
 
 
+def _credential_reason(raw):
+    """"revoked" or "expired" from a refused call's JSON body (2.10), else None. Never trusted for more."""
+    try:
+        body = json.loads(raw.decode("utf-8")) if raw and len(raw) <= 4096 else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    reason = body.get("reason") if isinstance(body, dict) else None
+    return reason if reason in ("revoked", "expired") else None
+
+
 def decode_reply(endpoint, status, headers, raw, now):
     if len(raw) > CLAIM_RESPONSE_LIMIT:
         return Reply(status, error="protocol_error")
@@ -261,7 +279,8 @@ def decode_reply(endpoint, status, headers, raw, now):
         retry_date = http_date(retry)
         retry_after = max(0, retry_date - (server_date if server_date is not None else now)) if retry_date else 0
     if status == 401:
-        return Reply(status, error="unauthorized", retry_after=retry_after, server_date=server_date)
+        return Reply(status, error="unauthorized", retry_after=retry_after, server_date=server_date,
+                     reason=_credential_reason(raw))
     if status == 429:
         return Reply(status, error="rate_limited", retry_after=retry_after, server_date=server_date)
     if status == 0 or status >= 500:
@@ -279,7 +298,8 @@ def decode_reply(endpoint, status, headers, raw, now):
             error = body.get("error")
             if isinstance(error, str) and (_CONTRACT["errors"].get(error) == status
                                           or (status, error) == (413, "invalid_request")):
-                return Reply(status, error=error, retry_after=retry_after, server_date=server_date)
+                return Reply(status, error=error, retry_after=retry_after, server_date=server_date,
+                             reason=_credential_reason(raw))
     except (ValueError, ProtocolError, RecursionError):
         pass
     return Reply(status, error="protocol_error")

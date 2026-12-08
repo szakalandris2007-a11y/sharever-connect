@@ -108,7 +108,9 @@ class PreparationJobs(QObject):
             except PrepareError as error:
                 self.finished.emit(None, str(error))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                self.finished.emit(None, "Preparation could not finish. Check the managed folder and try again.")
+                self.finished.emit(None, "The server files couldn’t be downloaded. Check your free space, or pick "
+                                         "another drive in Settings → Files on this PC → Server storage → Change…, "
+                                         "then try again.")
             else:
                 self.finished.emit(result, "")
 
@@ -190,7 +192,8 @@ def preparation_panel(jobs, parent):
             jobs.save_paths()
         except OSError:
             dialog(parent, "Couldn’t save your changes",
-                   "Connect can use these settings for this session. Check access to your Windows user folder.",
+                   "Connect uses them until it closes, but they won’t be kept. Check that Connect can write to your "
+                   "Windows user folder.",
                    warning=True)
 
     def change_sharing(enabled):
@@ -252,7 +255,7 @@ def preparation_panel(jobs, parent):
 
     def cancel():
         stop.setEnabled(False)
-        result_text.setText("Canceling after the current safe step…")
+        result_text.setText("Cancelling after the current step, usually within a few seconds…")
         jobs.cancel.set()
 
     def update(current):
@@ -285,7 +288,7 @@ def preparation_panel(jobs, parent):
 
     prepare = button("Prepare ARK SE", confirm, "primary")
     prepare.setToolTip("Download dedicated server files for hosting" if windows_supported()
-                       else "Server preparation requires native Windows 11 x64.")
+                       else "Hosting needs Windows 10 or 11, 64-bit.")
     prepare.setEnabled(False)
     stop = button("Cancel preparation", cancel)
     stop.hide()

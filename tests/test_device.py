@@ -162,6 +162,19 @@ class DeviceTests(unittest.TestCase):
         self.assertIn("unlinked on sharever.app", self.session.connection.detail)
         self.assertFalse(self.session.check_now())  # nothing to check without a link
 
+    def test_a_refused_credential_says_why_and_an_expired_one_renews_quietly(self):
+        self.seed()
+        self.heartbeat(300)
+        self.assertTrue(self.session.check_now())
+        self.f.advance(0)
+        self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "expired"})   # 2.10
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+        self.f.advance(0)
+        self.assertEqual(self.f.requests[-1][0], "credential/rotate")           # renewing, not unlinking
+        self.reply("credential/rotate", 401, {"error": "unauthorized", "reason": "revoked"})
+        self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
+        self.assertIn("removed from your account", self.session.connection.detail)
+
     def test_a_web_world_change_is_reported_within_seconds(self):
         # A world stopped in Connect must not stay "running" on sharever.app until the next heartbeat.
         self.seed()
@@ -273,6 +286,25 @@ class DeviceTests(unittest.TestCase):
         self.f.advance(1)
         self.assertEqual(sent()["capabilities"]["contractMinor"], 7)
         self.assertIn("crewReplicas", sent()["capabilities"]["features"])
+
+    def test_a_2_10_site_hears_contract_minor_10_and_the_heartbeat_fits_its_schema(self):
+        from jsonschema import Draft202012Validator
+
+        site = json.loads((Path(__file__).resolve().parents[1] / "contracts" / "connect-contract.v2.json")
+                          .read_text(encoding="utf-8"))
+        self.session.command_worker_enabled = True
+        self.seed()
+        self.heartbeat(5, minor=10)
+        self.f.advance(5)
+        sent = self.f.requests[-1][1]
+        self.assertEqual(sent["reported"]["capabilities"]["contractMinor"], 10)
+        self.assertIn("appParity", sent["reported"]["capabilities"]["features"])
+        validate("Heartbeat", sent)
+        errors = [error.message for error in Draft202012Validator(site["schemas"]["Heartbeat"]).iter_errors(sent)]
+        self.assertEqual(errors, [])
+        self.heartbeat(5, minor=9)                    # a 2.9 site still hears 8
+        self.f.advance(5)
+        self.assertEqual(self.f.requests[-1][1]["reported"]["capabilities"]["contractMinor"], 8)
 
     def test_a_refused_admin_command_list_falls_back_without_dropping_the_connection(self):
         def commands():
@@ -433,7 +465,7 @@ class DeviceTests(unittest.TestCase):
         self.f.requests[-1][3](Reply())
         self.f.advance(10)
         self.reply("pair/redeem", 400, {"error": "invalid_grant"})
-        self.assertIn("unused entry", self.session.connection.detail)
+        self.assertIn("extra entry", self.session.connection.detail)
         self.assertIsNone(self.f.credential)
 
     def test_expired_credential_is_never_sent(self):

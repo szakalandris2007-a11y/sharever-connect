@@ -64,7 +64,7 @@ class DeleteWorldTests(Engine):
 
     def test_a_running_world_is_never_deleted(self):
         self.host._write(run=Run(self.world.key, "b" * 32, Ports(29500, 29502, 29503), 1.0, "protected", 481, 1.0))
-        with self.assertRaisesRegex(PrepareError, "finish what it’s doing"):
+        with self.assertRaisesRegex(PrepareError, "busy saving, starting or stopping"):
             self.host.delete_world(self.world.key)
         self.host._write(run=None)
         with patch("sharever_connect.ark_hosting.uses_executable", return_value=True), \

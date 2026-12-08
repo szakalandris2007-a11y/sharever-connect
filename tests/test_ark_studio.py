@@ -80,7 +80,9 @@ class IniTests(unittest.TestCase):
         self.assertEqual(twice.count(b"ConfigOverrideItemMaxQuantity="), 2)
 
     def test_rejects_claims_that_could_overwrite_protected_values_or_mismatch(self):
-        for bad in (" +ServerAdminPassword=value", "RconPort=11222", ".ActiveMods=12345", "QueryPort=30001"):
+        for bad in (" +ServerAdminPassword=value", "RconPort=11222", ".ActiveMods=12345", "QueryPort=30001",
+                    "BanListURL=http://example.test/x", "CustomDynamicConfigUrl=http://example.test",
+                    "MessageOfTheDay=Visit https://example.test"):
             with self.subTest(bad=bad), self.assertRaises(PrepareError):
                 configuration(gus="[ServerSettings]\n" + bad)
         with self.assertRaises(PrepareError):
@@ -125,7 +127,7 @@ class TransactionTests(unittest.TestCase):
         with self.assertRaises(PrepareError):
             self.engine.require_start(request(configuration(2)))
         self.marker.write_bytes(self.marker.read_bytes() + b"; external change\n")
-        with self.assertRaisesRegex(PrepareError, "changed on disk"):
+        with self.assertRaisesRegex(PrepareError, "changed outside Connect"):
             self.engine.require_start(request(initial))
         self.engine.apply(initial, self.cancel, self.report)
         self.assertIn(b"; external change", self.marker.read_bytes())
@@ -223,6 +225,67 @@ class WorkshopTests(unittest.TestCase):
         self.assertEqual((content / "old.uasset").read_bytes(), b"old")
         self.assertEqual(descriptor.read_bytes(), b"owned descriptor")
         self.assertFalse(workshop.intent.exists())
+
+    def installed_mod(self):
+        from sharever_connect import ark_workshop
+        root = Path(self.enterContext(TemporaryDirectory()))
+        state = root / "studio"
+        state.mkdir()
+        workshop = Workshop(root, state)
+        content, descriptor = workshop._targets(MOD_A)
+        content.mkdir(parents=True)
+        (content / "a.uasset").write_bytes(b"mod")
+        descriptor.write_bytes(b"descriptor")
+        receipt = {"id": MOD_A, "version": "77", "sha": ark_workshop.fingerprint(content, descriptor), "job": "mod-txn-" + "1" * 32}
+        write_record(workshop._receipt(MOD_A), receipt)
+        return workshop, receipt, content
+
+    def test_an_unchanged_mod_is_hashed_once_per_session(self):
+        from sharever_connect import ark_workshop
+        workshop, receipt, content = self.installed_mod()
+        with patch.object(ark_workshop, "fingerprint", wraps=ark_workshop.fingerprint) as full:
+            self.assertEqual(workshop.installed(MOD_A), receipt)
+            self.assertEqual(workshop.installed(MOD_A), receipt)
+            self.assertEqual(full.call_count, 1)
+            (content / "a.uasset").write_bytes(b"changed!")
+            self.assertIsNone(workshop.installed(MOD_A))       # a changed file is noticed and checked in full
+            self.assertEqual(full.call_count, 2)
+
+    def test_an_up_to_date_mod_skips_validate_and_reinstall(self):
+        from sharever_connect import ark_workshop
+        workshop, receipt, _ = self.installed_mod()
+        calls, updates = [], []
+
+        def tool(path, arguments, cancel, watch, **_):
+            calls.append(arguments)
+            watch(f"Success. Downloaded item {MOD_A} to somewhere")
+            return 0
+        with (patch.object(ark_workshop, "run_tool", tool), patch.object(ark_workshop, "_bootstrap"),
+              patch.object(ark_workshop, "_require_space"),
+              patch.object(ark_workshop, "steam_tool_path", lambda root: nullcontext(root)),
+              patch.object(workshop, "downloaded", return_value=(Path("x"), "77")),
+              patch.object(workshop, "_publish") as publish):
+            self.assertEqual(workshop.acquire(MOD_A, Event(), updates.append), receipt)
+        self.assertNotIn("validate", calls[0])
+        publish.assert_not_called()
+        self.assertEqual([update.stage for update in updates], ["Checking for updates", "Up to date"])
+
+    def test_a_missing_mod_is_downloaded_with_validate(self):
+        from sharever_connect import ark_workshop
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / "studio").mkdir()
+        workshop = Workshop(root, root / "studio")
+        calls = []
+
+        def tool(path, arguments, cancel, watch, **_):
+            calls.append(arguments)
+            return 1
+        with (patch.object(ark_workshop, "run_tool", tool), patch.object(ark_workshop, "_bootstrap"),
+              patch.object(ark_workshop, "_require_space"),
+              patch.object(ark_workshop, "steam_tool_path", lambda root: nullcontext(root))):
+            with self.assertRaises(PrepareError):
+                workshop.acquire(MOD_A, Event(), lambda update: None)
+        self.assertIn("validate", calls[0])
 
     def test_bounded_unreal_chunks(self):
         original = b"ARK asset" * 12

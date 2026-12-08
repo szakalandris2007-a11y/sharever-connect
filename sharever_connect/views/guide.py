@@ -43,8 +43,8 @@ def invite_text(ctx):
     if not title and hosting is not None and hosting.worlds:
         title = tuple(hosting.worlds)[0].title
     name = session or title or "my world"
-    return (f"Come play ARK: Survival Evolved with me! Open ARK, choose Join ARK, set the session filter to LAN "
-            f"and pick “{name}”. I’m hosting it on my PC with Sharever Connect.")
+    return (f"Come play ARK: Survival Evolved with me on Sharever! Get Sharever Connect at sharever.app, then "
+            f"press Join on “{name}” in Worlds. Connect opens ARK and finds the world for you.")
 
 
 class SetupProgress:
@@ -314,8 +314,8 @@ class SetupGuide(QWidget):
         self.invite.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box_layout.addWidget(self.invite)
         layout.addWidget(box)
-        layout.addWidget(label("Join world in Connect opens ARK on this PC the same way, so you land in your own "
-                               "world too.", "small", wrap=True))
+        layout.addWidget(label("To play yourself, press Join world in Connect. It opens ARK on this PC the "
+                               "same way.", "small", wrap=True))
 
     def _rescan(self):
         if self.ctx.preparation is not None:
@@ -515,16 +515,17 @@ class SetupGuide(QWidget):
             self._primary("Next")
         elif state is ConnectionState.WAITING or code:
             self.title.setText("Approve this PC")
-            self.text.setText("Open sharever.app and enter this code. This step ticks itself off once you do.")
+            self.text.setText("Open sharever.app and enter this code. This step finishes by itself a few seconds "
+                              "after you do.")
             self._primary("Waiting for approval…", enabled=False, waiting=True)
         elif state is ConnectionState.LOST:
             self.title.setText("Link this PC")
-            self.text.setText("Reconnecting to Sharever. Hang tight, this can take a moment.")
+            self.text.setText("Reconnecting to Sharever. This usually takes a few seconds.")
             self._primary("Reconnecting…", enabled=False, waiting=True)
         else:
             self.title.setText("Link this PC")
             self.text.setText("Link this PC to your Sharever account so the worlds you create there can run here.")
-            self._primary("Link again" if state is ConnectionState.RECONNECT else "Get a pairing code")
+            self._primary("Link this PC again" if state is ConnectionState.RECONNECT else "Link this PC")
 
     def _refresh_ark(self, done):
         prep = self.ctx.preparation
@@ -545,8 +546,8 @@ class SetupGuide(QWidget):
             self._primary("Checking…", enabled=False, waiting=True)
         else:
             self.title.setText("Find ARK")
-            self.text.setText("Couldn’t find ARK: Survival Evolved. Install it in Steam, "
-                              "or show Connect where it lives.")
+            self.text.setText("Couldn’t find ARK: Survival Evolved. Install it in Steam, or show Connect where "
+                              "it’s installed.")
             self._primary("Locate ARK…")
 
     def _refresh_files(self, done):
@@ -570,15 +571,16 @@ class SetupGuide(QWidget):
             self._primary("Next")
         elif busy:
             self.title.setText("Downloading server files")
-            self.text.setText("This runs in the background. Feel free to keep going and use your PC.")
+            self.text.setText("The download runs in the background, so you can carry on and use your PC.")
             self._primary("Continue in background", waiting=True)
         else:
             self.title.setText("Download the server files")
-            self.text.setText("Connect grabs the official ARK dedicated server from Steam, just once. "
-                              "It needs about 40 GB.")
+            self.text.setText("Connect downloads the official ARK dedicated server from Steam. You only do "
+                              "this once. It needs about 40 GB and usually takes 10–15 minutes.")
             can = prep is not None and prep.can_prepare
             self._primary("Download server files", enabled=can,
-                          tip="" if can else "Connect can’t start the download yet. Check the Hosting page.")
+                          tip="" if can else "Connect can’t start the download yet. Press Get this PC ready on Home "
+                                             "to see why.")
 
     def _world_choices(self):
         ctx = self.ctx
@@ -628,8 +630,8 @@ class SetupGuide(QWidget):
     def _refresh_invite(self, done):
         self.invite.setText(invite_text(self.ctx))
         self.title.setText("Invite your friends")
-        self.text.setText("Friends open ARK, choose Join ARK and pick your world from the LAN list. "
-                          "Send them this:")
+        self.text.setText("Your friends press Join on your world in Sharever Connect, and it opens ARK for "
+                          "them. Send them this:")
         self._primary("Copy invite" if not done else "Finish")
 
     # Actions --------------------------------------------------------------------------------
@@ -692,7 +694,7 @@ class SetupCard(QFrame):
         top.addWidget(self.title)
         top.addStretch()
         self.hide_button = button("Hide", self.dismiss, "link")
-        self.hide_button.setToolTip("Hide this card. The setup guide stays in Settings.")
+        self.hide_button.setToolTip("Hide this card. You can still open the setup guide from Settings.")
         top.addWidget(self.hide_button)
         layout.addLayout(top)
         self.meter = Meter()

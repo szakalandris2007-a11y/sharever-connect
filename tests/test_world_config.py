@@ -106,7 +106,7 @@ class SharedInstallTests(unittest.TestCase):
     def test_pending_studio_apply_blocks_a_switch(self):
         self.engine.state.mkdir()
         self.engine.pending.write_bytes(b"{}")
-        with self.assertRaisesRegex(PrepareError, "interrupted Studio"):
+        with self.assertRaisesRegex(PrepareError, "interrupted while setting up"):
             self.configs.activate(local_owner(LOCAL_A))
         self.assertEqual(self.settings.read_bytes(), LEGACY)
 

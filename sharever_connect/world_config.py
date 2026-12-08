@@ -69,7 +69,8 @@ class WorldConfigs:
         if record is not None:
             owner = record.get("owner") if isinstance(record, dict) else None
             if (not isinstance(owner, str) or record.get("version") != 1 or not _OWNER.fullmatch(owner)):
-                raise PrepareError("Connect couldn’t read which world’s settings are on this install.")
+                raise PrepareError("Connect couldn’t read which world’s settings are in use. Restart Connect and "
+                                   "try again.")
             return owner
         applied = read_record(self.install / "studio/applied.json")
         if applied and applied.get("fingerprints") == list(map(_digest, self._disk()[:len(FILES)])):
@@ -106,7 +107,7 @@ class WorldConfigs:
         for name, data in zip(NAMES, files, strict=True):
             _atomic(directory / name, data)
             if _digest(_raw(directory / name)) != _digest(data):
-                raise PrepareError("A world settings copy did not pass readback.")
+                raise PrepareError("Connect couldn’t confirm a copy of the world settings. Try again.")
         write_record(directory / "copy.json", {"version": 1, "files": list(map(_digest, files)), **(extra or {})})
 
     def _backup(self, owner, files):
@@ -132,7 +133,8 @@ class WorldConfigs:
             return
         target = record.get("to")
         if not isinstance(target, str) or not _OWNER.fullmatch(target):
-            raise PrepareError("Connect couldn’t finish switching world settings. Review the configs folder.")
+            raise PrepareError("Connect couldn’t finish switching to this world’s settings. Restart Connect and try "
+                               "again.")
         files = self._staged_files(record["files"])
         self._finish(target, files)
 
@@ -151,7 +153,7 @@ class WorldConfigs:
             path.parent.mkdir(parents=True, exist_ok=True)
             _atomic(path, data)
         if list(map(_digest, self._disk())) != list(map(_digest, files)):
-            raise PrepareError("The world settings on disk did not pass readback.")
+            raise PrepareError("Connect couldn’t confirm the world settings were saved correctly. Try again.")
         self._set_active(target)
         self.switch_path.unlink()
         for name in NAMES:
@@ -171,7 +173,8 @@ class WorldConfigs:
         if not _OWNER.fullmatch(target) or target == SHARED:
             raise PrepareError("Couldn’t find that world on this PC.")
         if os.path.lexists(self.install / "studio/ini-pending.json"):
-            raise PrepareError("Complete the interrupted Studio preparation before starting.")
+            raise PrepareError("Connect was interrupted while setting up this world. Start it again so Connect can "
+                               "finish.")
         _check_path(self.root)
         self._recover()
         current = self.owner()
@@ -224,7 +227,7 @@ class WorldConfigs:
             path.parent.mkdir(parents=True, exist_ok=True)
             _atomic(path, data)
             if _digest(_raw(path)) != _digest(data):
-                raise PrepareError("The world's access list did not pass readback.")
+                raise PrepareError("Connect couldn’t confirm the world’s player list was saved. Try again.")
             if not self.active_path.exists():
                 self._set_active(owner)
             return

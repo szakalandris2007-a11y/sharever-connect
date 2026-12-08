@@ -50,9 +50,10 @@ def ago(timestamp, now=None):
     return "Yesterday" if days == 1 else f"{days} days ago"
 
 
-JOIN_TIP = "Opens ARK with the LAN filter set so you can pick this world"
-FIRST_JOIN_NOTE = ("The first join to a world can take several minutes while ARK loads its data. "
-                   "That’s normal, ARK isn’t frozen.")
+JOIN_TIP = ("Opens ARK with its server list already filtered, so you can pick this world. The first "
+            "join can take a few minutes while ARK loads.")
+FIRST_JOIN_NOTE = ("The first time you join a world, ARK can take several minutes to load its data. That’s "
+                   "normal: ARK isn’t frozen.")
 
 
 def start_eta_text(evidence, now=None):
@@ -269,7 +270,7 @@ class PreparationModel(QObject):
             self.jobs.save_paths()
         except OSError:
             dialog(parent, "Couldn’t save your changes",
-                   "Connect will use them until it closes. Check access to your Windows user folder.", warning=True)
+                   "Connect uses them until it closes, but they won’t be kept. Check that Connect can write to your Windows user folder.", warning=True)
 
     def set_sharing(self, enabled, parent=None):
         self.jobs.allow_steam_family_sharing = bool(enabled)
@@ -300,7 +301,7 @@ class PreparationModel(QObject):
         confirm = Dialog(
             parent, "Download ARK server files?",
             f"Connect downloads the official ARK: Survival Evolved dedicated server from Steam. "
-            f"It needs about {MIN_FREE // GIB} GB. {space}",
+            f"It needs about {MIN_FREE // GIB} GB and usually takes 10–15 minutes. {space}",
             confirm="Download",
         )
         where = label(f"Folder: {self.jobs.root}", "small", wrap=True)
@@ -324,7 +325,7 @@ class PreparationModel(QObject):
 
     def cancel(self):
         if self.jobs.busy:
-            self.progress = Progress("Canceling after the current safe step…")
+            self.progress = Progress("Cancelling after the current step, usually within a few seconds…")
             self.jobs.cancel.set()
             self.changed.emit()
 
@@ -394,16 +395,16 @@ class HostingView:
             return evidence.message
         word, _, _ = self.status()
         if word == "Hosting":
-            return "The server passed its health check. Your crew can join now." if evidence.query_verified \
-                else "The server is running. Waiting for its health check."
+            return "Connect checked the server and it’s working. Friends can join now." if evidence.query_verified \
+                else "The server is running. Connect is checking that it answers, usually within a minute."
         if word == "Starting":
             return "Loading the world. Large maps can take a few minutes."
         if word == "Saving":
             return "Saving the world to this PC."
         if word == "Stopping":
-            return "Saving and shutting the server down safely."
+            return "Saving and shutting the server down safely, usually within a minute."
         if word == "Preparing":
-            return "Downloading and verifying server files."
+            return "Downloading and checking the server files. The first download usually takes 10–15 minutes."
         return ""
 
     def cpu_text(self):
@@ -461,6 +462,8 @@ def _crew_world(item):
             raw = (raw.get("game"), raw.get("query"))
         ports = tuple(raw) if isinstance(raw, (tuple, list)) and raw else None
         host = item.get("hostName") or item.get("host_name") or ""
+        if item.get("canJoin") is False:   # 2.10: sharever.app says this player can't join it
+            ports = None
         return CrewWorld(world, name[:60], str(host)[:40], item.get("running") is True,
                          str(item.get("map") or item.get("mapId") or ""), ports)
     return None
@@ -648,7 +651,7 @@ TRANSFER_WORDS = {
 TRANSFER_MOVING = ("waiting", "running", "verifying")
 TRANSFER_FINISHED = ("done", "cancelled")      # hidden TRANSFER_LINGER seconds after they finish
 TRANSFER_LINGER = 30
-RELAY_COPY_NOTE = "Relay copies are paced so your game stays smooth."
+RELAY_COPY_NOTE = "World copies sent through the Sharever Relay go more slowly, so your game stays smooth."
 
 
 def seconds_left_text(seconds):
@@ -783,3 +786,32 @@ def replica_text(sent, count, now=None):
     if sent is None or not count:
         return ""
     return f"Last copy sent {ago(sent, now).lower()} to {count} crew {'PC' if count == 1 else 'PCs'}"
+
+
+# Appear offline --------------------------------------------------------------------------------
+OFFLINE_HOST = "You appear offline. Go online to host."
+OFFLINE_JOIN = "You appear offline. Go online to join your friends’ worlds."
+OFFLINE_LIVE = "You appear offline, so friends can’t find this world. Go online so they can join."
+
+
+def appearing_offline(ctx):
+    """True while the player chose Offline on sharever.app: then the site refuses hosting and joining."""
+    social = getattr(ctx, "social", None)
+    return bool(social is not None and getattr(social, "available", False) and getattr(social, "requests", False)
+                and getattr(getattr(social, "session", None), "appear_offline", None) is True)
+
+
+LIVE_WAITING = "Friends can join as soon as sharever.app sees the world running, usually within a moment."
+
+
+def live_line(ctx):
+    """What a live world means for friends right now: offline, still being announced, or joinable."""
+    if appearing_offline(ctx):
+        return OFFLINE_LIVE
+    hosting = getattr(ctx, "hosting", None)
+    network = getattr(getattr(hosting, "evidence", None), "network", None) if hosting is not None else None
+    for world in getattr(network, "worlds", None) or ():
+        if getattr(world, "role", None) == "host" and getattr(world, "backend_error", None) in ("not_running",
+                                                                                               "forbidden"):
+            return LIVE_WAITING
+    return "Friends can join."

@@ -1,19 +1,19 @@
-"""Settings: account, behavior, hosting storage, and a quiet way to remove everything."""
+"""Settings: what this PC does. Your profile, PCs, worlds and crews live on sharever.app."""
 
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QGraphicsOpacityEffect, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..components import SettingRow, Toggle, button, dialog, group, icon, label
+from ..components import COLORS, SettingRow, Toggle, button, card, dialog, fold, hint, icon
 from ..device_protocol import AGENT_VERSION
 from ..pages import header, page
-from .account_card import AccountCard
-from .common import SUPPORT, LinkCard
+from .common import LinkCard
 from . import shutdown
 from .support import SOURCE_URL, SUPPORT_LINKS
+from .mods import ModsSection
 from .removal import RemovalJob, RemoveDialog, remove_connect
 from .ui_state import AUTO_STOP_CHOICES
 
@@ -23,7 +23,8 @@ __all__ = ["RemovalJob", "RemoveDialog", "SettingsView", "remove_connect"]
 # as INSTALLDIR\Third-party licenses; the other names are accepted too. A folder wins over a single file.
 LICENSE_FOLDERS = ("Third-party licenses", "licenses")
 LICENSE_FILES = ("THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES")
-LICENSES_MISSING = "License texts weren’t found in this install."
+LICENSES_MISSING = ("License texts weren’t found in this install. Reinstall Connect to get them back, or read them "
+                    "on GitHub.")
 
 
 def license_roots():
@@ -117,6 +118,22 @@ def open_source_rows(open_url, licenses=None):
     return [source, sponsor, notices]
 
 
+REMOVE_TIP = ("Uninstalls Connect and removes everything it added to this PC: its settings, this PC’s link, "
+              "the firewall rules and Sharever Network. It asks before removing any world saves or the ARK server "
+              "files. Your worlds on sharever.app aren’t affected.")
+FAMILY_TIP = ("On by default. When on, friends who borrow ARK from someone else’s Steam library through Steam "
+              "Family Sharing can join your worlds. When off, only players who own ARK themselves can join. This "
+              "applies to worlds made on this PC; worlds from sharever.app use the setting chosen there.")
+AUTO_STOP_TIP = ("Off by default. When on, Connect stops your world once nobody has played for the time you pick "
+                 "(30 minutes unless you change it). The timer starts when the last player leaves. Connect warns "
+                 "you 2 minutes before stopping, "
+                 "then saves the world (about 10–30 seconds) and stops it. If anyone joins in the meantime, the stop "
+                 "is cancelled.")
+OPT_OUT_TIP = ("By default, your PCs can host your crew’s worlds. Turn this on if you don’t want that, for "
+               "example on a slow laptop. Crew worlds will then only run on other crew members’ PCs. You can still "
+               "join and play as usual. This applies to every PC linked to your account.")
+
+
 class SettingsView(QWidget):
     def __init__(self, ctx, preferences, change_preference, state_error):
         super().__init__()
@@ -125,20 +142,31 @@ class SettingsView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        header(layout, "Settings")
+        _, _, actions = header(layout, "Settings", "Settings for this PC. Your profile, PCs, worlds and crews "
+                                                   "are managed on sharever.app.")
+        web = button("Account on sharever.app", lambda: ctx.open_web("/app/settings"), "ghost", "External")
+        web.setToolTip("Your profile, presence and linked PCs")
+        actions.addWidget(web)
         self.controls = {}
-        self.account_card = None
+
+        # Always in view: this version, and updates.
+        version, version_layout = card(spacing=0, margins=(0, 2, 0, 2))
+        self.version_row = SettingRow(f"Sharever Connect {AGENT_VERSION}", "Free and community-driven · Windows")
+        self.update_button = button("Update now", self.start_update, "primary")
+        self.update_button.setAccessibleName("Update Sharever Connect")
+        self.version_row.add(self.update_button)
+        self.check_button = button("Check for updates", self.check_updates, "secondary")
+        self.check_button.setToolTip("Checks sharever.app for a newer version of Sharever Connect. The check "
+                                     "takes a second, and an update downloads in about a minute.")
+        self.version_row.add(self.check_button)
+        version_layout.addWidget(self.version_row)
+        layout.addWidget(version)
+        if ctx.updates is not None:
+            ctx.updates.changed.connect(self.refresh_update)
+        self.refresh_update()
 
         if ctx.device is not None:
-            account = QWidget()
-            account_layout = QVBoxLayout(account)
-            account_layout.setContentsMargins(0, 0, 0, 0)
-            account_layout.setSpacing(8)
-            account_layout.addWidget(label("Account", "group"))
-            account_layout.addWidget(LinkCard(ctx, compact=True))
-            self.account_card = AccountCard(ctx)
-            account_layout.addWidget(self.account_card)
-            layout.addWidget(account)
+            layout.addWidget(LinkCard(ctx, compact=True))
 
         general = []
         tray = Toggle("Keep running when the window is closed")
@@ -146,7 +174,8 @@ class SettingsView(QWidget):
         tray.toggled.connect(lambda value: change_preference("keep_in_tray", value))
         self.controls["keep_in_tray"] = tray
         general.append(SettingRow("Keep running when the window is closed",
-                                  "Connect stays in the notification area so worlds keep running", tray))
+                                  "On by default. When on, closing the window keeps Connect in the notification "
+                                  "area, so your worlds keep running.", tray))
         ui = ctx.ui
         if ui is not None:
             self.notifications = Toggle("Notifications")
@@ -156,63 +185,75 @@ class SettingsView(QWidget):
             self.players.setEnabled(ui.notifications)
             self.notifications.toggled.connect(self.set_notifications)
             self.players.toggled.connect(lambda value: ui.set(notify_players=value))
-            general.append(SettingRow("Notifications",
-                                      "World ready, saves and problems. Shown by Windows when Connect is in the background", self.notifications))
-            general.append(SettingRow("Notify when players join or leave", "", self.players))
-        layout.addWidget(group("General", general))
+            general.append(SettingRow("Notifications", "On by default. When on, Windows tells you when a world is "
+                                                       "ready, saved or has a problem.", self.notifications))
+            general.append(SettingRow("Notify when players join or leave",
+                                      "On by default. When on, you’re told when someone joins or leaves your world.",
+                                      self.players))
+        layout.addWidget(fold("General", general, expanded=True))
 
         prep = ctx.preparation
         if prep is not None:
-            self.storage = SettingRow("Server storage", "", button("Change…", lambda: prep.choose_storage(self.window())))
-            self.sharing = Toggle("Steam Family Sharing")
-            self.sharing.setChecked(prep.jobs.allow_steam_family_sharing)
-            self.sharing.toggled.connect(lambda value: prep.set_sharing(value, self.window()))
-            sharing_row = SettingRow("Steam Family Sharing",
-                                     "Lets players who borrow ARK through Steam Family Sharing join new worlds",
-                                     self.sharing)
-            self.game = SettingRow("ARK installation", "")
-            self.game.add(button("Scan again", prep.scan, "ghost"))
-            self.game.add(button("Locate…", lambda: prep.choose_installation(self.window())))
-            hosting_rows = [self.storage, sharing_row, self.game]
+            hosting_rows = []
+            if ctx.social is not None:
+                hosting_rows.append(self._crew_host_row())
             if ctx.ui is not None and ctx.hosting is not None:
                 hosting_rows.append(self._auto_stop_row(ctx.ui))
                 hosting_rows.append(self._shutdown_row(ctx.ui))   # a sub-row: no divider above it
-            if ctx.social is not None:
-                hosting_rows.append(self._crew_host_row())
-            layout.addWidget(group("Hosting", hosting_rows))
+            self.sharing = Toggle("Steam Family Sharing")
+            self.sharing.setChecked(prep.jobs.allow_steam_family_sharing)
+            self.sharing.toggled.connect(lambda value: prep.set_sharing(value, self.window()))
+            sharing_row = SettingRow("Steam Family Sharing", "On by default. When on, friends who borrow ARK "
+                                                             "through Steam can join.",
+                                     self.sharing)
+            sharing_row.add(hint(FAMILY_TIP))
+            hosting_rows.append(sharing_row)
+            layout.addWidget(fold("Hosting", hosting_rows))
+
+            self.storage = SettingRow("Server storage", "", button("Change…", lambda: prep.choose_storage(self.window())))
+            self.storage.add(hint("The ARK server files take up about 40 GB. Moving them to another folder "
+                                  "copies everything once, which takes about 5–15 minutes on an SSD."))
+            self.game = SettingRow("ARK installation", "")
+            self.game.add(button("Scan again", prep.scan, "ghost"))
+            self.game.add(button("Locate…", lambda: prep.choose_installation(self.window())))
+            layout.addWidget(fold("Files on this PC", [self.storage, self.game]))
             prep.changed.connect(self.refresh)
 
-        self.version_row = SettingRow(f"Sharever Connect {AGENT_VERSION}", "Free and community-driven · Windows",
-                                      button("Release notes", lambda: ctx.open_web("/releases"), "ghost", "External"))
-        self.update_button = button("Update now", self.start_update, "primary")
-        self.update_button.setAccessibleName("Update Sharever Connect")
-        self.version_row.add(self.update_button)
-        self.check_button = button("Check for updates", self.check_updates, "secondary")
-        self.check_button.setToolTip("Ask sharever.app whether a newer Sharever Connect is out")
-        self.version_row.add(self.check_button)
-        about = [self.version_row]
-        if ctx.updates is not None:
-            ctx.updates.changed.connect(self.refresh_update)
-        self.refresh_update()
-        self.open_source = open_source_rows(self.open_url)
-        about.extend(self.open_source)
-        about.append(SettingRow("All ways to support", "Patreon, Buy Me a Coffee and GitHub Sponsors",
-                                button("Support Sharever", lambda: ctx.open_view(SUPPORT), "ghost", "Heart")))
+        self.mods = None
+        if ctx.client_mods is not None:
+            self.mods = ModsSection(ctx)
+            layout.addWidget(fold("ARK mods", self.mods.rows))
+
+        more = []   # your PCs: the account card above links there already
         if ctx.ui is not None:
-            about.append(SettingRow("Setup guide", "Link this PC, find ARK, get the server files and invite your crew",
-                                    button("Open setup guide", lambda: ctx.window.open_guide(0), "secondary")))
-        remove_row = QWidget()
-        remove_layout = QVBoxLayout(remove_row)
-        remove_layout.setContentsMargins(16, 12, 16, 12)
+            more.append(SettingRow("Setup guide", "Link this PC, find ARK, get the server files and invite your "
+                                                  "friends",
+                                   button("Open", lambda: ctx.window.open_guide(0), "ghost")))
+        more.append(SettingRow("Release notes", "What changed in each version",
+                               button("Open", lambda: ctx.open_web("/releases"), "ghost", "External")))
+        self.open_source = open_source_rows(self.open_url)
+        more.extend(self.open_source)
+        layout.addWidget(fold("More", more))
+
+        remove = QWidget()
+        remove_layout = QHBoxLayout(remove)
+        remove_layout.setContentsMargins(4, 4, 4, 0)
+        remove_layout.setSpacing(8)
         self.remove = button("Remove Sharever Connect…", self.remove_everything, "quiet-danger")
         self.remove.setAccessibleName("Remove Sharever Connect from this PC")
         self.remove.setToolTip("Uninstall Connect and remove what it added to this PC")
-        remove_layout.addWidget(self.remove, 0, Qt.AlignmentFlag.AlignLeft)
-        about.append(remove_row)
-        layout.addWidget(group("About", about))
+        remove_layout.addWidget(self.remove)
+        remove_layout.addWidget(hint(REMOVE_TIP))
+        remove_layout.addStretch()
+        layout.addWidget(remove)
         layout.addWidget(state_error)
         layout.addStretch()
         self.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.mods is not None:
+            self.mods.load()
 
     def open_url(self, url):
         if not QDesktopServices.openUrl(QUrl(url)):
@@ -231,8 +272,10 @@ class SettingsView(QWidget):
         self.auto_stop_time.currentIndexChanged.connect(
             lambda index: ui.set(auto_stop_minutes=self.auto_stop_time.itemData(index)))
         row_widget = SettingRow("Stop when nobody’s playing",
-                                "Connect saves first, and warns you 2 minutes before it stops", self.auto_stop_time)
+                                "Off by default. When on, Connect warns you 2 minutes before, then saves and stops "
+                                "the world.", self.auto_stop_time)
         row_widget.add(self.auto_stop)
+        row_widget.add(hint(AUTO_STOP_TIP))
         row_widget.title.setBuddy(self.auto_stop)
         return row_widget
 
@@ -241,8 +284,9 @@ class SettingsView(QWidget):
         self.crew_host = Toggle("Don’t host on my PCs")
         self.crew_host.toggled.connect(self.set_crew_host_opt_out)
         self.crew_host_row = SettingRow("Don’t host on my PCs",
-                                        "Your crew’s worlds won’t start on your PCs. You still get to play, "
-                                        "and you can turn hosting back on anytime.", self.crew_host)
+                                        "Off by default. When on, crew worlds run only on other crew members’ PCs.",
+                                        self.crew_host)
+        self.crew_host_row.add(hint(OPT_OUT_TIP))
         self.crew_host_row.title.setBuddy(self.crew_host)
         self.crew_host_busy = False
         if self.ctx.device is not None and hasattr(self.ctx.device, "changed"):
@@ -287,19 +331,22 @@ class SettingsView(QWidget):
         self.shutdown_pc.toggled.connect(lambda value: shutdown.set_enabled(ui, value))
         self.shutdown_row = SettingRow(
             "Then shut down this PC",
-            "Connect saves and stops your world first. Then Windows shuts down after a 60-second warning "
-            "you can cancel.", self.shutdown_pc)
+            "Off by default. When on, Windows shuts down after Connect saves and stops your world. You get a "
+            "60-second warning and can cancel it.", self.shutdown_pc)
         self.shutdown_row.layout().setContentsMargins(40, 0, 16, 12)
         self.shutdown_row.setProperty("subrow", True)
-        self.shutdown_fade = QGraphicsOpacityEffect(self.shutdown_row)
-        self.shutdown_row.setGraphicsEffect(self.shutdown_fade)
         self.sync_shutdown(ui.auto_stop)
         return self.shutdown_row
 
     def sync_shutdown(self, auto_stop):
         self.shutdown_row.setEnabled(auto_stop)
-        self.shutdown_fade.setOpacity(1.0 if auto_stop else 0.45)
-        tip = "" if auto_stop else "Turn on the auto-stop first."
+        # Dimmed by colour, not an opacity effect: an effect inside a section that opens and closes left
+        # stale frames behind on the see-through page.
+        self.shutdown_row.setProperty("dimmed", not auto_stop)
+        muted = "" if auto_stop else f"color: {COLORS['muted']};"
+        self.shutdown_row.title.setStyleSheet(muted)
+        self.shutdown_row.detail.setStyleSheet(muted)
+        tip = "" if auto_stop else "Turn on “Stop when nobody’s playing” first."
         self.shutdown_row.setToolTip(tip)
         self.shutdown_pc.setToolTip(tip)
 
@@ -337,8 +384,8 @@ class SettingsView(QWidget):
         self.update_button.setEnabled(state != "downloading")
         self.update_button.setText({"ready": "Install update", "downloading": "Downloading…",
                                     "failed": "Try again"}.get(state, "Update now"))
-        self.update_button.setToolTip("Connect closes, installs the update and opens again. "
-                                      "Save and stop your world first.")
+        self.update_button.setToolTip("Save and stop your world first. Connect then closes, installs the "
+                                      "update and opens again, in about a minute.")
 
     def remove_everything(self):
         hosting = self.ctx.hosting
@@ -346,18 +393,13 @@ class SettingsView(QWidget):
         remove_connect(self.window(), hosting.active if hosting is not None else (lambda: False),
                        window.finish_exit)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if self.account_card is not None:
-            self.account_card.refresh(load=True)
-
     def refresh(self):
-        if self.account_card is not None:
-            self.account_card.refresh()
         prep = self.ctx.preparation
         if prep is None:
             return
-        self.storage.set_detail(prep.storage_text())
+        # A folder path has no spaces to wrap at: let it break after each "\" so a long one can't push the
+        # whole page wider than the window.
+        self.storage.set_detail(prep.storage_text().replace("\\", "\\\u200b"))
         self.storage.setEnabled(not prep.busy)
         self.game.set_detail(prep.inventory_text())
         blocked = self.sharing.blockSignals(True)

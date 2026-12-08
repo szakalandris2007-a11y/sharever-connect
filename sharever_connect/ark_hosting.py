@@ -33,7 +33,7 @@ from .preparation_io import PrepareCancelled, PrepareError
 from .server_preparation import edit_server_settings, install_lock, windows_supported
 from .world_access import (Access, DEFAULT_LOCAL_PLAYERS, FILE_NAME as ACCESS_FILE, NEEDS_PASSWORD, NEW_LOCAL_WORLD,
                            WorldAccess, arrived, play_settings, travelling, valid_password, valid_players)
-from .world_config import STUDIO, WorldConfigs, local_owner, restore_access
+from .world_config import STUDIO, WorldConfigs, local_owner, restore_access, world_settings_text
 
 
 class Phase(Enum):
@@ -123,6 +123,9 @@ class Run:
     # Who may join (world_access): fixed for the whole run, since the command line identifies the process.
     server_key: str | None = None    # the server password, protected like protected_key
     max_players: int | None = None
+    # A web world's limit is on its command line (0.3.9+). Records from older runs lack it: their
+    # running server is still recognised by the command line it was started with.
+    web_players: bool = False
 
     @classmethod
     def read(cls, record):
@@ -136,7 +139,7 @@ class Run:
                 or (run.pid is not None and (type(run.pid) is not int or run.pid <= 0))
                 or (run.created is not None and type(run.created) not in (int, float))
                 or (run.pid is None) != (run.created is None)
-                or type(run.exit_requested) is not bool
+                or type(run.exit_requested) is not bool or type(run.web_players) is not bool
                 or (run.saved_at is not None and type(run.saved_at) not in (int, float))
                 or (run.session_name is not None and not valid_session_name(run.session_name))):
             raise ValueError("Invalid local server record.")
@@ -155,8 +158,12 @@ class Run:
         return self.session_name or "Sharever-" + self.nonce[:12]
 
     def arguments(self, world, password, server_password=""):
-        # Web worlds take their player limit from Game Studio (their INI), never from this PC.
-        players = None if self.studio_scope else (self.max_players or DEFAULT_LOCAL_PLAYERS)
+        # Web worlds take their player limit from sharever.app (read from their INI at launch, so the
+        # command line, which ARK SE prefers over the INI, says the same); local worlds from this PC.
+        if self.studio_scope:
+            players = self.max_players if self.web_players else None
+        else:
+            players = self.max_players or DEFAULT_LOCAL_PLAYERS
         slots = f"?MaxPlayers={players}" if players else ""
         locked = f"?ServerPassword={server_password}" if server_password else ""
         return [
@@ -167,6 +174,14 @@ class Run:
             *(self.flags if self.studio_scope else ("-NoBattlEye",)),
             "-silent", "-nowrite", "-abslog=NUL",
         ]
+
+
+def web_max_players(world):
+    """The player limit sharever.app set for a web world, from its applied INI; None leaves ARK's own."""
+    from .world_access import MAX_PLAYERS, ini_max_players
+
+    players = ini_max_players(world_settings_text(world))
+    return players if players is not None and MAX_PLAYERS[0] <= players <= MAX_PLAYERS[1] else None
 
 
 class _LocalDPAPI(CurrentUserDPAPI):
@@ -182,10 +197,15 @@ SAVE_TIMEOUT_SECONDS = 60
 REACH_SECONDS = 15
 EXIT_TIMEOUT_SECONDS = 60
 
+RCON_GRACE_S = 90
+RCON_WAIT = "Almost ready: the world is up and Connect is connecting to it so it can save. Usually under a minute."
+RCON_STUCK = ("Your world is running, but Connect can’t reach it yet, so Save now won’t work. If this lasts "
+              "more than a few minutes, choose Save and stop, then start the world again.")
+
 STOP_SAVED = "World saved and stopped."
 DELETED_ON_WEB = "This world was deleted on sharever.app. Its saves stay on this PC, but the website can’t run it anymore."
 STOP_UNCONFIRMED = "Stopped, but the last save couldn’t be confirmed. Your earlier saves are safe."
-EMERGENCY_STOPPED = "Your world was stopped without saving (unsafe stop). Anything since the last save may be lost."
+EMERGENCY_STOPPED = "Your world was stopped without saving. Anything since the last save may be lost."
 
 
 HOST_ERRORS = (OSError, ValueError, TypeError, KeyError, psutil.Error, CredentialStorageError,
@@ -257,6 +277,7 @@ class ArkHosting:
         self.startup = StartupHistory(Path(path).parent / "startup-times.json")
         self._expected = {}        # install -> Estimate, cached until the next measured start
         self._timed_nonce = None   # the run this process launched and has not timed yet
+        self._rcon_wait = None     # (run nonce, since) while ARK is up but its save controls don't answer yet
 
     def mark_web_deleted(self, worlds):
         """Note worlds deleted on sharever.app. Returns True when one is new."""
@@ -382,7 +403,7 @@ class ArkHosting:
 
     def _need_idle(self):
         if not self.storage_available or self.run is not None:
-            raise PrepareError("Let your world finish what it’s doing first.")
+            raise PrepareError("Your world is busy saving, starting or stopping. Try again in a moment.")
 
     def _process(self, run, world):
         try:
@@ -401,7 +422,7 @@ class ArkHosting:
     def start(self, install, world_key=None, map_name="TheIsland", *, manual=(), allow_steam_family_sharing=None):
         self._need_idle()
         if not windows_supported():
-            raise PrepareError("Hosting a world needs Windows 11 (64-bit).")
+            raise PrepareError("Hosting needs Windows 10 or 11, 64-bit.")
         if world_key is None:
             if map_name not in MAPS or len(self.worlds) >= 64:
                 raise PrepareError("Pick one of the built-in ARK maps to start a world.")
@@ -422,7 +443,7 @@ class ArkHosting:
                 raise PrepareError("Couldn’t find that world on this PC.")
             if allow_steam_family_sharing is not None:
                 world = replace(world, allow_steam_family_sharing=allow_steam_family_sharing is not False)
-        self._emit(Phase.STARTING, message="Checking game files and protection…")
+        self._emit(Phase.STARTING, message="Checking the game files and firewall…")
         self.saved_stop = False
         # Check ownership before creating even the per-install lock file.
         install = Path(world.install)
@@ -430,7 +451,8 @@ class ArkHosting:
         with install_lock(install):
             executable = check_install(install, world.map, manual=manual)
             if uses_executable(executable):
-                raise PrepareError("ARK is already running from this install. Check that server before starting.")
+                raise PrepareError("An ARK server is already running from these server files. Stop it first, then "
+                                   "start this world.")
             # Finish an interrupted Studio apply, then put this world's own INIs on disk.
             StudioEngine(install)._recover_config()
             WorldConfigs(install).activate(local_owner(world.key))
@@ -454,7 +476,8 @@ class ArkHosting:
         world = self.worlds.get(key)
         if world is None:
             if len(self.worlds) >= 64:
-                raise PrepareError("This PC already holds as many worlds as it can.")
+                raise PrepareError("This PC already holds as many worlds as it can. Delete a world you don’t need, "
+                                   "then try again.")
             world = World(key, request.preparation.map_id, title, str(install), studio=True, managed_epoch=scope.epoch)
         elif (not world.studio or world.map != request.preparation.map_id or Path(world.install) != install
               or world.managed_epoch not in (None, scope.epoch)):
@@ -467,12 +490,13 @@ class ArkHosting:
         with install_lock(install):
             executable = check_install(install, world.map)
             if uses_executable(executable):
-                raise PrepareError("ARK is already running from this install.")
+                raise PrepareError("An ARK server is already running from these server files. Stop it first, then "
+                                   "try again.")
             WorldConfigs(install).activate(STUDIO)
             StudioEngine(install).require_start(request)
             self.build_note = build_note(install)
             guard()
-            self._emit(Phase.STARTING, message="Checking your Studio world…")
+            self._emit(Phase.STARTING, message="Checking your world’s settings…")
             self._launch(world, executable, studio=request, guard=guard)
         self.observe()
 
@@ -517,7 +541,9 @@ class ArkHosting:
             run = Run(world.key, uuid.uuid4().hex, Ports(game, query, rcon), time.time(), protected_key,
                       studio_scope=studio.preparation.scope if studio else None,
                       flags=studio.flags if studio else (), mods=studio.preparation.active_mods if studio else (),
-                      session_name=world.session_name, server_key=server_key, max_players=access.max_players)
+                      session_name=world.session_name, server_key=server_key,
+                      max_players=web_max_players(world) if studio else access.max_players,
+                      web_players=studio is not None)
             if studio is None:
                 edit_server_settings(world.server, {
                     "ServerAdminPassword": None,
@@ -549,7 +575,9 @@ class ArkHosting:
                                           creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                                           startupinfo=window_mode)
         except (OSError, PrepareError):
-            self._write(run=None, last="Windows couldn’t start the ARK server.")
+            self._write(run=None, last="Windows couldn’t start the ARK server. Restart your PC and try again. If it "
+                                       "keeps happening, open "
+                                       "Help & more → Diagnostics.")
             raise
         try:
             actual = psutil.Process(self.child.pid)
@@ -653,9 +681,17 @@ class ArkHosting:
                 try:
                     playing = self._command(run, world, LocalOperation.PLAYERS, refresh_firewall=False)
                 except HOST_ERRORS:
-                    self._emit(Phase.ATTENTION, True, query=replace(query, players=None),
-                               message="Your world is up, but its save controls aren’t answering yet. Try again before you play.")
+                    # ARK answers the server list some seconds before its save controls (RCON): a normal
+                    # wait right after starting. Only a wait past RCON_GRACE_S is worth the user's attention.
+                    waiting = self._rcon_wait if self._rcon_wait and self._rcon_wait[0] == run.nonce else None
+                    if waiting is None:
+                        waiting = self._rcon_wait = (run.nonce, time.monotonic())
+                    if time.monotonic() - waiting[1] < RCON_GRACE_S:
+                        self._emit(Phase.RUNNING, True, message=RCON_WAIT)
+                    else:
+                        self._emit(Phase.ATTENTION, True, query=replace(query, players=None), message=RCON_STUCK)
                     return
+                self._rcon_wait = None
                 query = replace(query, players=min(query.players, playing))
                 observation = None
                 if run.studio_scope is not None:
@@ -665,7 +701,8 @@ class ArkHosting:
                         observed = None
                     if observed != run.mods:
                         self._emit(Phase.ATTENTION, True, query=query,
-                                   message="ARK is up, but couldn’t check which Workshop mods it loaded.")
+                                   message=("ARK is running, but Connect couldn’t check which mods it loaded. If "
+                                            "friends can’t join, save and stop the world, then start it again."))
                         return
                     observation = RuntimeMods(run.studio_scope, True, observed)
                 if self._timed_nonce == run.nonce:
@@ -677,7 +714,8 @@ class ArkHosting:
                            message=self.save_notice, reachability=self._reachability(run))
                 self._automatic(run, world)
             elif time.time() - run.started >= max(240, 1.5 * self._expected_start(world).high):
-                self._emit(Phase.ATTENTION, True, message="ARK is running, but your world hasn’t answered yet.")
+                self._emit(Phase.ATTENTION, True, message="ARK is running, but your world hasn’t answered yet. Big "
+                                                          "maps can take a few minutes.")
             else:
                 self._emit(Phase.RUNNING, True, message="ARK is loading your world…")
         except HOST_ERRORS:
@@ -732,10 +770,10 @@ class ArkHosting:
 
     def _command(self, run, world, operation, *, refresh_firewall=True, steam_account=None):
         if not self._safe_firewall(world, run.ports, force=refresh_firewall):
-            raise PrepareError("Turn Windows Firewall protection back on for this world before using server controls.")
+            raise PrepareError("Windows Firewall is off for this world. Turn it back on, then try again.")
         process = self._process(run, world)
         if process is None or not sockets_owned(process, run.ports, require_rcon=True):
-            raise PrepareError("The server isn’t answering its controls yet.")
+            raise PrepareError("The server isn’t answering Connect yet. Try again in a minute.")
         password = self._password(run)
         if isinstance(operation, AdminCommand):
             return execute_admin(run.ports.rcon, password, operation)
@@ -1034,7 +1072,8 @@ class ArkHosting:
         if world_key in self.worlds:
             raise PrepareError("That world is already on this PC.")
         if len(self.worlds) >= 64:
-            raise PrepareError("This PC already holds as many worlds as it can.")
+            raise PrepareError("This PC already holds as many worlds as it can. Delete a world you don’t need, then "
+                               "try again.")
         match = [item for item in self.deleted_worlds([install]) if item[0].key == world_key]
         if not match:
             raise PrepareError("Couldn’t find that deleted world on this PC.")
@@ -1097,16 +1136,18 @@ class ArkHosting:
         Returns the World.
         """
         if not self.storage_available:
-            raise PrepareError("The local hosting journal is unavailable.")
+            raise PrepareError("Connect couldn’t read its hosting records on this PC. Restart Connect and try "
+                               "again.")
         key = key or package.key
         if self.run is not None and self.run.world == key:
             raise PrepareError("That world is running on this PC.")
         if self._epoch_retired(package.world_id, package.host_epoch) and key == package.key:
-            raise world_handoff.HandoffError("This PC already holds a newer host of that world.")
+            raise world_handoff.HandoffError("This PC already has a newer version of that world.")
         previous = self.worlds.get(key)
         if previous is not None:
             if previous.studio != package.studio or previous.map != package.map:
-                raise world_handoff.HandoffError("This PC has a different world with that id.")
+                raise world_handoff.HandoffError("This PC already has a different world with the same ID. Nothing "
+                                                 "was changed.")
             if previous.studio and previous.managed_epoch is not None and previous.managed_epoch >= package.host_epoch:
                 raise world_handoff.StaleHandoff("This PC already has the same or a newer save of this world.")
             world = replace(previous, managed_epoch=None if previous.studio else previous.managed_epoch,
@@ -1114,7 +1155,8 @@ class ArkHosting:
                             allow_steam_family_sharing=package.allow_shared_connections)
         else:
             if len(self.worlds) >= 64:
-                raise PrepareError("This PC already holds as many worlds as it can.")
+                raise PrepareError("This PC already holds as many worlds as it can. Delete a world you don’t need, "
+                                   "then try again.")
             world = World(key, package.map, package.title, str(Path(install).absolute()),
                           allow_steam_family_sharing=package.allow_shared_connections, studio=package.studio,
                           session_name=package.session_name)

@@ -32,15 +32,16 @@ COMING_SOON = "Sharever Help is coming soon."
 RELINK = "Link this PC again to ask Sharever Help."
 FALLBACKS = {
     "daily_limit": "You’ve used today’s help questions. They reset {when}. The help pages are always free.",
-    "monthly_limit": "The community AI budget for this month is used up. Try Help or Discord.",
+    "monthly_limit": "Sharever Help’s free monthly budget is used up. It’s back next month. Until then, search the "
+                     "help pages or ask on Discord.",
     "unauthorized": RELINK,
     "invalid_request": "Couldn’t send that. Try a shorter question or untick world info.",
     "too_large": "Couldn’t send that. Try a shorter question or untick world info.",
-    "ai_unavailable": "Sharever Help is taking a break. Try again in a bit.",
+    "ai_unavailable": "Sharever Help isn’t available right now. Try again in a few minutes.",
     "rate_limited": "Lots of questions right now. Try again in a moment.",
     "not_found": COMING_SOON,
     "offline": OFFLINE,
-    "failed": "Something went wrong on our side. Try again in a bit.",
+    "failed": "Something went wrong on our side. Try again in a few minutes.",
 }
 STATUS_ERRORS = {429: "daily_limit", 503: "monthly_limit", 401: "unauthorized", 400: "invalid_request",
                  413: "too_large", 502: "ai_unavailable", 404: "not_found"}

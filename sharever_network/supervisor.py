@@ -38,6 +38,8 @@ GUEST_INTERVAL_SEARCH = 10.0
 GUEST_INTERVAL_STABLE = 30.0
 RATE_LIMITED_INTERVAL = 60.0
 ERROR_INTERVAL = 15.0
+GUEST_WAIT_INTERVAL = 5.0  # a guest the site doesn't let in yet asks again soon: the host is usually seconds away
+GUEST_WAIT_CODES = ("forbidden", "not_running", "world_not_running")
 READY_TIMEOUT = 15.0
 MAX_BACKOFF = 30.0
 STABLE_RESET = 300.0       # running this long resets the restart backoff
@@ -408,9 +410,16 @@ class NetworkSupervisor:
             self._backend_failed(world, e.code)
             if e.code == "rate_limited":
                 return RATE_LIMITED_INTERVAL
+            if e.code == "unauthorized":
+                # This PC was unlinked (or its credential is gone): nobody keeps a way in through it.
+                if self._push(client, d, []):
+                    self._active.add(world)
+                return ERROR_INTERVAL
             # Keep netd's current peers: an outage of sharever.app must not cut a running game.
             if world not in self._active and self._push(client, d, []):
                 self._active.add(world)
+            if role == "guest" and e.code in GUEST_WAIT_CODES:
+                return GUEST_WAIT_INTERVAL
             return ERROR_INTERVAL
         except Exception as e:  # a custom backend raised something unexpected
             log.exception("network backend failed")

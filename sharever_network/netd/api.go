@@ -93,8 +93,12 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// serve exposes the read-only status for "up" mode.
+// serve exposes the read-only status for "up" mode, behind the same per-user token as "serve".
 func (b *statusBoard) serve() {
+	token, _, err := loadOrCreateAPIToken()
+	if err != nil {
+		return // no token, no API; the tunnel still works
+	}
 	ln, err := net.Listen("tcp4", apiAddress)
 	if err != nil {
 		return // another instance owns the API; the tunnel still works
@@ -102,6 +106,11 @@ func (b *statusBoard) serve() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		if !localOnly(w, r) {
+			return
+		}
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
 		b.mu.Lock()
@@ -173,11 +182,10 @@ func controlHandler(e *Engine, token string) http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
-		if localOnly(w, r) {
-			writeJSON(w, http.StatusOK, e.Status())
-		}
-	})
+	// Status lists friends, their worlds and transfers: only the user's own Connect may read it.
+	mux.HandleFunc("GET /v1/status", authed(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, e.Status())
+	}))
 	mux.HandleFunc("GET /v1/identity", authed(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, e.Identity())
 	}))

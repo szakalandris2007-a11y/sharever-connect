@@ -46,7 +46,7 @@ class RevealTests(unittest.TestCase):
         self.assertTrue(motion.running)
         self.assertEqual(motion.animation.duration(), OPEN_MS)
         self.assertFalse(self.content.isHidden())  # shown at once, growing from nothing
-        self.assertIsNotNone(self.content.graphicsEffect())  # fading in
+        self.assertIsNone(self.content.graphicsEffect())  # height only: an opacity effect left ghosts
         QTest.qWait(SETTLE_MS)
         self.assertEqual(self.open_state(), (True, UNLIMITED, None, False))
         self.assertEqual(self.section._angle, 90)  # the chevron points down
@@ -57,6 +57,29 @@ class RevealTests(unittest.TestCase):
         self.assertTrue(self.content.isHidden())  # hidden only once the close has finished
         self.assertEqual(self.section._angle, 0)
         self.assertIsNone(self.content.graphicsEffect())
+
+    def test_closing_leaves_no_ghost_behind(self):
+        from PySide6.QtWidgets import QScrollArea
+        # On a see-through page in a scroll area, as in the app: the page under the section repaints
+        # every frame while it folds, and nothing is faded (an opacity effect left its last frame behind).
+        self.section.setParent(None)
+        page = QWidget()
+        QVBoxLayout(page).addWidget(self.section)
+        scroll = QScrollArea(self.window)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        self.window.layout().insertWidget(0, scroll)
+        QTest.qWait(10)
+        self.section.header.click()
+        QTest.qWait(SETTLE_MS)
+        repaints = []
+        with patch.object(scroll.viewport(), "update", side_effect=lambda *a: repaints.append(1)):
+            self.section.header.click()
+            QTest.qWait(CLOSE_MS // 2)
+            self.assertIsNone(self.content.graphicsEffect())
+            QTest.qWait(SETTLE_MS)
+        self.assertTrue(self.content.isHidden())
+        self.assertGreater(len(repaints), 1)
 
     def test_height_and_chevron_move_together(self):
         self.section.header.click()
@@ -69,12 +92,11 @@ class RevealTests(unittest.TestCase):
 
     def test_rapid_toggles_turn_the_running_animation_around(self):
         motion = self.section.motion
-        animation = motion.animation
         self.section.header.click()
         QTest.qWait(OPEN_MS // 3)
         halfway = motion.value
         self.section.header.click()  # change of mind before it finished opening
-        self.assertIs(motion.animation, animation)  # the same animation, not a second one
+        animation = motion.animation   # a fresh run from where it was, never a jump
         self.assertTrue(motion.running)
         self.assertAlmostEqual(animation.startValue(), halfway, places=2)
         self.assertEqual(animation.endValue(), 0.0)
@@ -90,6 +112,45 @@ class RevealTests(unittest.TestCase):
         self.section.header.click()
         QTest.qWait(SETTLE_MS)
         self.assertEqual(self.open_state(), (True, UNLIMITED, None, False))
+
+    def test_a_second_toggle_never_flashes_the_section_open(self):
+        # Reusing a finished animation emitted its old end value first: the section showed fully open
+        # for a frame, then dropped to nothing and grew again.
+        motion = self.section.motion
+        self.section.header.click()
+        QTest.qWait(SETTLE_MS)
+        self.section.header.click()
+        QTest.qWait(SETTLE_MS)
+        seen = []
+        motion.progress.connect(seen.append)
+        self.section.header.click()
+        QTest.qWait(SETTLE_MS)
+        self.assertEqual(seen, sorted(seen))           # only ever further open
+        self.assertEqual(seen[-1], 1.0)
+        seen.clear()
+        self.section.header.click()
+        QTest.qWait(SETTLE_MS)
+        self.assertEqual(seen, sorted(seen, reverse=True))
+        self.assertEqual(seen[-1], 0.0)
+
+    def test_sections_side_by_side_never_move_each_other(self):
+        others = []
+        for index in range(2):
+            content = QWidget()
+            QVBoxLayout(content).addWidget(QLabel(f"Other {index}"))
+            other = Collapsible(f"Other {index}", content, expanded=index == 0)
+            self.window.layout().insertWidget(1 + index, other)
+            others.append(other)
+        QTest.qWait(10)
+        seen = {id(o): [] for o in others}
+        for other in others:
+            other.motion.progress.connect(seen[id(other)].append)
+        for _ in range(3):
+            self.section.header.click()
+            QTest.qWait(SETTLE_MS)
+        self.assertEqual([o.expanded for o in others], [True, False])
+        self.assertEqual([o.body.isHidden() for o in others], [False, True])
+        self.assertEqual(seen, {id(o): [] for o in others})
 
     def test_reduce_motion_switches_instantly(self):
         self.app.setProperty("reduceMotion", True)
@@ -144,6 +205,25 @@ class RevealTests(unittest.TestCase):
         self.assertFalse(motion.set_open(True, animate=False))  # already on its way: keep moving
         self.assertTrue(motion.running)
         QTest.qWait(SETTLE_MS)
+
+
+class BackdropTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_the_background_never_holds_the_colour_windows_shows_as_a_hole(self):
+        from PySide6.QtGui import QImage
+        from sharever_connect.components import Backdrop
+        hole = bytes.fromhex("0c0b0dff")            # #0D0B0C as stored (blue, green, red, alpha)
+        for width, height, ratio in ((1200, 770, 1.5), (1080, 690, 1.0), (1300, 800, 1.25)):
+            backdrop = Backdrop()
+            backdrop.resize(width, height)
+            backdrop.devicePixelRatioF = lambda ratio=ratio: ratio
+            image = backdrop.render_background().toImage().convertToFormat(QImage.Format.Format_RGB32)
+            self.assertEqual(image.width(), round(width * ratio))
+            pixels = bytes(image.constBits())
+            self.assertEqual([i for i in range(0, len(pixels), 4) if pixels[i:i + 4] == hole], [], (width, height))
 
 
 if __name__ == "__main__":

@@ -106,6 +106,11 @@ class HostingJobs(QObject):
         # clean idle auto-stop has scheduled the shutdown before the UI hears the stop finished.
         self.preferences = preferences or (lambda: None)
         self.unauthorized = unauthorized or (lambda: None)
+        # True / False once the device session says the PC is linked or not; None until then. With
+        # ``link_wait`` (the app sets it) friends' worlds wait for that answer.
+        self.link_state = None
+        self.link_wait = False
+        self.crew_retried = False   # one quiet retry after a 401, for a credential renewed meanwhile
         self.power = power_off or power.PowerOff()
         self.idle_stop = None            # world the idle auto-stop is saving and stopping now
         self.idle_stopped_at = None      # monotonic time a clean idle auto-stop finished
@@ -215,8 +220,10 @@ class HostingJobs(QObject):
         """Ask sharever.app for the crew's joinable worlds, on its own thread. Returns False when it can't now
         (no source, already asking, or asked in the last few seconds unless ``force``); the list lands in
         ``crew_worlds``."""
-        if self.closed or self.crew_reader is None or self.crew_fetching:
+        if self.closed or self.crew_reader is None or self.crew_fetching or self.link_state is False:
             return False
+        if self.link_state is None and self.link_wait:
+            return False   # not until this PC's link is confirmed: an early call only earns a 401 at startup
         if not force and time.monotonic() < self.crew_next:
             return False
         self.crew_fetching = True
@@ -236,6 +243,7 @@ class HostingJobs(QObject):
         say why the list can't load instead of a generic error."""
         if self.closed:
             return
+        self.link_state = bool(linked)
         if linked:
             self.refresh_crew_worlds(force=True)
             return
@@ -256,6 +264,13 @@ class HostingJobs(QObject):
             error = ValueError("bad_answer")
         if error is not None or items is None:
             code, status = crew_error_code(error)
+            if code == "unauthorized" and status == 401 and not self.crew_retried:
+                # Right after start the credential is often being renewed: one quiet retry a moment later
+                # instead of a "Link this PC" flash and a log line.
+                self.crew_retried = True
+                self.crew_next = time.monotonic() + 3
+                QTimer.singleShot(3000, self, lambda: self.refresh_crew_worlds(force=True))
+                return
             self.crew_error = crew_error_message(code, status)
             if self.diagnostics is not None:
                 self.diagnostics.record(Event.CREW_WORLDS_FAILED, code=code, status=status)
@@ -267,6 +282,7 @@ class HostingJobs(QObject):
         else:
             self.crew_worlds = crew_worlds(items)
             self.crew_error = ""
+            self.crew_retried = False
             self.crew_next = time.monotonic() + 30
         if self.network is not None:
             self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(self.network.status)))
@@ -567,7 +583,7 @@ class HostingJobs(QObject):
         if self.power.state == "pending":
             return True
         if not self.power.start(seconds):
-            self.shutdown_refused = "Windows didn’t accept the shutdown."
+            self.shutdown_refused = "Windows didn’t accept the shutdown, so your PC stays on."
             return False
         self.shutdown_pending.emit(int(seconds))
         return True
@@ -595,7 +611,8 @@ class HostingJobs(QObject):
             except HOST_ERRORS as error:
                 # Preserve raw vendor output, paths, and credentials inside the worker.
                 problem = str(error) if isinstance(error, PrepareError) else (
-                    "Connect couldn’t complete the local server operation. Check that the game and your storage are available.")
+                    "Connect couldn’t finish that server step. Check that ARK and your storage drive are available, "
+                    "then try again.")
                 self.engine.observe()
             else:
                 problem = ""
@@ -943,7 +960,7 @@ def crew_error_message(code, status=None):
     if code == "unauthorized":
         return CREW_UNLINKED
     if code == "forbidden":
-        return "Sharever didn’t let this PC see your friends’ worlds. Link this PC again from Sharever Devices."
+        return "Sharever didn’t let this PC see your friends’ worlds. Press Link this PC again in Settings."
     if code == "network":
         return "Couldn’t reach Sharever. Check your internet connection. Connect tries again."
     if code == "rate_limited":
@@ -1174,7 +1191,7 @@ def hosting_panel(jobs, parent):
 
     start = button("Start", start_world, "primary")
     join = button("Join world", jobs.request_join, "primary")
-    join.setToolTip("Opens ARK with the LAN filter set so you can pick this world")
+    join.setToolTip("Opens ARK with its server list already filtered, so you can pick this world")
     cancel_join = button("Stop checking", jobs.cancel_join, "ghost")
     join_details_toggle = button("Connection details", refresh, "ghost")
     join_details_toggle.setCheckable(True)

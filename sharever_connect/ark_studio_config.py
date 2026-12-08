@@ -243,9 +243,13 @@ def _validate_raw(doc, *, settings_file):
     for line in doc.lines:
         if line.key is not None:
             plain = line.key.lstrip("+-.!").strip().casefold()
-            if (plain in _PROTECTED or plain == "activemods" and (line.identity != _MODS or not settings_file)
+            # Any *URL key (BanListURL, CustomDynamicConfigUrl, ...) would make the host fetch an address of
+            # someone else's choosing and give its public IP away: worlds stay reachable only through Sharever.
+            if (plain in _PROTECTED or plain.endswith("url") or plain == "activemods" and (line.identity != _MODS or not settings_file)
                     or line.identity == _VERSION):
                 _reject("The Studio configuration contains a host-owned setting.")
+            if re.search(r"https?://", line.value, re.IGNORECASE):
+                _reject("The Studio configuration contains a web address.")   # as sharever.app refuses (2.10)
             if line.value.lstrip().startswith("("):
                 _structured(line.value)
         elif not line.header and line.raw.strip() and not line.raw.lstrip().startswith((";", "#")):

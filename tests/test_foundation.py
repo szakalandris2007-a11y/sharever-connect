@@ -16,7 +16,7 @@ from sharever_connect import __main__ as entry
 from sharever_connect.components import apply_theme
 from sharever_connect.local import Diagnostics, Event, Paths, Preferences, PreferencesStore, StateError
 from sharever_connect.window import HostActivity, MainWindow
-from sharever_connect.views.common import NEWS
+from sharever_connect.views.common import SETTINGS
 
 # These checks need the real Windows desktop: a native window, focus and the notification area.
 # Under QT_QPA_PLATFORM=offscreen there is no tray, so closing the window opens a modal
@@ -119,8 +119,8 @@ class WindowsUiTests(unittest.TestCase):
         self.assertIs(window.focusWidget(), window.nav[1])
         QTest.keyClick(window.nav[1], Qt.Key.Key_Space)
         self.assertEqual(window.stack.currentIndex(), 1)
-        QTest.keyClick(window, Qt.Key.Key_6, Qt.KeyboardModifier.ControlModifier)
-        self.assertEqual(window.stack.currentIndex(), NEWS)  # Ctrl+N follows the sidebar order
+        QTest.keyClick(window, Qt.Key.Key_4, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(window.stack.currentIndex(), SETTINGS)  # Ctrl+N follows the sidebar order
 
     def test_tray_close_and_reopen(self):
         window = self.window

@@ -14,7 +14,7 @@ from .ark_hosting import Phase
 from .command_worker import NEEDS_REVIEW, CommandWorker
 from .social import PRESENCE_MINOR as PASSWORD_MINOR
 
-STARTED = "ARK answered the local game and Workshop readiness checks."
+STARTED = "The world is running and ready to join."
 # What the heartbeat says about the web world running on this PC, by hosting phase.
 PROCESS = {Phase.STARTING: "starting", Phase.RUNNING: "starting", Phase.READY: "running", Phase.PLAYING: "running",
            Phase.SAVING: "running", Phase.STOPPING: "stopping", Phase.CRASHED: "crashed"}
@@ -267,8 +267,10 @@ class CommandJobs(QObject):
                 prompt.reject()
         work = self.worker.work
         progress = work.lease.snapshot() if work and not self.worker.closed else None
-        if progress != self.hosting.web_progress:
+        kind = work.claim.kind if work and not self.worker.closed else None
+        if progress != self.hosting.web_progress or kind != getattr(self.hosting, "web_kind", None):
             self.hosting.web_progress = progress
+            self.hosting.web_kind = kind   # which step of a start is running (views.start_steps)
             self.hosting.changed.emit()
         if self.worker.closed or not self.fences or self.hosting.busy or time.monotonic() < self.next_fence_attempt:
             return
@@ -292,6 +294,7 @@ class CommandJobs(QObject):
         if self.worker.closed or self.worker.work is not work:
             return
         self.hosting.web_progress = None
+        self.hosting.web_kind = None
         self.warning(outcome.detail)
         self.worker.complete(work, outcome)
         if work.claim.kind == "world.prepare" and outcome.state == "succeeded":
@@ -315,11 +318,12 @@ class CommandJobs(QObject):
                 return False
             self.window.restore_window()
             self.window.open_view(2)
-            work.lease.progress("Waiting for you to approve the ARK server installation in Connect")
+            work.lease.progress("Waiting for you to approve the ARK server download in Connect")
             prompt = QMessageBox(
-                QMessageBox.Icon.Question, "Prepare ARK for web hosting?",
-                f"Sharever needs to download the official ARK SE dedicated server and its dependencies. "
-                f"Have at least {MIN_FREE // GIB} GiB of free storage. Existing Steam games and saves are kept.",
+                QMessageBox.Icon.Question, "Download the ARK server files?",
+                f"Connect needs to download the official ARK server files from Steam. This usually takes 10–15 "
+                f"minutes and needs at least {MIN_FREE // GIB} GB of free space. Your Steam games and saves aren’t "
+                f"touched.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self.window,
             )
             prompt.setDefaultButton(QMessageBox.StandardButton.No)
@@ -336,24 +340,27 @@ class CommandJobs(QObject):
         if self.worker.closed or self.worker.work is not work:
             return
         if work.lease.is_set() or self.worker.device.command_identity != work.device:
-            self._finish(work, Outcome("rejected", "Approval expired. Select Start server on Sharever to try again."))
+            self._finish(work, Outcome("rejected", "The request timed out. Press Start on sharever.app to try "
+                                                   "again."))
         elif answer != QMessageBox.StandardButton.Yes.value:
-            self._finish(work, Outcome("rejected", "Dedicated server installation was not approved on this PC."))
+            self._finish(work, Outcome("rejected", "The ARK server download wasn’t approved on this PC."))
         elif not self._execute(work, root, manual, allow_install=True):
-            self._finish(work, Outcome("rejected", "The local game engine is busy. Try again."))
+            self._finish(work, Outcome("rejected", "Connect is busy with another server task. Try again in a "
+                                                   "moment."))
 
     def _execute(self, work, root, manual, *, allow_install):
         if not self.available():
             return False
-        work.lease.progress("Checking the server installation" if work.claim.kind == "world.prepare"
-                            else "Starting the web command")
+        work.lease.progress("Checking the server files" if work.claim.kind == "world.prepare"
+                            else "Starting the request from sharever.app")
         execution = Execution(self.hosting.engine, root, manual)
 
         def run():
             try:
                 outcome = execution.perform(work.claim, work.payload, work.lease, allow_install=allow_install)
             except Exception:
-                outcome = Outcome(None, "Connect could not establish the operation outcome.")
+                outcome = Outcome(None, "Connect couldn’t confirm whether that worked. Check the world’s status on "
+                                        "sharever.app.")
             self.finished.emit(work, outcome)
 
         return self.hosting.submit(run, action=True)

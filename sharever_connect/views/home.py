@@ -1,14 +1,14 @@
-"""Home: what is running, whether this PC is ready, and the next useful action."""
+"""Home: what is running now, whether this PC is ready, and where everything else lives (sharever.app)."""
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
-from ..components import Activity, Meter, Pill, button, card, confirm, divider, label
+from ..components import Activity, Collapsible, Meter, Pill, button, card, confirm, icon, label
 from ..device_session import ConnectionState
 from ..pages import header, page
-from .common import HOSTING, WORLDS, LinkCard, StatusTile, map_badge, save_and_stop, save_now
-from .network import CrewWorldsCard, HandoffCard, VisitCard, network_of, visit_name
-from .state import JOIN_TIP, ago, first_start_text, map_name, start_eta_text
+from .common import HOSTING, WORLDS, LinkCard, StatusTile, save_and_stop, save_now
+from .network import HandoffCard, VisitCard, network_of, visit_name
+from .state import JOIN_TIP, live_line, ago, first_start_text, map_name, start_eta_text
 
 try:
     import psutil
@@ -32,13 +32,18 @@ class HomeView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        _, self.summary, _ = header(layout, "Home", " ")
+        _, self.summary, actions = header(layout, "Home", " ")
 
         self.setup = None
+        self.show_setup = None
         if ctx.ui is not None:
             from .guide import SetupCard
             self.setup = SetupCard(ctx, ctx.ui, lambda: ctx.window.open_guide())
             layout.addWidget(self.setup)
+            # Hidden once, never lost: the card comes back from here while setup isn't finished.
+            self.show_setup = button("Getting started", self.bring_back_setup, "ghost", "Sparkle")
+            self.show_setup.setToolTip("Show the getting-started steps again")
+            actions.addWidget(self.show_setup)
         self.link_card = LinkCard(ctx) if ctx.device is not None else None
         if self.link_card:
             layout.addWidget(self.link_card)
@@ -55,7 +60,28 @@ class HomeView(QWidget):
             self.handoff = HandoffCard(ctx, compact=True)
             layout.addWidget(self.handoff)
 
-        tiles = QGridLayout()
+        # Connect is the channel; making and managing things happens on the website.
+        self.web, web_layout = card(spacing=10, margins=(20, 18, 20, 18))
+        web_top = QHBoxLayout()
+        web_top.setSpacing(12)
+        mark = label("", "body")
+        mark.setPixmap(icon("External", "accent", 20).pixmap(20, 20))
+        web_top.addWidget(mark)
+        web_words = QVBoxLayout()
+        web_words.setSpacing(3)
+        web_words.addWidget(label("Manage everything on sharever.app", "row-title"))
+        web_words.addWidget(label("Create worlds, change their settings, add friends, manage your crew and see "
+                                  "your PCs on the website. Connect starts, hosts and joins your worlds, and any change you make there "
+                                  "shows up here within seconds.", "small", wrap=True))
+        web_top.addLayout(web_words, 1)
+        open_web = button("Open sharever.app", lambda: ctx.open_web("/app"), "secondary", "External")
+        web_top.addWidget(open_web)
+        web_layout.addLayout(web_top)
+        layout.addWidget(self.web)
+
+        # This PC at a glance, folded: one line says it all, details on demand.
+        tiles_body = QWidget()
+        tiles = QGridLayout(tiles_body)
         tiles.setSpacing(12)
         self.account = StatusTile("Sharever account")
         self.game = StatusTile("ARK on this PC")
@@ -63,22 +89,8 @@ class HomeView(QWidget):
         for column, tile in enumerate((self.account, self.game, self.files)):
             tiles.addWidget(tile, 0, column)
             tiles.setColumnStretch(column, 1)
-        layout.addLayout(tiles)
-        self.crew_worlds = CrewWorldsCard(ctx) if ctx.hosting is not None else None
-        if self.crew_worlds is not None:
-            layout.addWidget(self.crew_worlds)
-
-        self.recent, recent_layout = card(spacing=0, margins=(0, 6, 0, 6))
-        top = QHBoxLayout()
-        top.setContentsMargins(18, 8, 14, 8)
-        top.addWidget(label("Your worlds on this PC", "group"))
-        top.addStretch()
-        top.addWidget(button("See all", lambda: ctx.open_view(WORLDS), "link"))
-        recent_layout.addLayout(top)
-        self.recent_rows = QVBoxLayout()
-        self.recent_rows.setSpacing(0)
-        recent_layout.addLayout(self.recent_rows)
-        layout.addWidget(self.recent)
+        self.this_pc = Collapsible("This PC", tiles_body)
+        layout.addWidget(self.this_pc)
         layout.addStretch()
 
         for source in (ctx.hosting, ctx.preparation):
@@ -220,7 +232,7 @@ class HomeView(QWidget):
     def stop_world(self):
         title = self.ctx.view.world_title() or "this world"
         if confirm(self.window(), f"Stop {title}?",
-                   "Connect saves your world first, then shuts the server down. Everyone playing gets disconnected.",
+                   "Connect saves your world first, then shuts the server down. Everyone playing will be disconnected.",
                    "Save and stop"):
             save_and_stop(self.ctx)
 
@@ -229,8 +241,13 @@ class HomeView(QWidget):
         ctx = self.ctx
         device = ctx.device
         linked = device is None or device.connection.state is ConnectionState.CONNECTED
+        crew = getattr(ctx, "crew_worlds", None)
+        if crew is not None and self.isVisible():
+            crew.refresh()   # throttled; keeps friends' worlds fresh for Worlds and Start here
         if self.setup is not None:
             self.setup.refresh()
+            self.show_setup.setVisible(not self.setup.wanted and ctx.ui.setup_hidden
+                                       and self.setup.progress.remaining() > 0)
         if self.link_card:
             # The setup card's first step covers linking, so the big pairing card only shows without it.
             self.link_card.setVisible(not linked and (self.setup is None or not self.setup.wanted))  # even while it folds away
@@ -248,7 +265,7 @@ class HomeView(QWidget):
             elif found:
                 self.game.set("Installed", "ARK: Survival Evolved found in Steam", "success")
             else:
-                self.game.set("Not found", "Install ARK in Steam, or point Connect to it in Settings", "warning")
+                self.game.set("Not found", "Install ARK in Steam, or show Connect where it is in Settings", "warning")
             if prep.busy:
                 progress = prep.progress
                 percent = ""
@@ -262,7 +279,7 @@ class HomeView(QWidget):
             elif prep.ready:
                 self.files.set("Ready to host", "ARK server checked and good to go", "success")
             else:
-                self.files.set("Not downloaded", "Only needed if you host worlds", "neutral")
+                self.files.set("Not downloaded", "Only needed to host worlds (about 40 GB)", "neutral")
         else:
             self.game.set("Not available", "", "neutral")
             self.files.set("Not available", "", "neutral")
@@ -279,7 +296,9 @@ class HomeView(QWidget):
         elif prep is not None and not prep.ready:
             summary = "Download server files to host worlds from this PC."
         self.summary.setText(summary)
-        self.refresh_recent()
+        ready = [tile.dot.tone == "success" for tile in (self.account, self.game, self.files)]
+        self.this_pc.header.setText("This PC · All set" if all(ready) else
+                                    f"This PC · {sum(ready)} of 3 ready")
 
     def refresh_hero(self, linked):
         ctx = self.ctx
@@ -319,7 +338,7 @@ class HomeView(QWidget):
             self.meters["Memory"][1].set_value(memory)
             self.meter_box.setVisible(True)
             if word == "Hosting":
-                return f"{view.world_title()} is live. Your crew can join."
+                return f"{view.world_title()} is live. {live_line(self.ctx)}"
             if word == "Needs attention":
                 return f"{view.world_title()} needs attention. Open Hosting for details."
             return f"{view.world_title()} is {word.lower()}…"
@@ -332,9 +351,10 @@ class HomeView(QWidget):
         prep = ctx.preparation
         if word == "Preparing":
             self.world_title.setText("Getting this PC ready")
-            self.world_meta.setText("Downloading and verifying ARK server files.")
+            self.world_meta.setText("Downloading and checking the ARK server files. The first download usually "
+                                    "takes 10–15 minutes.")
             self.primary.setText("View progress")
-            return "Downloading ARK server files."
+            return "Downloading the ARK server files (usually 10–15 minutes)."
         if word == "Starting" and busy:
             self.world_title.setText("Starting your world")
             self.world_meta.setText("Loading the map. This can take a few minutes.")
@@ -342,7 +362,8 @@ class HomeView(QWidget):
             return "Starting a world…"
         if prep is not None and not prep.ready:
             self.world_title.setText("Host worlds from this PC")
-            self.world_meta.setText("Download the ARK server files once. Your crew joins your PC. No rented server, no monthly bill.")
+            self.world_meta.setText("Download the ARK server files once, and friends can join worlds running on "
+                                    "your PC. No rented server, no monthly bill.")
             self.primary.setText("Get this PC ready")
             return "Download server files to host worlds from this PC." if linked else None
         self.world_title.setText("No world running right now")
@@ -355,8 +376,6 @@ class HomeView(QWidget):
     def refresh_visit(self, summary):
         self.visit.refresh()
         self.handoff.refresh()
-        if self.crew_worlds is not None:
-            self.crew_worlds.refresh()
         network = network_of(self.ctx)
         if self.visit.isHidden():
             return summary
@@ -381,31 +400,6 @@ class HomeView(QWidget):
             self.first_start = (key, first_start_text(self.ctx.hosting, prep.jobs.root))
         return self.first_start[1]
 
-    def refresh_recent(self):
-        hosting = self.ctx.hosting
-        worlds = tuple(hosting.worlds)[:3] if hosting is not None else ()
-        current = hosting.evidence.world if hosting is not None and hosting.evidence.process_running else None
-        signature = (tuple((w.key, w.title, w.map, w.has_verified_save) for w in worlds), current)
-        self.recent.setVisible(bool(worlds))
-        if signature == self.shown_worlds:
-            return
-        self.shown_worlds = signature
-        while self.recent_rows.count():
-            item = self.recent_rows.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        for world in worlds:
-            line = QWidget()
-            row_layout = QHBoxLayout(line)
-            row_layout.setContentsMargins(18, 10, 18, 10)
-            row_layout.setSpacing(14)
-            row_layout.addWidget(map_badge(world.map, 34))
-            words = QVBoxLayout()
-            words.setSpacing(2)
-            words.addWidget(label(world.title, "row-title"))
-            words.addWidget(label(map_name(world.map), "small"))
-            row_layout.addLayout(words, 1)
-            state = "Hosting" if world.key == current else ("Saved" if world.has_verified_save else "Not played yet")
-            row_layout.addWidget(label(state, "small"))
-            self.recent_rows.addWidget(divider())
-            self.recent_rows.addWidget(line)
+    def bring_back_setup(self):
+        self.ctx.ui.set(setup_hidden=False)
+        self.refresh()

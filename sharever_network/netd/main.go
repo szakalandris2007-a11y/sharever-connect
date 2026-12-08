@@ -29,7 +29,7 @@ import (
 const (
 	adapterName = "Sharever Network"
 	mtu         = 1380 // leaves room for WireGuard over mobile and PPPoE links
-	version     = "0.4.0-prototype"
+	version     = "0.4.1"
 )
 
 type peerList []string
@@ -278,7 +278,11 @@ func cmdUp(args []string) int {
 		if *share != "" {
 			ports, err := parsePorts(*share)
 			if err == nil {
-				_, err = startHostShare(tnet, self, ports, mirrorStats)
+				invited := map[netip.Addr]bool{}
+				for _, r := range remotes {
+					invited[r.addr] = true
+				}
+				_, err = startHostShare(tnet, self, ports, mirrorStats, func(a netip.Addr) bool { return invited[a] })
 			}
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "Error:", err)

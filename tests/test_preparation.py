@@ -284,9 +284,9 @@ Unloading Steam API...OK'''
     def test_partial_steam_manifest_supplies_progress_without_console_output(self):
         state = {"stateflags": "1026", "bytesdownloaded": "100", "bytestodownload": "200",
                  "bytesstaged": "10", "bytestostage": "500"}
-        self.assertEqual(manifest_progress(state), Progress("Downloading ARK SE", 100, 200))
+        self.assertEqual(manifest_progress(state), Progress("Downloading the ARK server", 100, 200))
         self.assertEqual(manifest_progress(state | {"bytesdownloaded": "200"}),
-                         Progress("Applying server files", 10, 500))
+                         Progress("Installing the server files", 10, 500))
         self.assertIsNone(manifest_progress(state | {"stateflags": "4"}))
 
     def test_family_sharing_is_opt_in_and_preserves_other_config(self):

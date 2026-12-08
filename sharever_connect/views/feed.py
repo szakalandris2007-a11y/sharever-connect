@@ -1,10 +1,7 @@
-"""The Games and News feed: a small JSON document from sharever.app, checked strictly, shown as plain text.
+"""The Connect feed (release notes): a small JSON document from sharever.app, checked strictly, shown as plain text.
 
-Where the feed comes from, best first:
-1. a fresh copy from FEED_URL (fetched in the background, 5 s timeout, at most every 6 hours and
-   when the Games or News page opens),
-2. the last good copy cached in Connect's state folder,
-3. the copy bundled with Connect (assets/feed.json).
+Connect reads only the release notes from it now ("What's new" after an update), from the copy
+bundled with Connect (assets/feed.json) or the one the update check brings.
 
 Nothing from the feed is ever rendered as HTML. Links are allowed only to Sharever's own pages.
 """
@@ -12,22 +9,14 @@ Nothing from the feed is ever rendered as HTML. Links are allowed only to Sharev
 import json
 import os
 import re
-import time
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
-
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-
-from ..local import news_ids
 
 FEED_URL = "https://sharever.app/connect-feed-v2.json"        # schema 2: what's new in sections
 FALLBACK_URL = "https://sharever.app/connect-feed.json"     # schema 1, for Connect 0.3.6 and older
 BUNDLED = Path(__file__).resolve().parent.parent / "assets" / "feed.json"
-CACHE_NAME = "connect-feed.json"
 SCHEMA_VERSION = 1
 SCHEMA_VERSIONS = (1, 2)       # 2: news items may carry "version" and "sections"
 # What changed, in this order: (key in the feed, heading shown)
@@ -35,9 +24,6 @@ SECTIONS = (("new", "New"), ("improved", "Better"), ("fixed", "Fixed"))
 SECTION_POINTS = 8
 POINT_MAX = 120
 MAX_BYTES = 256 * 1024
-TIMEOUT_MS = 5000
-REFRESH_SECONDS = 6 * 3600
-OPEN_GAP_SECONDS = 60          # a page opening again right away doesn't fetch again
 FETCH_ENV = "SHAREVER_FEED_FETCH"  # "0" turns network fetches off (the test suite does)
 
 GAME_STATUSES = ("supported", "in-development", "planned")
@@ -218,178 +204,5 @@ def read_feed(path):
         return None
 
 
-def write_atomic(path, data):
-    path = Path(path)
-    temp = None
-    try:
-        with NamedTemporaryFile(dir=path.parent, delete=False) as pending:
-            temp = Path(pending.name)
-            pending.write(data)
-            pending.flush()
-            os.fsync(pending.fileno())
-        temp.replace(path)
-        temp = None
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
-
-
 def fetching_allowed():
     return os.environ.get(FETCH_ENV, "1") != "0"
-
-
-@dataclass
-class NewsMemory:
-    """Which News ids were seen (the unread dot) and which were ever loaded (one "What's new" each).
-
-    Kept in the preferences (news_seen, news_known) through UiState, so it survives restarts and
-    shares one file with every other setting. Without a UiState it lasts for this session.
-    """
-
-    ui: Any = None                # views.ui_state.UiState, or None
-    seen: set = field(default_factory=set)
-    known: set = field(default_factory=set)
-    started: bool = False         # False until a feed was first remembered: that first one is a baseline
-
-    @classmethod
-    def load(cls, ui=None):
-        memory = cls(ui)
-        if ui is None:
-            return memory
-        memory.seen = set(ui.news_seen or ())
-        if ui.news_known is not None:
-            memory.known = set(ui.news_known)
-            memory.started = True
-        return memory
-
-    def save(self):
-        if self.ui is None:
-            return
-        try:
-            self.ui.set(news_seen=news_ids(self.seen),
-                        news_known=news_ids(self.known) if self.started else None)
-        except ValueError:
-            pass  # an id the preferences refuse: it still counts for this session
-
-    def mark_seen(self, ids):
-        new = set(ids) - self.seen
-        if new:
-            self.seen |= new
-            self.save()
-        return bool(new)
-
-    def remember(self, ids):
-        """Record loaded ids; returns the ones new since last time (none on the very first look)."""
-        ids = set(ids)
-        new = ids - self.known if self.started else set()
-        if ids - self.known or not self.started:
-            self.known |= ids
-            self.started = True
-            self.save()
-        return new
-
-
-class FeedModel(QObject):
-    """Holds the current Feed and refreshes it in the background without ever blocking the UI."""
-
-    changed = Signal()
-
-    def __init__(self, folder=None, parent=None, *, fetch=None, bundled=BUNDLED, ui=None):
-        super().__init__(parent)
-        self.folder = Path(folder) if folder else None
-        self.cache = self.folder / CACHE_NAME if self.folder else None
-        self.memory = NewsMemory.load(ui)
-        self.fetch_enabled = fetching_allowed() if fetch is None else fetch
-        self.reply = None
-        self.manager = None
-        self.last_attempt = 0.0
-        self.source = "bundled"
-        self.feed = read_feed(bundled) or EMPTY
-        cached = read_feed(self.cache) if self.cache else None
-        if cached is not None:
-            self.feed, self.source = cached, "cache"
-        self.timer = QTimer(self)
-        self.timer.setInterval(REFRESH_SECONDS * 1000)
-        self.timer.timeout.connect(self.refresh)
-        if self.fetch_enabled:
-            self.timer.start()
-            QTimer.singleShot(3000, self, self.refresh)
-
-    # State -----------------------------------------------------------------------------------
-    @property
-    def unread(self):
-        return [item for item in self.feed.news if item.id not in self.memory.seen]
-
-    def mark_seen(self):
-        if self.memory.mark_seen(self.feed.news_ids):
-            self.changed.emit()
-
-    def cache_age(self):
-        try:
-            return time.time() - self.cache.stat().st_mtime if self.cache else None
-        except OSError:
-            return None
-
-    # Fetching --------------------------------------------------------------------------------
-    def refresh(self, opened=False):
-        """Fetch a fresh copy when it's due: every 6 hours, or when a page opens (not twice a minute)."""
-        if not self.fetch_enabled or self.reply is not None:
-            return False
-        now = time.monotonic()
-        if opened:
-            if self.last_attempt and now - self.last_attempt < OPEN_GAP_SECONDS:
-                return False
-        else:
-            age = self.cache_age()
-            if (age is not None and age < REFRESH_SECONDS) or (
-                    self.last_attempt and now - self.last_attempt < REFRESH_SECONDS):
-                return False
-        self.last_attempt = now
-        from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-
-        if self.manager is None:
-            self.manager = QNetworkAccessManager(self)
-        self._get(FEED_URL)
-        return True
-
-    def _get(self, url):
-        from PySide6.QtNetwork import QNetworkRequest
-
-        self.url = url
-        request = QNetworkRequest(QUrl(url))
-        request.setTransferTimeout(TIMEOUT_MS)
-        request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
-                             QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
-        request.setRawHeader(b"Accept", b"application/json")
-        self.reply = self.manager.get(request)
-        self.reply.finished.connect(self._finished)
-
-    def _finished(self):
-        reply, self.reply = self.reply, None
-        if reply is None:
-            return
-        try:
-            from PySide6.QtNetwork import QNetworkReply
-
-            used = reply.error() == QNetworkReply.NetworkError.NoError and self.accept(bytes(reply.read(MAX_BYTES + 1)))
-        finally:
-            reply.deleteLater()
-        if not used and getattr(self, "url", FEED_URL) == FEED_URL:
-            self._get(FALLBACK_URL)   # the schema-2 feed is missing or odd: the older one still has the news
-
-
-    def accept(self, data):
-        """Use ``data`` (raw feed bytes) when it validates, and cache it. Returns True when it was used."""
-        try:
-            feed = parse(data)
-        except FeedError:
-            return False
-        if self.cache is not None:
-            try:
-                write_atomic(self.cache, bytes(data))
-            except OSError:
-                pass
-        if feed != self.feed or self.source != "network":
-            self.feed, self.source = feed, "network"
-            self.changed.emit()
-        return True

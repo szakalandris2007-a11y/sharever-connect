@@ -5,11 +5,19 @@ import time
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from .device_protocol import CREW_MINOR, PARITY_MINOR, REQUESTS_MINOR, V26_FEATURES, V27_FEATURES, V28_FEATURES, AGENT_VERSION, COMMAND_ENDPOINTS, HANDOVER_FEATURES, account_display_name, ADMIN_MINOR, command_types, MAJOR, MINOR, ProtocolError, Reply, new_pkce, timestamp
+from .device_protocol import CREW_MINOR, PARITY_MINOR, REQUESTS_MINOR, SITE_MINOR, V26_FEATURES, V27_FEATURES, V28_FEATURES, AGENT_VERSION, COMMAND_ENDPOINTS, HANDOVER_FEATURES, account_display_name, ADMIN_MINOR, command_types, MAJOR, MINOR, ProtocolError, Reply, new_pkce, timestamp
 from .device_store import Credential, CredentialStorageError
 
 
-UNLINKED = "This PC was unlinked on sharever.app. Link it again to keep hosting and joining."
+UNLINKED = "This PC was unlinked on sharever.app. Press Link this PC again in Settings to keep hosting and joining."
+REVOKED = "This PC was removed from your account. Press Link this PC again in Settings to keep hosting and joining."
+EXPIRED = "This PC’s link to sharever.app ran out. Press Link this PC again in Settings to keep hosting and joining."
+
+
+def refused_text(reply):
+    """What to say when sharever.app refused this PC's credential, by the reason it gave (2.10)."""
+    reason = getattr(reply, "reason", None)
+    return REVOKED if reason == "revoked" else EXPIRED if reason == "expired" else UNLINKED
 
 
 class ConnectionState(Enum):
@@ -17,7 +25,7 @@ class ConnectionState(Enum):
     WAITING = "Waiting for approval"
     CONNECTED = "Connected"
     LOST = "Connection lost"
-    RECONNECT = "Reconnect required"
+    RECONNECT = "Link this PC again"
 
 
 @dataclass(frozen=True)
@@ -168,7 +176,8 @@ class DeviceSession:
         try:
             self._credential = self.store.load()
         except CredentialStorageError:
-            self._publish(ConnectionState.RECONNECT, "This PC’s saved connection could not be opened. Link it again from Sharever Devices.")
+            self._publish(ConnectionState.RECONNECT, "Connect couldn’t open this PC’s saved link. Link it again in "
+                                                     "Settings.")
             return
         if self._credential:
             self._expires = self.now() + (timestamp(self._credential.expires_at) - self.wall_time())
@@ -179,12 +188,13 @@ class DeviceSession:
         if self.connection.state not in (ConnectionState.NOT_CONNECTED, ConnectionState.RECONNECT):
             return
         if self.now() < self._start_not_before:
-            self._publish(self.connection.state, "Sharever is limiting requests. Wait before trying again.")
+            self._publish(self.connection.state, "Sharever is getting too many requests. Wait a minute, then try "
+                                                 "again.")
             return
         self._stop_pending()
         self._set_account(None)
         verifier, challenge = new_pkce()
-        self._publish(ConnectionState.WAITING, "Requesting a pairing code from Sharever.")
+        self._publish(ConnectionState.WAITING, "Getting a code from Sharever…")
         self._send("pair/start", {
             "contract": MAJOR, "deviceName": self.device_name, "agentVersion": self.agent_version,
             "platform": "windows", "codeChallenge": challenge, "codeChallengeMethod": "S256",
@@ -196,7 +206,8 @@ class DeviceSession:
         self._stop_pending()
         self._pairing = None
         self._publish(ConnectionState.NOT_CONNECTED,
-                      "Pairing canceled. If you already approved it, check Sharever Devices for an unused entry.")
+                      "Linking cancelled. If you already approved this PC, remove the extra entry under Your PCs on "
+                      "sharever.app.")
 
     def close(self):
         self._stop_pending()
@@ -309,8 +320,9 @@ class DeviceSession:
         if reply.error:
             if reply.error == "rate_limited" or reply.retry_after:
                 self._start_not_before = self.now() + (reply.retry_after or 60)
-            detail = ("Sharever is limiting requests. Wait before trying again." if reply.error == "rate_limited"
-                      else "Sharever couldn’t issue a code. Try again when the service is available.")
+            detail = ("Sharever is getting too many requests. Wait a minute, then try "
+                      "again." if reply.error == "rate_limited"
+                      else "Sharever couldn’t create a code right now. Try again in a few minutes.")
             self._publish(ConnectionState.NOT_CONNECTED, detail)
             return
         data = reply.body
@@ -320,11 +332,12 @@ class DeviceSession:
         except ProtocolError:
             remaining = 0
         if remaining <= 0:
-            self._publish(ConnectionState.NOT_CONNECTED, "The pairing code expired. Request a new code.")
+            self._publish(ConnectionState.NOT_CONNECTED, "The code expired. Press Link this PC to get a new one.")
             return
         self._pairing = _Pairing(data["pairingId"], verifier, data["userCode"],
                                  self.now() + remaining, data["pollIntervalSec"])
-        self._publish(ConnectionState.WAITING, "Enter this code in Sharever Devices and approve this PC.", data["userCode"])
+        self._publish(ConnectionState.WAITING, "Enter this code under Your PCs on sharever.app and approve this "
+                                               "PC.", data["userCode"])
         self._schedule_poll(self._pairing.interval)
 
     def _schedule_poll(self, delay):
@@ -333,13 +346,15 @@ class DeviceSession:
     def _poll(self):
         pending = self._pairing
         if self.now() >= pending.deadline:
-            self._end_pairing("The pairing code expired. Request a new code.")
+            self._end_pairing("The code expired. Press Link this PC to get a new one.")
             return
         self._send("pair/redeem", {"contract": MAJOR, "pairingId": pending.id, "codeVerifier": pending.verifier},
                    self._pair_redeemed)
         # A hanging request cannot extend the user's approval window.
         self._schedule(pending.deadline - self.now(),
-                       lambda: self._end_pairing("The pairing code expired. Check Sharever Devices if you approved it."))
+                       lambda: self._end_pairing("The code expired. If you already approved this PC, check Your PCs "
+                                                 "on "
+                                                 "sharever.app. Then press Link this PC to get a new code."))
 
     def _end_pairing(self, detail):
         self._stop_pending()
@@ -349,9 +364,9 @@ class DeviceSession:
     def _pair_redeemed(self, reply):
         pending = self._pairing
         if reply.error in ("invalid_grant", "expired", "forbidden", "unauthorized"):
-            detail = ("Approval could not be retrieved. If you approved this PC, check Sharever Devices "
-                      "for an unused entry before pairing again.") if pending.uncertain else (
-                      "This pairing was denied or is no longer valid. Request a new code to try again.")
+            detail = ("Connect couldn’t get your approval. If you approved this PC, remove the extra entry "
+                      "under Your PCs on sharever.app, then link again.") if pending.uncertain else (
+                      "This link request was declined or is no longer valid. Press Link this PC to get a new code.")
             self._end_pairing(detail)
             return
         if reply.error:
@@ -362,11 +377,13 @@ class DeviceSession:
             if reply.error in ("connection_lost", "rate_limited"):
                 delay = max(delay, 30 if reply.error == "rate_limited" else 10)
             if reply.error not in ("authorization_pending", "slow_down", "rate_limited", "connection_lost"):
-                self._end_pairing("Sharever couldn’t finish pairing. Check Sharever Devices before trying again.")
+                self._end_pairing("Sharever couldn’t finish linking this PC. Check Your PCs on sharever.app, then "
+                                  "try again.")
                 return
             self._pairing = replace(pending, interval=interval, uncertain=pending.uncertain or reply.error == "connection_lost")
-            text = ("Sharever is temporarily unreachable. Connect will retry before the code expires."
-                    if reply.error == "connection_lost" else "Enter this code in Sharever Devices and approve this PC.")
+            text = ("Can’t reach Sharever right now. Connect keeps trying until the code expires."
+                    if reply.error == "connection_lost" else "Enter this code under Your PCs on sharever.app and "
+                                                             "approve this PC.")
             self._publish(ConnectionState.WAITING, text, pending.code)
             self._schedule_poll(delay)
             return
@@ -382,7 +399,8 @@ class DeviceSession:
                 raise ProtocolError
             self.store.save(credential)
         except (ProtocolError, CredentialStorageError):
-            self._publish(ConnectionState.RECONNECT, "This PC couldn’t save or use the new connection. Check Sharever Devices and link it again.")
+            self._publish(ConnectionState.RECONNECT, "This PC couldn’t save its new link. Check Your PCs on "
+                                                     "sharever.app, then press Link this PC again in Settings.")
             return
         self._credential = credential
         self._expires = self.now() + remaining
@@ -394,7 +412,7 @@ class DeviceSession:
 
     def _heartbeat(self):
         if self.now() >= self._expires:
-            self._require_reconnect("This PC’s authorization expired. Link it again from Sharever Devices.")
+            self._require_reconnect("This PC’s link to sharever.app ran out. Press Link this PC again in Settings.")
             return
         if self.now() < self._heartbeat_not_before:
             self._schedule(min(self._heartbeat_not_before, self._expires) - self.now(), self._heartbeat)
@@ -420,6 +438,8 @@ class DeviceSession:
             if self.app_parity:
                 extra.extend(V28_FEATURES)
                 capabilities["contractMinor"] = PARITY_MINOR
+                if (self.site_minor or 0) >= SITE_MINOR:
+                    capabilities["contractMinor"] = SITE_MINOR
             capabilities |= {"games": {"ark_se": {"branches": ["public"], "commands": list(commands)}},
                              "features": ["worldReport", "commandLease", "deletedWorlds", *extra]}
         else:
@@ -442,7 +462,11 @@ class DeviceSession:
 
     def _heartbeat_done(self, reply):
         if reply.error in ("unauthorized", "forbidden", "expired"):
-            self._require_reconnect(UNLINKED)
+            if (getattr(reply, "reason", None) == "expired" and self._credential is not None
+                    and not self._credential.rotation_pending):
+                self._rotate()   # only the credential ran out: renew it quietly
+                return
+            self._require_reconnect(refused_text(reply))
             return
         if reply.error in ("invalid_request", "protocol_error") and (
                 self._advertised_admin or self._advertised_requests or self.crew_replicas):
@@ -472,7 +496,7 @@ class DeviceSession:
             self._connection_lost(reply)
             return
         if seconds_left <= 0:
-            self._require_reconnect("This PC’s authorization expired. Link it again from Sharever Devices.")
+            self._require_reconnect("This PC’s link to sharever.app ran out. Press Link this PC again in Settings.")
             return
         self._expires = self.now() + seconds_left
         self._heartbeat_not_before = self.now() + interval
@@ -495,7 +519,8 @@ class DeviceSession:
             try:
                 self.store.save(changed)
             except CredentialStorageError:
-                self._connection_lost(reply, "Connect couldn’t save the updated device authorization. It will retry.")
+                self._connection_lost(reply, "Connect couldn’t save this PC’s renewed link. It will try again "
+                                             "automatically.")
                 return
             self._credential = changed
         if recovered_rotation:
@@ -521,18 +546,19 @@ class DeviceSession:
         try:
             self.store.save(pending)
         except CredentialStorageError:
-            self._connection_lost(None, "Connect couldn’t save the credential renewal. It will retry.")
+            self._connection_lost(None, "Connect couldn’t save this PC’s renewed link. It will try again "
+                                        "automatically.")
             return
         self._credential = pending
         self._send("credential/rotate", {}, self._rotation_done, authenticated=True)
 
     def _rotation_done(self, reply):
         if reply.error in ("unauthorized", "forbidden", "expired"):
-            self._require_reconnect(UNLINKED)
+            self._require_reconnect(refused_text(reply))
             return
         if reply.error:
             self._rotate_not_before = self.now() + (reply.retry_after or (3600 if reply.error == "rate_limited" else 60))
-            self._connection_lost(reply, "Checking whether Sharever completed the connection renewal.",
+            self._connection_lost(reply, "Checking that Sharever renewed this PC’s link…",
                                   honor_retry=reply.error != "rate_limited" or bool(reply.retry_after))
             return
         data = reply.body
@@ -547,7 +573,8 @@ class DeviceSession:
                 raise ProtocolError
             self.store.save(renewed)
         except (ProtocolError, CredentialStorageError):
-            self._require_reconnect("Sharever may have renewed this connection, but Connect couldn’t retain the result. Link this PC again.")
+            self._require_reconnect("Sharever may have renewed this PC’s link, but Connect couldn’t save it. Link "
+                                    "this PC again in Settings.")
             return
         self._credential = renewed
         self._verified_until = 0
@@ -557,7 +584,8 @@ class DeviceSession:
         self._heartbeat_not_before = 0   # check it now: not after the interval of the heartbeat before
         self._heartbeat()
 
-    def _connection_lost(self, reply, detail="Connect will retry the connection to Sharever.", *, honor_retry=True):
+    def _connection_lost(self, reply, detail="Connect will reconnect to Sharever "
+                                             "automatically.", *, honor_retry=True):
         self._verified_until = 0
         self.server_minor = None
         self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)

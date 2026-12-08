@@ -4,37 +4,34 @@ from dataclasses import replace
 from enum import Enum
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QPoint, QPointF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout,
-    QWidget,
+    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
+    QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from . import SITE_ORIGIN
 from .components import (
-    ASSETS, COLORS, TOKENS, TONES, Dialog, Dot, ToastHost, Toggle, button, confirm, dialog, divider, icon, label, mark_pixmap,
+    ASSETS, COLORS, TOKENS, TONES, Backdrop, Dialog, Dot, ToastHost, button, confirm, dialog, divider, icon, label,
+    mark_pixmap,
 )
 from .device_session import ConnectionState
 from .local import Event, Preferences, StateError
 from .platform import set_dark_caption
 from .views.common import (
-    DIAGNOSTICS, FRIENDS, GAMES, HELP, HOME, HOSTING, NEWS, SETTINGS, SUPPORT, WORLDS, Context, save_and_stop,
-    save_now,
+    DIAGNOSTICS, HELP, HOME, HOSTING, SETTINGS, SUPPORT, WORLDS, Context, save_and_stop, save_now,
 )
 from .views.diagnostics import DiagnosticsView
+from .client_mods_qt import ClientModsModel
 from .update_qt import UpdateModel
 from .updates import install_after_exit
-from .views.feed import FeedModel
-from .views.friends import FriendsView
-from .views.games import GamesView
 from .views.guide import SetupGuide, SetupProgress
 from .views.help import HelpView
 from .views.home import HomeView
 from .views.hosting import HostingView as HostingPage
 from .views.idle import AutoStop, IdleTracker
 from .views.shutdown import ShutdownAdapter, ShutdownUi
-from .views.news import NewsView
 from .views.network import FirewallPrompt, network_of, visit_name
 from .views.notify import Notifier
 from .views.settings import SettingsView
@@ -46,11 +43,27 @@ from .views.worlds import WorldsView
 UPDATE_PROMISE = ("Nothing will be lost: your worlds, saves, this PC’s link to sharever.app and your settings "
                   "stay as they are. Connect closes, updates and opens again in about a minute.")
 
-# (page, name) in the order the sidebar shows them. Page numbers never change; new pages are appended.
-NAVIGATION = ((HOME, "Home"), (WORLDS, "Worlds"), (FRIENDS, "Friends"), (GAMES, "Games"), (HOSTING, "Hosting"), (NEWS, "News"),
-              (SETTINGS, "Settings"), (DIAGNOSTICS, "Diagnostics"))
+# (page, name) in the order the sidebar shows them. Hosting shows only while a world runs or the
+# server files are on their way: the rest of the time it lives behind Worlds.
+NAVIGATION = ((HOME, "Home"), (WORLDS, "Worlds"), (HOSTING, "Hosting"), (SETTINGS, "Settings"))
 NAV_NAMES = dict(NAVIGATION)
-BOTTOM_NAVIGATION = DIAGNOSTICS  # sits at the bottom of the sidebar
+MORE_PAGES = (HELP, DIAGNOSTICS, SUPPORT)   # behind "Help & more" at the bottom of the sidebar
+OFFLINE_TEXT = ("Friends see you as offline. While you’re offline, your PCs don’t host or take over worlds, "
+                "and you can’t join friends’ worlds. A world that’s already running keeps running, but friends can’t "
+                "find it.")
+ONLINE_TEXT = "Friends can see that you’re online and what you’re playing, and you can join each other’s worlds."
+
+
+def whats_new(layout, sections):
+    """Add "New / Better / Fixed" headings with short points to ``layout``."""
+    for heading, items in sections:
+        title = label(heading, "row-title")
+        title.setAccessibleName(f"{heading}:")
+        layout.addWidget(title)
+        for item in items:
+            point = label(f"•  {item}", "small", wrap=True)
+            point.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(point)
 
 
 def nav_position(page):
@@ -123,7 +136,22 @@ class MainWindow(QMainWindow):
         self.tray_target = None
         folder = getattr(store, "path", None)
         self.ctx.social = social
-        self.ctx.feed = FeedModel(Path(folder).parent if folder else None, self, ui=self.ui)
+        # Mods for friends' worlds: Steam's download tool lives in Connect's "mods" folder.
+        if social is not None and folder:
+            server_root = (lambda: prep.jobs.root if prep.ready else None) if prep is not None else None
+            self.ctx.client_mods = ClientModsModel(social, Path(folder).parent.parent / "mods", parent=self,
+                                                   server_root=server_root)
+            if prep is not None:   # server files just got ready: the hosts' mods can follow
+                was_ready = [prep.ready]
+
+                def files_changed():
+                    if prep.ready != was_ready[0]:
+                        was_ready[0] = prep.ready
+                        if self.ctx.client_mods.lists:
+                            self.ctx.client_mods.check()
+
+                prep.changed.connect(files_changed)
+            QApplication.instance().aboutToQuit.connect(self.ctx.client_mods.close)
         # Downloaded updates live next to the state folder, in Connect's "updates" folder.
         self.ctx.updates = UpdateModel(Path(folder).parent.parent / "updates" if folder else None, self)
         self.ctx.updates.changed.connect(self.update_changed)
@@ -138,7 +166,7 @@ class MainWindow(QMainWindow):
         self.idle = IdleTracker(self.ctx, self.ui, self) if hosting is not None else None
         self.auto_stop = AutoStop(self.ctx, self.ui, self.idle, self) if self.idle is not None and view else None
 
-        root = QWidget()
+        root = Backdrop()
         self.root = root
         layout = QHBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -154,17 +182,20 @@ class MainWindow(QMainWindow):
         self.shutdown_ui = ShutdownUi(self, self.ctx.shutdown) if self.ctx.shutdown is not None else None
         settings_view = SettingsView(self.ctx, self.preferences, self.change_preference, self.state_error)
         self.preferences_controls = settings_view.controls
-        # Indexed by page number: Home 0 … Support 5, then Games 6, News 7, Help 8 and Friends 9.
+        # Indexed by page number: Home 0, Worlds 1, Hosting 2, Settings 3, Diagnostics 4, Support 5, Help 6.
         self.ctx.open_help = self.open_help
         self.views = (HomeView(self.ctx), WorldsView(self.ctx), HostingPage(self.ctx), settings_view,
-                      DiagnosticsView(self.ctx), SupportView(self.ctx), GamesView(self.ctx), NewsView(self.ctx),
-                      HelpView(self.ctx), FriendsView(self.ctx))
+                      DiagnosticsView(self.ctx), SupportView(self.ctx), HelpView(self.ctx))
         for widget in self.views:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             scroll.setWidget(widget)
+            # setWidget turns on the page's own background fill: that hides the backdrop (a black page) and
+            # leaves stale streaks while the page repaints. The page stays see-through to the backdrop.
+            widget.setAutoFillBackground(False)
+            scroll.viewport().setAutoFillBackground(False)
             self.stack.addWidget(scroll)
         self.guide = SetupGuide(self.ctx, self.ui, root, on_close=self.guide_closed)
         self.open_view(0)
@@ -176,8 +207,8 @@ class MainWindow(QMainWindow):
             hosting.changed.connect(self.update_live)
         if prep is not None:
             prep.changed.connect(self.update_live)
-        self.ctx.feed.changed.connect(self.update_news_dot)
-        self.update_news_dot()
+        if social is not None:
+            social.changed.connect(lambda *_: self.update_account())
         self.update_account()
         self.update_live()
         set_dark_caption(self)
@@ -219,11 +250,9 @@ class MainWindow(QMainWindow):
         self.nav = {}  # page number -> sidebar button
         self.shortcuts = []
         for position, (index, name) in enumerate(NAVIGATION, 1):
-            if index == BOTTOM_NAVIGATION:
-                side.addStretch()
             control = button(name, lambda checked=False, i=index: self.open_view(i), "nav")
             control.setCheckable(True)
-            control.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             control.setIconSize(QSize(18, 18))
             control.setAccessibleName(name)
             control.setToolTip(f"{name} · Ctrl+{position}")
@@ -232,43 +261,38 @@ class MainWindow(QMainWindow):
             shortcut = QShortcut(QKeySequence(f"Ctrl+{position}"), self)
             shortcut.activated.connect(lambda i=index: self.open_view(i, focus_nav=True))
             self.shortcuts.append(shortcut)
-        # A small crimson dot on News while there are unseen items.
-        self.news_dot = Dot("accent", 7)
-        self.news_dot.setParent(self.nav[NEWS])
-        self.news_dot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.news_dot.hide()
         # Ctrl+K: search Connect and the help pages from anywhere.
         find = QShortcut(QKeySequence("Ctrl+K"), self)
         find.activated.connect(self.open_search)
         self.shortcuts.append(find)
-        self.help_button = button("Help", lambda: self.open_view(HELP), "nav")
-        self.help_button.setCheckable(True)
-        self.help_button.setIconSize(QSize(18, 18))
-        self.help_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.help_button.setAccessibleName("Help")
-        self.help_button.setToolTip("Quick answers, and Sharever Help when you’re stuck")
-        side.addWidget(self.help_button)
-        self.support_button = button("Support", lambda: self.open_view(SUPPORT), "nav")
-        self.support_button.setCheckable(True)
-        self.support_button.setIconSize(QSize(18, 18))
-        self.support_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.support_button.setAccessibleName("Support Sharever")
-        self.support_button.setToolTip("Help keep Sharever free")
-        side.addWidget(self.support_button)
-        self.web_button = button("Sharever website", lambda: self.open_web(""), "nav")
-        self.web_button.setIcon(icon("External", "secondary", 18))
-        self.web_button.setIconSize(QSize(18, 18))
-        self.web_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.web_button.setAccessibleName("Open Sharever website")
-        self.web_button.setToolTip("Open sharever.app in your browser")
-        side.addWidget(self.web_button)
+        side.addStretch()
+        self.more_button = button("Help && more", None, "nav")
+        self.more_button.setCheckable(True)
+        self.more_button.setIcon(icon("Help", "secondary", 18))
+        self.more_button.setIconSize(QSize(18, 18))
+        self.more_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.more_button.setAccessibleName("Help and more")
+        self.more_button.setToolTip("Help, Diagnostics, Support and the Sharever website")
+        self.more_menu = QMenu(self.more_button)
+        self.more_menu.addAction(icon("Help", "secondary", 16), "Help", lambda: self.open_view(HELP)).setShortcut(
+            QKeySequence("Ctrl+K"))
+        self.more_menu.addAction(icon("Diagnostics", "secondary", 16), "Diagnostics",
+                                 lambda: self.open_view(DIAGNOSTICS))
+        self.more_menu.addAction(icon("Heart", "secondary", 16), "Support Sharever", lambda: self.open_view(SUPPORT))
+        self.more_menu.addSeparator()
+        self.more_menu.addAction(icon("External", "secondary", 16), "Open sharever.app", lambda: self.open_web(""))
+        self.more_button.clicked.connect(self.show_more_menu)
+        side.addWidget(self.more_button)
         side.addSpacing(8)
         side.addWidget(divider())
         side.addSpacing(8)
 
-        self.account = QWidget()
+        self.account = QPushButton()
+        self.account.setObjectName("account")
+        self.account.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.account.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         chip = QHBoxLayout(self.account)
-        chip.setContentsMargins(10, 2, 4, 2)
+        chip.setContentsMargins(10, 6, 8, 6)
         chip.setSpacing(9)
         self.account_dot = Dot("neutral", 8)
         chip.addWidget(self.account_dot)
@@ -279,14 +303,41 @@ class MainWindow(QMainWindow):
         words.addWidget(self.account_title)
         words.addWidget(self.account_detail)
         chip.addLayout(words, 1)
-        self.offline = Toggle("Appear offline")
-        self.offline.setToolTip("Appear offline: friends see you as offline. You can still host and play.")
-        self.offline.toggled.connect(self.change_appear_offline)
-        self.offline.hide()
+        self.account_chevron = QLabel()
+        self.account_chevron.setPixmap(icon("Expand", "secondary", 14).pixmap(14, 14))
+        chip.addWidget(self.account_chevron)
+        for child in (self.account_dot, self.account_title, self.account_detail, self.account_chevron):
+            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.account_menu = QMenu(self.account)
+        self.account_menu.setObjectName("presence")
+        explain = QWidgetAction(self.account_menu)
+        self.presence_text = label(ONLINE_TEXT, "small", wrap=True)
+        self.presence_text.setFixedWidth(250)
+        self.presence_text.setContentsMargins(12, 8, 12, 6)
+        explain.setDefaultWidget(self.presence_text)
+        modes = QActionGroup(self.account_menu)
+        self.online_action = self.account_menu.addAction("Online")
+        self.offline_action = self.account_menu.addAction("Appear offline")
+        for action in (self.online_action, self.offline_action):
+            action.setCheckable(True)
+            modes.addAction(action)
+        self.account_menu.addSeparator()
+        self.account_menu.addAction(explain)
+        self.online_action.triggered.connect(lambda: self.change_appear_offline(False))
+        self.offline_action.triggered.connect(lambda: self.change_appear_offline(True))
+        self.account.clicked.connect(self.show_account_menu)
         self.offline_busy = False
-        chip.addWidget(self.offline)
         side.addWidget(self.account)
+        self.fit_account()
         return sidebar
+
+    def fit_account(self):
+        """A button sizes itself for one line of text and ignores the layout inside it: give the chip room for
+        both lines, or the name and the status draw on top of each other."""
+        margins = self.account.layout().contentsMargins()
+        lines = self.account_title.sizeHint().height() + max(self.account_detail.sizeHint().height(),
+                                                             self.account_detail.fontMetrics().height())
+        self.account.setMinimumHeight(lines + margins.top() + margins.bottom())
 
     def update_account(self):
         device = self.ctx.device
@@ -294,47 +345,69 @@ class MainWindow(QMainWindow):
             self.account.hide()
             return
         headline, detail, tone = device.summary()
-        self.account_dot.set_tone(tone)
-        self.account_title.setText((device.account_name or device.device_name)
-                                   if device.connection.state is ConnectionState.CONNECTED else "This PC")
-        self.account_detail.setText(headline)
-        self.account.setToolTip(detail)
-        self.account.setAccessibleName(f"Sharever account: {headline}. {detail}")
+        connected = device.connection.state is ConnectionState.CONNECTED
+        self.account_title.setText((device.account_name or device.device_name) if connected else "This PC")
+        hidden = self.presence_usable() and getattr(self.ctx.social.session, "appear_offline", None) is True
+        self.account_dot.set_tone("neutral" if hidden else tone)
+        self.account_detail.setText("Appearing offline" if hidden else headline)
+        self.fit_account()
+        self.account.setToolTip(detail + ("\n\nOnline or offline: click to choose." if self.presence_usable() else ""))
+        self.account.setAccessibleName(f"Sharever account: {'Appearing offline' if hidden else headline}. {detail}")
         self.update_offline()
 
-    def update_offline(self):
-        """The Appear offline switch: shown once sharever.app takes it from Connect (contract 2.6)."""
+    def presence_usable(self):
+        """Online / Appear offline: once sharever.app takes it from Connect (contract 2.6)."""
         social = self.ctx.social
-        usable = bool(social is not None and social.available and getattr(social, "requests", False))
-        self.offline.setVisible(usable and not getattr(self, "compact", False))
-        if usable and not self.offline_busy:
-            hidden = getattr(social.session, "appear_offline", None) is True
-            self.offline.blockSignals(True)
-            self.offline.setChecked(hidden)
-            self.offline.blockSignals(False)
-            if hidden:
-                self.account_detail.setText("Appearing offline")
+        return bool(social is not None and social.available and getattr(social, "requests", False))
+
+    def appearing_offline(self):
+        return self.presence_usable() and getattr(self.ctx.social.session, "appear_offline", None) is True
+
+    def update_offline(self):
+        usable = self.presence_usable()
+        self.account_chevron.setVisible(usable and not getattr(self, "compact", False))
+        self.account.setEnabled(usable or self.ctx.device is not None)
+        hidden = self.appearing_offline()
+        self.online_action.setChecked(not hidden)
+        self.offline_action.setChecked(hidden)
+        self.online_action.setEnabled(usable and not self.offline_busy)
+        self.offline_action.setEnabled(usable and not self.offline_busy)
+        self.presence_text.setText(OFFLINE_TEXT if hidden else ONLINE_TEXT)
+
+    def show_account_menu(self):
+        if not self.presence_usable():
+            self.open_view(HOME)
+            return
+        self.update_offline()
+        self.account_menu.popup(self.account.mapToGlobal(self.account.rect().topLeft())
+                                - QPoint(0, self.account_menu.sizeHint().height() + 4))
+
+    def show_more_menu(self):
+        self.more_menu.popup(self.more_button.mapToGlobal(self.more_button.rect().topLeft())
+                             - QPoint(0, self.more_menu.sizeHint().height() + 4))
+        self.more_button.setChecked(self.stack.currentIndex() in MORE_PAGES)
 
     def change_appear_offline(self, value):
         social = self.ctx.social
-        if social is None or not getattr(social, "requests", False) or self.offline_busy:
+        if not self.presence_usable() or self.offline_busy or value == self.appearing_offline():
             self.update_offline()
             return
 
         def done(result, error):
             self.offline_busy = False
-            self.offline.setEnabled(True)
             if error:
                 self.toasts.show("Couldn’t change how friends see you", error, "error")
             elif type(result) is bool:
                 social.session.appear_offline = result
+                self.toasts.show("You appear offline" if result else "You’re online",
+                                 OFFLINE_TEXT if result else ONLINE_TEXT, "info")
             self.update_account()
+            self.views[WORLDS].refresh()
 
         self.offline_busy = True
-        self.offline.setEnabled(False)
+        self.update_offline()
         if not social.set_appear_offline(value, done):
             self.offline_busy = False
-            self.offline.setEnabled(True)
             self.update_offline()
 
     def update_live(self, *_):
@@ -348,20 +421,11 @@ class MainWindow(QMainWindow):
         text = "Hosting" if self.compact else (f"Hosting  ·  {short}" if live and word != "Hosting" else
                                                ("Hosting  ·  Live" if word == "Hosting" else "Hosting"))
         hosting_nav.setText("" if self.compact else text)
+        prep = self.ctx.preparation
+        busy = prep is not None and (prep.busy or not prep.ready)
+        hosting_nav.setVisible(live or busy or self.stack.currentIndex() == HOSTING)
         hosting_nav.setToolTip(f"Hosting · {word} · Ctrl+{nav_position(HOSTING)}")
         self.update_tray(word, tone, live)
-
-    def news_unread(self):
-        feed = self.ctx.feed
-        return bool(feed is not None and feed.unread)
-
-    def update_news_dot(self):
-        unread = self.news_unread()
-        control = self.nav[NEWS]
-        self.news_dot.move(24 if not self.compact else control.width() // 2 + 5, 8)
-        self.news_dot.setVisible(unread)
-        self.news_dot.raise_()
-        control.setAccessibleName("News, new updates" if unread else "News")
 
     # Navigation ------------------------------------------------------------------------------
     def restore_window(self):
@@ -378,10 +442,10 @@ class MainWindow(QMainWindow):
             selected = page == index
             control.setChecked(selected)
             control.setIcon(icon(NAV_NAMES[page], "text" if selected else "secondary", 18))
-        self.help_button.setChecked(index == HELP)
-        self.help_button.setIcon(icon("Help", "text" if index == HELP else "secondary", 18))
-        self.support_button.setChecked(index == SUPPORT)
-        self.support_button.setIcon(icon("Heart", "accentHighlight" if index == SUPPORT else "secondary", 18))
+        self.more_button.setChecked(index in MORE_PAGES)
+        self.more_button.setIcon(icon("Help", "text" if index in MORE_PAGES else "secondary", 18))
+        if hasattr(self, "views"):
+            self.update_live()
         if focus_nav and index in self.nav:
             self.nav[index].setFocus(Qt.FocusReason.ShortcutFocusReason)
         view = self.views[index] if hasattr(self, "views") else None
@@ -452,9 +516,8 @@ class MainWindow(QMainWindow):
         self.sidebar.setFixedWidth(settings["compactSidebar" if compact else "sidebar"])
         self.wordmark.setVisible(not compact)
         self.badge.setVisible(not compact)
-        for control, name in zip([self.nav[page] for page, _ in NAVIGATION]
-                                 + [self.help_button, self.support_button, self.web_button],
-                                 [name for _, name in NAVIGATION] + ["Help", "Support", "Sharever website"]):
+        for control, name in zip([self.nav[page] for page, _ in NAVIGATION] + [self.more_button],
+                                 [name for _, name in NAVIGATION] + ["Help && more"]):
             control.setText("" if compact else name)
             control.setProperty("compact", compact)
             control.style().unpolish(control)
@@ -463,8 +526,6 @@ class MainWindow(QMainWindow):
         self.account_detail.setVisible(not compact)
         self.update_offline()
         self.update_live()
-        if hasattr(self, "news_dot"):
-            self.update_news_dot()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -541,7 +602,7 @@ class MainWindow(QMainWindow):
         self.restore_window()
         title = self.ctx.view.world_title() or "this world"
         if confirm(self, f"Stop {title}?",
-                   "Connect saves your world first, then shuts the server down. Everyone playing gets disconnected.",
+                   "Connect saves your world first, then shuts the server down. Everyone playing will be disconnected.",
                    "Save and stop"):
             save_and_stop(self.ctx)
 
@@ -600,7 +661,8 @@ class MainWindow(QMainWindow):
         if not self.hosting or self.hosting.busy or self.hosting.evidence.process_running is not True:
             return
         self.restore_window()
-        message = "Your world keeps running in the background, so your crew can keep playing. Open Connect again to save or stop it."
+        message = ("Your world keeps running in the background, so your friends can keep playing. Open Connect "
+                   "again to save or stop it.")
         if confirm(self, "Keep your world running?", message, "Quit Connect") and not self.hosting.busy:
             self.finish_exit()
 
@@ -626,17 +688,17 @@ class MainWindow(QMainWindow):
             self.restore_window()
             self.open_view(HOSTING, focus_nav=True)
             Dialog(self, "Server files are still downloading",
-                   "Let the download finish, or cancel it on the Hosting page before quitting.",
+                   "Let the download finish, or cancel it on the Hosting page (in the sidebar) before quitting.",
                    confirm="OK", cancel=None).exec()
             return
         activity = self.activity()
         if activity != HostActivity.IDLE:
             self.restore_window()
             if activity == HostActivity.ACTIVE:
-                detail = ("Your world is still running. Stop it first, or close the window and Connect keeps "
+                detail = ("Your world is still running. Stop it first, or just close the window: Connect keeps "
                           "running in the notification area.")
             else:
-                detail = "Connect couldn’t confirm whether a world is running. Check Hosting before quitting."
+                detail = "Connect couldn’t confirm whether a world is running. Check Home before quitting."
                 self.open_view(DIAGNOSTICS)
             Dialog(self, "Connect needs to stay open", detail, confirm="OK", cancel=None).exec()
             return
@@ -646,7 +708,7 @@ class MainWindow(QMainWindow):
     def update_blocked(self):
         """Why Connect can't close for an update right now, or ""."""
         if self.preparation and self.preparation.busy:
-            return "Let the server files download finish first. Connect closes while it updates."
+            return "Let the server files finish downloading first. Connect closes while it updates."
         transfers = self.ctx.transfers
         if transfers is not None and transfers.moving():
             return "Wait until the world copy has finished. Connect closes while it updates."
@@ -656,7 +718,7 @@ class MainWindow(QMainWindow):
         if activity == HostActivity.ACTIVE:
             return "Save and stop your world first. Connect closes while it updates."
         if activity != HostActivity.IDLE:
-            return "Connect couldn’t confirm that no world is running. Check Hosting first."
+            return "Connect couldn’t confirm that no world is running. Check Home first, then try again."
         return ""
 
     def update_changed(self):
@@ -667,7 +729,8 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self, lambda version=updates.version: self.offer_update_popup(version))
             else:
                 self.ctx.toast(f"Sharever Connect {updates.version} is available",
-                               "Update from Settings. Your link and settings stay as they are.", "info",
+                               "Install it from Settings. Your worlds, link and settings stay as they are. It takes "
+                               "about a minute.", "info",
                                ("Update…", lambda: self.open_view(SETTINGS)))
         if updates.state == "ready" and self.update_requested:
             self.install_update()
@@ -684,7 +747,6 @@ class MainWindow(QMainWindow):
         dialog = Dialog(self, f"Sharever Connect {version} is ready", UPDATE_PROMISE,
                         confirm="Update now", cancel="Later")
         if sections:
-            from .views.news import whats_new
             whats_new(dialog.body, sections)
         elif notes:
             dialog.body.addWidget(label("What’s new", "row-title"))

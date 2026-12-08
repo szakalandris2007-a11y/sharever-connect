@@ -27,6 +27,8 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from sharever_network.backend import open_without_redirects
 import uuid
 from collections import deque
 from urllib.parse import urlsplit
@@ -296,7 +298,7 @@ class AssistantClient:
     ``token()`` returns the device token or None; ``opener`` is urllib's (a fake in tests).
     """
 
-    def __init__(self, token, opener=urllib.request.urlopen, timeout=TIMEOUT):
+    def __init__(self, token, opener=open_without_redirects, timeout=TIMEOUT):
         self.token, self.opener, self.timeout = token, opener, timeout
 
     def device_token(self):

@@ -16,7 +16,7 @@ from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
 from ..pages import header, page
 from . import help_api
-from .common import FRIENDS, HOME, HOSTING, NEWS, SETTINGS, WORLDS, DIAGNOSTICS, SUPPORT
+from .common import HOME, HOSTING, SETTINGS, WORLDS, DIAGNOSTICS, SUPPORT
 from .help_api import BROWSE_URL, COMING_SOON, QUERY_MAX, QUERY_MIN, QUESTION_MAX, allowed_link, text_blocks
 
 TITLE = "Help"
@@ -29,8 +29,9 @@ ASK_TITLE = "Ask Sharever Help"
 FOLLOW_UP = "Ask a follow-up"
 ASK_HINT = "What’s going on? The more you say, the better the answer."
 INCLUDE = "Include my app and world info (no passwords, files, names or addresses)"
-INCLUDE_TIP = ("Sends the app version, hosting state, map, mod IDs, safe world settings and recent "
-               "Connect events. Passwords, file paths, names and addresses are removed first.")
+INCLUDE_TIP = ("Off by default. When on, your question also includes the app version, hosting state, map, mod "
+               "IDs, safe world settings and recent Connect events, so the answer fits your setup. Passwords, file "
+               "paths, names and addresses are removed first.")
 THINKING = "Thinking…"
 UNLINKED = "Link this PC to ask Sharever Help."
 HELPFUL = "Was this helpful?"
@@ -48,25 +49,23 @@ HOSTING_STATES = {"Stopped": "stopped", "Checking": "checking", "Preparing": "pr
 # (words, title, one line, page)
 IN_APP = (
     (("update", "updates", "version", "new version", "upgrade", "check"), "Check for updates",
-     "Settings → About: see your version and get the newest Connect.", SETTINGS),
+     "Settings: see your version and get the newest Connect.", SETTINGS),
     (("start", "stop", "save", "run", "host", "launch", "world"), "Start, stop or save a world",
-     "Worlds: Start, Save and stop, or Save now. Web worlds start and stop from here too.", WORLDS),
+     "Worlds: Start, Stop or Join any world, yours or your crew’s.", WORLDS),
     (("crew", "start here", "copy", "copies", "continue", "handover", "host pc offline"), "Continue your crew’s world here",
-     "Worlds → Your crew’s worlds: Start here picks up from the latest save.", WORLDS),
+     "Worlds: Start here continues a crew world from the latest save.", WORLDS),
     (("backup", "backups", "restore", "rollback", "lost"), "Restore a backup",
-     "Worlds → a world’s Backups: put an earlier save back.", WORLDS),
+     "Worlds → More → Backups: put an earlier save back.", WORLDS),
     (("friend", "friends", "add", "handle", "invite", "join", "cant join", "can’t join"), "Friends and invites",
-     "Friends: add friends by handle, accept requests and join their worlds.", FRIENDS),
+     "Worlds shows friends’ worlds with Join. Add friends and invite them on sharever.app.", WORLDS),
     (("offline", "invisible", "appear offline", "hide"), "Appear offline",
-     "The switch at the bottom of the sidebar hides you from friends.", HOME),
+     "Click your name at the bottom of the sidebar and choose Appear offline.", HOME),
     (("opt out", "dont host", "don’t host", "hosting off", "my pcs"), "Don’t host on my PCs",
      "Settings: keep crew worlds from starting on your PCs.", SETTINGS),
     (("hosting", "server", "files", "download", "install", "ark", "prepare", "ready"), "Get this PC ready to host",
-     "Hosting: download the ARK server files and check this PC.", HOSTING),
+     "Home → Get this PC ready: download the ARK server files and check this PC.", HOSTING),
     (("slow", "lag", "error", "problem", "crash", "log", "logs", "diagnostics"), "Find out what’s wrong",
-     "Diagnostics: checks for this PC and logs to share with support.", DIAGNOSTICS),
-    (("news", "changes", "changelog", "what’s new", "whats new", "release"), "What’s new",
-     "News: what changed in each version of Connect.", NEWS),
+     "Help & more → Diagnostics: check this PC for problems and get logs to share with support.", DIAGNOSTICS),
     (("support", "donate", "help us", "fund"), "Support Sharever",
      "Sharever is free. Support keeps it running.", SUPPORT),
 )
@@ -320,7 +319,8 @@ class HelpView(QWidget):
         self.quota = label("", "small")
         self.quota.hide()
         actions.addWidget(self.quota)
-        self.budget = label("Community AI budget is running low this month.", "small")
+        self.budget = label("Sharever Help’s free monthly budget is running low. Answers may stop until next "
+                            "month.", "small")
         self.budget.hide()
         actions.addWidget(self.budget)
         actions.addStretch()

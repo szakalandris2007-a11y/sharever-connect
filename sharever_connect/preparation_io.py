@@ -38,7 +38,7 @@ def replace_file(staged, destination):
 
 def check_cancel(cancel):
     if cancel.is_set():
-        raise PrepareCancelled("Preparation canceled. Steam can reuse files it has already downloaded.")
+        raise PrepareCancelled("Download cancelled. If you start again, it continues where it stopped.")
 
 
 class _OfficialRedirect(urllib.request.HTTPRedirectHandler):
@@ -49,7 +49,8 @@ class _OfficialRedirect(urllib.request.HTTPRedirectHandler):
         origin = urllib.parse.urlsplit(url)
         if (origin.scheme != "https" or origin.hostname not in self.hosts
                 or origin.username is not None or origin.port not in (443, None)):
-            raise PrepareError("The vendor redirected to an unapproved download address.")
+            raise PrepareError("The download was sent to an address Connect doesn’t trust, so Connect stopped it. "
+                               "Try again later.")
 
     def redirect_request(self, request, fp, code, message, headers, new_url):
         self.require_official(new_url)
@@ -69,7 +70,7 @@ def download(url, destination, *, hosts, limit, cancel, progress=lambda count, t
             total = response.headers.get("Content-Length")
             total = int(total) if total and total.isascii() and total.isdecimal() and len(total) <= 12 else None
             if total is not None and not 0 < total <= limit:
-                raise PrepareError("The download size is outside the expected range.")
+                raise PrepareError("The download wasn’t the expected size, so Connect stopped it. Try again later.")
             started = time.monotonic()
             with NamedTemporaryFile(dir=destination.parent, delete=False) as pending:
                 pending_path = Path(pending.name)
@@ -81,14 +82,15 @@ def download(url, destination, *, hosts, limit, cancel, progress=lambda count, t
                         break
                     count += len(block)
                     if count > limit or time.monotonic() - started > 900:
-                        raise PrepareError("The download exceeded its size or time limit.")
+                        raise PrepareError("The download took too long or got too big, so Connect stopped it. Try "
+                                           "again.")
                     digest.update(block)
                     pending.write(block)
                     progress(count, total)
                 pending.flush()
                 os.fsync(pending.fileno())
         if not count or (total is not None and count != total):
-            raise PrepareError("The vendor download was incomplete. Try again.")
+            raise PrepareError("The download didn’t finish. Check your internet connection and try again.")
         if sha256 is not None and digest.hexdigest() != sha256:
             raise PrepareError("The download did not match the expected file. Try again later.")
         check_cancel(cancel)
@@ -107,12 +109,12 @@ def extract_bootstrap(archive_path, destination):
             if (len(entries) != 1 or entries[0].filename != "steamcmd.exe"
                     or not 1 <= entries[0].file_size <= 6 * 1024 * 1024
                     or entries[0].external_attr >> 28 == 0xA):
-                raise PrepareError("The SteamCMD archive did not match Valve’s expected layout.")
+                raise PrepareError("Steam’s download tool (SteamCMD) didn’t look as expected. Try again later.")
             # Never use the archive member as a filesystem path.
             with archive.open(entries[0]) as source, destination.open("xb") as target:
                 target.write(source.read(6 * 1024 * 1024 + 1))
     except (zipfile.BadZipFile, RuntimeError) as error:
-        raise PrepareError("The SteamCMD archive could not be verified.") from error
+        raise PrepareError("Connect couldn’t check Steam’s download tool (SteamCMD). Try again later.") from error
 
 
 def system_tool(relative):
@@ -137,7 +139,7 @@ def require_publisher(path, publishers):
     except (OSError, subprocess.TimeoutExpired) as error:
         raise PrepareError("Windows could not verify the vendor’s signature. Try again.") from error
     if result.returncode or result.stdout.decode("ascii", errors="replace").strip() not in publishers:
-        raise PrepareError("Windows could not verify the expected publisher. The file was not run.")
+        raise PrepareError("Windows couldn’t confirm who made this file, so Connect didn’t run it. Try again later.")
 
 
 class _ShellExecuteInfo(ctypes.Structure):
@@ -166,10 +168,10 @@ def run_setup(program, arguments, cancel, *, show=1):
         # A system setup might already be applying changes. A cancellation takes
         # effect at the next safe boundary instead of killing Windows Installer.
         if kernel.WaitForSingleObject(process, 0xFFFFFFFF) != 0:
-            raise PrepareError("Windows could not report the Microsoft setup result.")
+            raise PrepareError("Windows couldn’t report whether Microsoft setup worked. Try again.")
         outcome = wintypes.DWORD()
         if not kernel.GetExitCodeProcess(process, ctypes.byref(outcome)):
-            raise PrepareError("Windows could not report the Microsoft setup result.")
+            raise PrepareError("Windows couldn’t report whether Microsoft setup worked. Try again.")
         check_cancel(cancel)
         return outcome.value
     finally:
@@ -204,7 +206,8 @@ def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_ti
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    creationflags=subprocess.CREATE_NO_WINDOW)
     except OSError as error:
-        raise PrepareError("Windows could not start the official preparation tool.") from error
+        raise PrepareError("Windows couldn’t start Steam’s download tool. Restart your PC, then try "
+                           "again.") from error
     events = queue.Queue()
     reader = threading.Thread(target=_read_lines, args=(process.stdout, events), daemon=True)
     start = latest = time.monotonic()
@@ -216,7 +219,8 @@ def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_ti
             if activity is not None and activity():
                 latest = now
             if now - start > timeout or now - latest > silent_timeout:
-                raise PrepareError("The preparation tool stopped responding. Retry to resume.")
+                raise PrepareError("Steam’s download tool stopped responding. Try again: the download continues "
+                                   "where it stopped.")
             try:
                 line = events.get(timeout=0.25)
             except queue.Empty:
@@ -225,7 +229,8 @@ def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_ti
                 try:
                     return process.wait(timeout=10)
                 except subprocess.TimeoutExpired as error:
-                    raise PrepareError("The preparation tool did not finish. Retry to resume.") from error
+                    raise PrepareError("Steam’s download tool didn’t finish. Try again: the download continues "
+                                       "where it stopped.") from error
             latest = now
             on_line(line)
     finally:
@@ -243,5 +248,6 @@ def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_ti
             try:
                 process.wait(timeout=8)
             except subprocess.TimeoutExpired as error:
-                raise PrepareError("Windows did not close the preparation tool. Check it before retrying.") from error
+                raise PrepareError("Windows couldn’t close Steam’s download tool. Restart your PC, then try "
+                                   "again.") from error
         reader.join(timeout=2)

@@ -138,9 +138,9 @@ CONSOLE_WARNING = ("ARK’s server window opens on your desktop. Don’t close i
                    "server without saving. Use Save and stop in Connect instead.")
 TRAFFIC = {"on": "On", "waiting_for_host": "Waiting for the host", "error": "Error"}
 
-LISTENING_TIP = ("The server answered on these addresses from this PC. "
-                 "It doesn’t prove friends can reach it from their PCs.")
-_PLACES = (("loopback", "This PC"), ("lan", "Home network"), ("tailscale", "Tailscale"))
+LISTENING_TIP = ("The server answered on these addresses when Connect checked from this PC. Friends’ PCs may "
+                 "still not reach it, for example because of a router or firewall.")
+_PLACES = (("loopback", "This PC"), ("lan", "Home network"), ("sharever", "Sharever Network"))
 _MARKS = {"ok": "✓", "unreachable": "✗", "unknown": "?"}
 
 
@@ -202,7 +202,7 @@ class PrepareCard(QWidget):
         self.title.setText("Downloading server files" if busy else
                            ("Server files are ready" if prep.ready else "Get this PC ready to host"))
         self.text.setText(prep.inventory_text() if not busy else
-                          "Keep using your PC as normal. Connect checks every file before it’s used.")
+                          "You can keep using your PC as usual. Connect verifies every file before it’s used.")
         progress = prep.progress if busy else None
         self.stage.setText(progress.stage if progress else "")
         self.stage.setVisible(bool(progress))
@@ -245,7 +245,8 @@ class HostingView(QWidget):
         hosting = ctx.hosting
         if hosting is None or ctx.view is None:
             if ctx.preparation is not None:
-                self.subtitle.setText("Download the server files once, then host worlds for your friends.")
+                self.subtitle.setText("Download the ARK server files once (about 40 GB), then host worlds for your "
+                                      "friends.")
                 layout.addWidget(PrepareCard(ctx))
             else:
                 self.subtitle.setText("Hosting isn’t available in this build.")
@@ -321,7 +322,8 @@ class HostingView(QWidget):
         # Idle --------------------------------------------------------------------------------
         self.idle, idle_layout = card(spacing=8, margins=(22, 20, 22, 20))
         idle_layout.addWidget(label("No world running right now", "section"))
-        idle_layout.addWidget(label("Pick a world to start it on this PC. Your crew can join once it’s up.", "muted", wrap=True))
+        idle_layout.addWidget(label("Pick a world to start it on this PC. Friends can join once it’s "
+                                    "running.", "muted", wrap=True))
         idle_layout.addSpacing(4)
         idle_layout.addWidget(button("Choose a world", lambda: ctx.open_view(WORLDS), "primary"),
                               0, Qt.AlignmentFlag.AlignLeft)
@@ -348,7 +350,7 @@ class HostingView(QWidget):
         resources, resources_layout = card(spacing=6, margins=(18, 16, 18, 16))
         resources_layout.addWidget(label("This PC", "group"))
         self.meters = {}
-        for name, tip in (("CPU", "Share of your PC’s processor used by the server"),
+        for name, tip in (("CPU", "How much of your PC’s processor (CPU) the server uses"),
                           ("Memory", "Memory used by the server"),
                           ("Disk", "Free space where server files are stored")):
             line = QHBoxLayout()
@@ -364,8 +366,8 @@ class HostingView(QWidget):
             self.meters[name] = (value, meter)
         self.process_name = label(f"In Task Manager: {SERVER_PROCESS}", "small", wrap=True)
         self.process_name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.process_name.setToolTip("The ARK server runs as its own program. Ending it in Task Manager stops "
-                                     "the server without saving.")
+        self.process_name.setToolTip("The ARK server runs as a separate program. Ending it in Task Manager "
+                                     "stops the server without saving.")
         resources_layout.addWidget(self.process_name)
         self.console = button("Show server console", self.toggle_console, "link")
         self.console.setToolTip("Bring ARK’s own server window forward")
@@ -470,7 +472,7 @@ class HostingView(QWidget):
     def stop_world(self):
         title = self.ctx.view.world_title() or "this world"
         if confirm(self.window(), f"Stop {title}?",
-                   "Connect saves your world first, then shuts the server down. Everyone playing gets disconnected.",
+                   "Connect saves your world first, then shuts the server down. Everyone playing will be disconnected.",
                    "Save and stop"):
             self.act(lambda: save_and_stop(self.ctx))
 
@@ -515,9 +517,11 @@ class HostingView(QWidget):
         if running:
             self.subtitle.setText(f"ARK: Survival Evolved · {map_name(evidence.map)} · Hosted on this PC")
         elif preparing:
-            self.subtitle.setText("Downloading the ARK server files to this PC.")
+            self.subtitle.setText("Downloading the ARK server files to this PC (about 40 GB, usually 10–15 "
+                                  "minutes).")
         elif not ready:
-            self.subtitle.setText("Download the server files once, then host worlds for your friends.")
+            self.subtitle.setText("Download the ARK server files once (about 40 GB), then host worlds for your "
+                                  "friends.")
         else:
             self.subtitle.setText("Start a world from Worlds and keep an eye on it here.")
 

@@ -1,7 +1,7 @@
 """Friends and crews on sharever.app (Connect contract 2.4, ``social/*`` and ``worlds/invite|members``).
 
 Blocking calls; the Qt side (social_qt) runs them on a worker thread. Every reply is checked against
-the schemas pinned in contracts/connect-contract.v2.json before Connect shows any of it. Handles,
+the schemas in contracts/connect-wire.v2.json before Connect shows any of it. Handles,
 names and ids are never logged: errors carry only a code and the HTTP status.
 """
 
@@ -10,6 +10,8 @@ import logging
 import re
 import urllib.error
 import urllib.request
+
+from sharever_network.backend import open_without_redirects
 from dataclasses import dataclass, field
 
 from jsonschema import Draft202012Validator
@@ -76,16 +78,18 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f​-‏‪-‮⁦-⁩]")
 class SocialError(Exception):
     """A failed social call: ``code`` (the site's error word, "network" or "bad_answer") and the HTTP status."""
 
-    def __init__(self, code, status=None, latest=None):
+    def __init__(self, code, status=None, latest=None, reason=None):
         super().__init__(code)
         self.code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else "server_error"
         self.status = status if type(status) is int else None
         # needs_latest_save (2.7): the world's latest save {"sha256", "sizeBytes", "hostEpoch", "savedAt"}
         self.latest = latest if _LATEST.is_valid(latest) else None
+        # conflict (2.9, additive): "busy" while another start or stop runs, "active" while it runs elsewhere
+        self.reason = reason if reason in ("busy", "active") else None
 
 
 MESSAGES = {
-    "unauthorized": "This PC was unlinked on sharever.app. Link it again to see your friends.",
+    "unauthorized": "This PC isn’t linked to sharever.app any more. Press Link this PC again in Settings.",
     "already_friends": "You’re already friends.",
     "not_found": "Nobody on Sharever has that handle.",
     "forbidden": "Set a handle on sharever.app first, then friends can find you and you can add them.",
@@ -249,7 +253,7 @@ def privacy_text(value):
 class SocialClient:
     """``token()`` returns the device token or None; ``opener`` is urllib's (a fake in tests)."""
 
-    def __init__(self, base_url, token, opener=urllib.request.urlopen, timeout=TIMEOUT):
+    def __init__(self, base_url, token, opener=open_without_redirects, timeout=TIMEOUT):
         self.base = base_url.rstrip("/") + "/api/public/connect/v1/"
         self.token, self.opener, self.timeout = token, opener, timeout
 
@@ -278,7 +282,8 @@ class SocialClient:
             if error.code in (401, 429):   # whatever the reason given (revoked, unknown device, rate limit)
                 code = "unauthorized" if error.code == 401 else "rate_limited"
             raise SocialError(code or {403: "forbidden", 404: "not_found", 409: "conflict"}.get(
-                error.code, "server_error"), error.code, doc.get("latest") if isinstance(doc, dict) else None) from None
+                error.code, "server_error"), error.code, doc.get("latest") if isinstance(doc, dict) else None,
+                doc.get("reason") if isinstance(doc, dict) else None) from None
         except (urllib.error.URLError, OSError, TimeoutError, ValueError):
             raise SocialError("network") from None
         try:
@@ -288,7 +293,7 @@ class SocialClient:
         except ValueError:
             raise SocialError("bad_answer", status) from None
         if isinstance(doc, dict) and doc.get("error"):
-            raise SocialError(str(doc["error"]), status, doc.get("latest"))
+            raise SocialError(str(doc["error"]), status, doc.get("latest"), doc.get("reason"))
         schema = _SCHEMAS[ENDPOINTS.get(path, path)]   # 2.6 paths keep their reply schema under the path
         if not schema.is_valid(doc):
             doc = drop_unreadable(schema.schema, doc)

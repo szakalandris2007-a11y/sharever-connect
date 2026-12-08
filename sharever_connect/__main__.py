@@ -115,6 +115,7 @@ def main():
                           network_firewall=network_firewall(), crew=crew_source(device.network_token),
                           display_name=lambda: device.account_display_name or device.device_name,
                           assistant=AssistantClient(device.network_token), unauthorized=device.check_now)
+    hosting.link_wait = True   # friends' worlds load once the device session confirms the link
     hosting.changed.connect(preparation.availability_changed.emit)
     social = SocialModel(SocialClient(SITE_ORIGIN, device.network_token), device, app,
                          unauthorized=device.check_now)

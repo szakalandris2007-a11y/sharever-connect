@@ -133,7 +133,7 @@ class ProgressTests(Base):
         self.assertEqual(job.started, [False])
         self.assertTrue(dialog.running)
         self.assertEqual(dialog.heading.text(), "Removing Sharever Connect")
-        self.assertIn("don’t turn off your PC", dialog.warning.text())
+        self.assertIn("Don’t turn off your PC", dialog.warning.text())
         self.assertFalse(dialog.cancel_button.isEnabled())
         self.assertFalse(dialog.confirm_button.isEnabled())
         dialog.show()

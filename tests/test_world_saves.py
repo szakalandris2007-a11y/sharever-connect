@@ -346,12 +346,12 @@ class SafeStopTests(Base):
         process.kill.assert_called_once()
         self.assertEqual(self.observed[-1].phase, Phase.CRASHED)
         self.assertEqual(self.observed[-1].message, EMERGENCY_STOPPED)
-        self.assertIn("unsafe", EMERGENCY_STOPPED)
+        self.assertIn("without saving", EMERGENCY_STOPPED)
         self.assertEqual(world_saves.snapshots(self.world), [])
 
     def test_restore_requires_a_stopped_world(self):
         world_saves.take(self.world, "manual")
-        with self.assertRaisesRegex(PrepareError, "finish what it’s doing"):
+        with self.assertRaisesRegex(PrepareError, "busy saving, starting or stopping"):
             self.host.restore_snapshot(self.world.key, 1)
         self.host._write(run=None)
         with patch("sharever_connect.ark_hosting.uses_executable", return_value=True), \

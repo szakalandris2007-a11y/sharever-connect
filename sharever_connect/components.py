@@ -5,9 +5,12 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QAbstractAnimation, QByteArray, QEasingCurve, QElapsedTimer, QEvent, QLineF, QObject, QParallelAnimationGroup,
-    QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
+    QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import (
+    QBitmap, QColor, QCursor, QFont, QFontDatabase, QIcon, QImage, QLinearGradient, QPainter, QPalette, QPen,
+    QPixmap, QRegion,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
@@ -285,18 +288,22 @@ def reduces_motion():
 
 
 # Opening and closing sections ----------------------------------------------------------------
-OPEN_MS = 220
-CLOSE_MS = 180
+OPEN_MS = 150
+CLOSE_MS = 150
 UNLIMITED = 16_777_215  # QWIDGETSIZE_MAX
 
 
 class Reveal(QObject):
-    """Opens and closes one widget: its height grows from nothing while it fades in, and back.
+    """Opens and closes one widget by animating its maximum height between nothing and its full height.
 
-    Every expanding section in Connect goes through here, so they all move alike. ``progress``
-    runs 0 (closed) to 1 (open) and drives anything that moves along, such as a chevron.
+    Every expanding section in Connect goes through here, so they all move alike. Each widget has its
+    own Reveal and each run its own animation, so one section never moves another. Nothing fades: an
+    opacity effect renders off screen and left stale frames ("ghosts") on the see-through pages.
+    While it moves, the content keeps its full size and is only clipped: its layout is laid out once at
+    full height and then held, so rows never squeeze into each other on the way.
+    ``progress`` runs 0 (closed) to 1 (open) and drives anything that moves along, such as a chevron.
     With ``floor`` the widget never hides: it folds down to that height instead (a clamped text).
-    A new request while one is moving turns the running one around from where it is.
+    A new request while one is moving turns it around from where it is.
     """
 
     progress = Signal(float)
@@ -309,10 +316,8 @@ class Reveal(QObject):
         self.floor = floor
         self.target = not widget.isHidden() if floor is None else False
         self.value = 1.0 if self.target else 0.0
-        self.effect = None
-        self.animation = QVariantAnimation(self)
-        self.animation.valueChanged.connect(self._step)
-        self.animation.finished.connect(self._finish)
+        self.animation = QVariantAnimation(self)   # replaced by a fresh one for every run
+        self._held = None                          # (width, height) the content is laid out at while moving
 
     @classmethod
     def of(cls, widget, floor=None):
@@ -340,7 +345,7 @@ class Reveal(QObject):
         if open_ == self.target and (self.running or self._settled(open_)):
             return False
         self.target = open_
-        self.animation.stop()
+        self._drop_animation()
         if not animate or not self._on_screen(open_) or reduces_motion():
             self._land(open_)
             return False
@@ -348,20 +353,35 @@ class Reveal(QObject):
             self.value = 0.0
             self._apply(0.0)
             self.widget.show()
-        self._fade(True)
+        self._hold()
         distance = abs((1.0 if open_ else 0.0) - self.value)
-        self.animation.setStartValue(float(self.value))
-        self.animation.setEndValue(1.0 if open_ else 0.0)
-        self.animation.setDuration(max(1, round((OPEN_MS if open_ else CLOSE_MS) * distance)))
-        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic if open_ else QEasingCurve.Type.InCubic)
-        self.animation.start()
+        # A new animation each run: reconfiguring a finished one emits stale values first, which flashed
+        # the section fully open for a frame before it moved.
+        animation = QVariantAnimation(self)
+        animation.setDuration(max(1, round((OPEN_MS if open_ else CLOSE_MS) * distance)))
+        animation.setStartValue(float(self.value))
+        animation.setEndValue(1.0 if open_ else 0.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic if open_ else QEasingCurve.Type.InOutCubic)
+        animation.valueChanged.connect(self._step)
+        animation.finished.connect(lambda: self._finish(animation))
+        self.animation = animation
+        animation.start()
         return True
 
     def finish(self):
         """Jump to where a running animation is heading (tests, or a page being torn down)."""
         if self.running:
-            self.animation.stop()
+            self._drop_animation()
             self._land(self.target)
+
+    def _drop_animation(self):
+        """Stop the current run for good: a stopped animation sends nothing more, and _finish ignores any
+        animation that isn't the current one."""
+        old = self.animation
+        if old.state() != QAbstractAnimation.State.Stopped:
+            old.stop()
+        old.deleteLater()
+        self.animation = QVariantAnimation(self)
 
     def _on_screen(self, open_):
         """Nothing to watch when the page isn't showing: it just lands."""
@@ -379,36 +399,79 @@ class Reveal(QObject):
 
     def _step(self, value):
         self.value = float(value)
+        self._hold()
         self._apply(self.value)
+
+    def _width(self):
+        widget = self.widget
+        if widget.width() > 1 or widget.parentWidget() is None:
+            return widget.width()
+        parent = widget.parentWidget()
+        margins = parent.layout().contentsMargins() if parent.layout() is not None else None
+        return parent.contentsRect().width() - (margins.left() + margins.right() if margins else 0)
+
+    def _hold(self):
+        """Lay the content out once at its full size and keep it there while the height moves (again only
+        when the width changes): the widget clips it instead of its layout squeezing every row."""
+        layout = self.widget.layout()
+        if layout is None or self.floor is not None:
+            return
+        width = max(1, self._width())
+        full = self.widget.heightForWidth(width) if self.widget.hasHeightForWidth() else -1
+        if full < 0:
+            full = self.widget.sizeHint().height()
+        if self._held == (width, full):
+            return
+        self._held = (width, full)
+        layout.setEnabled(True)
+        layout.setGeometry(QRect(0, 0, width, full))
+        layout.setEnabled(False)
+
+    def _release(self):
+        if self._held is None:
+            return
+        self._held = None
+        layout = self.widget.layout()
+        if layout is not None:
+            layout.setEnabled(True)
+            layout.invalidate()
+            layout.activate()
 
     def _apply(self, value):
         full = self.full_height()
         floor = self.floor or 0
         self.widget.setMaximumHeight(max(floor, round(floor + (full - floor) * value)))
-        if self.effect is not None:
-            self.effect.setOpacity(value)
+        self._settle()
+        self._repaint_page()
         self.progress.emit(value)
 
-    def _fade(self, on):
-        if self.floor is not None:
-            return
-        if on and self.effect is None:
-            if self.widget.graphicsEffect() is not None:
-                return  # it already has an effect of its own: height only
-            self.effect = QGraphicsOpacityEffect(self.widget)
-            self.effect.setOpacity(self.value)
-            self.widget.setGraphicsEffect(self.effect)
-        elif not on and self.effect is not None:
-            self.effect = None
-            self.widget.setGraphicsEffect(None)
+    def _settle(self):
+        """Lay out every container up to the page now, innermost first, instead of one level per event-loop
+        pass: otherwise the card around the section keeps last frame's height, and its header and rows bob
+        inside the spare room."""
+        parent = self.widget.parentWidget()
+        while parent is not None and not parent.isWindow() and parent.objectName() != "qt_scrollarea_viewport":
+            if parent.layout() is not None:
+                parent.layout().activate()
+            parent = parent.parentWidget()
 
-    def _finish(self):
-        if self.animation.endValue() == (1.0 if self.target else 0.0):
+    def _repaint_page(self):
+        """Whatever moved up into the space the section left is drawn again over the backdrop, every frame,
+        so no stale pixels stay behind (the pages are see-through)."""
+        page = self.widget.parentWidget()
+        while page is not None and not page.isWindow():
+            if page.objectName() == "qt_scrollarea_viewport":
+                break
+            page = page.parentWidget()
+        (page or self.widget).update()
+
+    def _finish(self, animation):
+        if animation is self.animation and animation.endValue() == (1.0 if self.target else 0.0):
             self._land(self.target)
 
     def _land(self, open_):
         self.value = 1.0 if open_ else 0.0
-        self._fade(False)
+        self._release()
         if open_:
             self.widget.setMaximumHeight(UNLIMITED)  # free to grow and shrink with its content again
             if self.floor is None:
@@ -418,6 +481,7 @@ class Reveal(QObject):
             self.widget.setMaximumHeight(UNLIMITED)
         else:
             self.widget.setMaximumHeight(self.floor)
+        self._repaint_page()
         self.progress.emit(self.value)
         (self.opened if open_ else self.closed).emit()
 
@@ -648,6 +712,204 @@ def group(title, rows):
         layout.addWidget(item)
     outer.addWidget(panel)
     return box
+
+
+def fold(title, rows, expanded=False):
+    """A settings group that opens and closes: a Collapsible card holding divided rows."""
+    body = QWidget()
+    layout = QVBoxLayout(body)
+    layout.setSpacing(0)
+    for index, item in enumerate(rows):
+        if index and not item.property("subrow"):
+            layout.addWidget(divider())
+        layout.addWidget(item)
+    folded = Collapsible(title, body, expanded)
+    body.setContentsMargins(0, 0, 0, 6)
+    return folded
+
+
+class HintTip(QFrame):
+    """The small card a "?" opens: short text, at most 280 px wide. As a popup (a click) it closes on a click
+    elsewhere or Esc; on hover it follows the pointer away."""
+
+    def __init__(self, text, popup, parent=None):
+        flags = (Qt.WindowType.Popup if popup else Qt.WindowType.ToolTip) | Qt.WindowType.FramelessWindowHint
+        super().__init__(parent, flags)
+        self.setObjectName("hintTip")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.popup = popup
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        words = QLabel(text)
+        words.setObjectName("hintText")
+        words.setWordWrap(True)
+        words.setTextFormat(Qt.TextFormat.PlainText)
+        words.setMaximumWidth(256)
+        layout.addWidget(words)
+        self.words = words
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+    def show_at(self, anchor):
+        self.adjustSize()
+        point = anchor.mapToGlobal(QPoint(anchor.width() + 6, anchor.height() // 2 - self.height() // 2))
+        screen = (anchor.screen() or QApplication.primaryScreen()).availableGeometry()
+        if point.x() + self.width() > screen.right():
+            point.setX(anchor.mapToGlobal(QPoint(0, 0)).x() - self.width() - 6)
+        point.setY(max(screen.top(), min(point.y(), screen.bottom() - self.height())))
+        self.move(point)
+        self.show()
+
+
+class Hint(QLabel):
+    """A small "?": hover for ~300 ms or click, and a short card says how long something takes or what it
+    does. Doesn't rely on Qt's tooltip (which stays silent while the window isn't active)."""
+
+    DELAY_MS = 300
+
+    def __init__(self, text):
+        super().__init__("?")
+        self.tip_text = text
+        self.tip = None
+        self.setObjectName("hint")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setFixedSize(16, 16)
+        self.setAccessibleName("More information")
+        self.setAccessibleDescription(text)
+        self.setCursor(Qt.CursorShape.WhatsThisCursor)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(self.DELAY_MS)
+        self.timer.timeout.connect(lambda: self.open_tip(popup=False))
+
+    def open_tip(self, popup):
+        if not self.tip_text:
+            return None
+        self.close_tip()
+        self.tip = HintTip(self.tip_text, popup, self)
+        self.tip.destroyed.connect(lambda *_: setattr(self, "tip", None))
+        self.tip.show_at(self)
+        return self.tip
+
+    def close_tip(self):
+        if self.tip is not None:
+            tip, self.tip = self.tip, None
+            tip.close()
+
+    def enterEvent(self, event):
+        if self.tip is None:
+            self.timer.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.timer.stop()
+        if self.tip is not None and not self.tip.popup:
+            self.close_tip()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        self.timer.stop()
+        if self.tip is not None and self.tip.popup:
+            self.close_tip()
+        else:
+            self.open_tip(popup=True)
+        event.accept()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        self.close_tip()
+        super().hideEvent(event)
+
+
+def hint(text):
+    """A small "?" that explains ``text`` on hover or click: how long something takes, or what it does."""
+    return Hint(text)
+
+
+def css_gradient(rect, degrees):
+    """A QLinearGradient laid out like CSS ``linear-gradient(<degrees>deg, ...)`` over ``rect``."""
+    import math
+    angle = math.radians(degrees)
+    dx, dy = math.sin(angle), -math.cos(angle)
+    half = (abs(rect.width() * dx) + abs(rect.height() * dy)) / 2
+    centre = QPointF(rect.center())
+    return QLinearGradient(centre - QPointF(dx, dy) * half, centre + QPointF(dx, dy) * half)
+
+
+class Backdrop(QWidget):
+    """The sharever.app page background: near-black with crimson light from two corners and fine lines.
+
+    Painted once per size into a pixmap, so scrolling and animations above it cost nothing."""
+
+    STOPS = ((118, "#2D0E11", 0.36), (292, "#2D0E11", 0.34))
+    # Windows on some PCs shows this one exact colour as a hole (black, see-through to screen capture), and the
+    # gradients below land on it along a diagonal: those pixels are nudged one step of blue, which nobody can see.
+    HOLE = 0xFF0D0B0C
+    NUDGED = "#0D0B0D"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.cache = QPixmap()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.cache = QPixmap()
+
+    def render_background(self):
+        ratio = self.devicePixelRatioF()
+        image = QImage(self.size() * ratio, QImage.Format.Format_RGB32)
+        image.setDevicePixelRatio(ratio)
+        image.fill(QColor(COLORS["canvas"]))
+        painter = QPainter(image)
+        rect = QRectF(0, 0, self.width(), self.height())
+        for degrees, color, reach in self.STOPS:
+            gradient = css_gradient(rect, degrees)
+            gradient.setColorAt(0, QColor(color))
+            fade = QColor(color)
+            fade.setAlpha(0)
+            gradient.setColorAt(reach, fade)
+            gradient.setColorAt(1, fade)
+            painter.fillRect(rect, gradient)
+        band = css_gradient(rect, 160)
+        clear = QColor(COLORS["surface"])
+        clear.setAlpha(0)
+        band.setColorAt(0, clear)
+        band.setColorAt(0.24, clear)
+        lit = QColor(COLORS["surface"])
+        lit.setAlpha(150)
+        band.setColorAt(0.53, lit)
+        band.setColorAt(0.77, clear)
+        band.setColorAt(1, clear)
+        painter.fillRect(rect, band)
+        lines = QColor(245, 245, 247, 4)
+        painter.setPen(QPen(lines, 1))
+        for y in range(0, self.height(), 4):
+            painter.drawLine(0, y, self.width(), y)
+        painter.end()
+        holes = image.createMaskFromColor(self.HOLE, Qt.MaskMode.MaskOutColor)
+        if holes.size().isValid():
+            image.setDevicePixelRatio(1)           # mask and fill in plain device pixels
+            painter = QPainter(image)
+            painter.setClipRegion(QRegion(QBitmap.fromImage(holes)))
+            painter.fillRect(image.rect(), QColor(self.NUDGED))
+            painter.end()
+            image.setDevicePixelRatio(ratio)
+        return QPixmap.fromImage(image)
+
+    def paintEvent(self, event):
+        if self.cache.isNull() or self.cache.size() != self.size() * self.devicePixelRatioF():
+            self.cache = self.render_background()
+        # Drawn whole at its own pixel ratio, clipped to the dirty area: a sub-rectangle at a fractional ratio
+        # (150 %) goes through Qt's scaling path, which left black streaks in the window on some PCs.
+        painter = QPainter(self)
+        painter.setClipRect(event.rect())
+        painter.drawPixmap(0, 0, self.cache)
 
 
 class Collapsible(QFrame):
@@ -1015,6 +1277,10 @@ class HoverGuard(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if kind == QEvent.Type.Polish and isinstance(watched, QAbstractButton) and not takes_focus(watched):
+            # A click never leaves a button looking selected: buttons don't take keyboard focus. Text
+            # fields and dialogs' own buttons (Enter and Esc) still do.
+            watched.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         if kind == QEvent.Type.Hide and isinstance(watched, QAbstractButton):
             _set_hover(watched, False)
         elif (kind in (QEvent.Type.Move, QEvent.Type.Resize) and isinstance(watched, QAbstractButton)
@@ -1025,6 +1291,11 @@ class HoverGuard(QObject):
               and watched.isWindow()):
             QTimer.singleShot(0, watched, lambda: sync_hover(watched))
         return False
+
+
+def takes_focus(button):
+    """Buttons in dialogs keep focus, so Enter picks the default one; every other button never takes it."""
+    return isinstance(button.window(), QDialog)
 
 
 def _set_hover(widget, inside):
@@ -1098,8 +1369,21 @@ def apply_theme(app):
       QFrame#pill[tone="success"] {{ border-color: #24513A; background: #0D1A12; }}
       QFrame#pill[tone="warning"] {{ border-color: #5A4614; background: #1A150A; }}
       QFrame#pill[tone="error"] {{ border-color: #5C2A2A; background: #1C0F10; }}
-      QWidget#sidebar {{ background: {c['surface']}; border-right: 1px solid {c['border']}; }}
-      QFrame#card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 14px; }}
+      QWidget#sidebar {{ background: rgba(16, 16, 18, 0.78); border-right: 1px solid {c['border']}; }}
+      QFrame#card {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #18181B, stop:0.45 #111113,
+        stop:1 #150F11); border: 1px solid {c['border']}; border-top-color: #34343A; border-radius: 14px; }}
+      QLabel#hint {{ color: {c['secondary']}; font-size: 10px; font-weight: 600; border: 1px solid {c['border']};
+        border-radius: 8px; background: {c['elevated']}; }}
+      QLabel#hint:hover {{ color: {c['text']}; border-color: {c['secondary']}; }}
+      QPushButton#account {{ background: transparent; border: 1px solid transparent; border-radius: 12px;
+        padding: 0; text-align: left; }}
+      QPushButton#account:hover {{ background: {c['hover']}; }}
+      QMenu {{ background: {c['elevated']}; border: 1px solid {c['border']}; border-radius: 10px; padding: 6px; }}
+      QMenu::item {{ padding: 7px 14px 7px 10px; border-radius: 7px; color: {c['text']}; }}
+      QMenu::item:selected {{ background: {c['hover']}; }}
+      QMenu::item:disabled {{ color: {c['muted']}; }}
+      QMenu::separator {{ height: 1px; background: {c['hover']}; margin: 5px 6px; }}
+      QMenu::indicator {{ width: 14px; height: 14px; }}
       QFrame#hero {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {c['elevated']}, stop:1 {c['surface']});
         border: 1px solid #3A2226; border-radius: 16px; }}
       QFrame#notice {{ background: #1A150A; border: 1px solid #5A4614; border-radius: 12px; }}
@@ -1152,9 +1436,10 @@ def apply_theme(app):
       QPushButton[kind="disclosure"]:hover {{ color: {c['text']}; }}
       QPushButton[kind="nav"] {{ color: {c['secondary']}; padding: 9px 10px; font-size: 14px; font-weight: 400; }}
       QPushButton[kind="nav"]:hover {{ background: {c['hover']}; color: {c['text']}; }}
-      QPushButton[kind="nav"]:checked {{ color: {c['text']}; background: {c['hover']}; font-weight: 500; }}
+      QPushButton[kind="nav"]:checked {{ color: {c['text']}; background: {c['elevated']}; font-weight: 500;
+        border-left: 2px solid {c['accent']}; border-top-left-radius: 2px; border-bottom-left-radius: 2px; }}
       QPushButton[compact="true"] {{ text-align: center; padding-left: 3px; padding-right: 3px; }}
-      QPushButton:focus {{ border: 1px solid {c['accentHighlight']}; }}
+      QDialog QPushButton:focus {{ border: 1px solid {c['accentHighlight']}; }}
       QLineEdit {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 9px;
         padding: 9px 12px; font-size: 14px; color: {c['text']}; }}
       QLineEdit:focus {{ border: 1px solid {c['accentHighlight']}; }}
@@ -1173,12 +1458,14 @@ def apply_theme(app):
       QCheckBox::indicator:disabled {{ border-color: {c['muted']}; background: {c['surface']}; }}
       QProgressBar {{ border: 0; border-radius: 3px; background: {c['hover']}; max-height: 6px; color: transparent; }}
       QProgressBar::chunk {{ border-radius: 3px; background: {c['accent']}; }}
-      QScrollArea {{ background: {c['canvas']}; border: 0; }}
-      QWidget#page {{ background: {c['canvas']}; }}
+      QScrollArea {{ background: transparent; border: 0; }}
+      QWidget#page {{ background: transparent; }}
       QScrollBar:vertical {{ width: 9px; background: transparent; margin: 3px 1px; }}
       QScrollBar::handle:vertical {{ background: {c['border']}; min-height: 32px; border-radius: 3px; }}
       QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
       QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+      QFrame#hintTip {{ background: {c['elevated']}; border: 1px solid {c['border']}; border-radius: 10px; }}
+      QLabel#hintText {{ color: {c['text']}; font-size: 13px; background: transparent; }}
       QToolTip {{ background: {c['elevated']}; color: {c['text']}; border: 1px solid {c['border']};
         padding: 6px 8px; border-radius: 6px; font-size: 12px; }}
       QMenu {{ background: {c['elevated']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 5px; }}

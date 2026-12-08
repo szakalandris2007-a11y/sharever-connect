@@ -60,6 +60,12 @@ class StoreTests(unittest.TestCase):
             self.store.get(KEY)
         self.store.set(KEY, Access("NewOne1"))           # setting it again repairs the file
         self.assertEqual(self.store.get(KEY).password, "NewOne1")
+        # Any other world may have had a password in the lost file: it asks for one before it starts.
+        other = "b" * 32
+        self.assertTrue(self.store.get(other).needs_password)
+        self.store.set(other, Access())                       # the player says: no password for this one
+        self.assertEqual(self.store.get(other), Access())
+        self.assertTrue(self.path.with_name(self.path.name + ".unreadable").exists())
 
 
 class PlayStyleTests(unittest.TestCase):
@@ -115,11 +121,22 @@ class PlayStyleTests(unittest.TestCase):
         store.set(KEY, Access(needs_password=True))
         self.assertTrue(store.get(KEY).needs_password)
 
+class WebLimitTests(unittest.TestCase):
+    def test_the_web_limit_is_read_from_the_worlds_ini(self):
+        text = "[ServerSettings]\nServerPVE=True\n[/Script/Engine.GameSession]\nMaxPlayers=5\n"
+        with patch.object(ark_hosting, "world_settings_text", return_value=text):
+            self.assertEqual(ark_hosting.web_max_players(World(KEY, "TheIsland", "Web", "C:/x", studio=True)), 5)
+        for text in ("[ServerSettings]\nMaxPlayers=5\n", "[/Script/Engine.GameSession]\nMaxPlayers=500\n", None):
+            with patch.object(ark_hosting, "world_settings_text", return_value=text):
+                self.assertIsNone(ark_hosting.web_max_players(World(KEY, "TheIsland", "Web", "C:/x", studio=True)))
+
+
 class LaunchTests(unittest.TestCase):
-    def run_for(self, studio=False, password="", players=None):
+    def run_for(self, studio=False, password="", players=None, web_players=False):
         key = b64encode(Mirror().protect(password.encode())).decode() if password else None
         return Run(KEY, uuid.uuid4().hex, Ports(21000, 22100, 24100), 1.0, "x",
-                   studio_scope=Scope(WEB, 1, 1) if studio else None, server_key=key, max_players=players)
+                   studio_scope=Scope(WEB, 1, 1) if studio else None, server_key=key, max_players=players,
+                   web_players=web_players)
 
     def test_the_command_line_carries_the_limit_and_the_password(self):
         world = World(KEY, "TheIsland", "Island", "C:/x")
@@ -127,7 +144,11 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("?MaxPlayers=4", line(self.run_for()))                     # local default as before
         self.assertIn("?MaxPlayers=12", line(self.run_for(players=12)))
         self.assertNotIn("MaxPlayers", line(self.run_for(studio=True)))          # Game Studio decides
-        self.assertNotIn("MaxPlayers", line(self.run_for(studio=True, players=20)))   # never overrides the web
+        self.assertNotIn("MaxPlayers", line(self.run_for(studio=True, players=20)))   # a run from before 0.3.9
+        # 0.3.9: the web's limit (read from the world's INI at launch) goes on the command line, which ARK
+        # SE prefers over the INI. Zoë set 5 on sharever.app and ARK still let 70 in.
+        self.assertIn("?MaxPlayers=5", line(self.run_for(studio=True, players=5, web_players=True)))
+        self.assertNotIn("MaxPlayers", line(self.run_for(studio=True, web_players=True)))   # none set: ARK's own
         self.assertTrue(line(self.run_for(password="Raptor-42"), "Raptor-42").endswith("?ServerPassword=Raptor-42"))
         self.assertNotIn("ServerPassword", line(self.run_for()))
 
@@ -359,3 +380,37 @@ class DialogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedConnectionsTests(unittest.TestCase):
+    """Steam Family Sharing (AllowSharedConnections) is on unless someone turns it off (0.3.9)."""
+
+    def test_the_web_value_lands_in_server_settings(self):
+        from sharever_connect.ark_studio_config import render
+
+        gus, _ = render("", "", {"AllowSharedConnections": True}, ())
+        self.assertIn("[ServerSettings]", gus)
+        self.assertIn("AllowSharedConnections=True", gus.split("[ServerSettings]", 1)[1])
+
+    def test_this_pc_defaults_to_on_and_off_never_writes_false(self):
+        temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        host = ArkHosting(temporary / "host.json", lambda _: None, protection=Mirror())
+        launched = []
+        with (patch.object(ark_hosting, "windows_supported", return_value=True),
+              patch.object(ark_hosting, "check_install", return_value=temporary / "server.exe"),
+              patch.object(ark_hosting, "install_lock", MagicMock()),
+              patch.object(ark_hosting, "uses_executable", return_value=False),
+              patch.object(ark_hosting, "build_note", return_value=""),
+              patch.object(ark_hosting.StudioEngine, "_recover_config"),
+              patch.object(ark_hosting.WorldConfigs, "activate"),
+              patch.object(host, "_launch", side_effect=lambda world, exe: launched.append(world)),
+              patch.object(host, "observe")):
+            host.start(temporary, None, "TheIsland")
+        self.assertTrue(launched[0].allow_steam_family_sharing)       # a new world: on
+        from sharever_connect.server_preparation import edit_server_settings
+        server = temporary / "srv"
+        (server / "ShooterGame/Saved/Config/WindowsServer").mkdir(parents=True)
+        edit_server_settings(server, {"AllowSharedConnections": "True"})
+        edit_server_settings(server, {"AllowSharedConnections": None})     # off: the key goes, no "False"
+        text = (server / "ShooterGame/Saved/Config/WindowsServer/GameUserSettings.ini").read_bytes()
+        self.assertNotIn(b"AllowSharedConnections", text)

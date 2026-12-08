@@ -780,6 +780,9 @@ class HostingWiringTests(unittest.TestCase):
         jobs.diagnostics = SimpleNamespace(record=lambda event, **fields: records.append((event, fields)))
         jobs.refresh_crew_worlds()
         self.wait_crew(jobs)
+        self.assertEqual((jobs.crew_error, checks, records), ("", [], []))   # the first 401 is retried quietly
+        jobs.refresh_crew_worlds(force=True)
+        self.wait_crew(jobs)
         self.assertIn("Link this PC", jobs.crew_error)
         self.assertEqual(checks, [1])  # the device session asks Sharever right away
         self.assertEqual(records, [(Event.CREW_WORLDS_FAILED, {"code": "unauthorized", "status": 401})])
@@ -788,11 +791,19 @@ class HostingWiringTests(unittest.TestCase):
                              (BackendError("rate_limited", 429), "busy"),
                              (BackendError("server_error", 502), "(error 502)")):
             jobs, _ = self.crew_jobs(error)
+            jobs.crew_retried = True
             jobs.unauthorized = lambda: checks.append(2)
             jobs.refresh_crew_worlds()
             self.wait_crew(jobs)
             self.assertIn(words, jobs.crew_error, error.code)
         self.assertEqual(checks, [1])
+        # In the app, friends' worlds wait until the device session confirms the link: no 401 at startup.
+        jobs, _ = self.crew_jobs({"worlds": []})
+        jobs.link_wait = True
+        self.assertFalse(jobs.refresh_crew_worlds())
+        jobs.device_linked(True)
+        self.assertTrue(jobs.crew_fetching)
+        self.wait_crew(jobs)
         jobs, _ = self.crew_jobs({"worlds": "not a list"})
         jobs.refresh_crew_worlds()
         self.wait_crew(jobs)

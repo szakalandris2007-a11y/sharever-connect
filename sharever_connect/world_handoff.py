@@ -106,9 +106,9 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None):
     """
     world_id = str(uuid.UUID(world_id))
     if uuid.UUID(world_id).hex != world.key:
-        raise HandoffError("This package would carry a different world.")
+        raise HandoffError("This copy belongs to a different world.")
     if type(host_epoch) is not int or not 1 <= host_epoch < 2**53:
-        raise HandoffError("The handover has an invalid host epoch.")
+        raise HandoffError("This world copy doesn’t match the current host. Try again.")
     world_saves.verify(snapshot)
     folder = Path(folder)
     _check_path(folder)
@@ -144,7 +144,7 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None):
                             copied.update(block)
                             writer.write(block)
                     if length != size or copied.hexdigest() != digest:
-                        raise HandoffError("The saved copy changed while Connect packed it.")
+                        raise HandoffError("The world was saved again while Connect was copying it. Try again.")
             raw.flush()
             os.fsync(raw.fileno())
         digest, size = file_digest(staged)
@@ -167,7 +167,7 @@ def _metadata(data):
                   metadata["title"], metadata["sessionName"], metadata["studio"], metadata["createdAt"],
                   metadata["serverBuild"], settings["AllowSharedConnections"])
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise HandoffError("This world package is damaged.") from None
+        raise HandoffError("This world copy is damaged. Try again.") from None
     (kind, version, epoch, seq, map_name, title, session, studio, created, build, shared) = fields
     if (kind != FORMAT or version != VERSION or metadata["worldId"] != world_id
             or type(epoch) is not int or not 1 <= epoch < 2**53 or type(seq) is not int or not 1 <= seq < 2**53
@@ -181,19 +181,19 @@ def _metadata(data):
             or not all(world_saves._plain_name(name) and type(size) is int and 0 < size <= MAX_BYTES
                        and isinstance(digest, str) and _SHA.fullmatch(digest) and type(mtime) is int
                        for name, size, digest, mtime in files)):
-        raise HandoffError("This world package is damaged.")
+        raise HandoffError("This world copy is damaged. Try again.")
     access = metadata.get("access")
     if access is not None and not (
             isinstance(access, dict) and access.keys() <= {"bans", "admins"}
             and all(isinstance(ids, list) and len(ids) <= world_config.ACCESS_LIMIT and len(set(ids)) == len(ids)
                     and all(isinstance(value, str) and STEAM_ID.fullmatch(value) for value in ids)
                     for ids in access.values())):
-        raise HandoffError("This world package is damaged.")
+        raise HandoffError("This world copy is damaged. Try again.")
     if "play" in metadata and not world_access.valid_travelling(metadata["play"]):
-        raise HandoffError("This world package is damaged.")
+        raise HandoffError("This world copy is damaged. Try again.")
     expected = map_name.casefold() + ".ark"
     if not any(name.casefold() == expected for name, *_ in files):
-        raise HandoffError("This world package doesn’t contain the world’s map.")
+        raise HandoffError("This world copy doesn’t contain the world’s map.")
     return metadata, files
 
 
@@ -211,42 +211,42 @@ def read_package(path, *, sha256=None, size=None):
     try:
         digest, length = file_digest(path)
     except OSError:
-        raise HandoffError("The world package couldn’t be read.") from None
+        raise HandoffError("The world copy couldn’t be read. Try again.") from None
     if sha256 is not None and digest != sha256 or size is not None and length != size:
-        raise HandoffError("The world package didn’t arrive intact.")
+        raise HandoffError("The world copy didn’t arrive intact. Try again.")
     try:
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
             names = [member.filename for member in members]
             if len(names) != len(set(names)) or METADATA not in names:
-                raise HandoffError("This world package is damaged.")
+                raise HandoffError("This world copy is damaged. Try again.")
             info = archive.getinfo(METADATA)
             if info.file_size > MAX_METADATA:
-                raise HandoffError("This world package is damaged.")
+                raise HandoffError("This world copy is damaged. Try again.")
             metadata, files = _metadata(archive.read(METADATA))
             expected = {SAVES + name: (size_, digest_) for name, size_, digest_, _ in files}
             if set(names) != {METADATA, *expected}:
-                raise HandoffError("This world package contains unexpected files.")
+                raise HandoffError("This world copy contains unexpected files, so Connect didn’t use it.")
             for member in members:
                 if member.flag_bits & 0x1 or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                    raise HandoffError("This world package is damaged.")
+                    raise HandoffError("This world copy is damaged. Try again.")
                 if member.filename == METADATA:
                     continue
                 want_size, want_digest = expected[member.filename]
                 if member.file_size != want_size:
-                    raise HandoffError("This world package is damaged.")
+                    raise HandoffError("This world copy is damaged. Try again.")
                 check = hashlib.sha256()
                 copied = 0
                 with archive.open(member) as reader:
                     while block := reader.read(_CHUNK):
                         copied += len(block)
                         if copied > want_size:
-                            raise HandoffError("This world package is damaged.")
+                            raise HandoffError("This world copy is damaged. Try again.")
                         check.update(block)
                 if copied != want_size or check.hexdigest() != want_digest:
-                    raise HandoffError("This world package is damaged.")
+                    raise HandoffError("This world copy is damaged. Try again.")
     except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, RuntimeError, ValueError):
-        raise HandoffError("This world package is damaged.") from None
+        raise HandoffError("This world copy is damaged. Try again.") from None
     return Package(path, digest, length, metadata["worldId"], metadata["hostEpoch"], metadata["seq"],
                    metadata["map"], metadata["title"], metadata["sessionName"], metadata["studio"],
                    metadata["settings"]["AllowSharedConnections"], metadata["createdAt"], metadata["serverBuild"],
@@ -337,7 +337,7 @@ def install_package(world, package, *, server_build=None):
     files in place (world_saves.restore). Returns the handoff Snapshot.
     """
     if world.map != package.map:
-        raise HandoffError("This world package is for a different map.")
+        raise HandoffError("This world copy is for a different map.")
     resumed = _resume(world, package, server_build)
     if resumed is not None:
         previous = last_import(world)
@@ -359,5 +359,5 @@ def install_package(world, package, *, server_build=None):
     world_saves.restore(world, seq, server_build=server_build, kept=kept)
     _log_import(world, package, seq, kept.seq if kept else None)
     if current_map_file(world, save_stamp(world)) is None:
-        raise HandoffError("The imported world files did not verify.")
+        raise HandoffError("The received world files didn’t pass Connect’s check. Try again.")
     return snapshot

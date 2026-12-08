@@ -106,7 +106,8 @@ def descriptor(number, directory):
             raise PrepareError("The Workshop metadata has a duplicate key.")
         attributes[key] = value
     if contents.read(1) or attributes.get("ModType") not in ("1", None):
-        raise PrepareError("This Workshop item is not a supported standard ARK mod.")
+        raise PrepareError("This mod isn’t a standard ARK mod, so Connect can’t use it. Remove it in Game Studio on "
+                           "sharever.app.")
     mod_path = f"../../../ShooterGame/Content/Mods/{number}".encode("ascii") + b"\0"
     return (struct.pack("<Q", int(number)) + encoded_name + struct.pack("<I", len(mod_path)) + mod_path
             + struct.pack("<I", count) + b"".join(encoded for _, encoded in maps) + _DESC_TAG + meta)
@@ -115,7 +116,7 @@ def descriptor(number, directory):
 def _files(root):
     _check_path(root)
     if not root.is_dir():
-        raise PrepareError("Workshop files are missing.")
+        raise PrepareError("Some mod files are missing. Start the world again so Connect can download them.")
     files = []
 
     def unreadable(error):
@@ -136,6 +137,15 @@ def _hash(path):
     _check_path(path)
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def stat_signature(content, mod_file):
+    """Sizes and change times of a mod's files: cheap to read, and different whenever a file changed."""
+    items = []
+    for path in (mod_file, *_files(content)):
+        info = path.stat()
+        items.append((path.as_posix(), info.st_size, info.st_mtime_ns))
+    return hashlib.sha256(repr(items).encode("utf-8")).hexdigest()
 
 
 def fingerprint(content, mod_file, cancel=None):
@@ -211,6 +221,8 @@ class Workshop:
         self.content = install / "server/ShooterGame/Content/Mods"
         self.downloads = install / "steamcmd/steamapps/workshop"
         self.intent = state / "mod-pending.json"
+        self.verified = {}   # mod id -> (stat signature, receipt): no full re-hash while nothing changed
+        self.on_activity = None   # called about every 2 seconds while Steam downloads (progress for the UI)
 
     def _receipt(self, number):
         return self.state / f"mod-{number}.json"
@@ -234,14 +246,29 @@ class Workshop:
             return None
 
     def installed(self, number, cancel=None):
+        """The receipt of mod ``number`` when its installed files are exactly what was installed.
+
+        The full SHA-256 check reads every file (often gigabytes), so it runs once per session and
+        again only when a file's size or change time differs."""
         receipt = read_record(self._receipt(number))
         if receipt is None:
+            self.verified.pop(number, None)
             return None
         try:
+            signature = stat_signature(*self._targets(number))
+        except (OSError, PrepareError):
+            self.verified.pop(number, None)
+            return None
+        known = self.verified.get(number)
+        if known is not None and known == (signature, receipt):
+            return receipt
+        try:
             if fingerprint(*self._targets(number), cancel=cancel) == receipt["sha"]:
+                self.verified[number] = (signature, receipt)
                 return receipt
         except (OSError, KeyError):
             pass
+        self.verified.pop(number, None)
         return None
 
     def acquire(self, number, cancel, report):
@@ -251,7 +278,10 @@ class Workshop:
         check_cancel(cancel)
         _require_space(self.install, 1024**3)
         _bootstrap(self.install, cancel, report)
-        report(Progress("Downloading Workshop item", detail=number))
+        # Installed and intact: ask Steam only whether there's a newer version (no "validate", which
+        # re-reads every downloaded file). Nothing is downloaded or installed again when there isn't.
+        prior = self.installed(number, cancel)
+        report(Progress("Checking for updates" if prior else "Downloading", detail=number))
         completed = False
         last_space_check = 0.0
 
@@ -265,21 +295,27 @@ class Workshop:
             if now - last_space_check >= 2:
                 last_space_check = now
                 _require_space(self.install, 512 * 1024**2)
+                if self.on_activity is not None:
+                    self.on_activity()
             return False
 
         with steam_tool_path(self.install) as root:
             code = run_tool(root / "steamcmd/steamcmd.exe", [
                 "+@ShutdownOnFailedCommand", "1", "+@NoPromptForPassword", "1", "+login", "anonymous",
-                "+workshop_download_item", ASE_CLIENT, number, "validate", "+quit",
+                "+workshop_download_item", ASE_CLIENT, number, *(() if prior else ("validate",)), "+quit",
             ], cancel, watch, timeout=3600, silent_timeout=600, activity=verify_space)
         download = self.downloaded(number)
         if code or not completed or download is None:
             raise PrepareError(f"Steam couldn’t download mod {number}. Check that it’s still public on the Steam "
                                "Workshop, then try again.")
         source, version = download
-        prior = self.installed(number, cancel)
         if prior and prior["version"] == version:
+            report(Progress("Up to date", detail=number))
             return prior
+        if prior:
+            prior = self.installed(number, cancel)   # files may have changed while Steam ran
+            if prior and prior["version"] == version:
+                return prior
         if any(os.path.lexists(path) for path in self._targets(number)) and prior is None:
             owner = read_record(self._receipt(number))
             if (not owner or owner.get("id") != number or not re.fullmatch(r"[a-f0-9]{64}", owner.get("sha", ""))
@@ -289,8 +325,9 @@ class Workshop:
         if windows.is_dir():
             source = windows
         elif not (source / "mod.info").is_file() or (source / "LinuxNoEditor").exists():
-            raise PrepareError(f"Workshop item {number} has no supported Windows cook.")
-        report(Progress("Installing Workshop item", detail=number))
+            raise PrepareError(f"Mod {number} has no Windows version, so the server can’t use it. Remove it in Game "
+                               "Studio on sharever.app.")
+        report(Progress("Installing", detail=number))
         return self._publish(number, version, source, cancel)
 
     def _publish(self, number, version, source, cancel):

@@ -52,6 +52,11 @@ MEMBERS = {"privacy": "friends", "crewId": None, "crewName": None,
                        {**person(ALEX, "Alex", "alex"), "role": "player", "canHost": False}]}
 
 
+def window_module():
+    from sharever_connect import window
+    return window
+
+
 class Reply:
     def __init__(self, status, body):
         self.status, self.body = status, body
@@ -333,7 +338,7 @@ class ModelTests(QtCase):
         model.refresh()
         self.settle(model)
         unauthorized.assert_called_once_with()
-        self.assertIn("unlinked", model.error)
+        self.assertIn("isn’t linked", model.error)
 
     def test_actions_report_back_and_refresh(self):
         model = self.make()
@@ -413,64 +418,24 @@ class ScreenTests(QtCase):
     def buttons(self, widget, text):
         return [item for item in widget.findChildren(QPushButton) if item.text() == text and item.isVisibleTo(widget)]
 
+    def web_starts(self, widget):
+        """Start buttons of sharever.app rows (a world kept on this PC has its own Start too)."""
+        return [item for item in self.buttons(widget, "Start") if item.property("web")]
+
     def drain(self):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         self.app.processEvents()
 
-    def friends_page(self):
-        from sharever_connect.views.common import FRIENDS
+    def test_friends_and_crews_are_managed_on_the_site(self):
+        from sharever_connect.views import common
 
-        self.window.nav[FRIENDS].click()
-        self.settle(self.model)
-        self.drain()
-        return self.window.views[FRIENDS]
-
-    def test_an_older_site_shows_update_sharever_instead_of_the_lists(self):
-        self.make(minor=3)
-        page = self.friends_page()
-        self.assertTrue(page.gate.isVisibleTo(page))
-        self.assertFalse(page.content.isVisibleTo(page))
-        self.assertEqual(page.gate_title.text(), "Update sharever.app")
-        self.assertEqual(self.fake.calls, [])
-
-    def test_friends_requests_and_answering(self):
-        self.make()
-        page = self.friends_page()
-        texts = [item.text() for item in page.findChildren(QLabel) if item.isVisibleTo(page)]
-        self.assertIn("Alex", texts)
-        self.assertIn("Friends · 2", texts)
-        self.assertIn("@carl · Wants to be friends", texts)
-        self.buttons(page, "Accept")[0].click()
-        self.settle(self.model)
-        self.assertIn(("respond", REQUEST, True), self.fake.calls)
-        self.assertEqual(self.toasts[-1][0], "You and Carl are friends")
-
-    def test_add_friend_by_handle(self):
-        self.make()
-        page = self.friends_page()
-        self.assertFalse(page.send.isEnabled())
-        page.handle.setText("not a handle!")
-        self.assertFalse(page.send.isEnabled())
-        page.handle.setText("@bea")
-        self.assertTrue(page.send.isEnabled())
-        page.send.click()
-        self.settle(self.model)
-        self.assertIn(("request_friend", "bea"), self.fake.calls)
-        self.assertEqual(page.handle.text(), "")
-        self.assertIn("Request sent to @bea", page.add_note.text())
-
-    def test_joining_a_crew_checks_the_code_first(self):
-        self.make()
-        page = self.friends_page()
-        page.code.setText("1234")
-        page.join.click()
-        self.assertIn("32 letters", page.join_note.text())
-        self.assertFalse(any(call[0] == "join_crew" for call in self.fake.calls))
-        page.code.setText("AB" * 16)
-        page.join.click()
-        self.settle(self.model)
-        self.assertIn(("join_crew", "AB" * 16), self.fake.calls)
-        self.assertEqual(self.toasts[-1][0], "You joined Night Raiders")
+        window = self.make()
+        for gone in ("FRIENDS", "GAMES", "NEWS"):
+            self.assertFalse(hasattr(common, gone), gone)
+        self.assertEqual([control.text() for control in window.nav.values() if not control.isHidden()],
+                         ["Home", "Worlds", "Settings"])
+        self.assertEqual([action.text() for action in window.more_menu.actions() if action.text()],
+                         ["Help", "Diagnostics", "Support Sharever", "Open sharever.app"])
 
     def test_a_web_world_starts_from_connect_on_a_2_6_site(self):
         window = self.make(minor=6)
@@ -479,14 +444,14 @@ class ScreenTests(QtCase):
         self.screens.hosting.deleted_worlds = MagicMock(return_value=[])
         view = self.screens.worlds_with(window)
         self.assertEqual(self.buttons(view, "Start on website"), [])
-        start, = self.buttons(view, "Start")
+        start, = self.web_starts(view)
         start.click()
         self.assertEqual(self.buttons(view, "Starting…")[0].isEnabled(), False)
         self.settle(self.model)
         self.drain()
         self.assertEqual(self.fake.calls[-1][:3], ("request_world", WORLD, "start"))
         self.assertEqual(self.toasts[-1][0], "Starting Crew Ragnarok")
-        self.assertEqual(len(self.buttons(view, "Start")), 1)
+        self.assertEqual(len(self.web_starts(view)), 1)
         self.model.session.site_minor = 5
         view.refresh()
         self.drain()
@@ -540,182 +505,96 @@ class ScreenTests(QtCase):
     def parity_calls(self):
         return [call[1:] for call in self.fake.calls if call[0] == "parity"]
 
-    def test_web_worlds_show_the_sites_status_and_save_settings_by_revision(self):
-        from sharever_connect.components import Dialog
+    def test_web_worlds_join_the_one_list_and_are_managed_on_the_site(self):
         from sharever_connect.views import web_worlds
 
         window = self.parity_window()
         summary = {"worldId": WORLD, "name": "Crew Ragnarok", "mapId": "Ragnarok", "status": "running",
                    "role": "owner", "hostName": "Anna", "hostIsThisDevice": False, "revision": 3, "modsCount": 1}
-        editable = {"worldId": WORLD, "name": "Crew Ragnarok", "mapId": "Ragnarok", "revision": 3, "canEdit": True,
-                    "settings": {"MaxPlayers": 10, "serverPVE": True},
-                    "mods": [{"id": "731604991", "label": "Structures Plus", "enabled": True}]}
-        self.fake.answers = {"worlds/list": {"worlds": [summary]}, "worlds/get": editable,
-                             "worlds/update": [SocialError("stale_revision", 409), {"revision": 5}],
-                             "worlds/delete": {"ok": True}}
+        self.fake.answers = {"worlds/list": {"worlds": [summary]}}
         view = self.screens.worlds_with(window)
-        card = view.web_card
-        card.load()
+        view.web.load()
         self.settle(self.model)
         self.drain()
-        self.assertTrue(card.isVisibleTo(view))
         self.assertEqual(web_worlds.status_text(summary), "Running on Anna’s PC")
         self.assertEqual(web_worlds.status_text({**summary, "status": "host_offline"}), "Host PC offline")
-
-        def edit(dialog):
-            dialog.players.setValue(12)
-            dialog.mods[0][1].setChecked(False)
-            return Dialog.DialogCode.Accepted
-
-        with patch.object(web_worlds.WorldSettingsDialog, "exec", edit):
-            settings, = self.buttons(view, "Settings…")
-            settings.click()
-            for _ in range(4):       # get, update (stale), get again, update
-                self.settle(self.model)
-                self.drain()
-        updates = [body for path, body in self.parity_calls() if path == "worlds/update"]
-        self.assertEqual(len(updates), 2)
-        self.assertEqual(updates[0], {"worldId": WORLD, "expectedRevision": 3, "settings": {"MaxPlayers": 12},
-                                      "mods": [{"id": "731604991", "label": "Structures Plus", "enabled": False}]})
-        self.assertIn("Settings saved", [toast[0] for toast in self.toasts])
-        # Delete asks for the world's name.
-        with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
-            card.delete(summary)
-        self.settle(self.model)
-        self.assertNotIn("worlds/delete", [path for path, _ in self.parity_calls()])   # name not typed
-
-        def typed(dialog):
-            dialog.findChildren(QLineEdit)[0].setText("Crew Ragnarok")
-            return Dialog.DialogCode.Accepted
-
-        with patch.object(Dialog, "exec", typed):
-            card.delete(summary)
-        self.settle(self.model)
-        self.assertIn(("worlds/delete", {"worldId": WORLD, "confirmName": "Crew Ragnarok"}), self.parity_calls())
+        self.assertTrue(view.list_card.isVisibleTo(view))
+        texts = [item.text() for item in view.findChildren(QLabel) if item.isVisibleTo(view)]
+        self.assertIn("Crew Ragnarok", texts)
+        self.assertIn("Running on Anna’s PC", texts)
+        more = [b for b in self.buttons(view, "More") if b.accessibleName() == "More for Crew Ragnarok"][0]
+        # Running on Anna's PC: Join is the row's action; the owner can still stop it from More.
+        self.assertEqual([action.text() for action in more.menu().actions()],
+                         ["Manage on sharever.app", "Stop Crew Ragnarok…"])
+        self.assertEqual(len(self.buttons(view, "Join")), 1)
+        self.assertEqual(self.buttons(view, "Stop"), [])
+        for word in ("Settings…", "New world", "New web world", "Delete", "Members…"):
+            self.assertEqual(self.buttons(view, word), [])
+        opened = []
+        view.ctx.open_web = opened.append
+        more.menu().actions()[0].trigger()
+        self.assertEqual(opened, [f"/app/worlds/{WORLD}"])
+        # Details open in place, read only, with straight links to each part of the world's page.
+        details = [b for b in view.findChildren(QPushButton) if b.accessibleName() == "Details" and b.isVisibleTo(view)]
+        self.assertTrue(details)
+        for toggle in details:
+            toggle.click()
+        self.app.processEvents()
+        members = [b for b in view.findChildren(QPushButton) if b.accessibleName() == "Members on sharever.app"]
+        members[0].click()
+        self.assertEqual(opened[-1], f"/app/worlds/{WORLD}#members")
+        self.assertIn("Running on Anna’s PC", [item.text() for item in view.findChildren(QLabel)])
         self.model.session.app_parity = False
         view.refresh()
-        self.assertFalse(card.isVisibleTo(view))
-
-    def test_friends_find_remove_block_and_crews_are_managed_here(self):
-        from sharever_connect.components import Dialog
-        from sharever_connect.social import Crew
-
-        window = self.parity_window()
-        self.fake.crew_list = (Crew(CREW, "Night Raiders", "owner", (Person(ME, "Me", "me", "owner"),
-                                                                      Person(ALEX, "Alex", "alex", "member"))),)
-        self.fake.answers = {"social/search": {"players": [
-            {"userId": BEA, "displayName": "Bea", "handle": "bea", "isFriend": True, "pending": None},
-            {"userId": "u9", "displayName": "Dan", "handle": "dan", "isFriend": False, "pending": None}]},
-            "social/friend-remove": {"ok": True}, "social/block": {"ok": True},
-            "crews/invite": {"inviteCode": "ab12cd34ef"}, "crews/kick": {"ok": True}, "crews/create": {"crewId": "c2"},
-            "social/blocked": {"blocked": []}}
-        page = self.friends_page()
-        self.assertTrue(page.find.isVisibleTo(page))
-        page.handle.setText("@b")
-        page.find.click()
-        self.settle(self.model)
-        self.assertEqual(page.add_note.text(), "Type at least 2 letters of their handle.")
-        self.assertNotIn("social/search", [path for path, _ in self.parity_calls()])   # nothing sent
-        page.handle.setText("da")
-        page.find.click()
-        self.settle(self.model)
         self.drain()
-        self.assertIn(("social/search", {"query": "da"}), self.parity_calls())
-        add, = self.buttons(page, "Add")                    # Bea is a friend already: only Dan has Add
-        add.click()
-        self.settle(self.model)
-        self.assertIn(("request_friend", "dan"), self.fake.calls)
-        more = [b for b in self.buttons(page, "More") if b.accessibleName() == "More for Alex"][0]
-        remove, block = more.menu().actions()
-        with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
-            remove.trigger()
-            self.settle(self.model)
-            block.trigger()
-            self.settle(self.model)
-        self.assertIn(("social/friend-remove", {"userId": ALEX}), self.parity_calls())
-        self.assertIn(("social/block", {"userId": ALEX}), self.parity_calls())
-        manage, = self.buttons(page, "Manage")
-        actions = {action.text(): action for action in manage.menu().actions() if action.text()}
-        self.assertEqual(set(actions), {"Invite code…", "Members…", "Delete crew…"})
-        with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Rejected):
-            actions["Invite code…"].trigger()
-            self.settle(self.model)
-        self.assertIn(("crews/invite", {"crewId": CREW}), self.parity_calls())
-        page.crew_name.setText("  Second   crew ")
-        page.make_crew.click()
-        self.settle(self.model)
-        self.assertIn(("crews/create", {"name": "Second crew"}), self.parity_calls())
-        self.model.session.app_parity = False
-        page.render()
-        self.drain()
-        self.assertFalse(page.find.isVisibleTo(page))
-        self.assertEqual(self.buttons(page, "Manage"), [])
+        self.assertNotIn("Crew Ragnarok", [item.text() for item in view.findChildren(QLabel) if item.isVisibleTo(view)])
 
-    def test_settings_profile_and_pcs_with_a_plain_warning_for_this_pc(self):
-        from sharever_connect.components import Dialog
+    def test_settings_link_to_the_account_and_pcs_on_the_site(self):
+        from sharever_connect.components import Collapsible
         from sharever_connect.views.common import SETTINGS
 
         window = self.parity_window()
-        self.fake.answers = {
-            "account/profile": {"displayName": "Alex", "handle": "alex", "appearOffline": False, "hostOptOut": False},
-            "devices/list": {"devices": [
-                {"deviceId": "d1", "name": "Gaming PC", "isThisDevice": True, "online": True, "agentVersion": "0.3.8"},
-                {"deviceId": "d2", "name": "Laptop", "isThisDevice": False, "online": False,
-                 "lastSeenAt": "2026-12-07T20:00:00+00:00"}]},
-            "account/profile-set": [SocialError("conflict", 409), {"ok": True}], "devices/revoke": {"ok": True}}
         window.nav[SETTINGS].click()
-        self.settle(self.model)
         self.drain()
-        account = window.views[SETTINGS].account_card
-        self.assertTrue(account.isVisibleTo(window.views[SETTINGS]))
-        self.assertEqual(account.handle.text(), "alex")
-        account.handle.setText("Bad Name")
-        account.save.click()
-        self.assertIn("lowercase", account.note.text())
-        account.handle.setText("alex_2")
-        account.save.click()
-        self.settle(self.model)
-        self.assertEqual(account.note.text(), "That handle is taken. Try another one.")
-        account.save.click()
-        self.settle(self.model)
-        self.assertIn(("account/profile-set", {"handle": "alex_2"}), self.parity_calls())
-        this_pc = [b for b in self.buttons(account, "Remove") if b.accessibleName() == "Remove Gaming PC"][0]
-        shown = []
-
-        def answer(dialog):
-            shown.append(dialog.heading.text())
-            return Dialog.DialogCode.Rejected
-
-        with patch.object(Dialog, "exec", answer):
-            this_pc.click()
-        self.assertEqual(shown, ["Remove this PC?"])
-        self.assertNotIn("devices/revoke", [path for path, _ in self.parity_calls()])
-        laptop = [b for b in self.buttons(account, "Remove") if b.accessibleName() == "Remove Laptop"][0]
-        with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
-            laptop.click()
-        self.settle(self.model)
-        self.assertIn(("devices/revoke", {"deviceId": "d2"}), self.parity_calls())
+        page = window.views[SETTINGS]
+        self.assertFalse(hasattr(page, "account_card"))
+        self.assertEqual([fold.header.text() for fold in page.findChildren(Collapsible)][:5],
+                         ["General", "Hosting", "Files on this PC", "ARK mods", "More"])
+        for folded in page.findChildren(Collapsible):
+            folded.header.setChecked(True)
+        opened = []
+        page.ctx.open_web = opened.append
+        self.buttons(page, "Account on sharever.app")[0].click()
+        self.buttons(page, "Your PCs on sharever.app")[0].click()   # one way there, on the account card
+        self.assertEqual(opened, ["/app/settings", "/app/devices"])
+        self.assertEqual(len(self.buttons(page, "Remove Sharever Connect…")), 1)
+        self.assertNotIn("account/profile", [path for path, _ in self.parity_calls()])
 
     def test_appear_offline_switch_by_the_name(self):
         window = self.make(minor=5)
         window.update_account()
-        self.assertFalse(window.offline.isVisibleTo(window))
+        self.assertFalse(window.presence_usable())          # an older sharever.app: no Online / Offline menu
+        self.assertFalse(window.account_chevron.isVisibleTo(window))
         self.model.session.site_minor = 6
         self.model.session.appear_offline = True
         window.update_account()
-        self.assertTrue(window.offline.isVisibleTo(window))
-        self.assertTrue(window.offline.isChecked())
-        window.offline.click()                       # back to visible
-        self.assertFalse(window.offline.isEnabled())
+        self.assertTrue(window.presence_usable())
+        self.assertTrue(window.offline_action.isChecked())
+        self.assertEqual(window.account_detail.text(), "Appearing offline")
+        self.assertEqual(window.account_dot.tone, "neutral")   # no green dot while offline
+        self.assertIn("can’t join", window.presence_text.text())
+        window.online_action.trigger()                        # back to online
+        self.assertFalse(window.online_action.isEnabled())    # one change at a time
         self.settle(self.model)
         self.assertEqual(self.fake.calls[-1], ("set_appear_offline", False))
         self.assertIs(self.model.session.appear_offline, False)
-        self.assertFalse(window.offline.isChecked())
-        self.assertTrue(window.offline.isEnabled())
+        self.assertTrue(window.online_action.isChecked())
+        self.assertTrue(window.online_action.isEnabled())
+        self.assertNotEqual(window.account_detail.text(), "Appearing offline")
+        self.assertEqual(window.presence_text.text(), window_module().ONLINE_TEXT)
 
-    def test_invite_friends_from_a_web_worlds_menu(self):
+    def test_a_kept_web_world_has_no_invite_and_links_to_the_site(self):
         from sharever_connect.views.common import WORLDS
-        from sharever_connect.views.worlds import InviteDialog
 
         window = self.make()
         self.model.refresh()
@@ -725,31 +604,11 @@ class ScreenTests(QtCase):
         self.screens.hosting.deleted_worlds = MagicMock(return_value=[])
         view = self.screens.worlds_with(window)
         menus = [item.menu() for item in view.findChildren(QPushButton) if item.text() == "More"]
-        found = [(menu, action) for menu in menus for action in menu.actions() if action.text() == "Invite friends…"]
-        self.assertEqual(len(found), 1)
-        menu, action = found[0]
-        actions = [action]   # only the world from sharever.app
-        self.assertTrue(actions[0].isEnabled())
-
-        dialog = InviteDialog(window, self.model, web)
-        self.addCleanup(dialog.deleteLater)
-        self.settle(self.model)
-        self.drain()
-        self.assertIn(("members", WORLD), self.fake.calls)
-        boxes = dialog.findChildren(QCheckBox)
-        self.assertEqual([box.text() for box in boxes if box.isVisibleTo(dialog)], ["Bea  @bea"])  # Alex is in
-        self.assertIn("Invited friends", dialog.privacy.text())
-        self.assertIn("Me (can host)", dialog.current.text())
-        self.assertFalse(dialog.confirm_button.isEnabled())
-        dialog.boxes[BEA].setChecked(True)
-        self.assertEqual(dialog.chosen(), [BEA])
-        self.assertTrue(dialog.confirm_button.isEnabled())
-
-        self.model.session.site_minor = 3
-        menu.aboutToShow.emit()
-        self.assertFalse(actions[0].isEnabled())
-        self.assertIn("newer sharever.app", actions[0].toolTip())
-
+        names = [action.text() for menu in menus for action in menu.actions()]
+        self.assertNotIn("Invite friends…", names)
+        self.assertNotIn("World settings…", names)
+        self.assertIn("Manage on sharever.app", names)
+        self.assertIn("Server password and players…", names)
 
 if __name__ == "__main__":
     unittest.main()

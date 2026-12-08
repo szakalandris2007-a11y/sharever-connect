@@ -52,7 +52,7 @@ class Lease:
         self._lock = threading.Lock()
         self._deadline = 0
         self._cancelled = False
-        self._progress = Progress("Checking authorization")
+        self._progress = Progress("Checking permission")
 
     def renew(self, deadline):
         with self._lock:
@@ -98,7 +98,7 @@ def parse_payload(claim):
     else:
         raise PrepareError("Unsupported command.")
     if type(data["hostEpoch"]) is not int or data["hostEpoch"] != scope.epoch:
-        raise PrepareError("The command has an invalid host epoch.")
+        raise PrepareError("This request is for an older host of the world. Nothing was changed.")
     return data
 
 
@@ -145,16 +145,16 @@ def _admin_payload(kind, scope, data):
 # files and publishes its receipt last; a player list only reads. Reporting them as failed is
 # exact and lets the website go on (an unknown outcome blocks the world until someone reviews it).
 SAFE_TO_FAIL = ("world.prepare", "world.players")
-INTERRUPTED = "The command was interrupted before it finished. Send it again."
+INTERRUPTED = "The request was interrupted before it finished. Try again."
 
 
 _SUCCESS = {
-    "world.prepare": "Server and required Workshop files verified.",
-    "world.applyConfig": "The selected configuration was applied and verified.",
-    "world.start": "ARK answered the local game and Workshop readiness checks.",
-    "world.save": "World save verified.",
-    "world.stop": "World save and server shutdown verified.",
-    "world.backup": "Local world backup written and verified.",
+    "world.prepare": "Server files and mods checked.",
+    "world.applyConfig": "World settings applied and checked.",
+    "world.start": "The world is running and ready to join.",
+    "world.save": "World saved and checked.",
+    "world.stop": "World saved and stopped.",
+    "world.backup": "Backup made and checked.",
     "world.players": "Player list sent.",
     "world.kick": "Player kicked.",
     "world.ban": "Player banned.",
@@ -197,7 +197,8 @@ class Execution:
         try:
             check_cancel(lease)
         except PrepareCancelled:
-            return Outcome("rejected", "Authorization or lease ended before execution.")
+            return Outcome("rejected", "The request timed out before Connect could run it. Try again on "
+                                       "sharever.app.")
         try:
             if claim.kind in ADMIN_KINDS:
                 detail, report = self._admin(claim, payload, lease)
@@ -210,7 +211,8 @@ class Execution:
         except (PrepareCancelled, UncertainOperation):
             if claim.kind in SAFE_TO_FAIL:
                 return Outcome("failed", INTERRUPTED)
-            return Outcome(None, "The command was interrupted while executing.")
+            return Outcome(None, "The request was interrupted before it finished. Check the world’s status, then "
+                                 "try again.")
         except (BadZipFile, *HOST_ERRORS) as error:
             if isinstance(payload, (Preparation, Configuration)):
                 configuration = payload if isinstance(payload, Configuration) else Configuration(
@@ -219,12 +221,15 @@ class Execution:
             else:
                 report = None
             return Outcome("failed", failure_detail(error) or {
-                "world.prepare": "Could not verify the required server files or Workshop items. Check storage and retry.",
-                "world.applyConfig": "The configuration could not be verified. Review Game Studio and retry.",
-                "world.backup": "Could not verify the local backup. Check storage and save the world again.",
-                "world.start": "The exact preparation, applied configuration or local world could not verify.",
-                "world.save": "No current local server could be verified for this world.",
-                "world.stop": "No current local server could be verified for this world.",
+                "world.prepare": "Connect couldn’t check the server files or mods. Check free space on the server "
+                                 "drive, then try again.",
+                "world.applyConfig": "Connect couldn’t check the world’s settings. Check them in Game Studio, then "
+                                     "try again.",
+                "world.backup": "Connect couldn’t check the backup. Check free space, then save the world again.",
+                "world.start": "Connect couldn’t check the world, its settings or its mods on this PC. Start "
+                               "the world again.",
+                "world.save": "Connect couldn’t find a running server for this world on this PC.",
+                "world.stop": "Connect couldn’t find a running server for this world on this PC.",
                 **dict.fromkeys(ADMIN_KINDS, "The world's server didn't answer. Check that it is running and try again."),
             }[claim.kind], report)
 
@@ -246,18 +251,19 @@ class Execution:
         kind, scope = claim.kind, claim.scope
         host, root = self.host, self.root
         if not host.storage_available:
-            raise PrepareError("The local hosting journal is unavailable.")
+            raise PrepareError("Connect couldn’t read its hosting records on this PC. Restart Connect and try "
+                               "again.")
         if host._superseded(scope):
-            raise PrepareError("This host’s copy of the Studio world was superseded.")
+            raise PrepareError("This PC’s copy of the world is out of date: a newer one exists.")
         if host.web_deleted(scope.world_id):
             raise PrepareError(DELETED_ON_WEB)
         if kind == "world.prepare":
             host._need_idle()
             self._note_web_world(claim, scope, payload.map_id)
-            lease.progress("Checking the server installation")
+            lease.progress("Checking the server files")
             if not (root / RECEIPT).is_file():
                 if not allow_install:
-                    raise PrepareError("The PC must approve the initial dedicated server installation.")
+                    raise PrepareError("Approve the ARK server download in Connect on this PC first.")
                 inventory = discover(managed=root, manual=self.manual)
                 owned = {root / "server", root / "steamcmd"}
                 protected = (*inventory.steam_roots, *inventory.libraries,
@@ -278,7 +284,7 @@ class Execution:
             # command, or a repeated start): adopt it and report it once ready. Never launch a second copy.
             active = host.run.studio_scope if host.run is not None else None
             adopt = active == scope
-            lease.progress("Your world is already running here" if adopt else "Starting the selected ARK world")
+            lease.progress("Your world is already running here" if adopt else "Starting the world")
             # Preflight while the world is still idle, including the exact revision and fingerprints.
             if not adopt:
                 host._need_idle()
@@ -290,7 +296,7 @@ class Execution:
             previous = host.worlds.get(key)
             if previous and (not previous.studio or previous.managed_epoch not in (None, scope.epoch)
                              or previous.map != payload.preparation.map_id or Path(previous.install) != root):
-                raise PrepareError("The saved world belongs to another installation, map or host epoch.")
+                raise PrepareError("This save belongs to a different world, map or host.")
             if not adopt:
                 try:
                     host.start_studio(root, scope, claim.payload, claim.world_name or "Sharever world",
@@ -304,7 +310,9 @@ class Execution:
             while time.monotonic() < deadline:
                 check_cancel(lease)
                 if host.run is None:
-                    raise PrepareError("ARK closed before the world was ready. Check the server log on the host PC.")
+                    raise PrepareError("ARK closed before the world was ready. Try starting it again. If it keeps "
+                                       "happening, open "
+                                       "Help & more → Diagnostics on the host PC.")
                 if host.run.studio_scope != scope:
                     break
                 host.observe()
@@ -314,18 +322,18 @@ class Execution:
                         configuration = Configuration(payload.preparation, desired, payload.flags, ("", ""))
                         return self._report(studio, configuration, mods)
                 time.sleep(1)
-            raise UncertainOperation("The expected ARK world did not verify as ready.")
+            raise UncertainOperation("The world didn’t become ready in time. Try starting it again.")
         key = uuid.UUID(scope.world_id).hex
         world = host.worlds.get(key)
         if (world is None or not world.studio or world.managed_epoch != scope.epoch or root != Path(world.install)
                 or "mapId" in payload and world.map != payload["mapId"]):
-            raise PrepareError("This PC has no matching Studio world.")
+            raise PrepareError("This PC doesn’t have this world yet. Start the world to set it up here.")
         run = host.run
         if run is not None:
             active = run.studio_scope
             if (active is None or active.world_id != scope.world_id or active.epoch != scope.epoch
                     or active.revision > scope.revision):
-                raise PrepareError("The active server belongs to a different world or host epoch.")
+                raise PrepareError("The server running here belongs to a different world.")
         elif kind == "world.stop" and not uses_executable(world.executable):
             # Nothing to stop, and no ARK runs from this install: the site's "stop" is already true.
             raise _AlreadyStopped
@@ -334,16 +342,17 @@ class Execution:
         check_cancel(lease)
         if kind == "world.backup":
             if run:
-                lease.progress("Saving the live world before backup")
+                lease.progress("Saving the world before the backup")
                 self._save(lease)
             lease.progress("Backing up the world")
             backup_world(root, world, scope, claim.command_id, lease, lease.progress)
         else:
-            lease.progress("Saving and stopping ARK" if kind == "world.stop" else "Saving the world")
+            lease.progress("Saving and stopping the world" if kind == "world.stop" else "Saving the world")
             stop = kind == "world.stop"
             self._save(lease, stop=stop)
             if stop and host.evidence.phase is not Phase.STOPPED:
-                raise UncertainOperation("A clean shutdown could not be established.")
+                raise UncertainOperation("Connect couldn’t confirm the server shut down cleanly. Check the world on "
+                                         "the host PC.")
             if stop and run.studio_scope == scope:
                 return self._stopped_report(world, run)
         return None
@@ -352,15 +361,16 @@ class Execution:
         """Run one admin command. Returns (detail, report); the report is a players list or None."""
         kind, scope, host, root = claim.kind, claim.scope, self.host, self.root
         if not host.storage_available:
-            raise PrepareError("The local hosting journal is unavailable.")
+            raise PrepareError("Connect couldn’t read its hosting records on this PC. Restart Connect and try "
+                               "again.")
         if host._superseded(scope):
-            raise PrepareError("This host’s copy of the Studio world was superseded.")
+            raise PrepareError("This PC’s copy of the world is out of date: a newer one exists.")
         if host.web_deleted(scope.world_id):
             raise PrepareError(DELETED_ON_WEB)
         world = host.worlds.get(uuid.UUID(scope.world_id).hex)
         if (world is None or not world.studio or world.managed_epoch != scope.epoch or root != Path(world.install)
                 or world.map != claim.payload["mapId"]):
-            raise PrepareError("This PC has no matching Studio world.")
+            raise PrepareError("This PC doesn’t have this world yet. Start the world to set it up here.")
         check_cancel(lease)
         run = host.run
         running = run is not None and run.studio_scope is not None and run.studio_scope.world_id == scope.world_id

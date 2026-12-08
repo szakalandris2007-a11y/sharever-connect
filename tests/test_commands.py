@@ -156,7 +156,7 @@ class Commands(unittest.TestCase):
         self.worker.tick()
         rejected = self.reply("result", {"ok": True, "late": False})
         self.assertEqual(rejected["state"], "rejected")
-        self.assertIn("ARK catalog version", rejected["detail"])
+        self.assertIn("doesn’t know yet", rejected["detail"])
         self.assertFalse(self.started)
 
     def test_delayed_and_unknown_commands_have_no_side_effects(self):
@@ -435,8 +435,8 @@ class FailureDetail(unittest.TestCase):
         from sharever_connect.command_execution import Execution, failure_detail
         from sharever_connect.preparation_io import PrepareCancelled, PrepareError
 
-        self.assertEqual(failure_detail(PrepareError("Prepare this exact Studio revision and its ordered Workshop items first.")),
-                         "Prepare this exact Studio revision and its ordered Workshop items first.")
+        self.assertEqual(failure_detail(PrepareError("This world’s mods aren’t ready yet. Start the world again so Connect can download them.")),
+                         "This world’s mods aren’t ready yet. Start the world again so Connect can download them.")
         scrubbed = failure_detail(PrepareError(r"GameUserSettings.ini changed in C:\Users\Alex\x while 10.0.0.7 watched"))
         self.assertNotIn("Alex", scrubbed)
         self.assertNotIn("10.0.0.7", scrubbed)
@@ -453,4 +453,4 @@ class FailureDetail(unittest.TestCase):
         with patch.object(Execution, "_perform", side_effect=OSError(r"C:\private")), \
                 patch("sharever_connect.command_execution.check_cancel"):
             outcome = execution.perform(claim, {}, SimpleNamespace())
-        self.assertEqual(outcome.detail, "No current local server could be verified for this world.")
+        self.assertEqual(outcome.detail, "Connect couldn’t find a running server for this world on this PC.")

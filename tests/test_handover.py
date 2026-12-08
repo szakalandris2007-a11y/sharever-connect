@@ -401,6 +401,7 @@ class ReplicationTests(unittest.TestCase):
         from sharever_connect.replication import ReplicaSender
         self.sender = ReplicaSender(self.engine, self.transport, self.root / "out", spawn,
                                     now=lambda: self.clock[0], clock=lambda: 5555.0, on_change=self.states.append)
+        self.sender.recovered = True   # nothing on disk yet; the restart tests below turn this back on
         from sharever_connect.ark_hosting import Phase
         self.evidence = SimpleNamespace(process_running=True, phase=Phase.PLAYING)
 
@@ -482,6 +483,54 @@ class ReplicationTests(unittest.TestCase):
         self.clock[0] += 301
         self.sender.tick(self.evidence)
         self.assertEqual(len(self.transport.offers), 1)
+
+    def restarted(self):
+        """A new sender over the same folder, as after Connect (or Windows) restarted."""
+        from sharever_connect.replication import ReplicaSender
+        return ReplicaSender(self.engine, self.transport, self.root / "out", self.sender.spawn,
+                             now=lambda: self.clock[0], clock=lambda: 5555.0)
+
+    def test_after_a_restart_the_latest_save_is_reported_again_and_not_sent_twice(self):
+        from sharever_connect.ark_hosting import Phase
+        self.snapshot(b"one", "automatic")
+        self.sender.tick(self.evidence)
+        before = self.sender.latest_save(WORLD_ID, 2)
+        again = self.restarted()
+        self.assertIsNone(again.latest_save(WORLD_ID, 2))
+        again.tick(self.evidence)                         # reads the package on disk back first
+        self.assertEqual(again.latest_save(WORLD_ID, 2), before)
+        again.tick(self.evidence)
+        self.assertEqual(len(self.transport.offers), 1)   # the same save isn't packed or sent again
+
+    def test_a_stopped_world_whose_last_save_never_went_out_sends_it_without_starting(self):
+        # 0.3.8 never finished a crew copy, so sharever.app had no latest save and nobody could Start here.
+        from sharever_connect.ark_hosting import Phase
+        self.snapshot(b"one", "automatic")
+        self.snapshot(b"last", "pre-stop")
+        self.engine.run = None
+        again = self.restarted()
+        stopped = SimpleNamespace(process_running=False, phase=Phase.STOPPED)
+        again.tick(stopped)                               # recover: nothing on disk
+        again.tick(stopped)
+        self.assertEqual(len(self.transport.offers), 1)
+        self.assertEqual(world_handoff.read_package(self.transport.offers[-1][1]).seq, 2)
+        self.assertEqual(again.latest_save(WORLD_ID, 2)["hostEpoch"], 2)
+        again.tick(stopped)
+        again.tick(stopped)
+        self.assertEqual(len(self.transport.offers), 1)   # once
+        self.assertIsNone(again.last_world)
+
+    def test_a_world_another_pc_took_over_is_not_sent_after_a_restart(self):
+        from sharever_connect.ark_hosting import Phase
+        self.snapshot(b"one", "automatic")
+        self.engine.run = None
+        self.engine.mark_superseded({WORLD_ID: 2})
+        again = self.restarted()
+        stopped = SimpleNamespace(process_running=False, phase=Phase.STOPPED)
+        for _ in range(3):
+            again.tick(stopped)
+        self.assertEqual(self.transport.offers, [])
+        self.assertIsNone(again.last_world)
 
     def test_store_keeps_the_newest_verified_copy_only(self):
         from sharever_connect.replication import ReplicaStore
@@ -656,6 +705,29 @@ class PackageTests(unittest.TestCase):
         headers = {"x-sharever-contract": "2", "cache-control": "no-store", "content-type": "application/json"}
         reply = decode_reply("snapshots/report", 200, headers, body, 0)
         self.assertEqual(reply.error, "")
+
+
+class ThreadRunnerTests(unittest.TestCase):
+    def test_results_and_errors_come_back_through_emit(self):
+        # Regression: the worker thread called an undefined name, so no handover or crew copy ever finished.
+        import threading
+        from sharever_connect.handover import thread_runner
+        got, finished = [], threading.Event()
+
+        def emit(done, result, error):
+            got.append((done, result, error))
+            if len(got) == 2:
+                finished.set()
+
+        spawn = thread_runner(emit)
+        spawn(lambda: 42, "ok")
+        failure = RuntimeError("no")
+
+        def broken():
+            raise failure
+        spawn(broken, "bad")
+        self.assertTrue(finished.wait(5))
+        self.assertCountEqual(got, [("ok", 42, None), ("bad", None, failure)])
 
 
 if __name__ == "__main__":

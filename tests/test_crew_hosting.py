@@ -10,7 +10,7 @@ from pathlib import Path
 from sharever_connect import world_handoff, world_saves
 from sharever_connect.ark_hosting import ArkHosting
 from sharever_connect.ark_worlds import World
-from sharever_connect.crew_hosting import NO_PEER, CrewHosting, saved_text
+from sharever_connect.crew_hosting import NEWER_AGAIN, NO_PEER, CrewHosting, saved_text
 from sharever_connect.handover import MemoryTransport
 from sharever_connect.replication import ReplicaStore
 from tests.test_handover import KEY, WORLD_ID, write_saves
@@ -155,6 +155,16 @@ class StartHereTests(unittest.TestCase):
         self.assertEqual((self.engine.worlds[KEY].directory / "TheIsland.ark").read_bytes()[:10], b"newer-save")
         self.assertIsNone(self.crew.pulling)
         self.assertEqual([item.name for item in (self.root / "crew" / "pull").iterdir()], [])
+
+    def test_a_save_newer_than_the_one_fetched_says_so(self):
+        package, latest = self.newer_save()
+        transport = MemoryTransport()
+        transport.peer().offer_file(WORLD_ID, package.path)
+        self.social.answers = [(None, "not newest", "needs_latest_save", latest),
+                               (None, "not newest", "needs_latest_save", latest)]
+        self.pulling_crew(transport)
+        self.assertTrue(self.crew.start_here(WORLD_ID, self.done))
+        self.assertEqual(self.answers, [(None, NEWER_AGAIN, "needs_latest_save")])
 
     def test_when_nobody_online_has_it_the_player_may_continue_from_their_copy(self):
         _, latest = self.newer_save()

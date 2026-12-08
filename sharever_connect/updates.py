@@ -2,9 +2,13 @@
 
 The manifest (UPDATE_URL) is a small JSON document:
     {"version": "0.3.7", "url": "https://sharever.app/...msi", "size": 46160786,
-     "sha256": "<64 hex>", "notes": "plain text", "signature": "<128 hex>"}
+     "sha256": "<64 hex>", "notes": "plain text", "sections": {...}, "signature": "<128 hex>",
+     "notesSignature": "<128 hex>"}
 ``signature`` is Ed25519 over "version|size|sha256|url" (UTF-8) by the release key whose public half
-is pinned below (packaging/sign-update.py makes it). Connect uses an update only when the signature
+is pinned below (packaging/sign-update.py makes it). ``notesSignature`` (same key) covers the
+version, ``notes`` and ``sections`` (see notes_text), so nobody can change what Connect says is new.
+Connect shows notes only when that signature verifies; a manifest without it (older signing tools)
+still updates, just without the notes. Connect uses an update only when the signature
 verifies, the link is an https sharever.app link, and the downloaded file has exactly that size and
 SHA-256. It never installs without the user's click.
 
@@ -71,6 +75,13 @@ def signed_text(version, size, sha256, url):
     return f"{version}|{size}|{sha256}|{url}".encode("utf-8")
 
 
+def notes_text(version, notes, sections):
+    """What notesSignature covers: the version and the notes exactly as the manifest carries them."""
+    body = json.dumps({"notes": notes, "sections": sections}, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+    return f"sharever-update-notes-v1|{version}|{body}".encode("utf-8")
+
+
 def allowed_url(url):
     if not isinstance(url, str) or len(url) > 300 or CONTROL.search(url) or " " in url:
         return False
@@ -103,6 +114,10 @@ def parse_manifest(data, public=PUBLIC_KEY):
         raise UpdateError("The update information isn't valid.")
     if not ed25519.verify(public, signed_text(version, size, sha256, url), bytes.fromhex(signature)):
         raise UpdateError("The update isn't signed by Sharever.")
+    notes_signature = doc.get("notesSignature")
+    if not (isinstance(notes_signature, str) and HEX128.fullmatch(notes_signature)
+            and ed25519.verify(public, notes_text(version, notes, doc.get("sections")), bytes.fromhex(notes_signature))):
+        return Update(version, url, size, sha256)   # unsigned or changed notes are never shown
     from .views.feed import FeedError, parse_sections
     try:
         sections = parse_sections(doc.get("sections"))

@@ -1,5 +1,5 @@
 """Who may join a world and how it plays: its server password, player limit and, for worlds made on
-this PC, PvE, gamma and damage numbers. Kept only on the PC that hosts it.
+this PC, PvE, gamma and damage numbers. Kept only on its host PC.
 
 The file (world-access.dpapi, next to the hosting record) is encrypted for this Windows user. The
 password goes to ARK on the server's command line at start and nowhere else: never logged, never
@@ -79,7 +79,7 @@ def ini_max_players(ini_text):
 
 
 NEEDS_PASSWORD = ("This world had a server password on its last host, and passwords never leave a PC. "
-                  "Set it in Worlds → More → World settings… before starting.")
+                  "Set it in Worlds → More → Server password and players… before starting.")
 
 
 def travelling(access):
@@ -131,13 +131,18 @@ class WorldAccess:
         self.lock = Lock()
 
     def _load(self):
+        """{key: Access}. ``self.recovered`` says the file once replaced an unreadable one: then a world with no
+        entry may have had a password that was lost, so it asks for one before it starts again."""
+        self.recovered = False
         try:
             data = self.path.read_bytes()
         except FileNotFoundError:
             return {}
         document = json.loads(self.protection.unprotect(data).decode("utf-8"))
         if not isinstance(document, dict) or document.get("version") != 1 or not isinstance(document.get("worlds"), dict):
-            raise ValueError("Unreadable world access file.")
+            raise ValueError("Connect couldn’t read this PC’s world passwords file. Set the password again in "
+                             "Worlds → More.")
+        self.recovered = document.get("recovered") is True
         worlds = {}
         for key, item in document["worlds"].items():
             if not re.fullmatch(r"[a-f0-9]{32}", key) or not isinstance(item, dict):
@@ -156,7 +161,8 @@ class WorldAccess:
         read: a world with a password must not start without it."""
         with self.lock:
             try:
-                return self._load().get(key, Access())
+                worlds = self._load()
+                return worlds.get(key, Access(needs_password=True) if self.recovered else Access())
             except Exception as error:  # noqa: BLE001  unreadable, or DPAPI refused
                 raise ValueError(UNREADABLE) from error
 
@@ -170,13 +176,18 @@ class WorldAccess:
         with self.lock:
             try:
                 worlds = self._load()
-            except Exception:  # noqa: BLE001  an unreadable file is replaced by what the player sets now
-                worlds = {}
-            if access == Access():
+                recovered = self.recovered
+            except Exception:  # noqa: BLE001  unreadable: keep it aside, and every other world asks again
+                worlds, recovered = {}, True
+                try:
+                    self.path.replace(self.path.with_name(self.path.name + ".unreadable"))
+                except OSError:
+                    pass
+            if access == Access() and not recovered:
                 worlds.pop(key, None)
             else:
                 worlds[key] = access
-            document = {"version": 1, "worlds": {
+            document = {"version": 1, "recovered": recovered, "worlds": {
                 key: {"password": item.password, "maxPlayers": item.max_players, "pve": item.pve, "gamma": item.gamma,
                       "damage": item.damage, "needsPassword": item.needs_password}
                 for key, item in worlds.items()}}

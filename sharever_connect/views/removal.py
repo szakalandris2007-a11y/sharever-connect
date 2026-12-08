@@ -248,7 +248,7 @@ class RemoveDialog(Dialog):
 
     def __init__(self, parent, job):
         super().__init__(parent, "Remove Sharever Connect?",
-                         "Your Sharever account stays. Here is exactly what happens on this PC.",
+                         "Your Sharever account isn’t affected. Here’s exactly what happens on this PC.",
                          confirm="Remove", destructive=True)
         self.job = job
         self.exit_after = False
@@ -305,7 +305,7 @@ class RemoveDialog(Dialog):
         layout.addWidget(self.activity)
         self.step_list = StepList()
         layout.addWidget(self.step_list)
-        self.warning = label("Removing… don’t turn off your PC.", "small", wrap=True)
+        self.warning = label("Removing… This can take a few minutes. Don’t turn off your PC.", "small", wrap=True)
         layout.addWidget(self.warning)
         return page
 
@@ -499,7 +499,7 @@ def remove_connect(parent, hosting_active, finish_exit, *, uninstall=None, job=N
     if environment.hosting_running():
         Dialog(parent, "Stop your world first",
                "A world is running or Connect can’t confirm that it stopped. "
-               "Use Save and stop on the Hosting page, then try again.", confirm="OK", cancel=None).exec()
+               "Use Stop… on Home to save and stop it, then try again.", confirm="OK", cancel=None).exec()
         return
     job = job or RemovalJob(uninstall, environment, parent)
     chooser = RemoveDialog(parent, job)

@@ -46,11 +46,12 @@ RETRY_SECONDS = 30
 REPORT_RETRY_SECONDS = 10
 _TRANSIENT = {"connection_lost", "rate_limited", "protocol_error"}
 _REPORT_ERRORS = {
-    "conflict": "Sharever didn’t accept this world copy for the handover. Start the handover again on sharever.app.",
-    "not_found": "This handover is no longer open on sharever.app.",
-    "expired": "This handover expired. Start it again on sharever.app.",
-    "forbidden": "This PC can’t take part in that handover.",
-    "invalid_request": "Sharever didn’t accept this world copy for the handover.",
+    "conflict": "Sharever didn’t accept this world copy for the host change. Start the host change again on "
+                "sharever.app.",
+    "not_found": "This host change is no longer open on sharever.app.",
+    "expired": "This host change expired. Start it again on sharever.app.",
+    "forbidden": "This PC can’t take part in this host change.",
+    "invalid_request": "Sharever didn’t accept this world copy for the host change. Try again.",
 }
 
 # What the UI shows. Source: waiting_for_stop, packing, reporting, sending, delivered, superseded, failed.
@@ -411,7 +412,7 @@ class HandoverWorker:
             def bring_in():
                 package = world_handoff.read_package(row["package"], sha256=row["sha256"], size=row["size"])
                 if package.world_id != world or package.host_epoch != epoch:
-                    raise HandoffError("This world package belongs to a different world or host.")
+                    raise HandoffError("This world copy belongs to a different world or host.")
                 self.engine.import_handover(install, package)
 
             def imported(_, error):
@@ -523,7 +524,7 @@ class HandoverWorker:
                 continue
             if row["stage"] == "failed":
                 shown.append(HandoverStatus(handover, world, role, "failed",
-                                            error=row["detail"] or "The handover didn’t finish."))
+                                            error=row["detail"] or "The host change didn’t finish."))
                 continue
             state, progress = self._state(row, self.entries[handover])
             error = self.errors.get(handover, "")
@@ -576,7 +577,7 @@ def thread_runner(emit):
                 result, error = work(), None
             except Exception as failure:  # reported to the UI thread, never raised there
                 result, error = None, failure
-            signal_owner_emit(done, result, error)
+            emit(done, result, error)
 
         threading.Thread(target=run, name="sharever-handover", daemon=True).start()
 

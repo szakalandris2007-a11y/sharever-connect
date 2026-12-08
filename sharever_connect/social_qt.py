@@ -18,19 +18,39 @@ CREW_ERRORS = {"not_found": "That invite code doesn’t match a crew. Check it a
 REQUEST_ERRORS = {
     "conflict": "That world is busy right now (starting, stopping or saving). Wait a moment and try again.",
     "fenced": "Another PC hosts this world now. Start it from that PC or on sharever.app.",
-    "forbidden": "Only the world’s owner and its crew can start or stop it.",
+    "forbidden": "Only the world’s owner or an admin can start or stop it on its host PC.",
     "not_found": "sharever.app doesn’t know this world any more.",
     "rate_limited": "Too many requests at once. Wait a minute and try again.",
 }
 CLAIM_ERRORS = {
     "forbidden": "Only crew members whose PCs can host can continue this world here.",
-    "conflict": "This world is running or busy on another PC right now. Try again once it stopped.",
+    "conflict": "This world is running or busy on another PC right now. Try again once it has stopped.",
     "fenced": "Another crew member started this world a moment ago. Join them instead.",
     "needs_latest_save": "Your copy isn’t the world’s newest save yet. Connect gets it from your crew while "
                          "they’re online, then you can start it here.",
     "not_found": "sharever.app doesn’t know this world any more.",
     "rate_limited": "Too many requests at once. Wait a minute and try again.",
 }
+CONFLICT_REASONS = {
+    "busy": "This world is starting or stopping right now. Try again in a moment.",
+    "active": "This world is already running on another PC. Join it instead.",
+}
+NO_LATEST = ("The PC that hosted this world last hasn’t shared its newest save yet. It does that by itself "
+             "as soon as it’s online with Connect; try again then, or start the world on that PC.")
+
+
+STOP_ACTIVE = "This world runs on another PC. Stop it there, or on sharever.app."
+
+
+def start_error(error, action, overrides):
+    """What to say when starting a world was refused, using the site's conflict reason when it gives one."""
+    if error.code == "conflict" and getattr(error, "reason", None) in CONFLICT_REASONS:
+        if error.reason == "active" and action.startswith("stop"):
+            return STOP_ACTIVE
+        return CONFLICT_REASONS[error.reason]
+    return message(error, action, overrides)
+
+
 PARITY_ERRORS = {
     "forbidden": "Only the world’s owner or an admin can change that.",
     "not_found": "sharever.app doesn’t have that any more. Refresh and try again.",
@@ -189,7 +209,16 @@ class SocialModel(QObject):
         verb = {"start": "start that world", "stop": "stop that world", "save": "save that world"}[action]
         return self._submit(lambda: self.client.request_world(world_id, action, key),
                             lambda result, error: callback(result, None if error is None else
-                                                           message(error, verb, REQUEST_ERRORS)))
+                                                           start_error(error, verb, REQUEST_ERRORS)))
+
+    def request_world_code(self, world_id, action, callback):
+        """request_world with the error code too: callback(id, error text or None, error code or None)."""
+        key = uuid.uuid4().hex
+        verb = {"start": "start that world", "stop": "stop that world", "save": "save that world"}[action]
+        return self._submit(lambda: self.client.request_world(world_id, action, key),
+                            lambda result, error: callback(result, None if error is None else
+                                                           start_error(error, verb, REQUEST_ERRORS),
+                                                           None if error is None else error.code))
 
     def set_appear_offline(self, value, callback):
         """callback(the value sharever.app keeps, error text or None)."""
@@ -208,8 +237,12 @@ class SocialModel(QObject):
         key = uuid.uuid4().hex
 
         def done(result, error):
-            callback(result, None if error is None else message(error, "start that world here", CLAIM_ERRORS),
-                     None if error is None else error.code, getattr(error, "latest", None))
+            text = None
+            if error is not None:
+                text = start_error(error, "start that world here", CLAIM_ERRORS)
+                if error.code == "needs_latest_save" and getattr(error, "latest", None) is None:
+                    text = NO_LATEST   # the site didn't say which save: nothing to fetch
+            callback(result, text, None if error is None else error.code, getattr(error, "latest", None))
 
         return self._submit(lambda: self.client.claim_host(world_id, key, continue_from_last), done)
 

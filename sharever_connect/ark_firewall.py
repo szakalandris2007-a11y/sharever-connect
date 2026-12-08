@@ -1,12 +1,19 @@
-"""Windows Firewall rules that let friends reach a hosted ARK world and nothing else.
+"""Windows Firewall rules that keep a hosted ARK world private to Sharever Network.
 
-Per managed server executable Connect owns exactly two inbound rules, for all
-network profiles (home Wi-Fi is often "Public"):
+Friends reach a world only through Sharever Network: on the host, sharever-netd hands their
+traffic to the server on 127.0.0.1. Nothing else needs to reach it, so per managed server
+executable Connect owns exactly two inbound BLOCK rules, for all network profiles (home Wi-Fi is
+often "Public"):
 
-* "Sharever Connect ARK <id> game": ALLOW UDP to the game port, game port + 1
-  and the Steam query port of the current run.
-* "Sharever Connect ARK <id> control": BLOCK TCP from every non-loopback
-  address, so the RCON maintenance port only ever answers this PC.
+* "Sharever Connect ARK <id> game": BLOCK UDP from every non-loopback address to the game port,
+  game port + 1 and the Steam query port of the current run. ARK still tells Steam's server list
+  about itself (ARK SE has no switch for that), but nobody on the internet or the LAN can query or
+  join it, so the plain entry doesn't show up and strangers can't get in. A block rule also wins
+  over any "allow" rule Windows may have added for the server when it first ran.
+* "Sharever Connect ARK <id> control": BLOCK TCP from every non-loopback address, so the RCON
+  maintenance port only ever answers this PC.
+
+0.3.8 and older allowed the game ports from anywhere; the same change replaces that rule.
 
 Earlier versions kept the server local-only with a "Sharever Connect Local ARK
 <id>" block-everything rule; it is removed in the same change. All changes are
@@ -58,7 +65,7 @@ function Check($name, $action, $protocol, $ports, $remote) {
         (Same $port.LocalPort $ports) -and $port.RemotePort -eq 'Any' -and (Same $address.RemoteAddress $remote) -and
         $service.Service -eq 'Any' -and $interface.InterfaceAlias -eq 'Any' -and $type.InterfaceType -eq 'Any')
 }
-$game = Check $env:SHAREVER_GAME_RULE 'Allow' 'UDP' @($env:SHAREVER_PORTS.Split(',')) @('Any')
+$game = Check $env:SHAREVER_GAME_RULE 'Block' 'UDP' @('Any') @($env:SHAREVER_REMOTE.Split(','))
 $control = Check $env:SHAREVER_CONTROL_RULE 'Block' 'TCP' @('Any') @($env:SHAREVER_REMOTE.Split(','))
 if ($game -and $control) { exit 0 }
 exit 2
@@ -68,8 +75,8 @@ _APPLY = _COMMON + """
 Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
     Where-Object { $_.DisplayName -like ($LEGACY + '*') -or $_.DisplayName -eq $GAME -or $_.DisplayName -eq $CONTROL } |
     Remove-NetFirewallRule
-New-NetFirewallRule -DisplayName $GAME -Direction Inbound -Action Allow -Profile Any -Program $EXE `
-    -Protocol UDP -LocalPort $PORTS | Out-Null
+New-NetFirewallRule -DisplayName $GAME -Direction Inbound -Action Block -Profile Any -Program $EXE `
+    -Protocol UDP -RemoteAddress $REMOTE | Out-Null
 New-NetFirewallRule -DisplayName $CONTROL -Direction Inbound -Action Block -Profile Any -Program $EXE `
     -Protocol TCP -RemoteAddress $REMOTE | Out-Null
 exit 0

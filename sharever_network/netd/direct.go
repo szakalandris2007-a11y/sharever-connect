@@ -147,7 +147,7 @@ func (e *Engine) pongLoop() {
 				p.m.stats.endpoint = addr
 				p.m.tried = time.Now()
 				p.m.switchedAt, p.m.switchRx = time.Now(), p.m.stats.rx
-				e.cfg.Logf("Switched %q to a direct link %s", p.m.spec.DisplayName, addr)
+				e.cfg.Logf("Switched %s to a direct link", peerLabel(p.m.key))
 			}
 			e.mu.Unlock()
 		}
@@ -248,5 +248,5 @@ func (e *Engine) checkDirectLocked(m *member, s peerStats) {
 	}
 	m.probeGap = min(max(2*m.probeGap, time.Minute), 10*time.Minute)
 	m.probed = time.Now()
-	e.cfg.Logf("Direct link to %q stopped working, back on the Sharever Relay", m.spec.DisplayName)
+	e.cfg.Logf("Direct link to %s stopped working, back on the Sharever Relay", peerLabel(m.key))
 }

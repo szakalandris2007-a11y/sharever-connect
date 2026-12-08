@@ -56,7 +56,7 @@ class H(BaseHTTPRequestHandler):
         return {"version": "fake", "name": a.name, "members": list(members.values()),
                 "sessions": ss, "session": ss[-1] if ss else None}
     def do_GET(self):
-        if self.path == "/v1/status":
+        if self.path == "/v1/status" and self.authed():
             return self.send(200, self.status())
         if self.path == "/v1/identity" and self.authed():
             return self.send(200, {"name": a.name, "publicKey": "K" * 43 + "=", "address": "10.77.1.2",

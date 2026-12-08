@@ -14,7 +14,7 @@ from sharever_connect.command_execution import START_WAIT, start_wait
 from sharever_connect.command_worker import NEEDS_REVIEW
 from sharever_connect.estimates import Estimate
 from sharever_connect.social import Friends, Person, Presence
-from tests.test_social import ALEX, BEA, FRIENDS, WORLD, ScreenTests as SocialScreens, client
+from tests.test_social import ALEX, BEA, FRIENDS, WORLD, client
 
 
 def presence(**world):
@@ -108,9 +108,10 @@ class NetworkWordsTests(unittest.TestCase):
         from sharever_connect.network_link import PROBLEMS, _world_problem
 
         self.assertEqual(_world_problem(None, "unauthorized"), PROBLEMS["unauthorized"])
-        for code in ("forbidden", "not_running"):
+        for code in ("forbidden", "not_running", "world_not_running"):
             self.assertNotIn("Link this PC", _world_problem(None, code))
-            self.assertIn("Waiting for sharever.app", _world_problem(None, code))
+        self.assertIn("Waiting for sharever.app", _world_problem(None, "not_running"))
+        self.assertIn("doesn’t let this PC into this world", _world_problem(None, "forbidden"))
 
     def test_a_late_heartbeat_keeps_the_network_token(self):
         from sharever_connect.device_session import AUTHORIZATION_GRACE, ConnectionState, DeviceSession
@@ -211,55 +212,6 @@ class PresenceParsingTests(unittest.TestCase):
         self.assertEqual(Presence(True, activity="starting", world_name="X").text(), "Starting X")
         self.assertEqual(Presence(True, activity="preparing").text(), "Getting their PC ready")
         self.assertEqual(Presence(True, activity="idle").text(), "Online")
-
-
-class FriendsPresenceScreenTests(SocialScreens):
-    def with_presence(self, minor, **world):
-        window = self.make(minor=minor)
-        hosting = self.screens.hosting
-        hosting.joining = False
-        hosting.request_join_friend = MagicMock(return_value=True)
-        target = object()
-        self.crew_world = SimpleNamespace(world_id=WORLD, name="TestWorld", running=True, map="TheIsland",
-                                          host_name="Alex", target=lambda: target)
-        window.ctx.crew_worlds = MagicMock()
-        window.ctx.crew_worlds.worlds.return_value = [self.crew_world]
-        window.ctx.crew_worlds.error.return_value = None
-        self.fake.state = Friends((Person(ALEX, "Alex", "alex", presence=Presence.read(presence(**world))),
-                                   Person(BEA, "Bea", "bea", presence=Presence.read({"online": False}))), (), ())
-        return window
-
-    def test_online_friends_come_first_with_what_they_do_and_join(self):
-        self.with_presence(5)
-        page = self.friends_page()
-        self.assertIn("Friends · 2 · 1 online", page.friends_title.title.text())
-        join, person = page.friend_joins[ALEX]
-        self.assertTrue(join.isVisibleTo(page))
-        self.assertTrue(join.isEnabled())
-        join.click()
-        self.screens.hosting.request_join_friend.assert_called_once()
-        bea_join, _ = page.friend_joins[BEA]
-        self.assertFalse(bea_join.isVisibleTo(page))   # offline: no Join
-
-    def test_join_explains_why_not_and_mentions_a_password(self):
-        self.with_presence(5, canJoin=False, passwordProtected=True)
-        page = self.friends_page()
-        join, _ = page.friend_joins[ALEX]
-        self.assertFalse(join.isEnabled())
-        self.assertIn("hasn’t invited you", join.toolTip())
-        self.assertIn("ARK asks for it", join.toolTip())
-
-    def test_without_presence_each_friend_says_how_to_join(self):
-        self.with_presence(4)
-        page = self.friends_page()
-        self.assertEqual(page.friend_joins, {})
-        how = [b for b in page.findChildren(QPushButton) if b.text() == "How to join" and b.isVisibleTo(page)]
-        self.assertEqual(len(how), 2)
-        self.assertIn("invites you", page.worlds.empty_text.text())
-
-
-for _name in [name for name in vars(SocialScreens) if name.startswith("test_")]:
-    setattr(FriendsPresenceScreenTests, _name, None)   # reuse the helpers, not test_social's tests
 
 
 if __name__ == "__main__":

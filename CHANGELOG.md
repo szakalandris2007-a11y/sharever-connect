@@ -1,5 +1,136 @@
 # Changelog
 
+## 0.4.4
+
+The host gets a world ready before its first Start, and every mod has its name.
+
+### New
+- Get ready now: on a world this PC hosts, Connect can download the server's mods before the first Start,
+  so Start doesn't have to wait for them. If the server files aren't on this PC yet, it starts with those.
+- The mods offer works for your own worlds too, so you can play on the world you host.
+
+### Better
+- Settings → ARK mods shows every mod's name, and Primitive+ as part of ARK.
+
+## 0.4.3
+
+Mods for your friends' worlds, ready before you join.
+
+### New
+- Mods for your friends' worlds. When a world uses mods you don't have, Connect offers to download them
+  before you join, with the size and roughly how long it takes. Then ARK doesn't have to download them
+  while you connect, which can take a long time or fail. A bar shows the progress, and the world says
+  "Mods ready ✓" once everything is there. Join asks first if mods are still missing.
+- Settings → ARK mods lists the mods on this PC, their size and which world uses them, with a button that
+  opens ARK's Mods folder.
+
+## 0.4.2
+
+Sections that open and close cleanly, and clearer wording.
+
+### Better
+- Help tips (?), notices, confirmations and notifications read more clearly, in full sentences.
+- Every switch says whether it's on or off by default and what it does when it's on.
+- Error messages say what happened and what to do next, and waits say roughly how long they take.
+- Fewer technical words: relay, ports, Workshop and similar terms are explained or replaced.
+
+### Fixed
+- Sections you open and close (Settings, This PC, Recently deleted, Technical details) no longer flicker,
+  flash fully open, or leave ghost images behind. Each one moves on its own, its header stays put and its
+  rows slide out of view instead of squeezing together.
+- Thin black streaks no longer show in the gaps between cards on some PCs.
+- A long storage folder path wraps instead of making the Settings page wider than the window.
+- The "Then shut down this PC" row looks dimmed while it's unavailable without blurring its text.
+
+## 0.4.1
+
+Tighter Sharever Network and trustworthy update notes.
+
+### Security
+- A world you host lets in only the friends who are members of that world. Other people on Sharever
+  Network can't reach it, and a friend removed from the world is cut off at once.
+- Sharever Network's logs no longer name your friends or show their addresses.
+- Only your own Connect can read Sharever Network's status (friends, worlds, transfers) on this PC.
+- What's new in an update is signed with the update itself. Connect shows the notes only when the
+  signature checks out.
+
+### Fixed
+- Right after Connect starts, a brief "couldn't load your worlds" no longer appears while the link to
+  sharever.app renews.
+
+### Under the hood
+- Connect speaks sharever.app's contract 2.10.
+
+## 0.4.0
+
+Safer, clearer and calmer: the release we'd launch with.
+
+### New
+- A world running on a friend's PC has **Join** right in its row on Worlds. Owners and admins stop it from **More**.
+- Every **?** opens a small card when you point at it or click it, with how long things take.
+- **Offline** does what sharever.app does: your PCs don't host or take over worlds and you don't join friends'
+  worlds. A world already running keeps running, and Connect tells you friends can't find it.
+
+### Better
+- Buttons never stay highlighted after a click, and the open page is marked by a subtle fill instead of a
+  red border.
+- Sections close cleanly, with no trails left behind.
+- Worlds fits a small window, and a world says **Start** wherever you start it.
+- "Your crew can join" appears only once sharever.app sees the world running.
+- When sharever.app refuses something, Connect says why in words that fit: not allowed, removed from your
+  account, a newer save elsewhere, another start on its way.
+- An expired link to sharever.app renews by itself.
+- The invite tells friends to press **Join** in Sharever Connect.
+
+### Security
+- Hosted worlds block every UDP port of the server from anywhere but this PC; only Sharever Network gets in.
+- A server message can't carry console commands.
+- World settings can't make the host call out to a web address and reveal where it is.
+- Connect never follows a redirect with this PC's credential.
+- A PC removed from your account drops every Sharever Network connection at once.
+- If the world passwords file can't be read, every world asks for its password again before it starts.
+
+### Fixed
+- Start no longer gets stuck on "Starting…" when another start is already on its way.
+- Friends' worlds no longer fail with "Link this PC" for a moment at startup.
+- "Help & more" shows its ampersand, and your name and status no longer overlap.
+- The Worlds page shows the background again.
+
+## 0.3.9
+
+Connect is now the place to play. Everything else you manage on sharever.app.
+
+### New
+- Three pages: **Home**, **Worlds** and **Settings**. Help, Diagnostics and Support are under **Help & more**.
+- Click your name to go **Online** or **Offline**. Offline, friends don't see you and nobody joins your worlds.
+- **Worlds** is one list: your worlds, friends' and crew worlds, also worlds made on sharever.app that never ran
+  on a PC. **Start** one and this PC becomes the host.
+- **Details** on each world opens right in the list, with links to its page on sharever.app.
+- Small **?** marks explain how long things take, like the first ARK download or when friends can join.
+- While a world starts, Worlds shows each step (files, mods, settings, server, joinable) right from the click.
+- **Start here** on every stopped crew world. Without a copy, Connect gets the newest save from your crew first.
+- Each crew world says where its latest save is, like “Your copy is from 11:02”.
+- Diagnostics checks that your world is private: only friends through Sharever Network can reach it.
+
+### Better
+- Home shows what's running and a short way to sharever.app. Bring back **Getting started** any time.
+- Settings is shorter, in groups you can open and close.
+- When a friend joins and sharever.app is still catching up, Connect says it's waiting and keeps asking,
+  every 5 seconds.
+- Right after a world starts, Connect waits calmly for its save controls instead of showing a problem.
+- **Steam Family Sharing** is on by default for every world. You can turn it off in Settings.
+- When a world can't start, Connect says why.
+
+### Fixed
+- The player limit set on sharever.app now applies to the world (from its next start).
+- Hosted worlds no longer show up in ARK’s public server list, and nobody outside Sharever can join them.
+- Crew copies of a world and host handovers never finished. The host now shares its last save, also after a
+  restart, so the crew can take over.
+- Mods that haven’t changed are no longer checked and copied again at every start.
+
+### Removed
+- The Games, Friends and News pages. Friends, crews and news live on sharever.app.
+
 ## 0.3.8
 
 Each version: **New**, **Better**, **Fixed**. Short points, one thing each.
