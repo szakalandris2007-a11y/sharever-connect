@@ -218,11 +218,22 @@ class HandoverTests(unittest.TestCase):
                          (world.directory / "TheIsland.ark").read_bytes())
         self.assertEqual([(item.seq, item.reason) for item in world_saves.snapshots(imported)], [(1, "handoff")])
 
-    def test_settings_travel_but_the_password_never_does(self):
+    def test_settings_and_the_password_travel_with_the_world(self):
+        from sharever_connect.world_access import Access
+        self.host_world(self.a)
+        self.a.engine.access.set(KEY, Access("Raptor-42", 8, pve=True, gamma=True, damage=False, password_set_at=7.0))
+        self.heartbeat(self.a, "source")
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        self.assertEqual(self.status(self.b).state, "ready")
+        self.assertEqual(self.b.engine.access.get(KEY), Access("Raptor-42", 8, True, True, False, password_set_at=7.0))
+
+    def test_a_package_without_the_password_waits_for_it(self):
+        # What a host on Connect 0.4.5 or older sends: settings, and only *whether* there is a password.
         from sharever_connect.preparation_io import PrepareError
         from sharever_connect.world_access import NEEDS_PASSWORD, Access
         self.host_world(self.a)
         self.a.engine.access.set(KEY, Access("Raptor-42", 8, pve=True, gamma=True, damage=False))
+        self.a.engine.travelling_secret = lambda key: None
         self.heartbeat(self.a, "source")
         data = self.files[WORLD_ID][0]
         self.assertNotIn(b"Raptor-42", data)

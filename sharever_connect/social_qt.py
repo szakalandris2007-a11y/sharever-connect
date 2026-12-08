@@ -51,6 +51,16 @@ def start_error(error, action, overrides):
     return message(error, action, overrides)
 
 
+def start_code(error):
+    """The error code a start passes on, telling a world starting on another PC apart from one running there."""
+    code, reason = error.code, getattr(error, "reason", None)
+    if code == "conflict" and reason == "busy":
+        return "starting_elsewhere"
+    if (code == "conflict" and reason == "active") or code == "already_running":
+        return "running_elsewhere"
+    return code
+
+
 PARITY_ERRORS = {
     "forbidden": "Only the world’s owner or an admin can change that.",
     "not_found": "sharever.app doesn’t have that any more. Refresh and try again.",
@@ -239,7 +249,7 @@ class SocialModel(QObject):
         return self._submit(lambda: self.client.request_world(world_id, action, key),
                             lambda result, error: callback(result, None if error is None else
                                                            start_error(error, verb, REQUEST_ERRORS),
-                                                           None if error is None else error.code))
+                                                           None if error is None else start_code(error)))
 
     def set_appear_offline(self, value, callback):
         """callback(the value sharever.app keeps, error text or None)."""
@@ -263,7 +273,7 @@ class SocialModel(QObject):
                 text = start_error(error, "start that world here", CLAIM_ERRORS)
                 if error.code == "needs_latest_save" and getattr(error, "latest", None) is None:
                     text = NO_LATEST   # the site didn't say which save: nothing to fetch
-            callback(result, text, None if error is None else error.code, getattr(error, "latest", None))
+            callback(result, text, None if error is None else start_code(error), getattr(error, "latest", None))
 
         return self._submit(lambda: self.client.claim_host(world_id, key, continue_from_last), done)
 

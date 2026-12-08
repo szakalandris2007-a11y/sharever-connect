@@ -34,6 +34,10 @@ class HomeView(QWidget):
         outer.addWidget(widget)
         _, self.summary, actions = header(layout, "Home", " ")
 
+        from .holiday import HolidayCard
+        self.holiday = HolidayCard(ctx)
+        layout.addWidget(self.holiday)
+
         self.setup = None
         self.show_setup = None
         if ctx.ui is not None:
@@ -112,6 +116,7 @@ class HomeView(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.holiday.refresh()      # a new day may start or end a season
         self.sync_tick()
 
     def hideEvent(self, event):

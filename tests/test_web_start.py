@@ -128,7 +128,7 @@ class StartTests(QtCase):
 
     def test_a_conflict_says_busy_or_running_elsewhere(self):
         view, card = self.card(FRESH)
-        for reason, words in (("busy", "starting or stopping right now"), ("active", "Join it instead"),
+        for reason, words in (("busy", "Only one PC can host a world at a time"), ("active", "Join it instead"),
                               (None, "running or busy on another PC")):
             with self.subTest(reason=reason):
                 self.fake.claim_error = SocialError("conflict", 409, reason=reason)

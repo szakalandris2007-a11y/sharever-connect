@@ -66,6 +66,9 @@ class Preferences:
     news_known: tuple | None = None
     # "Later" on the update popup for this version: not asked again for it (Settings still offers it).
     update_later: str | None = None
+    # Holiday messages on Home (views/holiday.py): shown at all, and the seasons closed ("teaser-2026").
+    holiday_messages: bool = True
+    holiday_dismissed: tuple = ()
 
 
 DEFAULTS = asdict(Preferences())
@@ -89,6 +92,9 @@ def valid_preference(key, value):
         return value is None or (type(value) is str and re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){2}", value) is not None)
     if key == "idle_since":
         return value is None or (type(value) in (int, float) and value > 0)
+    if key == "holiday_dismissed":
+        return type(value) in (list, tuple) and len(value) <= 40 and all(
+            type(item) is str and re.fullmatch(r"[a-z]{3,12}-[0-9]{4}", item) for item in value)
     if key in ("news_seen", "news_known"):
         return (value is None and key == "news_known") or (
             type(value) in (list, tuple) and len(value) <= NEWS_LIMIT
@@ -163,7 +169,8 @@ class PreferencesStore:
             known = {key: value for key, value in values.items() if key in DEFAULTS}
             if not all(valid_preference(key, value) for key, value in known.items()):
                 raise ValueError
-            return {key: news_ids(value) if key.startswith("news_") and value is not None else value
+            return {key: news_ids(value) if key.startswith("news_") and value is not None
+                    else tuple(value) if key == "holiday_dismissed" else value
                     for key, value in known.items()}
         except (ValueError, KeyError) as error:
             raise StateError from error

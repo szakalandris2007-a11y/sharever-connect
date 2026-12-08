@@ -25,6 +25,8 @@ from . import uninstall
 from .handover import HandoverWorker, thread_runner
 from .crew_hosting import CrewHosting
 from .replication import ReplicaSender, ReplicaStore
+from .save_reports import SaveReports
+from .handover_log import HandoverLog
 from .preparation_io import PrepareError
 from .server_preparation import GIB, MIN_FREE, RECEIPT, windows_supported
 
@@ -80,6 +82,16 @@ class CommandJobs(QObject):
                                 transport=transport, spawn=thread_runner(self.handover_done.emit),
                                 folder=folder / "crew")
         self.crew.sender = self.replication
+        # sharever.app lists a world's saves only from these reports: crew PCs learn of a new save this way, and
+        # the host learns that its crew has it (save_reports).
+        self.reports = SaveReports(device, folder / "save-reports.json", on_change=self._handover_changed)
+        self.replication.reports = self.reports
+        self.crew.reports = self.reports
+        # Every step of each save handover, for the Save handover panel and its notifications. A pull thread
+        # writes to it too: the UI hears of it on the next tick (_handover_changed only marks it).
+        self.handover_log = HandoverLog(folder / "handover-log.json", on_change=self._handover_changed)
+        self._handover_dirty = False
+        self.replication.log = self.crew.log = self.reports.log = self.handover_log
         if getattr(window, "ctx", None) is not None:
             window.ctx.crew = self.crew
         hosting.handover_retry = self.handovers.retry
@@ -116,6 +128,9 @@ class CommandJobs(QObject):
         except Exception as error:
             import logging
             logging.getLogger("sharever_connect.replication").info("Crew copy not kept (%s)", type(error).__name__)
+
+    def _handover_changed(self):
+        self._handover_dirty = True
 
     def _handover_submit(self, work, done):
         """Run a handover step (pack or import) as a hosting job, so it never overlaps ARK work."""
@@ -274,6 +289,12 @@ class CommandJobs(QObject):
             evidence = self.hosting.evidence
             run = getattr(self.hosting.engine, "run", None)
             self.replication.seed_tick(getattr(run, "world", None) if evidence.process_running else None)
+            self.reports.tick()
+        if self._handover_dirty or (self.handover_log.live and self.ticks % 2 == 0):
+            self._handover_dirty = False
+            changed = getattr(self.hosting, "changed", None)
+            if changed is not None:
+                changed.emit()
         if self.install_prompt is not None:
             prompt, work = self.install_prompt
             if self.worker.closed or work.lease.is_set():

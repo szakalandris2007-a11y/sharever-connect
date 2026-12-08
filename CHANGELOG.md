@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.6
+
+The save handover you can see and trust, and one PC starting a world at a time.
+
+### Fixed
+- **The crew's copy never arrived:** the host made and offered the copy, but never told sharever.app about it,
+  so crew PCs didn't know a newer save existed. The host now reports every save it packs for the crew, and a
+  crew PC reports the copy it received and verified, so the host sees "copy sent to your crew ✓". Reports wait
+  on disk and go out again after a lost connection or a restart.
+
+### New
+- **Save handover panel** (Handover, next to a crew world's save line): every step with its time, on the host
+  and on the crew PC: Saved on the host PC → Packaged (size) → sharever.app knows the newest save → Offered to
+  your crew → Getting it (45%, speed, time left) → Received → Verified ✓ → Ready to host. With **Send copy now**
+  on the host, **Get latest save** on a crew PC, **Try again** after a failure, and a "?" on how handover works.
+- While a copy arrives the save line says "Getting the latest save from Anna’s PC… 45% · 2.1 MB/s · about 1 min
+  left", and "Connection to Anna’s PC lost, retrying…" while the link is down.
+- Notifications when a handover finishes or stops, on both PCs (a failure that repeats the same way stays quiet).
+- Diagnostics has a **Save handover** check.
+- **Server password:** only a crew world's owner can change it; everyone else sees "Set by the owner". It goes to
+  the crew's PCs inside the save package, over Sharever Network's encrypted link, and is kept in the encrypted
+  password file on arrival. It is never sent to sharever.app. The newest password always wins.
+
+### Better
+- While a world starts on another PC, every other PC shows "Starting on Anna’s PC · Preparing files and mods"
+  (Getting ready, Preparing files and mods, Applying settings, Starting the server) and keeps Start off. A
+  second Start says "Anna is starting it right now" instead of a general error.
+- Worlds refreshes every 10 seconds while it's on screen, also when another app is in front.
+- A small holiday message from Sharever at the top of Home, on the same days as on sharever.app, with "See
+  what’s coming" straight to the Holiday Drop. Close it for the season, or turn it off in Settings → General
+  ("Show holiday messages"). No snow or animation: Connect keeps its resources for hosting.
+
 ## 0.4.5
 
 Fixes from the first two-PC test: one host at a time, a start you can follow, fewer false alarms.

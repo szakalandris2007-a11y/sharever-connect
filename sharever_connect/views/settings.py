@@ -190,6 +190,12 @@ class SettingsView(QWidget):
             general.append(SettingRow("Notify when players join or leave",
                                       "On by default. When on, you’re told when someone joins or leaves your world.",
                                       self.players))
+            self.holiday = Toggle("Show holiday messages")
+            self.holiday.setChecked(ui.holiday_messages)
+            self.holiday.toggled.connect(self.set_holiday)
+            general.append(SettingRow("Show holiday messages",
+                                      "On by default. When on, Home shows a short message from Sharever over the "
+                                      "holidays.", self.holiday))
         layout.addWidget(fold("General", general, expanded=True))
 
         prep = ctx.preparation
@@ -355,6 +361,9 @@ class SettingsView(QWidget):
         self.auto_stop_time.setEnabled(value)
         if hasattr(self, "shutdown_row"):
             self.sync_shutdown(value)
+
+    def set_holiday(self, value):
+        self.ctx.ui.set(holiday_messages=value)   # Home shows it again (or not) the next time it opens
 
     def set_notifications(self, value):
         self.ctx.ui.set(notifications=value)

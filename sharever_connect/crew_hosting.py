@@ -27,7 +27,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import world_handoff
-from .handover import transfer_progress
+from .handover import _transfers, transfer_progress
+from .handover_log import live_text, size_words
 from .world_handoff import StaleHandoff
 
 log = logging.getLogger("sharever_connect.crew_hosting")
@@ -127,14 +128,63 @@ class CrewHosting:
         self.sender = None     # replication.ReplicaSender: what this PC shared as host
         self.known = {}        # world id -> {"latest": newest save sharever.app lists or None, "host": name}
         self.failed = {}       # world id -> the last pull's error text, until the next try
+        self.reports = None    # save_reports.SaveReports: tells sharever.app this PC has a verified copy
+        self.log = None        # handover_log.HandoverLog: each step of a pull, for the Save handover panel
 
     @property
     def can_pull(self):
         return self.transport is not None and self.spawn is not None and self.folder is not None
 
+    def _note(self, world_id, step, detail="", **extra):
+        log_ = self.log
+        if log_ is not None:
+            try:
+                log_.note(world_id, step, detail, side="crew", **extra)
+            except Exception:   # noqa: BLE001  the panel never stops a pull
+                log.exception("A handover step couldn’t be noted")
+
     def _pull(self, world_id, latest):
         """Get the latest save from any crew PC offering it, verify it and keep it as the newest copy.
-        Blocking; runs through ``spawn``. Returns the kept path."""
+        Blocking; runs through ``spawn``. Returns the kept path. Each step goes to the handover log."""
+        host = (self.known.get(str(world_id).lower()) or {}).get("host")
+        sha256 = latest["sha256"]
+        last = self.log.last(world_id) if self.log is not None else None
+        if last is not None and last["step"] == "failed" and (self.log.worlds.get(str(world_id).lower()) or {}).get(
+                "sha256") == sha256:
+            self._note(world_id, "retry", "Continuing where it stopped", sha256=sha256)
+        self._note(world_id, "receiving", f"From {host}’s PC" if host else "From your crew", sha256=sha256)
+        try:
+            path = self._pull_steps(world_id, latest, host)
+        except Interrupted as failure:
+            self._note(world_id, "failed", interrupted_text(host, failure.progress))
+            raise
+        except NoPeer:
+            self._note(world_id, "failed", offline_text(host))
+            raise
+        except world_handoff.HandoffError as failure:
+            self._note(world_id, "failed", str(failure))
+            raise
+        except Exception:
+            self._note(world_id, "failed", "Connect couldn’t keep the save. Check free space and try again.")
+            raise
+        finally:
+            if self.log is not None:
+                self.log.finish_live(world_id)
+        self._note(world_id, "ready", "Kept as this PC’s newest copy. The old one stays as a backup.")
+        return path
+
+    def _live(self, world_id, sha256, size):
+        """netd's receive of the save, for the panel's percent, speed and "connection lost"."""
+        if self.log is None:
+            return
+        for item in _transfers(self.transport, world_id, "receive", sha256):
+            done = item.get("bytes", item.get("bytesDone"))
+            if type(done) is int:
+                self.log.progress(world_id, done, size, str(item.get("state") or "running"), str(item.get("peer") or ""),
+                                  now=self.now())
+                return
+
+    def _pull_steps(self, world_id, latest, host):
         sha256, size, epoch = latest["sha256"], latest["sizeBytes"], latest["hostEpoch"]
         folder = self.folder / "pull"
         folder.mkdir(parents=True, exist_ok=True)
@@ -155,18 +205,22 @@ class CrewHosting:
             while not (path.is_file() and path.stat().st_size == size):
                 progress = transfer_progress(transport, world_id, "receive", sha256)
                 self.pulling = (world_id, progress)
+                self._live(world_id, sha256, size)
                 if progress != seen:
                     seen, last_change = progress, self.now()
                 if self.now() - last_change > PULL_STALL or self.now() - started > PULL_LIMIT:
                     raise Interrupted(seen) if seen else NoPeer()
                 self.sleep(1)
             self.pulling = (world_id, 1.0)
+            self._note(world_id, "received", size_words(size))
             digest, length = world_handoff.file_digest(path)
             if digest != sha256 or length != size:
                 raise world_handoff.HandoffError("The newest save didn’t arrive intact. Try again.")
             package = world_handoff.read_package(path, sha256=sha256, size=size)
             if package.world_id != str(uuid.UUID(world_id)) or package.host_epoch != epoch:
                 raise world_handoff.HandoffError("The save your crew sent belongs to a different world or host.")
+            self._note(world_id, "verified", f"SHA-256 {sha256[:12]}… · {size_words(size)}",
+                       title=getattr(package, "title", None))
             try:
                 return self.store.accept(world_id, path, sha256, size)
             except StaleHandoff:   # it is here already
@@ -189,6 +243,19 @@ class CrewHosting:
                     closed(world_id)
                 except Exception:
                     log.warning("Sharever Network kept a copy session open")
+
+    def copied(self, world_id, latest):
+        """A verified copy of ``latest`` is kept here now: tell sharever.app (role "crew_replica"), so the host
+        sees that its crew has the save. Needs the source report's id; without it the next look at the
+        world's saves reports it (WebWorlds.sync_copies)."""
+        reports = self.reports
+        if reports is None or not latest or not latest.get("snapshotId"):
+            return False
+        try:
+            return reports.crew_copy(world_id, latest, latest["snapshotId"])
+        except Exception:   # noqa: BLE001
+            log.exception("A crew copy report couldn’t be queued")
+            return False
 
     def has_save(self, world_id, sha256):
         """True when the newest copy kept here is the save with ``sha256``."""
@@ -215,6 +282,7 @@ class CrewHosting:
             self.pulling = None
             self.failed.pop(str(world_id).lower(), None)
             if failure is None:
+                self.copied(world_id, latest)
                 callback(None, "fetched")
             elif isinstance(failure, Interrupted):
                 self.failed[str(world_id).lower()] = interrupted_text(host, failure.progress)
@@ -286,6 +354,9 @@ class CrewHosting:
         where = f"{host}’s PC" if host else "another crew PC"
         pulling = self.pulling
         if pulling and str(pulling[0]).lower() == world_id:
+            live = self.log.live.get(world_id) if self.log is not None else None
+            if live is not None:
+                return live_text(live, host)
             done = f" {int(pulling[1] * 100)}%" if pulling[1] is not None else ""
             return f"Newer save on {where}: getting it…{done}"
         if known is not None:
@@ -377,6 +448,7 @@ class CrewHosting:
             def got(_, failure):
                 self.failed.pop(str(world_id).lower(), None)
                 if failure is None:
+                    self.copied(world_id, save)
                     start()
                 elif isinstance(failure, Interrupted):
                     self.failed[str(world_id).lower()] = interrupted_text(host, failure.progress)

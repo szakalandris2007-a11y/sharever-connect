@@ -267,6 +267,56 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.assertEqual(self.sender.seeds, {})
         self.assertEqual(self.network.sessions[-1], ("close", WORLD_ID))
 
+    def test_reports_make_the_newest_save_known_and_tell_the_host_its_crew_has_it(self):
+        """The 0.4.5 gap: without snapshots/report sharever.app never listed the save, so no crew PC fetched it."""
+        import uuid
+        from sharever_connect.device_protocol import Reply
+        from sharever_connect.save_reports import SaveReports
+
+        class ReportingSite:
+            """snapshots/report and worlds/snapshots as sharever.app keeps them."""
+
+            def __init__(self):
+                self.rows = []
+
+            def report_snapshot(self, payload, callback):
+                if payload["role"] == "crew_replica":
+                    source = [row for row in self.rows if row["snapshotId"] == payload["sourceSnapshotId"]]
+                    if not source or source[0]["sha256"] != payload["sha256"]:
+                        callback(Reply(409, None, "conflict"))
+                        return True
+                row = {"snapshotId": str(uuid.uuid4()), "createdAt": f"2026-12-08T20:{len(self.rows):02d}:00Z",
+                       **{key: payload[key] for key in ("role", "sha256", "sizeBytes", "hostEpoch")}}
+                self.rows.append(row)
+                callback(Reply(201, {"snapshotId": row["snapshotId"]}, None))
+                return True
+
+            def snapshots(self):
+                return {"snapshots": list(self.rows)}
+
+        web = ReportingSite()
+        self.sender.reports = SaveReports(web, now=lambda: self.clock[0])
+        self.pc_crew.reports = SaveReports(web, now=lambda: 0.0)
+
+        self.stop_with_final_save()
+        self.sender.seed_tick()
+        self.assertIsNone(newest_save(web.snapshots()))         # nothing listed before the report goes out
+        self.sender.reports.tick()
+        latest = newest_save(web.snapshots())
+        self.assertEqual(latest["sha256"], self.sender.latest[WORLD_ID]["sha256"])
+        self.assertTrue(latest["snapshotId"])
+
+        self.pc_crew.remember(WORLD_ID, latest, "Laptop")
+        self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
+        self.assertEqual(self.answers, [(3, None, None)])
+        self.pc_crew.reports.tick()
+        self.assertEqual([row["role"] for row in web.rows], ["source", "crew_replica"])
+        self.assertIn(latest["sha256"], crew_copies(web.snapshots()))
+        self.assertFalse(self.pc_crew.copied(WORLD_ID, latest))  # only once
+
+        self.sender.confirmed(WORLD_ID, latest["sha256"])
+        self.assertIn("copy sent to your crew ✓", self.host_crew.status(WORLD_ID))
+
     def test_save_line_when_nothing_was_saved_anywhere(self):
         self.pc_crew.remember(WORLD_ID, None, "Laptop", saved=False)
         self.assertEqual(self.pc_crew.status(WORLD_ID), "Not saved yet anywhere")

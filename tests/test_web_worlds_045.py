@@ -16,7 +16,8 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(status_text({"status": "preparing", "hostIsThisDevice": True}), "Starting on this PC")
         self.assertEqual(status_text({"status": "stopping", "hostName": "Test1"}), "Stopping on Test1’s PC")
         self.assertEqual(status_text({"status": "stopped"}), "Stopped")
-        self.assertIn("stop it there first", elsewhere_text({"status": "starting", "hostName": "Test1"}))
+        self.assertIn("Test1 is starting it", elsewhere_text({"status": "starting", "hostName": "Test1"}))
+        self.assertIn("stop it there first", elsewhere_text({"status": "running", "hostName": "Test1"}))
         self.assertEqual(elsewhere_text({"status": "starting", "hostIsThisDevice": True}), "")
         self.assertEqual(elsewhere_text({"status": "stopped", "hostName": "Test1"}), "")
 
@@ -29,7 +30,8 @@ class StatusTests(unittest.TestCase):
              "createdAt": "x9"},
             {"snapshotId": "3", "role": "source", "sha256": SHA, "sizeBytes": 20, "hostEpoch": 4, "createdAt": "x2"},
             {"snapshotId": "4", "role": "source", "createdAt": "x3"}]}
-        self.assertEqual(newest_save(reply), {"sha256": SHA, "sizeBytes": 20, "hostEpoch": 4, "savedAt": "x2"})
+        self.assertEqual(newest_save(reply), {"sha256": SHA, "sizeBytes": 20, "hostEpoch": 4, "savedAt": "x2",
+                                               "snapshotId": "3"})
 
 
 class ButtonTests(unittest.TestCase):
@@ -46,7 +48,7 @@ class ButtonTests(unittest.TestCase):
                                   "hostDeviceId": "d"})
         self.assertEqual(action.text(), "Start")
         self.assertFalse(action.isEnabled())
-        self.assertIn("Test1’s PC", action.toolTip())
+        self.assertIn("Test1 is starting it", action.toolTip())
         self.assertIsNone(web.play_button({"worldId": "w", "status": "starting", "hostIsThisDevice": True}))
 
     def test_get_latest_save_lists_the_saves_then_fetches_the_newest(self):
@@ -180,7 +182,8 @@ class OneClickTests(unittest.TestCase):
         self.crew.start_here = start_here
         self.web.start(self.world)
         self.assertEqual(self.calls[0], "worlds/snapshots")
-        self.assertEqual(got, [{"sha256": SHA, "sizeBytes": 5, "hostEpoch": 2, "savedAt": "x"}])
+        self.assertEqual(got, [{"sha256": SHA, "sizeBytes": 5, "hostEpoch": 2, "savedAt": "x",
+                                "snapshotId": got[0].get("snapshotId")}])
         self.assertEqual(self.crew.remembered[0][2], "Laptop")
         self.assertEqual(self.toasts[0][0], "Starting Test123 on this PC")
 

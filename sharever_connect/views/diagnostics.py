@@ -55,6 +55,36 @@ def recent_events(path, limit=8):
     return events
 
 
+def handover_check(ctx):
+    """("Save handover", detail, tone): whether crew saves reach sharever.app and the crew, or None when crew
+    hosting is off."""
+    crew = getattr(ctx, "crew", None)
+    if crew is None or not getattr(crew, "available", False):
+        return None
+    from ..handover_log import STEP_WORDS
+    log, reports = getattr(crew, "log", None), getattr(crew, "reports", None)
+    problem = getattr(reports, "problem", "") if reports is not None else ""
+    if problem:
+        return "Save handover", problem, "warning"
+    worlds = list(getattr(log, "worlds", {}) or {}) if log is not None else []
+    for world_id in reversed(worlds):
+        last = log.last(world_id)
+        if last is not None and last["step"] == "failed":
+            name = log.title(world_id) or "A crew world"
+            return "Save handover", f"{name}: {last['detail']}", "warning"
+    if log is not None and log.live:
+        return "Save handover", "A save is on its way right now", "neutral"
+    waiting = len(reports.pending()) if reports is not None else 0
+    if waiting:
+        return "Save handover", f"{waiting} save report{'s' if waiting > 1 else ''} waiting to reach sharever.app",             "neutral"
+    if worlds:
+        last = log.last(worlds[-1])
+        when = datetime.fromtimestamp(last["at"]).strftime("%H:%M") if last else ""
+        words = STEP_WORDS.get(last["step"], last["step"]) if last else ""
+        return "Save handover", f"Working · {words}" + (f" at {when}" if when else ""), "success"
+    return "Save handover", "Nothing handed over yet", "neutral"
+
+
 class CheckRow(QWidget):
     def __init__(self):
         super().__init__()
@@ -116,7 +146,7 @@ class DiagnosticsView(QWidget):
         checks, checks_layout = card(spacing=0, margins=(0, 4, 0, 4))
         grid = QGridLayout()
         grid.setSpacing(0)
-        self.rows = [CheckRow() for _ in range(8)]
+        self.rows = [CheckRow() for _ in range(10)]
         for index, item in enumerate(self.rows):
             grid.addWidget(item, index // 2, index % 2)
         grid.setColumnStretch(0, 1)
@@ -206,7 +236,10 @@ class DiagnosticsView(QWidget):
         privacy = privacy_check(ctx)
         if privacy is not None:
             results.append(privacy)
-        return results[:8]
+        handover = handover_check(ctx)
+        if handover is not None:
+            results.append(handover)
+        return results[:10]
 
     def refresh(self, *_):
         self.results = self.checks()

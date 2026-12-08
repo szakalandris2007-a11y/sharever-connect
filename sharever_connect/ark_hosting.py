@@ -32,7 +32,7 @@ from .estimates import Estimate, StartupHistory
 from .preparation_io import PrepareCancelled, PrepareError
 from .server_preparation import edit_server_settings, install_lock, windows_supported
 from .world_access import (Access, DEFAULT_LOCAL_PLAYERS, FILE_NAME as ACCESS_FILE, NEEDS_PASSWORD, NEW_LOCAL_WORLD,
-                           WorldAccess, arrived, play_settings, travelling, valid_password, valid_players)
+                           WorldAccess, arrived, play_settings, secret, travelling, valid_password, valid_players)
 from .world_config import STUDIO, WorldConfigs, local_owner, restore_access, world_settings_text
 
 
@@ -1144,7 +1144,7 @@ class ArkHosting:
         if save_stamp(world) != stamp:
             raise PrepareError("The world changed while Connect packed it. Stop it and try again.")
         return world_handoff.export_package(world, snapshot, folder, world_id=world_id, host_epoch=host_epoch,
-                                            play=self.travelling(world_key))
+                                            play=self.travelling(world_key), secret=self.travelling_secret(world_key))
 
     def travelling(self, key):
         """The world's settings for a package. Unreadable: say it has a password, so the next host asks."""
@@ -1152,6 +1152,13 @@ class ArkHosting:
             return travelling(self.access.get(key))
         except ValueError:
             return {"maxPlayers": None, "pve": None, "gamma": None, "damage": None, "passwordProtected": True}
+
+    def travelling_secret(self, key):
+        """The server password for a package (world_access.secret), or None (none set, or unreadable)."""
+        try:
+            return secret(self.access.get(key))
+        except ValueError:
+            return None
 
     def import_handover(self, install, package, *, key=None):
         """Make a verified handover package this PC's copy of the world (world_handoff.install_package).
@@ -1199,7 +1206,7 @@ class ArkHosting:
                     mine = self.access.get(key)
                 except ValueError:
                     mine = Access()        # unreadable here: a protected world waits for its password
-                self.access.set(key, arrived(mine, package.play))
+                self.access.set(key, arrived(mine, package.play, getattr(package, "secret", None)))
             self.worlds[key] = replace(world, has_verified_save=True)
             try:
                 self._write(run=self.run, last=self.last)

@@ -4,7 +4,14 @@ this PC, PvE, gamma and damage numbers. Kept only on its host PC.
 The file (world-access.dpapi, next to the hosting record) is encrypted for this Windows user. The
 password goes to ARK on the server's command line at start and nowhere else: never logged, never
 sent to sharever.app. sharever.app only learns *whether* a web world has one (passwordProtected).
+
+From 0.4.6 a crew world's password is the owner's to set, and it moves with the world to the crew
+(secret(): the "serverPassword" of a save package, carried PC to PC over Sharever Network's encrypted
+link, kept in this encrypted file on arrival). Each change carries the time it was set, so an older
+password never replaces a newer one. Connect 0.4.5 and older ignore it and ask for the password.
 """
+
+import math
 
 import json
 import re
@@ -28,8 +35,9 @@ class Access:
     pve: bool | None = None          # ServerPVE
     gamma: bool | None = None        # players may use the gamma command (EnablePvPGamma / not DisablePvEGamma)
     damage: bool | None = None       # ShowFloatingDamageText: damage numbers float up from what you hit
-    # Moved here from a host where it had a password, which never travels: it can't start without one.
+    # Moved here from a host where it had a password that didn't come along: it can't start without one.
     needs_password: bool = False
+    password_set_at: float = 0.0     # when the owner set the password (0: before 0.4.6, or never)
 
     @property
     def protected(self):
@@ -78,8 +86,22 @@ def ini_max_players(ini_text):
     return None
 
 
-NEEDS_PASSWORD = ("This world had a server password on its last host, and passwords never leave a PC. "
-                  "Set it in Worlds → More → Server password and players… before starting.")
+NEEDS_PASSWORD = ("This world had a server password on its last host, and it didn’t come along. Enter it in "
+                  "Worlds → More → Server password and players… before starting.")
+
+
+def secret(access):
+    """The password as it moves with a crew world (package "serverPassword"), or None when there is none to
+    pass on. An empty value with a time is a password the owner removed."""
+    if not access.password and not access.password_set_at:
+        return None
+    return {"value": access.password, "setAt": float(access.password_set_at)}
+
+
+def valid_secret(value):
+    return (isinstance(value, dict) and value.keys() == {"value", "setAt"}
+            and (value["value"] == "" or valid_password(value["value"]))
+            and type(value["setAt"]) in (int, float) and math.isfinite(value["setAt"]) and value["setAt"] >= 0)
 
 
 def travelling(access):
@@ -95,11 +117,15 @@ def valid_travelling(play):
             and type(play["passwordProtected"]) is bool)
 
 
-def arrived(mine, play):
-    """This PC's Access for a world that arrives with ``play``: its settings, and the password this PC
-    already had for it (a world coming back); without one, a password-protected world waits for it."""
-    return Access(mine.password, play["maxPlayers"], play["pve"], play["gamma"], play["damage"],
-                  needs_password=play["passwordProtected"] and not mine.password)
+def arrived(mine, play, carried=None):
+    """This PC's Access for a world that arrives with ``play`` (and the password it ``carried``): the
+    newer of the carried password and the one this PC had; without one, a protected world waits for it."""
+    password, set_at = mine.password, mine.password_set_at
+    if valid_secret(carried) and carried["setAt"] >= set_at:
+        password, set_at = carried["value"], float(carried["setAt"])
+    protected = play["passwordProtected"] if not valid_secret(carried) else bool(password)
+    return Access(password, play["maxPlayers"], play["pve"], play["gamma"], play["damage"],
+                  needs_password=protected and not password, password_set_at=set_at)
 
 
 def _true(value):
@@ -150,10 +176,13 @@ class WorldAccess:
             password, players = item.get("password", ""), item.get("maxPlayers")
             switches = item.get("pve"), item.get("gamma"), item.get("damage")
             waiting = item.get("needsPassword", False)
+            set_at = item.get("passwordSetAt", 0.0)
             if ((password and not valid_password(password)) or not valid_players(players)
-                    or not all(map(_switch, switches)) or type(waiting) is not bool):
+                    or not all(map(_switch, switches)) or type(waiting) is not bool
+                    or type(set_at) not in (int, float) or not math.isfinite(set_at) or set_at < 0):
                 continue
-            worlds[key] = Access(password or "", players, *switches, needs_password=waiting)
+            worlds[key] = Access(password or "", players, *switches, needs_password=waiting,
+                                 password_set_at=float(set_at))
         return worlds
 
     def get(self, key):
@@ -171,7 +200,8 @@ class WorldAccess:
             raise ValueError("Unknown world.")
         if (access.password and not valid_password(access.password)) or not valid_players(access.max_players):
             raise ValueError(PASSWORD_RULE)
-        if not all(map(_switch, (access.pve, access.gamma, access.damage))) or type(access.needs_password) is not bool:
+        if (not all(map(_switch, (access.pve, access.gamma, access.damage))) or type(access.needs_password) is not bool
+                or type(access.password_set_at) not in (int, float) or not access.password_set_at >= 0):
             raise ValueError("Invalid world settings.")
         with self.lock:
             try:
@@ -189,7 +219,8 @@ class WorldAccess:
                 worlds[key] = access
             document = {"version": 1, "recovered": recovered, "worlds": {
                 key: {"password": item.password, "maxPlayers": item.max_players, "pve": item.pve, "gamma": item.gamma,
-                      "damage": item.damage, "needsPassword": item.needs_password}
+                      "damage": item.damage, "needsPassword": item.needs_password,
+                      "passwordSetAt": item.password_set_at}
                 for key, item in worlds.items()}}
             data = self.protection.protect(json.dumps(document).encode("utf-8"))
             staged = self.path.with_name(self.path.name + ".tmp")

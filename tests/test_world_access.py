@@ -337,7 +337,9 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(dialog.access(), Access())                     # 4 players is the local default
         dialog.password.setText("Raptor-42")
         dialog.players.setValue(10)
-        self.assertEqual(dialog.access(), Access("Raptor-42", 10))
+        changed = dialog.access()
+        self.assertEqual(changed, Access("Raptor-42", 10, password_set_at=changed.password_set_at))
+        self.assertGreater(changed.password_set_at, 0)     # when it was set: the newest wins on every crew PC
         dialog.password.setText("no spaces allowed")
         with patch.object(type(dialog).__mro__[1], "accept") as accepted:
             dialog.accept()

@@ -185,6 +185,11 @@ ACCESS_TEXT = ("With a password, people who find your world in ARK’s server li
                "it with your friends: ARK asks for it when they join. It’s stored only on this PC and never sent to "
                "sharever.app.")
 ACCESS_RUNNING = "Your world is running: the change applies the next time it starts."
+ACCESS_CREW_TEXT = ("With a password, people who find your world in ARK’s server list can’t join without it. Share "
+                    "it with your friends: ARK asks for it when they join. The owner sets it, and it goes to your "
+                    "crew’s PCs with the world’s saves, encrypted on the way. It’s never sent to sharever.app.")
+OWNER_SETS_PASSWORD = ("Only the world’s owner can change the server password. It comes to this PC with the world’s "
+                       "saves.")
 PLAY_SWITCHES = (
     ("pve", "PvE: play together", "On for new worlds. When on, players can’t hurt each other, or each other’s dinos "
                                   "and bases. When off, it’s PvP."),
@@ -204,10 +209,13 @@ def play_text(style):
 class AccessDialog(Dialog):
     """Server password and player limit for one world, kept on this PC (world_access)."""
 
-    def __init__(self, parent, world, access, running=False, style=None, web_limit=None):
-        super().__init__(parent, f"Server password and players · {world.title}", ACCESS_TEXT, confirm="Save")
+    def __init__(self, parent, world, access, running=False, style=None, web_limit=None, owner=True):
+        super().__init__(parent, f"Server password and players · {world.title}",
+                         ACCESS_TEXT if not world.studio else ACCESS_CREW_TEXT, confirm="Save")
         self.world = world
         self.kept = access
+        # A crew world's password is its owner's to set. Someone else only fills in one that didn't arrive.
+        self.password_editable = owner or (access.needs_password and not access.password)
         self.password = QLineEdit(access.password)
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.password.setPlaceholderText("No password")
@@ -219,7 +227,13 @@ class AccessDialog(Dialog):
         self.body.addWidget(label("Server password", "row-title"))
         self.body.addWidget(self.password)
         self.body.addWidget(self.show_password)
-        self.body.addWidget(label(PASSWORD_RULE + " Leave it empty for no password.", "small", wrap=True))
+        if self.password_editable:
+            self.body.addWidget(label(PASSWORD_RULE + " Leave it empty for no password.", "small", wrap=True))
+        else:
+            self.password.setReadOnly(True)
+            self.password.setEnabled(False)
+            self.password.setToolTip(OWNER_SETS_PASSWORD)
+            self.body.addWidget(label("Set by the owner. " + OWNER_SETS_PASSWORD, "small", wrap=True))
         self.players = QSpinBox()
         self.players.setRange(*MAX_PLAYERS)
         self.players.setAccessibleName("Most players at once")
@@ -251,12 +265,16 @@ class AccessDialog(Dialog):
         self.problem.hide()
         self.body.addWidget(self.problem)
         if access.needs_password and not access.password:
-            self.problem.setText("This world had a password on its previous host, and passwords never leave "
-                                 "the PC they’re set on. Set it again here so the world can start.")
+            self.problem.setText("This world had a password on its previous host, and it didn’t come along (that "
+                                 "PC runs an older Connect). Enter it here so the world can start: ask the owner "
+                                 "for it.")
             self.problem.show()
 
     def access(self):
-        password = self.password.text().strip()
+        password = self.password.text().strip() if self.password_editable else self.kept.password
+        set_at = self.kept.password_set_at
+        if password != self.kept.password:
+            set_at = time.time()      # the newest password wins wherever the world goes next
         if self.world.studio:
             players = None
         else:
@@ -264,8 +282,10 @@ class AccessDialog(Dialog):
             if not self.world.studio and players == DEFAULT_LOCAL_PLAYERS:
                 players = None
         if not self.switches:
-            return Access(password, players, self.kept.pve, self.kept.gamma, self.kept.damage)
-        return Access(password, players, *(self.switches[field].isChecked() for field, *_ in PLAY_SWITCHES))
+            return Access(password, players, self.kept.pve, self.kept.gamma, self.kept.damage,
+                          password_set_at=set_at)
+        return Access(password, players, *(self.switches[field].isChecked() for field, *_ in PLAY_SWITCHES),
+                      password_set_at=set_at)
 
     def accept(self):
         password = self.password.text().strip()
@@ -387,9 +407,9 @@ class ModsDialog(Dialog):
         mod_links(self.body, mods)
 
 
-PASSWORD_TIP = ("ARK asks for the server password when someone joins. It’s stored only on the PC that hosts "
-                "the world and is never sent to sharever.app, so set it here, on the host PC. Friends who join "
-                "through Connect still have to enter it in ARK.")
+PASSWORD_TIP = ("ARK asks for the server password when someone joins. It’s kept encrypted on this PC and never "
+                "sent to sharever.app. For a crew world only the owner can change it, and it goes to the crew’s "
+                "PCs with the world’s saves. Friends who join through Connect still have to enter it in ARK.")
 WEB_SECTIONS = (("Settings", "settings"), ("Mods", "mods"), ("Members", "members"), ("Backups", "backups"))
 
 
@@ -399,8 +419,9 @@ CREW_TIP = ("After every save, the PC hosting a crew world automatically sends a
             "which usually takes a minute or two.")
 
 
-def crew_line(ctx, world_id):
-    """A row's line about crew copies of the latest save, with a "?", or None when crew hosting is off."""
+def crew_line(ctx, world_id, details=None):
+    """A row's line about crew copies of the latest save, with a "?" (and a Handover link when ``details``
+    opens the Save handover panel), or None when crew hosting is off."""
     crew = getattr(ctx, "crew", None)
     if crew is None or not getattr(crew, "available", False) or not world_id:
         return None
@@ -414,6 +435,11 @@ def crew_line(ctx, world_id):
     line.setSpacing(6)
     # wraps in a narrow window instead of pushing Start off the row; the "?" stays right after the last word
     line.addWidget(hinted(text, NO_CREW_COPY_TIP if NO_CREW_COPY in text else CREW_TIP), 1)
+    if details is not None:
+        link = button("Handover", lambda checked=False: details(), "link")
+        link.setToolTip("Every step of this world’s save handover: saved, sent, received and verified.")
+        link.setAccessibleName("Save handover details")
+        line.addWidget(link, 0)
     return line
 
 
@@ -645,8 +671,8 @@ class WorldsView(QWidget):
         self.crew_timer.start()
 
     def live_tick(self):
-        window = self.window()
-        if self.isVisible() and window is not None and window.isActiveWindow():
+        # Also while another app is in front: a world another PC starts must show here within seconds.
+        if self.isVisible():
             self.web.refresh(load=True)
 
     def app_state_changed(self, state):
@@ -993,7 +1019,8 @@ class WorldsView(QWidget):
         if world.get("crewName"):
             details.append(f"Crew: {world['crewName']}")
         words.addWidget(label(" · ".join(part for part in details if part), "small", wrap=True))
-        copies = crew_line(self.ctx, world.get("worldId")) if world.get("crewName") else None
+        copies = crew_line(self.ctx, world.get("worldId"), lambda w=world: self.show_handover(
+            w.get("worldId"), w.get("name") or "World", w.get("hostName"))) if world.get("crewName") else None
         if copies is not None:
             words.addLayout(copies)
         mods = self.mods_line(world.get("worldId"), name, bool(world.get("hostIsThisDevice")))
@@ -1065,7 +1092,8 @@ class WorldsView(QWidget):
                 f"{name} ({number})" if name else f"Workshop item {number}" for number, name in mods))
             info.setAccessibleDescription("Mods: " + ", ".join(name or number for number, name in mods))
         words.addWidget(info)
-        copies = crew_line(self.ctx, web_world_id(world)) if world.studio else None
+        copies = crew_line(self.ctx, web_world_id(world), lambda w=world: self.show_handover(
+            web_world_id(w), w.title)) if world.studio else None
         if copies is not None:
             words.addLayout(copies)
         mods_line = self.mods_line(web_world_id(world), world.title, True) if world.studio else None
@@ -1280,7 +1308,7 @@ class WorldsView(QWidget):
             limit = hosting.web_max_players(world) if world.studio and hasattr(hosting, "web_max_players") else None
         except (OSError, ValueError):
             limit = None   # a world that never ran here has no settings file yet
-        dialog = AccessDialog(self.window(), world, access, running, style, limit)
+        dialog = AccessDialog(self.window(), world, access, running, style, limit, owner=self.owns(world))
         if dialog.exec() != Dialog.DialogCode.Accepted:
             return
         try:
@@ -1293,6 +1321,21 @@ class WorldsView(QWidget):
         self.refresh()
         self.ctx.toast("Saved", ACCESS_RUNNING if running else "The change applies the next time the world "
                                                                "starts.", "info")
+
+    def owns(self, world):
+        """True when this player may set the world's server password: any world made on this PC, and a web
+        world whose owner they are on sharever.app. Not while sharever.app's list isn't loaded yet."""
+        if not world.studio:
+            return True
+        listed = self.web.by_id().get(str(web_world_id(world) or "").lower())
+        if listed is None:
+            return False
+        return listed.get("role") == "owner"
+
+    def show_handover(self, world_id, name, host_name=None):
+        from .handover_panel import HandoverDialog
+        if world_id:
+            HandoverDialog(self.window(), self.ctx, world_id, name, self.web, host_name).exec()
 
     def show_backups(self, world):
         BackupsDialog(self.window(), self.ctx, world).exec()

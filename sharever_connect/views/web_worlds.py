@@ -6,6 +6,11 @@ Making and changing worlds (settings, mods, members, privacy, backups, delete) h
 sharever.app. The list loads when Worlds opens or Connect's window comes back to the front, then every
 LIST_GAP seconds while Worlds is on screen (BUSY_GAP while a world starts or stops somewhere), and
 right after this PC's own Start or Stop. The site allows 30 calls a minute; this stays well under.
+
+A start is one PC's at a time. From contract 2.11 sharever.app says so in the list: effectiveStatus is
+"starting" from the click on (claim, then prepare, apply settings and start), with startingOn (which PC)
+and step, so every other PC shows "Starting on Anna’s PC · Preparing files and mods" and no Start. A 2.10
+site says it only when a Start is refused (conflict, reason busy): Worlds then shows the same for HOLD_BUSY.
 """
 
 import time
@@ -25,15 +30,55 @@ STATUS_WORDS = {"not_started": "Not started yet", "preparing": "Preparing", "sta
                 "running": "Running", "stopping": "Stopping", "stopped": "Stopped", "error": "Needs attention",
                 "needs_attention": "Needs attention", "host_offline": "Host PC offline"}
 EDITORS = ("owner", "admin")
+STEP_WORDS = {"claim": "Getting ready", "prepare": "Preparing files and mods", "applyconfig": "Applying settings",
+              "start": "Starting the server"}
+HOLD_BUSY = 120        # seconds a 2.10 site's "it's starting elsewhere" refusal keeps Start off here
+STARTING = ("starting", "preparing")
+
+
+def step_text(step):
+    """The words for a 2.11 start step ("world.prepare" -> "Preparing files and mods"); "" when unknown."""
+    if not isinstance(step, str) or not step:
+        return ""
+    return STEP_WORDS.get(step.rsplit(".", 1)[-1].replace("_", "").lower(), "")
+
+
+def effective(world, me=None):
+    """The world as Worlds shows it: a 2.11 effectiveStatus replaces status (the site's own stays in
+    siteStatus), and startingOn says whose PC starts it (startingName, startingHere)."""
+    out = dict(world)
+    status = world.get("effectiveStatus")
+    if isinstance(status, str) and status and status != world.get("status"):
+        out["siteStatus"], out["status"] = world.get("status"), status
+    on = world.get("startingOn")
+    if out.get("status") in STARTING and isinstance(on, dict):
+        device, name = on.get("deviceId"), on.get("name")
+        out["startingName"] = name if isinstance(name, str) and name else None
+        out["startingHere"] = bool(device) and (device == me or (device == world.get("hostDeviceId")
+                                                                 and bool(world.get("hostIsThisDevice"))))
+    return out
+
+
+def starts_here(world):
+    """True when this PC is the one starting (or running) the world."""
+    if world.get("status") in STARTING and "startingHere" in world:
+        return bool(world["startingHere"])
+    return bool(world.get("hostIsThisDevice"))
 
 
 def status_text(world):
     """What the site says about a world, in the website's words."""
     status = world.get("status") or ""
-    word = world.get("statusLabel") or STATUS_WORDS.get(status, status.replace("_", " ").capitalize() or "Unknown")
+    word = world.get("statusLabel") if not world.get("siteStatus") else None
+    word = word or STATUS_WORDS.get(status, status.replace("_", " ").capitalize() or "Unknown")
     host = world.get("hostName")
-    if status in ("running", "starting", "preparing", "stopping"):
-        verb = "Running" if status == "running" else "Stopping" if status == "stopping" else "Starting"
+    if status in STARTING:
+        step = step_text(world.get("step"))
+        host = world.get("startingName") or host
+        where = "on this PC" if starts_here(world) else f"on {host}’s PC" if host else ""
+        return " · ".join(part for part in (f"Starting {where}".strip(), step) if part)
+    if status in ("running", "stopping"):
+        verb = "Running" if status == "running" else "Stopping"
         if world.get("hostIsThisDevice"):
             return f"{verb} on this PC"
         if host:
@@ -43,8 +88,10 @@ def status_text(world):
 
 def elsewhere_text(world):
     """Why Start isn't offered while another PC runs, starts or stops the world ("" when none does)."""
-    if world.get("status") not in RUNNING or world.get("hostIsThisDevice"):
+    if world.get("status") not in RUNNING or starts_here(world):
         return ""
+    if world.get("status") in STARTING:
+        return starting_text(world)
     host = world.get("hostName")
     where = f"{host}’s PC" if host else "another PC"
     if world.get("status") == "stopping":
@@ -53,6 +100,15 @@ def elsewhere_text(world):
 
 
 RUNNING = ("running", "starting", "preparing", "stopping")
+
+
+def starting_text(world):
+    """Why Start is off while another PC starts the world."""
+    host = world.get("startingName") or world.get("hostName")
+    step = step_text(world.get("step"))
+    who = f"{host} is starting it on their PC right now" if host else "Another PC is starting it right now"
+    return (f"{who}{f' ({step.lower()})' if step else ''}. Only one PC can host a world at a time: "
+            "you can join as soon as it’s running.")
 
 
 def host_blocked_reason(ctx):
@@ -123,7 +179,7 @@ def newest_save(reply):
         return None
     best = max(sources, key=lambda item: (item["hostEpoch"], str(item.get("createdAt") or "")))
     return {"sha256": best["sha256"], "sizeBytes": best["sizeBytes"], "hostEpoch": best["hostEpoch"],
-            "savedAt": best.get("createdAt")}
+            "savedAt": best.get("createdAt"), "snapshotId": best.get("snapshotId")}
 
 
 def ever_saved(reply, world):
@@ -180,6 +236,7 @@ class WebWorlds(QObject):
         self.ctx = ctx
         self.host = host
         self.worlds = []
+        self.site = {}              # world id -> the world as sharever.app listed it
         self.error = ""
         self.loaded_at = 0.0
         self.loading = False
@@ -187,6 +244,38 @@ class WebWorlds(QObject):
         self.fetching = set()       # world ids whose latest save Connect is getting ("Get latest save")
         self.started_here = None    # (name, monotonic time, phase then) of the last start this PC hosts: Worlds
                                     # shows its steps from the click on
+        self.held = {}              # world id -> (who starts it, monotonic deadline): a 2.10 site refused a Start
+                                    # because another PC is starting it (HOLD_BUSY)
+
+    def me(self):
+        """This PC's device id, as sharever.app knows it (None before it's linked)."""
+        device = getattr(self.ctx, "device", None)
+        try:
+            return getattr(device, "command_identity", None)
+        except Exception:   # noqa: BLE001
+            return None
+
+    def shown(self, worlds):
+        """The list as Worlds shows it: 2.11 fields applied, and a 2.10 busy refusal held for a while."""
+        me, now, out = self.me(), time.monotonic(), []
+        for world in worlds:
+            world = effective(world, me)
+            key = str(world.get("worldId") or "").lower()
+            held = self.held.get(key)
+            if held is not None and (now >= held[1] or world.get("status") in RUNNING):
+                self.held.pop(key, None)
+                held = None
+            if held is not None:
+                world = {**world, "siteStatus": world.get("status"), "status": "starting",
+                         "startingName": held[0], "startingHere": False}
+            out.append(world)
+        return out
+
+    def hold(self, world, name=None):
+        """A Start was refused because another PC is starting the world: show it as starting there."""
+        key = str(world.get("worldId") or "").lower()
+        self.held[key] = (name or world.get("startingName") or world.get("hostName"), time.monotonic() + HOLD_BUSY)
+        self.worlds = self.shown([self.site.get(str(w.get("worldId") or "").lower(), w) for w in self.worlds])
 
     @property
     def social(self):
@@ -219,7 +308,9 @@ class WebWorlds(QObject):
             else:
                 self.error = ""
                 self.loaded_at = time.monotonic()
-                self.worlds = list(reply.get("worlds") or [])
+                site = [world for world in (reply.get("worlds") or []) if isinstance(world, dict)]
+                self.site = {str(world.get("worldId") or "").lower(): world for world in site}
+                self.worlds = self.shown(site)
             self.changed.emit()
 
         self.loading = True
@@ -248,12 +339,17 @@ class WebWorlds(QObject):
             action.setEnabled(not waiting)
             action.setToolTip(f"Save and stop {name}, wherever it’s running")
         elif status in RUNNING:
-            if world.get("hostIsThisDevice"):
-                return None
-            # Another PC starts or stops it: Start is shown but off, with the reason, on every other PC.
-            action = button("Start", lambda checked=False: None, "primary", "Play")
-            action.setEnabled(False)
-            action.setToolTip(elsewhere_text(world))
+            if starts_here(world) and world.get("hostIsThisDevice"):
+                return None    # Hosting and the step card show it
+            if starts_here(world):
+                action = button("Starting…", lambda checked=False: None, "primary", "Play")
+                action.setEnabled(False)
+                action.setToolTip(f"This PC is starting {name}.")
+            else:
+                # Another PC starts or stops it: Start is shown but off, with the reason, on every other PC.
+                action = button("Start", lambda checked=False: None, "primary", "Play")
+                action.setEnabled(False)
+                action.setToolTip(elsewhere_text(world))
         else:
             mode, reason = start_plan(self.ctx, world)
             action = button("Starting…" if waiting else "Start here" if mode == "here" and world.get("hostDeviceId")
@@ -322,7 +418,15 @@ class WebWorlds(QObject):
                            "Continue from my copy"):
                     self.start(world, continue_from_last=True)
                     return
-            if code == "not_ready":
+            if code == "starting_elsewhere":
+                # Another PC clicked Start first: sharever.app lets only one PC start a world.
+                self.hold(world)
+                who = self.held[str(world_id).lower()][0]
+                self.ctx.toast(f"{who} is starting {name} right now" if who else f"{name} is starting on another PC",
+                               "Only one PC can host a world at a time. You can join as soon as it’s running.", "info")
+            elif code == "running_elsewhere":
+                self.ctx.toast(f"{name} is already running", error or "It runs on another PC. Join it instead.", "info")
+            elif code == "not_ready":
                 self.ctx.toast(f"{name} can’t start on this PC yet", "Connect needs the ARK server files first: "
                                "about 40 GB, usually 10–15 minutes.", "warning",
                                ("Get this PC ready", lambda: self.ctx.open_view(HOSTING_PAGE)))
@@ -468,6 +572,11 @@ class WebWorlds(QObject):
                 remember = getattr(crew, "remember", None)
                 if not error and callable(remember):
                     remember(world_id, latest, world.get("hostName"), ever_saved(reply, world))
+                if latest is not None and crew.has_save(world_id, latest["sha256"]):
+                    # Here already (e.g. it came with Start here): make sure sharever.app knows this PC has it.
+                    copied = getattr(crew, "copied", None)
+                    if callable(copied):
+                        copied(world_id, latest)   # once: save_reports skips a save it reported already
                 if latest is None or crew.has_save(world_id, latest["sha256"]):
                     step()
                     return

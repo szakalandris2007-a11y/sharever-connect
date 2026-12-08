@@ -1,0 +1,210 @@
+"""Tell sharever.app which crew saves exist (snapshots/report), so every crew PC knows the newest one.
+
+sharever.app lists a world's saves (worlds/snapshots) only from these reports:
+
+* the host reports each package it makes for its crew as role "source" (the newest save, its SHA-256,
+  size and host epoch). Without it a crew PC never learns that a newer save exists, and never fetches it;
+* a crew PC that received and verified that package reports it as role "crew_replica", naming the
+  source report. That is how the host learns its crew has the last save ("copy sent to your crew ✓").
+
+Reports wait in a small queue that survives a restart and goes out one at a time, with growing pauses
+after a failure. sharever.app takes 20 reports an hour from one PC: a running world's saves are reported
+at most every RUNNING_GAP, the final save after a stop always.
+"""
+
+import json
+import logging
+import os
+import time
+import uuid
+from pathlib import Path
+
+log = logging.getLogger("sharever_connect.save_reports")
+
+RUNNING_GAP = 15 * 60          # a running world's save is reported at most this often
+BACKOFF = (10, 30, 60, 120, 300, 600)
+KEEP = 200                     # reported fingerprints remembered (newest)
+
+
+class SaveReports:
+    """Runs on the UI thread. ``device`` has ``report_snapshot(payload, callback) -> bool``."""
+
+    def __init__(self, device, file=None, *, now=time.time, on_change=lambda: None):
+        self.device, self.file, self.now, self.on_change = device, Path(file) if file else None, now, on_change
+        self.queue = []          # pending payloads, oldest first
+        self.sources = {}        # sha256 -> snapshotId this PC reported as source
+        self.copies = {}         # sha256 -> snapshotId this PC reported as crew_replica
+        self.last_running = {}   # world id -> when a running world's save was last queued
+        self.failures = 0
+        self.next_try = 0.0
+        self.sending = False
+        self.problem = ""        # the last refusal, plain words, "" when fine
+        self.log = None          # handover_log.HandoverLog: "sharever.app knows the newest save"
+        self._load()
+
+    # Queue ---------------------------------------------------------------------------------------
+    def source(self, world_id, fingerprint, *, final=False):
+        """Queue the host's newest package of ``world_id`` ({"sha256", "sizeBytes", "hostEpoch"})."""
+        world_id = str(world_id).lower()
+        sha = fingerprint.get("sha256")
+        if not sha or sha in self.sources or any(item["sha256"] == sha for item in self.queue):
+            return False
+        now = self.now()
+        if not final and now - self.last_running.get(world_id, -RUNNING_GAP) < RUNNING_GAP:
+            return False
+        self.last_running[world_id] = now
+        # A newer save of the same world replaces a source report that hasn't gone out yet.
+        self.queue = [item for item in self.queue if not (item["role"] == "source" and item["worldId"] == world_id)]
+        self.queue.append(self._payload(world_id, fingerprint, "source"))
+        self._changed()
+        return True
+
+    def crew_copy(self, world_id, fingerprint, source_snapshot_id):
+        """Queue a verified crew copy of the save sharever.app knows as ``source_snapshot_id``."""
+        world_id = str(world_id).lower()
+        sha = fingerprint.get("sha256")
+        if not sha or not source_snapshot_id or sha in self.copies or sha in self.sources:
+            return False   # reported already, or this PC made that save itself
+        try:
+            source_snapshot_id = str(uuid.UUID(str(source_snapshot_id)))
+        except ValueError:
+            return False
+        if any(item["sha256"] == sha and item["role"] == "crew_replica" for item in self.queue):
+            return False
+        self.queue.append({**self._payload(world_id, fingerprint, "crew_replica"),
+                           "sourceSnapshotId": source_snapshot_id})
+        self._changed()
+        return True
+
+    def reported(self, sha256):
+        """True once sharever.app took a report of this save from this PC (either role)."""
+        return sha256 in self.sources or sha256 in self.copies
+
+    def pending(self, world_id=None):
+        return [item for item in self.queue if world_id is None or item["worldId"] == str(world_id).lower()]
+
+    @staticmethod
+    def _payload(world_id, fingerprint, role):
+        return {"contract": 2, "worldId": world_id, "hostEpoch": int(fingerprint["hostEpoch"]), "role": role,
+                "sha256": str(fingerprint["sha256"]).lower(), "sizeBytes": int(fingerprint["sizeBytes"])}
+
+    # Sending -------------------------------------------------------------------------------------
+    def tick(self):
+        """Send the oldest queued report when it's time (one in flight at a time)."""
+        if self.sending or not self.queue or self.now() < self.next_try:
+            return False
+        item = self.queue[0]
+        report = getattr(self.device, "report_snapshot", None)
+        if not callable(report):
+            return False
+        self.sending = True
+
+        def answered(reply):
+            self.sending = False
+            error = getattr(reply, "error", None)
+            body = getattr(reply, "body", None) or {}
+            snapshot = body.get("snapshotId") if isinstance(body, dict) else None
+            if not error and snapshot:
+                self._done(item, snapshot)
+                return
+            if error in ("conflict", "forbidden", "not_found", "invalid_request"):
+                # sharever.app won't ever take this one: another PC hosts the world now, or the save is old.
+                log.info("A save report was refused (%s)", error)
+                self.problem = {"conflict": "sharever.app has a newer host or save of this world.",
+                                "forbidden": "This PC can’t report saves of this world anymore.",
+                                "not_found": "sharever.app doesn’t know the save this copy came from.",
+                                }.get(error, "sharever.app couldn’t read the report.")
+                self._drop(item)
+                return
+            self._retry(error or "network", getattr(reply, "retry_after", 0) or 0)
+
+        try:
+            sent = report(dict(item), answered)
+        except Exception:   # noqa: BLE001  never let a report break the UI loop
+            log.warning("A save report couldn’t be sent")
+            sent = False
+        if not sent:
+            self.sending = False
+            self.next_try = self.now() + 5
+            return False
+        return True
+
+    def _done(self, item, snapshot_id):
+        target = self.sources if item["role"] == "source" else self.copies
+        target[item["sha256"]] = str(snapshot_id)
+        if item["role"] == "source" and self.log is not None:
+            try:
+                self.log.note(item["worldId"], "reported", "Your crew’s PCs can see it now", side="host",
+                              sha256=item["sha256"])
+            except Exception:   # noqa: BLE001
+                log.exception("A handover step couldn’t be noted")
+        self._drop(item)
+        self.failures, self.next_try, self.problem = 0, 0.0, ""
+        self._trim()
+        self._changed()
+
+    def _drop(self, item):
+        if item in self.queue:
+            self.queue.remove(item)
+        self._changed()
+
+    def _retry(self, error, after=0):
+        self.failures += 1
+        self.next_try = self.now() + max(after, BACKOFF[min(self.failures, len(BACKOFF)) - 1])
+        if error == "rate_limited":
+            self.next_try = max(self.next_try, self.now() + 600)
+        self.problem = "sharever.app couldn’t be reached. Connect tries again." if error != "rate_limited" else (
+            "sharever.app asked Connect to wait a few minutes.")
+        self._changed()
+
+    def _trim(self):
+        for table in (self.sources, self.copies):
+            while len(table) > KEEP:
+                table.pop(next(iter(table)))
+
+    # Disk ----------------------------------------------------------------------------------------
+    def _changed(self):
+        self._save()
+        try:
+            self.on_change()
+        except Exception:   # noqa: BLE001
+            log.exception("Save report state could not be shown")
+
+    def _load(self):
+        if self.file is None:
+            return
+        try:
+            data = json.loads(self.file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or data.get("version") != 1:
+            return
+        for key in ("sources", "copies"):
+            table = data.get(key)
+            if isinstance(table, dict):
+                getattr(self, key).update({str(k): str(v) for k, v in table.items() if isinstance(k, str)})
+        queue = data.get("queue")
+        if isinstance(queue, list):
+            self.queue = [item for item in queue if _valid(item)][:50]
+
+    def _save(self):
+        if self.file is None:
+            return
+        try:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            staged = self.file.with_suffix(".tmp")
+            staged.write_text(json.dumps({"version": 1, "queue": self.queue, "sources": self.sources,
+                                          "copies": self.copies}), encoding="utf-8")
+            os.replace(staged, self.file)
+        except OSError:
+            log.warning("Save reports couldn’t be written to disk")
+
+
+def _valid(item):
+    try:
+        return (isinstance(item, dict) and item.get("contract") == 2 and item.get("role") in ("source", "crew_replica")
+                and str(uuid.UUID(item["worldId"])) == item["worldId"] and type(item["hostEpoch"]) is int
+                and isinstance(item["sha256"], str) and len(item["sha256"]) == 64 and type(item["sizeBytes"]) is int
+                and (item["role"] == "source" or isinstance(item.get("sourceSnapshotId"), str)))
+    except (KeyError, TypeError, ValueError):
+        return False

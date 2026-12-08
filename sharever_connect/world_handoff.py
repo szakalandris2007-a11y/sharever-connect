@@ -79,6 +79,7 @@ class Package:
     files: tuple         # ((name, size, sha256, mtime_ns), ...)
     access: dict | None = None   # {"bans": [...], "admins": [...]}: the world's own lists, or None
     play: dict | None = None     # world_access.travelling(): players, PvE, gamma, damage, passwordProtected
+    secret: dict | None = None   # world_access.secret(): the server password and when it was set, or None
 
     @property
     def key(self):
@@ -98,7 +99,7 @@ def file_digest(path, *, limit=MAX_BYTES):
     return digest.hexdigest(), size
 
 
-def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None):
+def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, secret=None):
     """Write ``snapshot`` of ``world`` into ``folder`` as one package. Returns the verified Package.
 
     The snapshot is checked against its manifest first; the archive is written to a ``.partial``
@@ -125,6 +126,8 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None):
         # Bans and in-game admins move with the world. Older Connect versions ignore this key.
         "access": world_config.access_lists(world),
         **({"play": play} if play is not None else {}),
+        # The server password goes to the crew with the world (0.4.6). Older Connect versions ignore it.
+        **({"serverPassword": secret} if world_access.valid_secret(secret) else {}),
         "files": [{"name": name, "size": size, "sha256": digest, "mtimeNs": mtime}
                   for name, size, digest, mtime in snapshot.files],
     }
@@ -250,7 +253,8 @@ def read_package(path, *, sha256=None, size=None):
     return Package(path, digest, length, metadata["worldId"], metadata["hostEpoch"], metadata["seq"],
                    metadata["map"], metadata["title"], metadata["sessionName"], metadata["studio"],
                    metadata["settings"]["AllowSharedConnections"], metadata["createdAt"], metadata["serverBuild"],
-                   files, metadata.get("access"), metadata.get("play"))
+                   files, metadata.get("access"), metadata.get("play"),
+                   metadata.get("serverPassword") if world_access.valid_secret(metadata.get("serverPassword")) else None)
 
 
 def _holds(world, snapshot):

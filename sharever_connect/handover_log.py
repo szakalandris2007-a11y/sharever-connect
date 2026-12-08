@@ -1,0 +1,216 @@
+"""The save handover of each crew world, step by step, for the "Save handover" panel and notifications.
+
+On the PC that hosts the world:  Saved on host → Packaged (size) → Offered to your crew → Sent in full
+→ Your crew has it ✓.  On a crew PC:  Getting it from X's PC (45%, speed, time left) → Received →
+Verified ✓ → Ready to host here.  A failure is a step too ("Stopped at 45%: connection lost"), and so is
+each retry. A new save starts a new handover; the last one is kept on disk, so it survives a restart.
+
+Progress (bytes, speed, "connection lost, retrying") is live only: it is kept in memory, never written.
+"""
+
+import json
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger("sharever_connect.handover_log")
+
+KEEP_STEPS = 16       # steps kept per world (the newest)
+KEEP_WORLDS = 50
+STEP_WORDS = {
+    "saved": "Saved on the host PC",
+    "packaged": "Packaged for the crew",
+    "reported": "sharever.app knows the newest save",
+    "offered": "Offered to your crew",
+    "sent": "Sent in full to a crew PC",
+    "confirmed": "Your crew has it ✓",
+    "receiving": "Getting it from the host",
+    "received": "Received",
+    "verified": "Verified ✓ (SHA-256 and size match)",
+    "ready": "Ready to host on this PC",
+    "retry": "Trying again",
+    "failed": "Stopped",
+}
+DONE_STEPS = ("confirmed", "ready")
+
+
+@dataclass(frozen=True)
+class Live:
+    """A transfer under way: plain values only."""
+
+    done: int
+    size: int
+    speed: float | None      # bytes a second, None before the second look
+    state: str               # netd: running, waiting, verifying, ...
+    peer: str = ""
+
+    @property
+    def fraction(self):
+        return max(0.0, min(1.0, self.done / self.size)) if self.size > 0 else None
+
+    @property
+    def eta(self):
+        if not self.speed or self.speed <= 0 or self.size <= self.done:
+            return None
+        return (self.size - self.done) / self.speed
+
+
+def size_words(size):
+    if size is None:
+        return ""
+    for unit, scale in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if size >= scale:
+            return f"{size / scale:.1f} {unit}"
+    return f"{size} bytes"
+
+
+def eta_words(seconds):
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return "under a minute left"
+    if seconds < 3600:
+        return f"about {round(seconds / 60)} min left"
+    return f"about {seconds / 3600:.1f} h left"
+
+
+def live_text(live, host=None):
+    """"Getting the latest save from Anna’s PC… 45% · 2.1 MB/s · about 1 min left", or the wait."""
+    where = f"{host}’s PC" if host else "your crew"
+    if live.state == "waiting":
+        return f"Connection to {where} lost, retrying…"
+    if live.state == "verifying":
+        return "Checking the save that arrived…"
+    parts = [f"Getting the latest save from {where}…"]
+    if live.fraction is not None:
+        parts[0] += f" {int(live.fraction * 100)}%"
+    if live.speed:
+        parts.append(f"{size_words(int(live.speed))}/s")
+    if live.eta is not None:
+        parts.append(eta_words(live.eta))
+    return " · ".join(parts)
+
+
+class HandoverLog:
+    """Runs on the UI thread, except ``note`` and ``progress``, which a pull thread may call: both only
+    replace whole values (safe under the GIL), and the UI reads them on its next refresh."""
+
+    def __init__(self, file=None, *, clock=time.time, on_change=lambda: None):
+        self.file = Path(file) if file else None
+        self.clock, self.on_change = clock, on_change
+        self.worlds = {}      # world id -> {"sha256", "side", "title", "steps": [{"step", "at", "detail"}]}
+        self.live = {}        # world id -> Live, while a copy is on its way
+        self._seen = {}       # world id -> (monotonic time, bytes) of the last progress look
+        self._lock = threading.Lock()
+        self._load()
+
+    # Writing --------------------------------------------------------------------------------------
+    def note(self, world_id, step, detail="", *, side=None, sha256=None, title=None, at=None):
+        """Add a step. A step for a different save (``sha256``) starts the world's handover anew."""
+        with self._lock:
+            added = self._note(str(world_id).lower(), step, detail, side, sha256, title, at)
+        if added:
+            self._changed()
+        return added
+
+    def _note(self, world_id, step, detail, side, sha256, title, at):
+        entry = self.worlds.get(world_id)
+        if entry is None or (sha256 and entry.get("sha256") and sha256 != entry["sha256"]):
+            entry = {"sha256": sha256, "side": side or (entry or {}).get("side"),
+                     "title": title or (entry or {}).get("title"), "steps": []}
+        else:
+            entry = {**entry, "steps": list(entry["steps"])}
+        if sha256:
+            entry["sha256"] = sha256
+        if side:
+            entry["side"] = side
+        if title:
+            entry["title"] = title
+        steps = entry["steps"]
+        if steps and steps[-1]["step"] == step and steps[-1]["detail"] == detail:
+            return False    # the same step again: nothing new
+        steps.append({"step": step, "at": float(at if at is not None else self.clock()), "detail": str(detail)})
+        del steps[:-KEEP_STEPS]
+        self.worlds = {**{k: v for k, v in self.worlds.items() if k != world_id}, world_id: entry}
+        while len(self.worlds) > KEEP_WORLDS:
+            self.worlds.pop(next(iter(self.worlds)))
+        if step in ("failed", "verified", "ready", "confirmed", "received"):
+            self.live = {k: v for k, v in self.live.items() if k != world_id}
+        self._save()
+        return True
+
+    def progress(self, world_id, done, size, state="running", peer="", now=None):
+        """A pull's progress (netd bytes and state); the speed comes from the last two looks."""
+        world_id = str(world_id).lower()
+        now = time.monotonic() if now is None else now
+        seen = self._seen.get(world_id)
+        speed = None
+        if seen is not None and now > seen[0] and done >= seen[1]:
+            current = (done - seen[1]) / (now - seen[0])
+            before = self.live.get(world_id)
+            speed = current if before is None or before.speed is None else 0.7 * before.speed + 0.3 * current
+        if seen is None or now - seen[0] >= 1:
+            self._seen[world_id] = (now, done)
+        elif world_id in self.live:
+            speed = self.live[world_id].speed
+        self.live = {**self.live, world_id: Live(int(done), int(size), speed, state, peer)}
+
+    def finish_live(self, world_id):
+        world_id = str(world_id).lower()
+        self.live = {k: v for k, v in self.live.items() if k != world_id}
+        self._seen.pop(world_id, None)
+
+    # Reading --------------------------------------------------------------------------------------
+    def steps(self, world_id):
+        return list((self.worlds.get(str(world_id).lower()) or {}).get("steps") or [])
+
+    def last(self, world_id):
+        steps = self.steps(world_id)
+        return steps[-1] if steps else None
+
+    def side(self, world_id):
+        return (self.worlds.get(str(world_id).lower()) or {}).get("side")
+
+    def title(self, world_id):
+        return (self.worlds.get(str(world_id).lower()) or {}).get("title")
+
+    # Disk -----------------------------------------------------------------------------------------
+    def _changed(self):
+        try:
+            self.on_change()
+        except Exception:   # noqa: BLE001
+            log.exception("The handover log could not be shown")
+
+    def _load(self):
+        if self.file is None:
+            return
+        try:
+            data = json.loads(self.file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("worlds"), dict):
+            return
+        for world_id, entry in list(data["worlds"].items())[-KEEP_WORLDS:]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("steps"), list):
+                continue
+            steps = [{"step": s["step"], "at": float(s["at"]), "detail": str(s.get("detail") or "")}
+                     for s in entry["steps"] if isinstance(s, dict) and s.get("step") in STEP_WORDS
+                     and isinstance(s.get("at"), (int, float))][-KEEP_STEPS:]
+            self.worlds[str(world_id).lower()] = {
+                "sha256": entry.get("sha256") if isinstance(entry.get("sha256"), str) else None,
+                "side": entry.get("side") if entry.get("side") in ("host", "crew") else None,
+                "title": entry.get("title") if isinstance(entry.get("title"), str) else None, "steps": steps}
+
+    def _save(self):
+        if self.file is None:
+            return
+        try:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            staged = self.file.with_suffix(".tmp")
+            staged.write_text(json.dumps({"version": 1, "worlds": self.worlds}), encoding="utf-8")
+            os.replace(staged, self.file)
+        except OSError:
+            log.warning("The handover log couldn’t be written to disk")

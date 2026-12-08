@@ -95,6 +95,8 @@ class ReplicaSender:
         self.backlog = []       # keys of stopped web worlds hosted here whose last save may not have gone out
         self.seeds = {}         # world id -> Seed: stopped worlds' last saves still on their way to the crew
         self.done = {}          # world id -> sha256 of the last save a crew PC confirmed having
+        self.reports = None     # save_reports.SaveReports: sharever.app learns of each package (worlds/snapshots)
+        self.log = None         # handover_log.HandoverLog: each step, for the Save handover panel
 
     def _world(self, evidence):
         """(world, running) to copy now, or (None, False)."""
@@ -163,8 +165,10 @@ class ReplicaSender:
         def work():
             folder.mkdir(parents=True, exist_ok=True)
             travelling = getattr(self.engine, "travelling", None)   # same settings as a handover package
+            carried = getattr(self.engine, "travelling_secret", None)
             package = world_handoff.export_package(world, newest, folder, world_id=world_id, host_epoch=epoch,
-                                                   play=travelling(world.key) if callable(travelling) else None)
+                                                   play=travelling(world.key) if callable(travelling) else None,
+                                                   secret=carried(world.key) if callable(carried) else None)
             for item in folder.iterdir():  # newest only
                 if item != package.path and item.name.endswith((world_handoff.SUFFIX, ".partial")):
                     item.unlink(missing_ok=True)
@@ -184,6 +188,12 @@ class ReplicaSender:
             if package is not None:
                 self.latest[world_id] = fingerprint(package)
                 self.sent[world.key] = (package.seq, self.now())
+                self._note(world_id, "saved", "During play" if running else "Save and stop",
+                           sha256=package.sha256, title=world.title)
+                self._note(world_id, "packaged", world_handoff_size(package.size), sha256=package.sha256)
+                if running and transport is not None and offer_error is None and error is None:
+                    self._note(world_id, "offered", "To every crew PC in the world", sha256=package.sha256)
+                self._report(world_id, final=not running)
                 if not running and self.transport is not None:
                     self.seed(world_id, package.path, package.sha256, package.size, package.created_at)
                     return
@@ -218,12 +228,51 @@ class ReplicaSender:
         if current is not None:
             self._unseed(current)
         self.seeds[world_id] = Seed(world_id, Path(path), sha256, size, saved_at)
+        self._report(world_id, final=True)
         self._seed_changed()
+
+    def _note(self, world_id, step, detail="", **extra):
+        if self.log is not None:
+            try:
+                self.log.note(world_id, step, detail, side="host", **extra)
+            except Exception:   # noqa: BLE001  the panel never stops a copy
+                log.exception("A handover step couldn’t be noted")
+
+    def send_now(self, world_id):
+        """"Send copy now": offer the world's last save to the crew again at once, and tell sharever.app
+        about it again if that hadn't gone through. False when there is nothing to send."""
+        world_id = str(world_id).lower()
+        seed = self.seeds.get(world_id)
+        if seed is not None:
+            seed.state, seed.error, seed.next_try = "sending", "", 0.0
+            self._note(world_id, "retry", "Sending the copy again now", sha256=seed.sha256)
+            self._seed_changed()
+        else:
+            latest = self.latest.get(world_id)
+            if latest is None:
+                return False
+            self.done.pop(world_id, None)
+            self._seed_packed(world_id)
+            if world_id not in self.seeds:
+                return False
+        self._report(world_id, final=True)
+        return True
+
+    def _report(self, world_id, final):
+        """Queue the world's newest package for sharever.app (role "source"): only then do crew PCs see it."""
+        latest = self.latest.get(world_id)
+        if self.reports is not None and latest is not None:
+            try:
+                self.reports.source(world_id, latest, final=final)
+            except Exception:   # noqa: BLE001
+                log.exception("A save report couldn’t be queued")
 
     def confirmed(self, world_id, sha256):
         """sharever.app lists a crew copy with this SHA-256 (or a newer save made elsewhere): stop offering."""
         world_id = str(world_id).lower()
         seed = self.seeds.get(world_id)
+        if sha256 and self.done.get(world_id) != sha256 and (self.latest.get(world_id) or {}).get("sha256") == sha256:
+            self._note(world_id, "confirmed", "A crew PC verified it and can host from it", sha256=sha256)
         self.done[world_id] = sha256
         if seed is not None and (seed.sha256 == sha256 or sha256 is None):
             self._unseed(seed)
@@ -285,11 +334,14 @@ class ReplicaSender:
                     log.warning("Crew copy of a stopped world failed (%s)", type(error).__name__)
                     seed.state, seed.error = "failed", "Sharever Network couldn’t offer it. Connect tries again."
                     seed.next_try = self.now() + SEED_RETRY
+                    self._note(seed.world_id, "failed", seed.error, sha256=seed.sha256)
                 elif state == "waiting":
                     seed.state, seed.error = "waiting", "It goes out once you leave the world you’re visiting."
                     seed.next_try = self.now() + SEED_RETRY
+                    self._note(seed.world_id, "failed", seed.error, sha256=seed.sha256)
                 else:
                     seed.state, seed.error, seed.opened = "sent", "", True
+                    self._note(seed.world_id, "offered", "Waiting for a crew PC to fetch it", sha256=seed.sha256)
                 self._seed_changed()
 
             self.spawn(work, done)
@@ -412,6 +464,11 @@ class ReplicaSender:
                 self.on_change(state)
             except Exception:
                 log.exception("Replica state could not be shown")
+
+
+def world_handoff_size(size):
+    from .handover_log import size_words
+    return size_words(size)
 
 
 def fingerprint(package, saved_at=None):

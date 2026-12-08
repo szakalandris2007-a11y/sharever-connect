@@ -66,6 +66,8 @@ class Notifier(QObject):
         self.network_problem = None
         self.safe = False             # a handed-off world is with its new host: said once until it isn't
         self.copies = {}              # (transfer, direction) -> state at the last look
+        self.handovers = None         # world id -> (step, time) of its save handover's last step at the last look
+        self.handover_failed = {}     # world id -> the failure last announced: a retry failing alike stays quiet
         hosting, prep = ctx.hosting, ctx.preparation
         if hosting is not None and ctx.view is not None:
             hosting.changed.connect(self.check)
@@ -108,6 +110,7 @@ class Notifier(QObject):
         self.check_network(getattr(view.evidence, "network", None))
         self.check_handoff(view.evidence)
         self.check_transfers(view.evidence)
+        self.check_handover()
         current = self.snapshot()
         previous, self.previous = self.previous, current
         word, running, world, players = current
@@ -248,6 +251,36 @@ class Notifier(QObject):
             self.emit(Note("safe_to_shutdown", "Your world is safe with your crew.", "You can turn off your PC.",
                            "success", page=HOSTING, lifetime=8000))
         self.safe = safe
+
+    def check_handover(self):
+        """A crew world's save handover finished or stopped, on the host or on this crew PC. Steps that were
+        already there when Connect started aren't announced again."""
+        log = getattr(getattr(self.ctx, "crew", None), "log", None)
+        if log is None:
+            return
+        seen = {}
+        for world_id in list(log.worlds):
+            last = log.last(world_id)
+            if last is None:
+                continue
+            seen[world_id] = (last["step"], last["at"])
+            if self.handovers is None or self.handovers.get(world_id) == seen[world_id]:
+                continue
+            name = log.title(world_id) or "your crew world"
+            if last["step"] in ("confirmed", "ready"):
+                self.handover_failed.pop(world_id, None)
+            if last["step"] == "confirmed":
+                self.emit(Note("handover_done", f"Your crew has the latest save of {name}",
+                               "A crew PC received and verified it. Any of you can continue the world now.",
+                               "success", page=WORLDS))
+            elif last["step"] == "ready":
+                self.emit(Note("handover_received", f"The latest save of {name} is on this PC",
+                               "Received and verified. You can start the world here.", "success", page=WORLDS))
+            elif last["step"] == "failed" and self.handover_failed.get(world_id) != last["detail"]:
+                self.handover_failed[world_id] = last["detail"]
+                self.emit(Note("handover_failed", f"The save handover of {name} stopped", last["detail"], "warning",
+                               page=WORLDS))
+        self.handovers = seen
 
     def check_transfers(self, evidence):
         """One "World copy received" when a receive finishes, one "World copy failed" when a copy fails.
