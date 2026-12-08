@@ -291,6 +291,28 @@ class HostingJobs(QObject):
         """Whether an answer helped. Fire and forget."""
         return self._assistant_job(lambda: self.assistant.feedback(conversation_id, helpful), lambda *reply: None)
 
+    def admin(self, command, callback=lambda result, problem: None):
+        """Run an admin command (Players card) on the hosting thread. callback(result, problem text or "")
+        on the UI thread. Returns False (and never calls back) while a start or stop runs."""
+        if self.closed or self.busy:
+            return False
+
+        def run():
+            try:
+                reply = (self.engine.local_admin(command), "")
+            except HOST_ERRORS as error:
+                reply = (None, str(error) if isinstance(error, PrepareError)
+                         else "The server didn’t answer. Try again in a moment.")
+            except Exception:
+                reply = (None, "The server didn’t answer. Try again in a moment.")
+            self.assistant_seen.emit(callback, reply)
+
+        try:
+            self.worker.submit(run)
+        except RuntimeError:
+            return False
+        return True
+
     def world_details(self):
         """{"modIds", "settings"} of the running (or last shown) world for the Help page's context.
 
@@ -812,6 +834,64 @@ class HostingJobs(QObject):
             return self.engine.deleted_worlds(installs)
         except HOST_ERRORS:
             return []
+
+    def world_access(self, world):
+        """Its password and player limit (world_access.Access). Raises ValueError when unreadable."""
+        return self.engine.access.get(world.key)
+
+    def set_world_access(self, world, access):
+        """Keep a new password / player limit for ``world``; it applies from its next start."""
+        self.engine.access.set(world.key, access)
+        self.changed.emit()
+
+    def play_style(self, world):
+        """(pve, gamma, damage) the world runs with at its next start, or None when unknown.
+
+        A local world's choice in Connect wins; otherwise the world's own GameUserSettings.ini."""
+        from .world_access import read_play
+        from .world_config import world_settings_text
+        current = read_play(world_settings_text(world))
+        if world.studio:
+            return current
+        try:
+            access = self.world_access(world)
+        except ValueError:
+            return current
+        chosen = (access.pve, access.gamma, access.damage)
+        if current is None and None in chosen:
+            return None
+        return tuple(mine if mine is not None else found for mine, found in zip(chosen, current or chosen))
+
+    def web_max_players(self, world):
+        """A web world's player limit as Game Studio set it (its own GameUserSettings.ini), or None."""
+        from .world_access import ini_max_players
+        from .world_config import world_settings_text
+        return ini_max_players(world_settings_text(world))
+
+    def world_facts(self, world):
+        """What the Details dialog shows about a world's files: {"created", "saved" (epoch seconds or
+        None), "size" (bytes or None), "backups" (count)}."""
+        facts = {"created": None, "saved": None, "size": None, "backups": len(self.snapshots(world.key))}
+        directory = world.directory
+        try:
+            info = directory.stat()
+            facts["created"] = getattr(info, "st_birthtime", info.st_ctime)
+            size, saved = 0, None
+            for path in directory.rglob("*"):
+                if path.is_file():
+                    stat = path.stat()
+                    size += stat.st_size
+                    if path.suffix.casefold() == ".ark":
+                        saved = max(saved or 0, stat.st_mtime)
+            facts["size"], facts["saved"] = size, saved
+        except OSError:
+            pass
+        return facts
+
+    def running_with_password(self):
+        """True/False for the world running now (its run keeps what it started with); None when none."""
+        run = self.engine.run
+        return None if run is None else run.server_key is not None
 
     def web_deleted(self, world):
         """True for a world from sharever.app that was deleted there; its saves stay here."""

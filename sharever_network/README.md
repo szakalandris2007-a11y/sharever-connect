@@ -19,8 +19,8 @@ member's in-game **LAN** list, as if everyone sat in the same room.
 - **Firewall:** while running, one inbound rule allows overlay-to-overlay traffic and one allows
   the tunnel port for `sharever-netd.exe`. Both are removed on exit.
 
-Connect starts netd and coordinates it through sharever.app. When UDP hole punching fails,
-traffic goes through the Sharever relay, which only accepts short-lived tickets.
+Not yet: coordination through sharever.app (codes are exchanged by hand), relay fallback for
+routers that cannot be punched, a Windows service, Connect UI. See docs/roadmap.md, Phase 3.
 
 ## Two modes, one transport
 

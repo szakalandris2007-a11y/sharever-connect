@@ -18,7 +18,7 @@ MAJOR = _CONTRACT["contract"]
 # checked-in v2.2 export. Connect offers them only to a server that answers with contractMinor >= 3.
 MINOR = max(_CONTRACT["contractMinor"], 3)
 ADMIN_MINOR = 3
-AGENT_VERSION = "0.3.6"
+AGENT_VERSION = "0.3.8"
 COMMAND_ENDPOINTS = ("commands/claim", "commands/progress", "commands/result", "commands/reconcile")
 ENDPOINTS = ("pair/start", "pair/redeem", "heartbeat", "credential/rotate", "worlds/report", "snapshots/report",
              "worlds/players", *COMMAND_ENDPOINTS)
@@ -27,6 +27,17 @@ HANDOVER_FEATURES = ("snapshotManifest", "handoverSource", "handoverTarget")
 CLAIM_RESPONSE_LIMIT = _CONTRACT["limits"]["claimResponseMaxBytes"]
 COMMAND_TYPES = tuple(_CONTRACT["commandTypes"])
 V23_FEATURES = ("worldName",)
+# Contract v2.6: Connect asks sharever.app to start, save or stop a world (worlds/request) and lets the
+# player appear offline (presence/set). Advertised only to a site speaking 2.6 or newer.
+REQUESTS_MINOR = 6
+V26_FEATURES = ("worldRequests", "presenceVisibility")
+# Contract v2.7 (crew hosting): every crew PC keeps copies of the crew's worlds. The heartbeat says
+# which save this PC hosts last (reported.worlds[id].latestSave) and which copies it keeps
+# (reported.replicas), so sharever.app knows who can continue a world right where it stopped.
+CREW_MINOR = 7
+V27_FEATURES = ("crewReplicas",)
+PARITY_MINOR = 8                       # contract 2.8: manage worlds, crews, friends, profile and devices from Connect
+V28_FEATURES = ("appParity",)
 ADMIN_COMMAND_TYPES = ("world.players", "world.kick", "world.ban", "world.unban", "world.broadcast", "world.admins")
 
 
@@ -43,10 +54,14 @@ def _v23(node):
     if not isinstance(node, dict):
         return node
     node = {key: _v23(value) for key, value in node.items()}
+    every = [*COMMAND_TYPES, *ADMIN_COMMAND_TYPES]
+    if node.get("enum") == list(COMMAND_TYPES):
+        # A single command type too (HeartbeatResponse.uncertainCommands[].type): an uncertain admin
+        # command must not make the whole heartbeat unreadable.
+        node = {**node, "enum": every}
     items = node.get("items")
-    if node.get("type") == "array" and isinstance(items, dict) and items.get("enum") == list(COMMAND_TYPES):
-        every = [*COMMAND_TYPES, *ADMIN_COMMAND_TYPES]
-        node = {**node, "maxItems": len(every), "items": {**items, "enum": every}}
+    if node.get("type") == "array" and isinstance(items, dict) and items.get("enum") == every:
+        node = {**node, "maxItems": len(every)}
     elif node.get("type") == "array" and isinstance(items, dict) and "commandLease" in items.get("enum", ()):
         every = [*items["enum"], *(feature for feature in V23_FEATURES if feature not in items["enum"])]
         node = {**node, "maxItems": max(node.get("maxItems", 0), len(every)), "items": {**items, "enum": every}}
@@ -56,6 +71,23 @@ def _v23(node):
 # Connect validates its own requests against these schemas before sending them.
 _CONTRACT["schemas"] = _v23(_CONTRACT["schemas"])
 _CONTRACT["endpoints"]["worlds/players"] = ["PlayersReport", "{ok:true}"]
+_REPORTED = _CONTRACT["schemas"]["Heartbeat"]["properties"]["reported"]
+_FEATURES = _REPORTED["properties"]["capabilities"]["properties"]["features"]
+_FEATURES["items"]["enum"] = [*_FEATURES["items"]["enum"], *(name for name in (*V26_FEATURES, *V27_FEATURES, *V28_FEATURES)
+                                                             if name not in _FEATURES["items"]["enum"])]
+SAVE_FINGERPRINT = {
+    "type": "object", "additionalProperties": False, "required": ["sha256", "sizeBytes", "hostEpoch", "savedAt"],
+    "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                   "sizeBytes": {"type": "integer", "minimum": 1, "maximum": 68719476736},
+                   "hostEpoch": {"type": "integer", "minimum": 1, "maximum": 2**53 - 1},
+                   "savedAt": {"type": "string", "maxLength": 40}},
+}
+_REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["latestSave"] = SAVE_FINGERPRINT
+_REPORTED["properties"]["replicas"] = {
+    "type": "object", "maxProperties": 50, "propertyNames": _REPORTED["properties"]["worlds"]["propertyNames"],
+    "additionalProperties": SAVE_FINGERPRINT}
+_FEATURES["maxItems"] = max(_FEATURES.get("maxItems", 0), 16)
+_CONTRACT["errors"].setdefault("fenced", 409)   # v2.6: another PC hosts the world now
 
 _CLAIM_TOKEN = {"type": "string", "pattern": "^shvc_[0-9a-f]{64}$"}
 _COMMAND_TIME = {"type": "string", "maxLength": 40,

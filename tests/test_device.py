@@ -162,6 +162,118 @@ class DeviceTests(unittest.TestCase):
         self.assertIn("unlinked on sharever.app", self.session.connection.detail)
         self.assertFalse(self.session.check_now())  # nothing to check without a link
 
+    def test_a_web_world_change_is_reported_within_seconds(self):
+        # A world stopped in Connect must not stay "running" on sharever.app until the next heartbeat.
+        self.seed()
+        self.heartbeat(300)
+        sent = len(self.f.requests)
+        self.assertTrue(self.session.report_now())
+        self.f.advance(0)
+        self.assertEqual((len(self.f.requests), self.f.requests[-1][0]), (sent + 1, "heartbeat"))
+        self.assertTrue(self.session.report_now())             # again while that one is on its way
+        self.heartbeat(300)
+        self.f.advance(1)
+        self.assertEqual(len(self.f.requests), sent + 1)
+        self.f.advance(1)                                      # sent right after, two seconds apart
+        self.assertEqual((len(self.f.requests), self.f.requests[-1][0]), (sent + 2, "heartbeat"))
+        self.heartbeat(300)
+        self.assertTrue(self.session.report_now())
+        self.f.advance(1)
+        self.assertEqual(len(self.f.requests), sent + 2)       # at most every two seconds
+        self.f.advance(3)
+        self.assertEqual(len(self.f.requests), sent + 3)
+        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.assertFalse(self.session.report_now())            # nothing to tell without a link
+
+    def test_an_uncertain_admin_command_keeps_the_heartbeat_readable(self):
+        # A kick left uncertain must not turn every heartbeat into a protocol error (live site, 0.3.7).
+        self.seed()
+        self.heartbeat(60, uncertainCommands=[{
+            "commandId": "6f1c2b8e-2d4a-4c1e-9b7a-3e5f6a7b8c9d", "idempotencyKey": "k-1",
+            "type": "world.kick", "worldId": "313dd61d-1683-4022-a691-4919f2d121f2"}])
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+
+    def test_world_requests_and_appear_offline_are_offered_to_a_2_6_site(self):
+        def features():
+            return self.f.requests[-1][1]["reported"]["capabilities"]["features"]
+
+        changes = []
+        self.session.on_change = changes.append
+        self.session.command_worker_enabled = True
+        self.seed()
+        self.assertNotIn("worldRequests", features())
+        self.heartbeat(5, minor=5, appearOffline=True)
+        self.assertIsNone(self.session.appear_offline)          # not asked for: ignored
+        self.f.advance(5)
+        self.assertNotIn("worldRequests", features())
+        self.heartbeat(5, minor=6)
+        self.f.advance(5)
+        self.assertIn("worldRequests", features())
+        self.assertIn("presenceVisibility", features())
+        self.assertEqual(self.f.requests[-1][1]["reported"]["capabilities"]["contractMinor"], 6)
+        validate("Heartbeat", self.f.requests[-1][1])
+        before = len(changes)
+        self.heartbeat(5, minor=6, appearOffline=True)
+        self.assertIs(self.session.appear_offline, True)
+        self.assertGreater(len(changes), before)                # the switch in the sidebar follows
+        self.f.advance(5)
+        self.f.requests[-1][3](Reply(400, error="invalid_request"))   # the site refused them after all
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+        self.assertTrue(self.session.requests_refused)
+        self.assertFalse(self.session.admin_refused)            # the admin commands stay
+        self.f.advance(1)
+        self.assertNotIn("worldRequests", features())
+        self.assertIn("worldName", features())
+
+    def test_crew_copies_are_reported_to_a_2_7_site_only(self):
+        def sent():
+            return self.f.requests[-1][1]["reported"]
+
+        replica = {"d1c2b3d4-4e5f-4a6b-8c7d-9e0f1a2b3c4d": {"sha256": "a" * 64, "sizeBytes": 10, "hostEpoch": 2, "savedAt": "2026-12-08T00:00:00Z"}}
+        self.session.reported_replicas = lambda: replica
+        self.session.command_worker_enabled = True
+        self.seed()
+        self.heartbeat(5, minor=6)
+        self.f.advance(5)
+        self.assertNotIn("crewReplicas", sent()["capabilities"]["features"])
+        self.assertNotIn("replicas", sent())
+        self.heartbeat(5, minor=7)
+        self.f.advance(5)
+        self.assertIn("crewReplicas", sent()["capabilities"]["features"])
+        self.assertEqual(sent()["capabilities"]["contractMinor"], 7)
+        self.assertEqual(sent()["replicas"], replica)
+        validate("Heartbeat", self.f.requests[-1][1])
+        self.f.requests[-1][3](Reply(400, error="invalid_request"))
+        self.assertTrue(self.session.crew_refused)
+        self.assertFalse(self.session.requests_refused)        # 2.6 stays
+        self.f.advance(1)
+        self.assertNotIn("replicas", sent())
+        self.assertIn("worldRequests", sent()["capabilities"]["features"])
+        self.assertEqual(sent()["capabilities"]["contractMinor"], 6)
+
+    def test_app_parity_is_offered_to_a_2_8_site_and_falls_back_to_2_7(self):
+        def sent():
+            return self.f.requests[-1][1]["reported"]
+
+        self.session.command_worker_enabled = True
+        self.seed()
+        self.heartbeat(5, minor=7)
+        self.f.advance(5)
+        self.assertNotIn("appParity", sent()["capabilities"]["features"])
+        self.assertFalse(self.session.app_parity)
+        self.heartbeat(5, minor=8)
+        self.f.advance(5)
+        self.assertIn("appParity", sent()["capabilities"]["features"])
+        self.assertEqual(sent()["capabilities"]["contractMinor"], 8)
+        self.assertTrue(self.session.app_parity)
+        validate("Heartbeat", self.f.requests[-1][1])
+        self.f.requests[-1][3](Reply(400, error="invalid_request"))
+        self.assertTrue(self.session.parity_refused)
+        self.assertFalse(self.session.crew_refused)            # 2.7 stays
+        self.f.advance(1)
+        self.assertEqual(sent()["capabilities"]["contractMinor"], 7)
+        self.assertIn("crewReplicas", sent()["capabilities"]["features"])
+
     def test_a_refused_admin_command_list_falls_back_without_dropping_the_connection(self):
         def commands():
             return self.f.requests[-1][1]["reported"]["capabilities"]["games"]["ark_se"]["commands"]
@@ -364,8 +476,8 @@ class DeviceTests(unittest.TestCase):
                                                "credentialExpiresAt": stamp(TIME + 90 * 86400)})
         self.assertEqual(self.f.credential, Credential(ID, NEW, stamp(TIME + 90 * 86400), SCOPES, "0.2.0"))
         self.assertFalse(self.session.has_current_authorization)
-        self.f.advance(5)
-        self.assertEqual(self.f.requests[-1][2], NEW)
+        # Checked right away, not a heartbeat interval later (a minute of "Checking…" after each update).
+        self.assertEqual((self.f.requests[-1][0], self.f.requests[-1][2]), ("heartbeat", NEW))
         self.heartbeat()
         self.assertTrue(self.session.has_current_authorization)
 

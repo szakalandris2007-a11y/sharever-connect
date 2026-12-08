@@ -16,12 +16,12 @@ from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
 from ..pages import header, page
 from . import help_api
-from .common import HOME
+from .common import FRIENDS, HOME, HOSTING, NEWS, SETTINGS, WORLDS, DIAGNOSTICS, SUPPORT
 from .help_api import BROWSE_URL, COMING_SOON, QUERY_MAX, QUERY_MIN, QUESTION_MAX, allowed_link, text_blocks
 
 TITLE = "Help"
 SUBTITLE = "Quick answers first. Ask if you’re stuck."
-SEARCH_HINT = "Search help, like “friends can’t join”"
+SEARCH_HINT = "Search Connect and help, like “friends can’t join” (Ctrl+K)"
 NO_MATCHES = "No matches. Try other words, or ask below."
 BROWSE = "Browse help on sharever.app"
 ASK_OPEN = "Still stuck? Ask Sharever Help"
@@ -42,6 +42,49 @@ SCROLL_MS = 150
 HOSTING_STATES = {"Stopped": "stopped", "Checking": "checking", "Preparing": "preparing", "Starting": "starting",
                   "Hosting": "hosting", "Saving": "saving", "Stopping": "stopping",
                   "Needs attention": "needs_attention"}
+
+
+# Where things are in Connect: found by search before (and without) the help site.
+# (words, title, one line, page)
+IN_APP = (
+    (("update", "updates", "version", "new version", "upgrade", "check"), "Check for updates",
+     "Settings → About: see your version and get the newest Connect.", SETTINGS),
+    (("start", "stop", "save", "run", "host", "launch", "world"), "Start, stop or save a world",
+     "Worlds: Start, Save and stop, or Save now. Web worlds start and stop from here too.", WORLDS),
+    (("crew", "start here", "copy", "copies", "continue", "handover", "host pc offline"), "Continue your crew’s world here",
+     "Worlds → Your crew’s worlds: Start here picks up from the latest save.", WORLDS),
+    (("backup", "backups", "restore", "rollback", "lost"), "Restore a backup",
+     "Worlds → a world’s Backups: put an earlier save back.", WORLDS),
+    (("friend", "friends", "add", "handle", "invite", "join", "cant join", "can’t join"), "Friends and invites",
+     "Friends: add friends by handle, accept requests and join their worlds.", FRIENDS),
+    (("offline", "invisible", "appear offline", "hide"), "Appear offline",
+     "The switch at the bottom of the sidebar hides you from friends.", HOME),
+    (("opt out", "dont host", "don’t host", "hosting off", "my pcs"), "Don’t host on my PCs",
+     "Settings: keep crew worlds from starting on your PCs.", SETTINGS),
+    (("hosting", "server", "files", "download", "install", "ark", "prepare", "ready"), "Get this PC ready to host",
+     "Hosting: download the ARK server files and check this PC.", HOSTING),
+    (("slow", "lag", "error", "problem", "crash", "log", "logs", "diagnostics"), "Find out what’s wrong",
+     "Diagnostics: checks for this PC and logs to share with support.", DIAGNOSTICS),
+    (("news", "changes", "changelog", "what’s new", "whats new", "release"), "What’s new",
+     "News: what changed in each version of Connect.", NEWS),
+    (("support", "donate", "help us", "fund"), "Support Sharever",
+     "Sharever is free. Support keeps it running.", SUPPORT),
+)
+
+
+def in_app(query, limit=3):
+    """Connect's own places that match ``query``, best first: [(title, line, page)]."""
+    words = " ".join(re.sub(r"[^\w’' ]+", " ", query.lower()).split())
+    if len(words) < 3:
+        return []
+    scored = []
+    for index, (keys, title, line, page) in enumerate(IN_APP):
+        score = sum(2 if key == words else 1 for key in keys if key in words or (len(words) >= 4 and words in key))
+        if words in title.lower():
+            score += 2
+        if score:
+            scored.append((-score, index, (title, line, page)))
+    return [item for *_, item in sorted(scored)[:limit]]
 
 
 def problem_code(text):
@@ -80,6 +123,26 @@ class ResultRow(QWidget):
         self.open = button("Open", lambda: open_link(result.url), "secondary", "External")
         self.open.setAccessibleName(f"Open {result.title}")
         self.open.setToolTip("Opens the help page in your browser")
+        layout.addWidget(self.open, 0, Qt.AlignmentFlag.AlignVCenter)
+
+
+class PlaceRow(QWidget):
+    """A place in Connect that answers the search: Go opens it."""
+
+    def __init__(self, title, line, go):
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(18, 12, 18, 12)
+        layout.setSpacing(14)
+        words = QVBoxLayout()
+        words.setSpacing(3)
+        self.title = label(title, "row-title", wrap=True)
+        words.addWidget(self.title)
+        words.addWidget(label(line, "small", wrap=True))
+        layout.addLayout(words, 1)
+        self.open = button("Go", go, "secondary")
+        self.open.setAccessibleName(f"Go to {title}")
+        self.open.setToolTip("Opens it in Connect")
         layout.addWidget(self.open, 0, Qt.AlignmentFlag.AlignVCenter)
 
 
@@ -304,17 +367,20 @@ class HelpView(QWidget):
             self.results_card.hide()
             self.browse.hide()
             return
-        if results is None:  # search unavailable: the help site still works
+        places = in_app(self.search.text())
+        rows = [PlaceRow(title, line, lambda checked=False, page=page: self.ctx.open_view(page))
+                for title, line, page in places]
+        rows += [ResultRow(result) for result in results or ()]
+        for index, row in enumerate(rows):
+            if index:
+                self.results.addWidget(divider())
+            self.result_rows.append(row)
+            self.results.addWidget(row)
+        if results is None and not rows:  # search unavailable: the help site still works
             self.results_card.hide()
             self.browse.show()
             return
-        for index, result in enumerate(results):
-            if index:
-                self.results.addWidget(divider())
-            row = ResultRow(result)
-            self.result_rows.append(row)
-            self.results.addWidget(row)
-        self.empty.setVisible(not results)
+        self.empty.setVisible(not rows)
         self.results_card.show()
         self.browse.setVisible(not results)
 

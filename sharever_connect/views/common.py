@@ -30,6 +30,8 @@ class Context:
     feed: Any = None            # feed.FeedModel or None
     shutdown: Any = None        # shutdown.ShutdownAdapter or None
     social: Any = None          # social_qt.SocialModel or None
+    updates: Any = None         # update_qt.UpdateModel or None
+    crew: Any = None            # crew_hosting.CrewHosting or None (Start here on crew copies)
     toast: Callable = lambda *args, **kwargs: None  # in-app toast: (title, body="", tone="info", action=None)
     open_help: Callable = lambda query="", problem_code=None: None  # Help page, search prefilled
 

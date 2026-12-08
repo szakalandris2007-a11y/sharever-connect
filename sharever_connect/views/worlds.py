@@ -1,10 +1,12 @@
 """Worlds: every world kept on this PC, with one clear action each."""
 
 import uuid
+from html import escape
 from datetime import datetime
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QMenu, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QMenu, QSpinBox, QVBoxLayout, QWidget)
 
 from ..components import Dialog, Pill, Toggle, button, card, confirm, divider, icon, label, row
 from ..pages import header, page
@@ -12,6 +14,9 @@ from ..social import privacy_text
 from .common import HOSTING, SETTINGS, map_badge
 from .network import CrewWorldsCard
 from .state import ago, first_start_text, map_name, size_text
+from ..crew_hosting import saved_text
+from .web_worlds import WebWorldsCard
+from ..world_access import DEFAULT_LOCAL_PLAYERS, MAX_PLAYERS, PASSWORD_RULE, Access, valid_password
 
 REASONS = {
     "manual": "Saved by you",
@@ -134,6 +139,12 @@ class DeleteWorldDialog(Dialog):
             self.body.addWidget(self.web)
 
 
+def web_requests(ctx):
+    """True when Connect can start web worlds itself through sharever.app (contract 2.6)."""
+    social = getattr(ctx, "social", None)
+    return bool(social is not None and getattr(social, "available", False) and getattr(social, "requests", False))
+
+
 def web_world_id(world):
     """The sharever.app world id of a world from the website, or None for a world made on this PC."""
     if not world.studio:
@@ -164,6 +175,184 @@ def invite_blocked_reason(ctx, world):
     if social is None:
         return "Friends aren’t available in this build."
     return social.gate()
+
+
+ACCESS_TEXT = ("A password stops anyone who finds your world in ARK’s server list from joining. Share it with "
+               "your friends: ARK asks for it when they join. It stays on this PC and is never sent to sharever.app.")
+ACCESS_RUNNING = "Your world is running: the change applies the next time it starts."
+PLAY_SWITCHES = (
+    ("pve", "PvE: play together", "Players can’t hurt each other, each other’s dinos or bases."),
+    ("gamma", "Allow gamma", "Players may brighten dark nights and caves with the gamma console command."),
+    ("damage", "Show damage numbers", "Damage floats up as numbers from whatever you hit."),
+)
+
+
+def play_text(style):
+    """"PvE · Gamma on" for a world's (pve, gamma, damage); "" when unknown."""
+    if not style:
+        return ""
+    return f"{'PvE' if style[0] else 'PvP'} · Gamma {'on' if style[1] else 'off'}"
+
+
+class AccessDialog(Dialog):
+    """Server password and player limit for one world, kept on this PC (world_access)."""
+
+    def __init__(self, parent, world, access, running=False, style=None, web_limit=None):
+        super().__init__(parent, f"World settings · {world.title}", ACCESS_TEXT, confirm="Save")
+        self.world = world
+        self.kept = access
+        self.password = QLineEdit(access.password)
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setPlaceholderText("No password")
+        self.password.setMaxLength(32)
+        self.password.setAccessibleName("Server password")
+        self.show_password = QCheckBox("Show password")
+        self.show_password.toggled.connect(lambda shown: self.password.setEchoMode(
+            QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password))
+        self.body.addWidget(label("Server password", "row-title"))
+        self.body.addWidget(self.password)
+        self.body.addWidget(self.show_password)
+        self.body.addWidget(label(PASSWORD_RULE + " Leave it empty for no password.", "small", wrap=True))
+        self.players = QSpinBox()
+        self.players.setRange(*MAX_PLAYERS)
+        self.players.setAccessibleName("Most players at once")
+        self.body.addWidget(label("Most players at once", "row-title"))
+        if world.studio:
+            # Game Studio on sharever.app owns it, so the website and the server list always agree.
+            shown = f"{web_limit} · " if web_limit else ""
+            self.body.addWidget(label(shown + "Set in Game Studio on sharever.app.", "small", wrap=True))
+        else:
+            self.body.addWidget(self.players)
+            self.players.setValue(access.max_players or DEFAULT_LOCAL_PLAYERS)
+        # How a world made on this PC plays. Web worlds take these from Game Studio on sharever.app.
+        self.switches = {}
+        if not world.studio and style is not None:   # unknown: left as it is
+            self.body.addWidget(label("How it plays", "row-title"))
+            for field, title, hint in PLAY_SWITCHES:
+                box = QCheckBox(title)
+                box.setToolTip(hint)
+                box.setAccessibleDescription(hint)
+                box.setChecked(bool(style[[f for f, *_ in PLAY_SWITCHES].index(field)]))
+                self.switches[field] = box
+                self.body.addWidget(box)
+            self.body.addWidget(label("PvE is on for new worlds: Sharever worlds are for playing together.",
+                                      "small", wrap=True))
+        if running:
+            self.body.addWidget(label(ACCESS_RUNNING, "small", wrap=True))
+        self.problem = label("", "small", wrap=True)
+        self.problem.hide()
+        self.body.addWidget(self.problem)
+        if access.needs_password and not access.password:
+            self.problem.setText("This world had a password on its last host, and passwords never leave a PC. "
+                                 "Set it again so it can start.")
+            self.problem.show()
+
+    def access(self):
+        password = self.password.text().strip()
+        if self.world.studio:
+            players = None
+        else:
+            players = self.players.value()
+            if not self.world.studio and players == DEFAULT_LOCAL_PLAYERS:
+                players = None
+        if not self.switches:
+            return Access(password, players, self.kept.pve, self.kept.gamma, self.kept.damage)
+        return Access(password, players, *(self.switches[field].isChecked() for field, *_ in PLAY_SWITCHES))
+
+    def accept(self):
+        password = self.password.text().strip()
+        if password and not valid_password(password):
+            self.problem.setText(PASSWORD_RULE)
+            self.problem.show()
+            return
+        super().accept()
+
+
+WORKSHOP = "https://steamcommunity.com/sharedfiles/filedetails/?id="
+
+
+def _date(timestamp):
+    if timestamp is None:
+        return "Unknown"
+    return f"{datetime.fromtimestamp(timestamp).strftime('%d %b %Y')} ({ago(timestamp).lower()})"
+
+
+def pull_text(pulling):
+    """Start here's button while the latest save comes from a crew PC."""
+    progress = pulling[1] if pulling else None
+    return f"Getting the latest save… {int(progress * 100)}%" if progress is not None else "Getting the latest save…"
+
+
+def details_lines(world, facts, access, style, mods, crew=""):
+    """[(title, value)] for the Details dialog. Plain text; mods are listed separately. ``crew`` is the
+    crew copy line (CrewHosting.status), "" when there is none."""
+    if access is None:
+        players, password = "Unknown", "Unknown"
+    else:
+        players = "Set in Game Studio" if world.studio else str(access.max_players or DEFAULT_LOCAL_PLAYERS)
+        password = "On" if access.protected else "Off"
+    lines = [
+        ("Map", map_name(world.map)),
+        ("Made", "On sharever.app" if world.studio else "On this PC"),
+        ("Hosted on", "This PC"),
+        ("Created", _date(facts.get("created"))),
+        ("Last saved", _date(facts.get("saved"))),
+        ("Size on disk", size_text(facts.get("size"))),
+        ("Backups", str(facts.get("backups", 0))),
+        ("Most players", players),
+        ("Password", password),
+    ]
+    if style:
+        lines += [("Play", "PvE (together)" if style[0] else "PvP (against each other)"),
+                  ("Gamma", "Allowed" if style[1] else "Not allowed"),
+                  ("Damage numbers", "Shown" if style[2] else "Hidden")]
+    lines.append(("Mods", str(len(mods)) if mods else "None"))
+    if crew:
+        lines.append(("Crew copy", crew))
+    return lines
+
+
+class DetailsDialog(Dialog):
+    """What there is to know about one world: where it lives, its saves, how it plays and its mods."""
+
+    def __init__(self, parent, ctx, world, mods, style):
+        super().__init__(parent, world.title, "About this world on this PC.", confirm="Close", cancel=None)
+        self.setMinimumWidth(460)
+        hosting = ctx.hosting
+        facts = hosting.world_facts(world) if hosting is not None and hasattr(hosting, "world_facts") else {}
+        try:
+            access = hosting.world_access(world) if hosting is not None else None
+        except ValueError:
+            access = None
+        listing = QFrame()
+        listing.setObjectName("card")
+        rows = QVBoxLayout(listing)
+        rows.setContentsMargins(14, 8, 14, 8)
+        rows.setSpacing(6)
+        crew = getattr(ctx, "crew", None)
+        try:
+            crew_line = crew.status(str(uuid.UUID(hex=world.key))) if crew is not None and world.studio else ""
+        except Exception:
+            crew_line = ""
+        for title, value in details_lines(world, facts, access, style, mods, crew_line):
+            line = label(value, "small", wrap=True)
+            line.setAccessibleName(f"{title}: {value}")
+            rows.addLayout(row(label(title, "row-title"), None, line))
+        self.body.addWidget(listing)
+        if mods:
+            self.body.addWidget(label("Mods, in load order", "row-title"))
+            for number, name in mods[:50]:
+                if not str(number).isdigit():
+                    continue
+                # Mod names come from Steam Workshop files: escaped, never markup.
+                link = label(f'{escape(name or "Workshop item")} · <a href="{WORKSHOP}{number}">{number}</a>', "small")
+                link.setTextFormat(Qt.TextFormat.RichText)
+                link.setOpenExternalLinks(True)
+                link.setToolTip("Open its Steam Workshop page")
+                self.body.addWidget(link)
+        elif not world.studio:
+            self.body.addWidget(label("Worlds made on this PC run without mods. Add mods to a world in Game Studio "
+                                      "on sharever.app.", "small", wrap=True))
 
 
 class InviteDialog(Dialog):
@@ -310,6 +499,26 @@ class WorldsView(QWidget):
 
         self.list_card, self.list_layout = card(spacing=0, margins=(0, 0, 0, 0))
         layout.addWidget(self.list_card)
+        self.requested = set()   # world keys with a start request on its way to sharever.app
+
+        # Crew worlds this PC keeps a copy of and can continue (contract 2.7).
+        self.crew_card, crew_layout = card(spacing=0, margins=(18, 12, 18, 12))
+        crew_layout.addWidget(label("Your crew’s worlds", "row-title"))
+        crew_layout.addWidget(label("This PC keeps a copy of the latest save. When nobody hosts, start it here "
+                                    "and continue right where it stopped. One PC hosts at a time.", "small", wrap=True))
+        self.crew_rows = QVBoxLayout()
+        self.crew_rows.setSpacing(0)
+        crew_layout.addLayout(self.crew_rows)
+        self.crew_card.hide()
+        self.crew_signature = None
+        self.crew_timer = QTimer(self)
+        self.crew_timer.setInterval(500)
+        self.crew_timer.timeout.connect(self.crew_tick)
+        layout.addWidget(self.crew_card)
+
+        # Every world on sharever.app, with the site's own status (contract 2.8).
+        self.web_card = WebWorldsCard(ctx)
+        layout.addWidget(self.web_card)
 
         self.deleted = []
         self.deleted_card, deleted_layout = card(spacing=0, margins=(18, 12, 18, 12))
@@ -409,7 +618,12 @@ class WorldsView(QWidget):
         if ctx.hosting.start(world.key, None, allow_steam_family_sharing=world.allow_steam_family_sharing):
             ctx.open_view(HOSTING)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.web_card.refresh(load=True)
+
     def refresh(self, *_):
+        self.web_card.refresh()
         ctx = self.ctx
         hosting = ctx.hosting
         worlds = tuple(hosting.worlds) if hosting is not None else ()
@@ -419,7 +633,8 @@ class WorldsView(QWidget):
         reason = self.blocked_reason()
         signature = (tuple((w.key, w.title, w.map, w.has_verified_save, w.allow_steam_family_sharing, w.studio,
                             w.managed_epoch, deleted_on_web(ctx, w)) for w in worlds),
-                     current, evidence.phase if evidence else None, reason)
+                     current, evidence.phase if evidence else None, reason,
+                     web_requests(ctx), tuple(sorted(self.requested)))
         prep = ctx.preparation
         self.new.setEnabled(hosting is not None and (not reason or (prep is not None and not prep.ready)))
         self.new.setToolTip(reason or "Start a fresh world on this PC")
@@ -445,6 +660,7 @@ class WorldsView(QWidget):
         self.list_card.setVisible(bool(worlds))
         self.empty.setVisible(not worlds)
         self.refresh_deleted(tuple(w.key for w in worlds), reason)
+        self.refresh_crew()
         if signature == self.signature:
             return
         self.signature = signature
@@ -457,6 +673,87 @@ class WorldsView(QWidget):
             if index:
                 self.list_layout.addWidget(divider())
             self.list_layout.addWidget(self.world_row(world, world.key == current, word, reason))
+
+    def refresh_crew(self):
+        crew = getattr(self.ctx, "crew", None)
+        try:
+            copies = crew.copies() if crew is not None and crew.available else []
+        except Exception:   # a copy being written right now: next refresh
+            copies = []
+        starting = crew.starting if crew is not None else None
+        pulling = getattr(crew, "pulling", None) if crew is not None else None
+        signature = (tuple(copies), starting, pulling, self.ctx.hosting is not None and self.ctx.hosting.busy)
+        if signature == self.crew_signature:
+            return
+        self.crew_signature = signature
+        while self.crew_rows.count():
+            item = self.crew_rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for copy in copies[:10]:
+            line = QWidget()
+            layout = QHBoxLayout(line)
+            layout.setContentsMargins(0, 10, 0, 4)
+            layout.setSpacing(14)
+            layout.addWidget(map_badge(copy.map, 36))
+            words = QVBoxLayout()
+            words.setSpacing(2)
+            words.addWidget(label(copy.title, "row-title"))
+            when = saved_text(copy.saved_at)
+            words.addWidget(label(" · ".join(part for part in (map_name(copy.map) if copy.map else "",
+                                                                f"Your copy is {when}" if when else "Copy kept here")
+                                             if part), "small"))
+            layout.addLayout(words, 1)
+            waiting = starting == copy.world_id
+            action = button(pull_text(pulling) if waiting and pulling and pulling[0] == copy.world_id
+                            else "Starting…" if waiting else "Start here",
+                            lambda checked=False, c=copy: self.start_here(c), "primary", "Play")
+            action.setEnabled(starting is None)
+            action.setAccessibleName(f"Start {copy.title} here")
+            action.setToolTip(f"Continue {copy.title} on this PC from your copy. Your crew can join as soon as it runs.")
+            layout.addWidget(action)
+            self.crew_rows.addWidget(line)
+        self.crew_card.setVisible(bool(copies))
+
+    def start_here(self, copy, continue_from_last=False):
+        crew = getattr(self.ctx, "crew", None)
+        if crew is None:
+            return
+        if not continue_from_last and not confirm(
+                self.window(), f"Start {copy.title} here?",
+                "This PC hosts it from your copy of the latest save, and your crew can join as soon as it runs. "
+                "If someone else in the crew hosts it right now, sharever.app says so and nothing changes.",
+                "Start here"):
+            return
+
+        def done(epoch, error, code):
+            self.crew_signature = None
+            if error is None:
+                self.ctx.toast(f"Starting {copy.title} here", "sharever.app is getting this PC ready. "
+                               "It shows up in Hosting when it runs.", "success")
+            elif code == "needs_latest_save" and not continue_from_last:
+                when = saved_text(copy.saved_at).removeprefix("from ") or "your copy"
+                if confirm(self.window(), "Your copy isn’t the newest save",
+                           f"{error} If the host’s PC has been off for a while, you can continue from your copy "
+                           f"instead. Progress after {when} may be lost if the old host returns.",
+                           "Continue from my copy"):
+                    self.start_here(copy, continue_from_last=True)
+            else:
+                self.ctx.toast(f"Couldn’t start {copy.title} here", error, "error")
+            self.refresh()
+
+        crew.start_here(copy.world_id, done, continue_from_last=continue_from_last)
+        self.crew_signature = None
+        self.refresh_crew()
+        if getattr(crew, "starting", None) is not None:
+            self.crew_timer.start()
+
+    def crew_tick(self):
+        """While Start here runs (the latest save may be on its way from a crew PC), show its progress."""
+        crew = getattr(self.ctx, "crew", None)
+        self.refresh_crew()
+        if crew is None or crew.starting is None:
+            self.crew_timer.stop()
 
     def world_row(self, world, is_current, word, reason):
         line = QWidget()
@@ -475,6 +772,9 @@ class WorldsView(QWidget):
         elif world.studio:
             details.append("From sharever.app")
         details.append("Not started yet" if fresh else "Verified save" if world.has_verified_save else "Not saved yet")
+        play = play_text(self.play_style(world))
+        if play:
+            details.append(play)
         if world.allow_steam_family_sharing:
             details.append("Family Sharing on")
         mods = self.world_mods(world)
@@ -499,8 +799,16 @@ class WorldsView(QWidget):
         elif world.studio:
             layout.addWidget(Pill("Not started yet" if fresh else "Stopped", "neutral"), 0,
                              Qt.AlignmentFlag.AlignVCenter)
-            action = button("Start on website", lambda: self.ctx.open_web("/app/worlds"), "secondary", "External")
-            action.setToolTip("Worlds from sharever.app start from the website. This PC hosts it automatically.")
+            if web_requests(self.ctx):
+                waiting = world.key in self.requested
+                action = button("Starting…" if waiting else "Start",
+                                lambda checked=False, w=world: self.request_start(w), "primary", "Play")
+                action.setEnabled(not waiting)
+                action.setToolTip(f"Start {world.title}. sharever.app sends it to the PC that hosts it, "
+                                  "this one if it’s the host.")
+            else:
+                action = button("Start on website", lambda: self.ctx.open_web("/app/worlds"), "secondary", "External")
+                action.setToolTip("Worlds from sharever.app start from the website. This PC hosts it automatically.")
         else:
             layout.addWidget(Pill("Stopped", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
             action = button("Host", lambda checked=False, w=world: self.host(w), "primary", "Play")
@@ -524,6 +832,12 @@ class WorldsView(QWidget):
             menu.aboutToShow.connect(check)
             invite.triggered.connect(lambda checked=False, w=world: self.invite_friends(w))
             menu.addSeparator()
+        if not deleted:
+            locked = menu.addAction("World settings…")
+            locked.setToolTip("Password, most players, PvE, gamma and damage numbers")
+            locked.triggered.connect(lambda checked=False, w=world: self.edit_access(w))
+        about = menu.addAction("Details…")
+        about.triggered.connect(lambda checked=False, w=world: self.show_details(w))
         backups = menu.addAction("Backups…")
         backups.triggered.connect(lambda checked=False, w=world: self.show_backups(w))
         menu.addSeparator()
@@ -538,6 +852,18 @@ class WorldsView(QWidget):
         layout.addWidget(more)
         layout.addWidget(action)
         return line
+
+    def play_style(self, world):
+        hosting = self.ctx.hosting
+        if hosting is None or not hasattr(hosting, "play_style"):
+            return None
+        try:
+            return hosting.play_style(world)
+        except Exception:
+            return None
+
+    def show_details(self, world):
+        DetailsDialog(self.window(), self.ctx, world, self.world_mods(world), self.play_style(world)).exec()
 
     def world_mods(self, world):
         hosting = self.ctx.hosting
@@ -596,6 +922,25 @@ class WorldsView(QWidget):
             self.deleted_rows.addWidget(line)
         self.deleted_card.setVisible(bool(self.deleted))
 
+    def request_start(self, world):
+        social = getattr(self.ctx, "social", None)
+        if not web_requests(self.ctx) or world.key in self.requested:
+            return
+        key, title = world.key, world.title
+
+        def done(_, error):
+            self.requested.discard(key)
+            if error:
+                self.ctx.toast(f"Couldn’t start {title}", error, "error")
+            else:
+                self.ctx.toast(f"Starting {title}", "sharever.app is getting its host PC ready. "
+                               "It shows up in Hosting when it runs here.", "info")
+            self.refresh()
+
+        if social.request_world(web_world_id(world), "start", done):
+            self.requested.add(key)
+            self.refresh()
+
     def invite_friends(self, world):
         social = getattr(self.ctx, "social", None)
         if invite_blocked_reason(self.ctx, world):
@@ -616,6 +961,31 @@ class WorldsView(QWidget):
                            "warning" if error else "success")
 
         social.invite(web_world_id(world), chosen, done)
+
+    def edit_access(self, world):
+        hosting = self.ctx.hosting
+        if hosting is None or not hasattr(hosting, "world_access"):
+            return
+        try:
+            access = hosting.world_access(world)
+        except ValueError:
+            access = Access()     # unreadable: whatever is saved now replaces it
+        evidence = hosting.evidence
+        running = bool(evidence is not None and evidence.process_running and evidence.world == world.key)
+        style = hosting.play_style(world) if hasattr(hosting, "play_style") else None
+        limit = hosting.web_max_players(world) if world.studio and hasattr(hosting, "web_max_players") else None
+        dialog = AccessDialog(self.window(), world, access, running, style, limit)
+        if dialog.exec() != Dialog.DialogCode.Accepted:
+            return
+        try:
+            hosting.set_world_access(world, dialog.access())
+        except (OSError, ValueError):
+            self.ctx.toast("Couldn’t save the settings", "Check that your drive is available and try again.",
+                           "warning")
+            return
+        self.signature = None      # the row shows PvE and gamma
+        self.refresh()
+        self.ctx.toast("Saved", ACCESS_RUNNING if running else "It applies when the world starts.", "info")
 
     def show_backups(self, world):
         BackupsDialog(self.window(), self.ctx, world).exec()

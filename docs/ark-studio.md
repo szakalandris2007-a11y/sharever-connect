@@ -2,7 +2,7 @@
 
 ## Authoritative inputs
 
-The execution catalog is generated from Sharever Community Edition source `270e40d4af6849ef45aa1007be0b9e564af299e0`. It includes all 363 documented settings, 17 parameterless launch switches, and 12 map IDs. The projection preserves file, section, key, type, repeatability, documented ranges and defaults. Generate it from the pinned web checkout with `scripts/import_ark_studio.py`. The current generated Connect v2.2 schema matches the existing repository snapshot.
+The execution catalog is generated from Sharever Community Edition source `270e40d4af6849ef45aa1007be0b9e564af299e0`. It includes all 363 documented settings, 17 parameterless launch switches, and 12 map IDs. The projection preserves file, section, key, type, repeatability, documented ranges and defaults. Generate it from the pinned web checkout with `scripts/import_ark_studio.py`. The current generated Connect v2.2 schema matches the existing repository snapshot. [Sharever Web project](https://lovable.dev/projects/2bd44cf8-6bc6-4f35-b7eb-70c617654d58)
 
 `Preparation.parse`, `Configuration.parse` and `Start.parse` consume the existing command payloads with the caller's world ID, revision and host epoch. The engine is independent of Qt. An upstream controller supplies a current authorized scope before calling the Studio start entry point. The normal desktop Start action continues to run local worlds. A Studio install with an applied configuration is fenced from that local action. The prepared server remains Steam app `376030` on public, build `21241282`.
 

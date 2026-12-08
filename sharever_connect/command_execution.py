@@ -9,6 +9,7 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from .ark_hosting import DELETED_ON_WEB, HOST_ERRORS, Phase
+from .ark_process import uses_executable
 from .ark_local_protocol import AdminAction, AdminCommand, chat_message, steam_id
 from .ark_studio import Start, StudioEngine
 from .ark_studio_config import Configuration, Preparation, _identity, _ids, _keys
@@ -163,6 +164,13 @@ _SUCCESS = {
 }
 
 
+ALREADY_STOPPED = "Already stopped: no server for this world runs on this PC."
+
+
+class _AlreadyStopped(Exception):
+    """world.stop for a world whose server isn't running here (closed, crashed, stopped in Connect)."""
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -194,7 +202,10 @@ class Execution:
             if claim.kind in ADMIN_KINDS:
                 detail, report = self._admin(claim, payload, lease)
                 return Outcome("succeeded", detail, report)
-            report = self._perform(claim, payload, lease, allow_install=allow_install)
+            try:
+                report = self._perform(claim, payload, lease, allow_install=allow_install)
+            except _AlreadyStopped:
+                return Outcome("succeeded", ALREADY_STOPPED, None)
             return Outcome("succeeded", _SUCCESS[claim.kind], report)
         except (PrepareCancelled, UncertainOperation):
             if claim.kind in SAFE_TO_FAIL:
@@ -315,6 +326,9 @@ class Execution:
             if (active is None or active.world_id != scope.world_id or active.epoch != scope.epoch
                     or active.revision > scope.revision):
                 raise PrepareError("The active server belongs to a different world or host epoch.")
+        elif kind == "world.stop" and not uses_executable(world.executable):
+            # Nothing to stop, and no ARK runs from this install: the site's "stop" is already true.
+            raise _AlreadyStopped
         elif kind != "world.backup":
             raise PrepareError("This world is not running on this PC.")
         check_cancel(lease)

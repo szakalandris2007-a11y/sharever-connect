@@ -13,6 +13,7 @@ from .feed import allowed_link
 TAGS = {"release": ("Release", "accent"), "update": ("Update", "neutral"), "community": ("Community", "success")}
 EMPTY = "No news right now. Check back soon."
 CLAMP_LINES = 4
+POINTS_SHOWN = 5   # points of a "what's new" shown before Read more
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")
 
@@ -36,6 +37,25 @@ def relative_date(day, today=None):
         months = days // 30
         return "1 month ago" if months == 1 else f"{months} months ago"
     return exact_date(day)
+
+
+def whats_new(layout, sections, limit=None):
+    """Add "New / Better / Fixed" headings with short points to ``layout``. Returns the point labels.
+    ``limit``: at most this many points in all (the rest stays behind "Read more")."""
+    points = []
+    for heading, items in sections:
+        title = label(heading, "row-title")
+        title.setAccessibleName(f"{heading}:")
+        layout.addWidget(title)
+        for item in items:
+            point = label(f"•  {item}", "small", wrap=True)
+            point.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(point)
+            points.append((title, point))
+    if limit is not None:
+        for index, (title, point) in enumerate(points):
+            point.setVisible(index < limit)
+    return points
 
 
 def open_link(url):
@@ -65,7 +85,9 @@ class NewsCard(QWidget):
         layout.addWidget(self.title)
         self.body = label(item.body, "muted", wrap=True)
         self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.body.setVisible(bool(item.body))
         layout.addWidget(self.body)
+        self.points = whats_new(layout, item.sections, POINTS_SHOWN)
         actions = QHBoxLayout()
         actions.setSpacing(16)
         self.more = button("Read more", self.toggle, "link")
@@ -87,6 +109,8 @@ class NewsCard(QWidget):
         return self.line_height() * CLAMP_LINES + 2
 
     def needs_more(self):
+        if self.item.sections:
+            return len(self.points) > POINTS_SHOWN
         width = max(self.width() - 44, 360)  # the card's inner width; the label's own may lag a layout pass
         # Half a line of slack: a body of exactly four lines fits and needs no "Read more".
         return self.body.heightForWidth(width) > self.clamped_height() + self.line_height() // 2
@@ -95,6 +119,15 @@ class NewsCard(QWidget):
         long = self.needs_more()
         self.more.setVisible(long)
         self.more.setText("Show less" if self.expanded else "Read more")
+        if self.item.sections:
+            shown = len(self.points) if self.expanded else POINTS_SHOWN
+            headings = {}
+            for index, (title, point) in enumerate(self.points):
+                point.setVisible(index < shown)
+                headings[title] = headings.get(title, False) or index < shown
+            for title, visible in headings.items():
+                title.setVisible(visible)
+            return
         self.motion.floor = self.clamped_height()
         if self.motion.running:
             return  # the fold is on its way; it lands on the right height
@@ -103,7 +136,7 @@ class NewsCard(QWidget):
     def toggle(self):
         self.expanded = not self.expanded
         self.more.setText("Show less" if self.expanded else "Read more")
-        if self.needs_more():
+        if self.needs_more() and not self.item.sections:
             self.motion.set_open(self.expanded)  # unfolds and folds the text smoothly
         self.clamp()
 

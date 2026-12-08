@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from . import SITE_ORIGIN
 from .components import (
-    ASSETS, COLORS, TOKENS, TONES, Dialog, Dot, ToastHost, button, confirm, dialog, divider, icon, label, mark_pixmap,
+    ASSETS, COLORS, TOKENS, TONES, Dialog, Dot, ToastHost, Toggle, button, confirm, dialog, divider, icon, label, mark_pixmap,
 )
 from .device_session import ConnectionState
 from .local import Event, Preferences, StateError
@@ -23,6 +23,8 @@ from .views.common import (
     save_now,
 )
 from .views.diagnostics import DiagnosticsView
+from .update_qt import UpdateModel
+from .updates import install_after_exit
 from .views.feed import FeedModel
 from .views.friends import FriendsView
 from .views.games import GamesView
@@ -40,6 +42,9 @@ from .views.support import SupportView
 from .views.state import CrewWorldsModel, DeviceModel, HandoffModel, HostingView, PreparationModel, TransferModel
 from .views.ui_state import UiState
 from .views.worlds import WorldsView
+
+UPDATE_PROMISE = ("Nothing will be lost: your worlds, saves, this PC’s link to sharever.app and your settings "
+                  "stay as they are. Connect closes, updates and opens again in about a minute.")
 
 # (page, name) in the order the sidebar shows them. Page numbers never change; new pages are appended.
 NAVIGATION = ((HOME, "Home"), (WORLDS, "Worlds"), (FRIENDS, "Friends"), (GAMES, "Games"), (HOSTING, "Hosting"), (NEWS, "News"),
@@ -119,6 +124,11 @@ class MainWindow(QMainWindow):
         folder = getattr(store, "path", None)
         self.ctx.social = social
         self.ctx.feed = FeedModel(Path(folder).parent if folder else None, self, ui=self.ui)
+        # Downloaded updates live next to the state folder, in Connect's "updates" folder.
+        self.ctx.updates = UpdateModel(Path(folder).parent.parent / "updates" if folder else None, self)
+        self.ctx.updates.changed.connect(self.update_changed)
+        self.update_told = None          # the version a toast already announced
+        self.update_requested = False    # the user clicked Update: install once it's downloaded
         self.ctx.notifier = Notifier(self.ctx, self.ui, self.deliver, self)
         self.ctx.firewall = FirewallPrompt(self.ctx, self) if hosting is not None else None
         self.ctx.crew_worlds = CrewWorldsModel(hosting) if hosting is not None else None
@@ -227,6 +237,10 @@ class MainWindow(QMainWindow):
         self.news_dot.setParent(self.nav[NEWS])
         self.news_dot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.news_dot.hide()
+        # Ctrl+K: search Connect and the help pages from anywhere.
+        find = QShortcut(QKeySequence("Ctrl+K"), self)
+        find.activated.connect(self.open_search)
+        self.shortcuts.append(find)
         self.help_button = button("Help", lambda: self.open_view(HELP), "nav")
         self.help_button.setCheckable(True)
         self.help_button.setIconSize(QSize(18, 18))
@@ -265,6 +279,12 @@ class MainWindow(QMainWindow):
         words.addWidget(self.account_title)
         words.addWidget(self.account_detail)
         chip.addLayout(words, 1)
+        self.offline = Toggle("Appear offline")
+        self.offline.setToolTip("Appear offline: friends see you as offline. You can still host and play.")
+        self.offline.toggled.connect(self.change_appear_offline)
+        self.offline.hide()
+        self.offline_busy = False
+        chip.addWidget(self.offline)
         side.addWidget(self.account)
         return sidebar
 
@@ -280,6 +300,42 @@ class MainWindow(QMainWindow):
         self.account_detail.setText(headline)
         self.account.setToolTip(detail)
         self.account.setAccessibleName(f"Sharever account: {headline}. {detail}")
+        self.update_offline()
+
+    def update_offline(self):
+        """The Appear offline switch: shown once sharever.app takes it from Connect (contract 2.6)."""
+        social = self.ctx.social
+        usable = bool(social is not None and social.available and getattr(social, "requests", False))
+        self.offline.setVisible(usable and not getattr(self, "compact", False))
+        if usable and not self.offline_busy:
+            hidden = getattr(social.session, "appear_offline", None) is True
+            self.offline.blockSignals(True)
+            self.offline.setChecked(hidden)
+            self.offline.blockSignals(False)
+            if hidden:
+                self.account_detail.setText("Appearing offline")
+
+    def change_appear_offline(self, value):
+        social = self.ctx.social
+        if social is None or not getattr(social, "requests", False) or self.offline_busy:
+            self.update_offline()
+            return
+
+        def done(result, error):
+            self.offline_busy = False
+            self.offline.setEnabled(True)
+            if error:
+                self.toasts.show("Couldn’t change how friends see you", error, "error")
+            elif type(result) is bool:
+                social.session.appear_offline = result
+            self.update_account()
+
+        self.offline_busy = True
+        self.offline.setEnabled(False)
+        if not social.set_appear_offline(value, done):
+            self.offline_busy = False
+            self.offline.setEnabled(True)
+            self.update_offline()
 
     def update_live(self, *_):
         view = self.ctx.view
@@ -331,6 +387,12 @@ class MainWindow(QMainWindow):
         view = self.views[index] if hasattr(self, "views") else None
         if view is not None and hasattr(view, "refresh"):
             QTimer.singleShot(0, self, view.refresh)
+
+    def open_search(self):
+        self.open_view(HELP)
+        search = self.views[HELP].search
+        search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        search.selectAll()
 
     def open_help(self, query="", problem_code=None, origin="help"):
         """Help with the search already typed in, from a problem banner or Diagnostics."""
@@ -399,6 +461,7 @@ class MainWindow(QMainWindow):
             control.style().polish(control)
         self.account_title.setVisible(not compact)
         self.account_detail.setVisible(not compact)
+        self.update_offline()
         self.update_live()
         if hasattr(self, "news_dot"):
             self.update_news_dot()
@@ -578,6 +641,86 @@ class MainWindow(QMainWindow):
             Dialog(self, "Connect needs to stay open", detail, confirm="OK", cancel=None).exec()
             return
         self.finish_exit()
+
+    # Updates ---------------------------------------------------------------------------------
+    def update_blocked(self):
+        """Why Connect can't close for an update right now, or ""."""
+        if self.preparation and self.preparation.busy:
+            return "Let the server files download finish first. Connect closes while it updates."
+        transfers = self.ctx.transfers
+        if transfers is not None and transfers.moving():
+            return "Wait until the world copy has finished. Connect closes while it updates."
+        if self.hosting is not None and self.hosting.busy:
+            return "Wait until Connect has finished with your world. Connect closes while it updates."
+        activity = self.activity()
+        if activity == HostActivity.ACTIVE:
+            return "Save and stop your world first. Connect closes while it updates."
+        if activity != HostActivity.IDLE:
+            return "Connect couldn’t confirm that no world is running. Check Hosting first."
+        return ""
+
+    def update_changed(self):
+        updates = self.ctx.updates
+        if updates.state == "available" and updates.version != self.update_told:
+            self.update_told = updates.version
+            if self.isVisible() and self.preferences.update_later != updates.version:
+                QTimer.singleShot(0, self, lambda version=updates.version: self.offer_update_popup(version))
+            else:
+                self.ctx.toast(f"Sharever Connect {updates.version} is available",
+                               "Update from Settings. Your link and settings stay as they are.", "info",
+                               ("Update…", lambda: self.open_view(SETTINGS)))
+        if updates.state == "ready" and self.update_requested:
+            self.install_update()
+        elif updates.state == "failed":
+            self.update_requested = False
+
+    def offer_update_popup(self, version):
+        """Once per version: what's new and that nothing is lost. "Later" isn't asked again for it."""
+        updates = self.ctx.updates
+        if updates.state != "available" or updates.version != version:
+            return
+        notes = updates.update.notes if updates.update is not None else ""
+        sections = updates.update.sections if updates.update is not None else ()
+        dialog = Dialog(self, f"Sharever Connect {version} is ready", UPDATE_PROMISE,
+                        confirm="Update now", cancel="Later")
+        if sections:
+            from .views.news import whats_new
+            whats_new(dialog.body, sections)
+        elif notes:
+            dialog.body.addWidget(label("What’s new", "row-title"))
+            dialog.body.addWidget(label(notes, "small", wrap=True))
+        if dialog.exec() == Dialog.DialogCode.Accepted:
+            self.start_update()
+        else:
+            self.change_preference("update_later", version)
+
+    def start_update(self):
+        """The user's click: download if needed, then close and install."""
+        updates = self.ctx.updates
+        blocked = self.update_blocked()
+        if blocked:
+            Dialog(self, "Update after your world stops", blocked, confirm="OK", cancel=None).exec()
+            return False
+        self.update_requested = True
+        if updates.state == "ready":
+            return self.install_update()
+        return updates.start_download()
+
+    def install_update(self):
+        updates = self.ctx.updates
+        self.update_requested = False
+        blocked = self.update_blocked()
+        if blocked:   # something started while the update downloaded
+            Dialog(self, "Update downloaded", blocked + " Then choose Install update in Settings.",
+                   confirm="OK", cancel=None).exec()
+            return False
+        if updates.file is None or not install_after_exit(updates.file):
+            Dialog(self, "Couldn’t start the update",
+                   "Download it from sharever.app instead. Your link and settings stay as they are.",
+                   confirm="OK", cancel=None).exec()
+            return False
+        self.finish_exit()
+        return True
 
     def finish_exit(self):
         self.quitting = True

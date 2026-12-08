@@ -346,7 +346,7 @@ class HomeView(QWidget):
             self.primary.setText("Get this PC ready")
             return "Download server files to host worlds from this PC." if linked else None
         self.world_title.setText("No world running right now")
-        self.world_meta.setText("Start one of your worlds and your crew can hop in.")
+        self.world_meta.setText("Start one of your worlds and your friends can hop in.")
         self.hint.setText(self.first_start_hint())
         self.hint.setVisible(bool(self.hint.text()))
         self.primary.setText("Choose a world")

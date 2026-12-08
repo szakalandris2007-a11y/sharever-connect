@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from sharever_connect.ark_hosting import Evidence, Phase
 from sharever_connect.ark_join import ClientState, JoinStage, JoinTarget
-from sharever_connect.network_link import OFF, PROBLEMS, NetworkLink, guest_port_map, summarize
+from sharever_connect.network_link import (OFF, PROBLEMS, UNSTABLE_HOLD, NetworkLink, NetworkMember, NetworkStatus,
+                                           WorldNetwork, guest_port_map, steady_warnings, summarize)
 
 WORLD_KEY = "a" * 32
 WORLD_ID = str(uuid.UUID(hex=WORLD_KEY))
@@ -200,6 +201,63 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summarize(None), OFF)
 
 
+class UnstableHoldTests(unittest.TestCase):
+    """One slow ping makes netd call a link unstable for a minute; Connect waits until it lasts longer."""
+
+    def status(self, *members):
+        return NetworkStatus(state="running", worlds=(WorldNetwork(world="w1", role="host", members=members),),
+                             members=members)
+
+    def member(self, name, *warnings, device="dev-1"):
+        return NetworkMember(name=name, state="connected", path="direct", ping_ms=18, loss_percent=0,
+                             rating="ok" if "unstable" in warnings else "good", warnings=warnings,
+                             device_id=device, jitter_ms=95 if "unstable" in warnings else 3)
+
+    def test_a_short_spike_is_not_shown(self):
+        since = {}
+        status, since = steady_warnings(self.status(self.member("Ann", "unstable")), since, 100.0)
+        shown = status.worlds[0].members[0]
+        self.assertEqual((), shown.warnings)
+        self.assertEqual("good", shown.rating)
+        self.assertEqual((), status.members[0].warnings)
+        status, since = steady_warnings(self.status(self.member("Ann", "unstable")), since,
+                                        100.0 + UNSTABLE_HOLD - 1)
+        self.assertEqual((), status.worlds[0].members[0].warnings)
+
+    def test_a_lasting_problem_is_shown(self):
+        since = {}
+        for now in (100.0, 130.0, 160.0, 100.0 + UNSTABLE_HOLD):
+            status, since = steady_warnings(self.status(self.member("Ann", "relay", "unstable")), since, now)
+        shown = status.worlds[0].members[0]
+        self.assertEqual(("relay", "unstable"), shown.warnings)
+        self.assertEqual("ok", shown.rating)
+
+    def test_the_clock_restarts_when_the_link_settles(self):
+        since = {}
+        _, since = steady_warnings(self.status(self.member("Ann", "unstable")), since, 0.0)
+        _, since = steady_warnings(self.status(self.member("Ann")), since, 50.0)
+        self.assertEqual({}, since)
+        status, since = steady_warnings(self.status(self.member("Ann", "unstable")), since, 80.0)
+        self.assertEqual((), status.worlds[0].members[0].warnings)
+
+    def test_members_are_tracked_apart(self):
+        since = {"dev-2": 0.0}
+        status, _ = steady_warnings(self.status(self.member("Ann", "unstable"),
+                                                self.member("Bob", "unstable", device="dev-2")), since, 100.0)
+        self.assertEqual(((), ("unstable",)), tuple(m.warnings for m in status.worlds[0].members))
+
+    def test_the_warning_names_the_numbers(self):
+        from sharever_connect.views.network import warnings_text
+        text = warnings_text(self.member("Ann", "unstable"))
+        self.assertIn("ping 18 ms", text)
+        self.assertIn("95 ms", text)
+
+    def test_jitter_is_read_from_netd(self):
+        from sharever_connect.network_link import _member
+        member = _member({"name": "Ann", "state": "connected", "quality": {"pingMs": 18, "jitterMs": 95}})
+        self.assertEqual(95, member.jitter_ms)
+
+
 class NetworkLinkTests(unittest.TestCase):
     def setUp(self):
         self.factory = Factory()
@@ -221,6 +279,16 @@ class NetworkLinkTests(unittest.TestCase):
         self.link.stop_host()
         self.assertEqual(self.factory.supervisor.calls[-1], ("stop", None, False))  # no world left: netd stops
         self.assertEqual(self.published[-1], OFF)
+
+    def test_a_copy_session_joins_a_crew_world_only_while_a_save_comes(self):
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.assertTrue(self.link.copy_world(FRIEND))
+        self.assertEqual(self.factory.supervisor.calls[-1], ("start", FRIEND, "guest", [], None))
+        self.assertFalse(self.link.copy_world("another"))          # one at a time
+        self.link.end_copy(FRIEND)
+        self.assertEqual(self.factory.supervisor.calls[-1], ("stop", FRIEND, False))
+        self.link.join(FRIEND, (7777, 7778, 27015), "17777=7777,17778=7778,27016=27015")
+        self.assertFalse(self.link.copy_world(WORLD_ID))           # never next to a visit
 
     def test_host_and_visit_run_together(self):
         self.link.host(WORLD_ID, 7777, 27015)

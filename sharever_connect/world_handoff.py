@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import world_config, world_saves
+from . import world_access, world_config, world_saves
 from .ark_local_protocol import STEAM_ID
 from .ark_worlds import MAPS, current_map_file, save_stamp, valid_session_name
 from .preparation_io import PrepareError
@@ -78,6 +78,7 @@ class Package:
     server_build: str | None
     files: tuple         # ((name, size, sha256, mtime_ns), ...)
     access: dict | None = None   # {"bans": [...], "admins": [...]}: the world's own lists, or None
+    play: dict | None = None     # world_access.travelling(): players, PvE, gamma, damage, passwordProtected
 
     @property
     def key(self):
@@ -97,7 +98,7 @@ def file_digest(path, *, limit=MAX_BYTES):
     return digest.hexdigest(), size
 
 
-def export_package(world, snapshot, folder, *, world_id, host_epoch):
+def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None):
     """Write ``snapshot`` of ``world`` into ``folder`` as one package. Returns the verified Package.
 
     The snapshot is checked against its manifest first; the archive is written to a ``.partial``
@@ -123,6 +124,7 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch):
         "createdAt": snapshot.created_at, "serverBuild": snapshot.server_build,
         # Bans and in-game admins move with the world. Older Connect versions ignore this key.
         "access": world_config.access_lists(world),
+        **({"play": play} if play is not None else {}),
         "files": [{"name": name, "size": size, "sha256": digest, "mtimeNs": mtime}
                   for name, size, digest, mtime in snapshot.files],
     }
@@ -187,6 +189,8 @@ def _metadata(data):
                     and all(isinstance(value, str) and STEAM_ID.fullmatch(value) for value in ids)
                     for ids in access.values())):
         raise HandoffError("This world package is damaged.")
+    if "play" in metadata and not world_access.valid_travelling(metadata["play"]):
+        raise HandoffError("This world package is damaged.")
     expected = map_name.casefold() + ".ark"
     if not any(name.casefold() == expected for name, *_ in files):
         raise HandoffError("This world package doesn’t contain the world’s map.")
@@ -246,41 +250,114 @@ def read_package(path, *, sha256=None, size=None):
     return Package(path, digest, length, metadata["worldId"], metadata["hostEpoch"], metadata["seq"],
                    metadata["map"], metadata["title"], metadata["sessionName"], metadata["studio"],
                    metadata["settings"]["AllowSharedConnections"], metadata["createdAt"], metadata["serverBuild"],
-                   files, metadata.get("access"))
+                   files, metadata.get("access"), metadata.get("play"))
+
+
+def _holds(world, snapshot):
+    """True when the world's save files are exactly ``snapshot``'s."""
+    try:
+        current = save_stamp(world)
+    except OSError:
+        return False
+    if {name.casefold() for name, *_ in current} != {name.casefold() for name, *_ in snapshot.files}:
+        return False
+    return all(world_saves._hash(world.directory / name) == digest for name, _, digest, _ in snapshot.files)
+
+
+def _resume(world, package, server_build):
+    """Finish an import of ``package`` that an earlier try left half done (the disk filled, Connect
+    closed): its files were received here, but the world wasn't listed yet. Returns the handoff
+    Snapshot, or None when this package wasn't received before.
+
+    Only resumes when nothing happened to the world since: its files are either still the copy kept
+    just before that import, or already the received ones. Never puts an older save back."""
+    items = world_saves.snapshots(world)
+    wanted = sorted((name.casefold(), size, digest) for name, size, digest, _ in package.files)
+    received = [item for item in items if item.reason == "handoff"
+                and sorted((name.casefold(), size, digest) for name, size, digest, _ in item.files) == wanted]
+    if not received:
+        return None
+    received = received[-1]             # its seq here can differ from the package's (see install_package)
+    if any(item.seq > received.seq for item in items):
+        return None                     # the world went on here after that import
+    if _holds(world, received):
+        return received
+    before = [item for item in items if item.seq < received.seq]
+    kept = before[-1] if before else None
+    if kept is not None and kept.reason == "pre-import" and _holds(world, kept):
+        return world_saves.restore(world, received.seq, server_build=server_build, kept=kept)
+    if kept is None and not save_stamp(world):
+        return world_saves.restore(world, received.seq, server_build=server_build, kept=None)
+    return None
+
+
+def _log_import(world, package, seq, kept_seq):
+    """One line in the world's history: which package (host epoch, seq) is this PC's save now."""
+    history = Path(world.install) / "worlds" / world.key / "history.jsonl"
+    _check_path(history)
+    with history.open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"event": "import", "seq": seq, "package_seq": package.seq,
+                              "host_epoch": package.host_epoch,
+                              "sha256": package.sha256, "pre_import_seq": kept_seq,
+                              "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")},
+                             separators=(",", ":")) + "\n")
+        log.flush()
+        os.fsync(log.fileno())
+
+
+def last_import(world):
+    """(host epoch, package seq) of the newest package imported into ``world`` on this PC, or None."""
+    history = Path(world.install) / "worlds" / world.key / "history.jsonl"
+    newest = None
+    try:
+        lines = history.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict) or item.get("event") != "import":
+            continue
+        epoch, seq = item.get("host_epoch"), item.get("package_seq", item.get("seq"))
+        if type(epoch) is int and type(seq) is int and (newest is None or (epoch, seq) > newest):
+            newest = (epoch, seq)
+    return newest
 
 
 def install_package(world, package, *, server_build=None):
     """Make ``package`` the current save of ``world`` (stopped; the caller holds the install lock).
 
-    Refuses a package that isn't newer than this PC's copy. Keeps the current files first as a
-    "pre-import" snapshot, stores the package as a "handoff" snapshot with the package's seq, then
-    puts those files in place (world_saves.restore). Returns the handoff Snapshot.
+    Refuses a package that isn't newer than the last one imported here, by host epoch and then seq
+    (seq numbers count per PC, so only within one host epoch, which is one host). Whether it is newer
+    than what this PC hosted itself is the caller's check, by host epoch (ArkHosting.import_handover).
+    Keeps the current files first as a "pre-import" snapshot, stores the package as a "handoff"
+    snapshot under a seq higher than any used here (the package's own when it is), then puts those
+    files in place (world_saves.restore). Returns the handoff Snapshot.
     """
     if world.map != package.map:
         raise HandoffError("This world package is for a different map.")
-    newest = world_saves.last_seq(world)
-    if package.seq <= newest:
+    resumed = _resume(world, package, server_build)
+    if resumed is not None:
+        previous = last_import(world)
+        if previous is None or previous < (package.host_epoch, package.seq):
+            _log_import(world, package, resumed.seq, None)   # the try that stopped halfway never got here
+        return resumed
+    previous = last_import(world)
+    if previous is not None and (package.host_epoch, package.seq) <= previous:
         raise StaleHandoff("This PC already has the same or a newer save of this world.")
     current = save_stamp(world)
     kept = None
     if current:
         kept, _ = world_saves.take(world, "pre-import", server_build=server_build, stamp=current, thin=False)
-        if kept.seq >= package.seq:
-            raise StaleHandoff("This PC already has the same or a newer save of this world.")
+    seq = max(package.seq, world_saves.last_seq(world) + 1)   # A→B→A: never reuse a number used here
     with zipfile.ZipFile(package.path) as archive:
         snapshot = world_saves.receive(
-            world, package.seq, package.files, lambda name: archive.open(SAVES + name),
+            world, seq, package.files, lambda name: archive.open(SAVES + name),
             reason="handoff", server_build=package.server_build, created_at=package.created_at)
-    world_saves.restore(world, package.seq, server_build=server_build, kept=kept)
-    history = Path(world.install) / "worlds" / world.key / "history.jsonl"
-    _check_path(history)
-    with history.open("a", encoding="utf-8") as log:
-        log.write(json.dumps({"event": "import", "seq": package.seq, "host_epoch": package.host_epoch,
-                              "sha256": package.sha256, "pre_import_seq": kept.seq if kept else None,
-                              "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")},
-                             separators=(",", ":")) + "\n")
-        log.flush()
-        os.fsync(log.fileno())
+    world_saves.restore(world, seq, server_build=server_build, kept=kept)
+    _log_import(world, package, seq, kept.seq if kept else None)
     if current_map_file(world, save_stamp(world)) is None:
         raise HandoffError("The imported world files did not verify.")
     return snapshot

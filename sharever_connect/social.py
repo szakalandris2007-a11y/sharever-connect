@@ -6,6 +6,7 @@ names and ids are never logged: errors carry only a code and the HTTP status.
 """
 
 import json
+import logging
 import re
 import urllib.error
 import urllib.request
@@ -13,7 +14,7 @@ from dataclasses import dataclass, field
 
 from jsonschema import Draft202012Validator
 
-from .device_protocol import _CONTRACT
+from .device_protocol import _CONTRACT, REQUESTS_MINOR  # noqa: F401  (REQUESTS_MINOR for social_qt)
 
 SOCIAL_MINOR = 4  # the site answers social/* from contract 2.4 on
 PRESENCE_MINOR = 5  # friends carry presence (online, activity, world) from contract 2.5 on
@@ -30,6 +31,42 @@ ENDPOINTS = {
 }
 _SCHEMAS = {name: Draft202012Validator(_CONTRACT["schemas"][name]) for name in set(ENDPOINTS.values())}
 _REQUESTS = {path: Draft202012Validator(_CONTRACT["schemas"][_CONTRACT["endpoints"][path][0]]) for path in ENDPOINTS}
+
+# Contract 2.6 (not in the pinned v2.2 export): start, save or stop a world from Connect, and appear offline.
+_WORLD_ID = {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+_V26 = {
+    "worlds/request": (
+        {"type": "object", "additionalProperties": False, "required": ["worldId", "action", "idempotencyKey"],
+         "properties": {"worldId": _WORLD_ID, "action": {"enum": ["start", "stop", "save"]},
+                        "idempotencyKey": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"}}},
+        {"type": "object", "required": ["ok"],
+         "properties": {"ok": {"const": True}, "playRunId": _WORLD_ID, "commandId": _WORLD_ID}}),
+    "presence/set": (   # 2.6 appearOffline, 2.7 hostOptOut: one of them per call
+        {"type": "object", "additionalProperties": False, "minProperties": 1, "maxProperties": 1,
+         "properties": {"appearOffline": {"type": "boolean"}, "hostOptOut": {"type": "boolean"}}},
+        {"type": "object", "properties": {"appearOffline": {"type": "boolean"}, "hostOptOut": {"type": "boolean"}}}),
+    # 2.7 crew hosting: make this PC the host of a crew world (after its copy here is in place).
+    "worlds/claimHost": (
+        {"type": "object", "additionalProperties": False, "required": ["worldId", "idempotencyKey"],
+         "properties": {"worldId": _WORLD_ID, "idempotencyKey": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"},
+                        "continueFromLastSave": {"type": "boolean"}}},
+        {"type": "object", "required": ["ok", "hostEpoch"],
+         "properties": {"ok": {"const": True}, "hostEpoch": {"type": "integer", "minimum": 1, "maximum": 2**53 - 1},
+                        "playRunId": _WORLD_ID}}),
+}
+from .parity import SECRET_KEYS, V28  # noqa: E402  contract 2.8, appParity
+_V26 = {**_V26, **V28}
+for _path, (_request, _reply) in _V26.items():
+    _REQUESTS[_path] = Draft202012Validator(_request)
+    _SCHEMAS[_path] = Draft202012Validator(_reply)
+_LATEST = Draft202012Validator({
+    "type": "object", "required": ["sha256", "sizeBytes", "hostEpoch"],
+    "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                   "sizeBytes": {"type": "integer", "minimum": 1, "maximum": 68719476736},
+                   "hostEpoch": {"type": "integer", "minimum": 1, "maximum": 2**53 - 1},
+                   "savedAt": {"type": "string", "maxLength": 40}}})
+WORLD_ACTIONS = ("start", "stop", "save")
+log = logging.getLogger(__name__)
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _INVITE_CODE = re.compile(r"[0-9a-fA-F]{32}")
 _HANDLE = re.compile(r"[A-Za-z0-9_.-]{1,40}")
@@ -39,10 +76,12 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f​-‏‪-‮⁦-⁩]")
 class SocialError(Exception):
     """A failed social call: ``code`` (the site's error word, "network" or "bad_answer") and the HTTP status."""
 
-    def __init__(self, code, status=None):
+    def __init__(self, code, status=None, latest=None):
         super().__init__(code)
         self.code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else "server_error"
         self.status = status if type(status) is int else None
+        # needs_latest_save (2.7): the world's latest save {"sha256", "sizeBytes", "hostEpoch", "savedAt"}
+        self.latest = latest if _LATEST.is_valid(latest) else None
 
 
 MESSAGES = {
@@ -56,6 +95,29 @@ MESSAGES = {
     "bad_answer": "Sharever sent an answer Connect couldn’t read. Updating Connect may help.",
     "invalid_request": "Sharever didn’t accept that. Check it and try again.",
 }
+
+
+def drop_unreadable(schema, doc, where=""):
+    """``doc`` without the list entries that don't match ``schema`` (one odd friend or crew member
+    shouldn't hide the whole page). Nested lists are pruned first. Logs only how many were dropped."""
+    if not isinstance(doc, dict) or not isinstance(schema, dict):
+        return doc
+    doc = dict(doc)
+    for key, sub in (schema.get("properties") or {}).items():
+        items = sub.get("items") if isinstance(sub, dict) and sub.get("type") == "array" else None
+        if not isinstance(items, dict) or not isinstance(doc.get(key), list):
+            continue
+        check = Draft202012Validator(items)
+        kept = []
+        for item in doc[key]:
+            item = drop_unreadable(items, item, f"{where}{key}.")
+            if check.is_valid(item):
+                kept.append(item)
+        if len(kept) != len(doc[key]):
+            log.warning("Dropped %d unreadable %s entries from a Sharever answer", len(doc[key]) - len(kept),
+                        where + key)
+        doc[key] = kept
+    return doc
 
 
 def message(error, action="", overrides=None):
@@ -212,11 +274,11 @@ class SocialClient:
                 doc = json.loads(error.read(4096) or b"{}")
                 code = doc.get("error") if isinstance(doc, dict) else None
             except (ValueError, OSError):
-                code = None
+                doc, code = None, None
             if error.code in (401, 429):   # whatever the reason given (revoked, unknown device, rate limit)
                 code = "unauthorized" if error.code == 401 else "rate_limited"
             raise SocialError(code or {403: "forbidden", 404: "not_found", 409: "conflict"}.get(
-                error.code, "server_error"), error.code) from None
+                error.code, "server_error"), error.code, doc.get("latest") if isinstance(doc, dict) else None) from None
         except (urllib.error.URLError, OSError, TimeoutError, ValueError):
             raise SocialError("network") from None
         try:
@@ -226,8 +288,11 @@ class SocialClient:
         except ValueError:
             raise SocialError("bad_answer", status) from None
         if isinstance(doc, dict) and doc.get("error"):
-            raise SocialError(str(doc["error"]), status)
-        if not _SCHEMAS[ENDPOINTS[path]].is_valid(doc):
+            raise SocialError(str(doc["error"]), status, doc.get("latest"))
+        schema = _SCHEMAS[ENDPOINTS.get(path, path)]   # 2.6 paths keep their reply schema under the path
+        if not schema.is_valid(doc):
+            doc = drop_unreadable(schema.schema, doc)
+        if not schema.is_valid(doc):
             raise SocialError("bad_answer", status)
         return doc
 
@@ -264,6 +329,48 @@ class SocialClient:
         if not all(isinstance(value, str) and _UUID.fullmatch(value) for value in (world_id, user_id)):
             raise SocialError("invalid_request")
         self._post("worlds/invite", {"worldId": world_id, "userId": user_id})
+
+    def request_world(self, world_id, action, key):
+        """Ask sharever.app to start, save or stop a world (2.6). Returns the playRunId or commandId.
+        The same ``key`` again returns the same request instead of a second one."""
+        if not isinstance(world_id, str) or not _UUID.fullmatch(world_id) or action not in WORLD_ACTIONS:
+            raise SocialError("invalid_request")
+        doc = self._post("worlds/request", {"worldId": world_id.lower(), "action": action, "idempotencyKey": key})
+        return (doc.get("playRunId") or doc.get("commandId") or "").lower()
+
+    def set_appear_offline(self, value):
+        """Appear offline to friends (2.6), or not. Returns what sharever.app now has."""
+        doc = self._post("presence/set", {"appearOffline": bool(value)})
+        if type(doc.get("appearOffline")) is not bool:
+            raise SocialError("bad_answer")
+        return doc["appearOffline"]
+
+    def set_host_opt_out(self, value):
+        """Keep crew worlds from being hosted on this player's PCs (2.7), or allow it again."""
+        doc = self._post("presence/set", {"hostOptOut": bool(value)})
+        return doc["hostOptOut"] if type(doc.get("hostOptOut")) is bool else bool(value)
+
+    def claim_host(self, world_id, key, continue_from_last=False):
+        """Make this PC the host of a crew world (2.7). Returns the new host epoch."""
+        if not isinstance(world_id, str) or not _UUID.fullmatch(world_id):
+            raise SocialError("invalid_request")
+        body = {"worldId": world_id.lower(), "idempotencyKey": key}
+        if continue_from_last:
+            body["continueFromLastSave"] = True
+        return self._post("worlds/claimHost", body)["hostEpoch"]
+
+    def parity(self, path, body=None):
+        """One contract 2.8 call (parity.V28). ``body`` keys with None are left out; settings never carry a
+        password or RCON key. Returns the checked reply."""
+        if path not in V28:
+            raise SocialError("invalid_request")
+        body = {key: value for key, value in (body or {}).items()
+                if value is not None or (path, key) == ("worlds/steam-id", "steamId")}   # null clears it
+        if isinstance(body.get("settings"), dict):
+            body["settings"] = {key: value for key, value in body["settings"].items() if key not in SECRET_KEYS}
+        if isinstance(body.get("worldId"), str):
+            body["worldId"] = body["worldId"].lower()
+        return self._post(path, body)
 
     def members(self, world_id):
         if not isinstance(world_id, str) or not _UUID.fullmatch(world_id):

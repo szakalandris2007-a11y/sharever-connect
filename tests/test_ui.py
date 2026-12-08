@@ -180,6 +180,131 @@ class ScreenTests(unittest.TestCase):
     def buttons(self, widget, text):
         return [item for item in widget.findChildren(QPushButton) if item.text() == text]
 
+    def offer_update(self, window, state="available", popup=False):
+        from sharever_connect.updates import Update
+
+        updates = window.ctx.updates
+        if not popup:      # the windows here are shown: a real popup would wait for a click forever
+            window.change_preference("update_later", "9.0.0")
+        updates.update = Update("9.0.0", "https://sharever.app/x.msi", 1, "a" * 64)
+        updates.state = state
+        updates.file = self.folder / "x.msi" if state == "ready" else None
+        updates.changed.emit()
+        return updates
+
+    def test_players_card_lists_kicks_and_messages_everyone(self):
+        from sharever_connect.ark_local_protocol import AdminAction
+        from sharever_connect.components import Dialog
+
+        window = self.make(LIVE)
+        sent = []
+
+        def admin(command, callback):
+            sent.append((command.action, command.argument))
+            callback([{"steamId": "76561198000000001", "name": "Anna"}] if command.action is AdminAction.PLAYERS
+                     else None, "")
+            return True
+
+        self.hosting.admin = admin
+        self.observe(LIVE)
+        card = window.views[HOSTING].roster
+        window.open_view(HOSTING)
+        self.app.processEvents()
+        self.assertTrue(card.isVisibleTo(window.views[HOSTING]))
+        card.show_button.click()
+        self.assertEqual(card.note.text(), "1 playing now.")
+        kick, = self.buttons(card, "Kick")
+        with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
+            kick.click()
+        self.assertIn((AdminAction.KICK, "76561198000000001"), sent)
+        card.message.setText("  Server restarts   in 5 minutes ")
+        card.send.click()
+        self.assertEqual(sent[-1], (AdminAction.BROADCAST, "Server restarts in 5 minutes"))
+        self.observe(IDLE)
+        self.assertFalse(card.isVisibleTo(window.views[HOSTING]))
+
+    def test_an_update_waits_until_the_world_is_stopped(self):
+        from sharever_connect.components import Dialog
+
+        window = self.make(LIVE)
+        updates = self.offer_update(window)
+        settings = window.views[3]
+        self.assertIn("9.0.0 is available", settings.version_row.title.text())
+        update = self.buttons(settings, "Update now")
+        self.assertEqual(len(update), 1)
+        with patch.object(Dialog, "exec") as shown, patch.object(updates, "start_download") as download:
+            update[0].click()
+        download.assert_not_called()
+        shown.assert_called_once()
+        self.assertIn("Save and stop your world first", window.update_blocked())
+
+    def test_settings_always_offer_check_for_updates(self):
+        window = self.make(IDLE)
+        settings = window.views[3]
+        updates = window.ctx.updates
+        check = self.buttons(settings, "Check for updates")
+        self.assertEqual(len(check), 1)
+        self.assertTrue(check[0].isVisibleTo(settings))
+        with patch.object(updates, "check", return_value=True) as asked:
+            check[0].click()
+        asked.assert_called_once()
+        updates._checked_as("current")
+        self.assertEqual(settings.version_row.detail.text(), "You’re up to date.")
+        updates._checked_as("checking")
+        self.assertFalse(check[0].isEnabled())
+        updates._checked_as("unpublished")
+        self.assertTrue(check[0].isEnabled())
+        self.offer_update(window)
+        self.assertFalse(check[0].isVisibleTo(settings))   # "Update now" takes its place
+
+    def test_an_update_closes_connect_and_installs(self):
+        window = self.make(IDLE)
+        updates = self.offer_update(window)
+        with patch.object(updates, "start_download", return_value=True) as download:
+            self.assertTrue(window.start_update())
+        download.assert_called_once()
+        with patch("sharever_connect.window.install_after_exit", return_value=True) as install, \
+                patch.object(window, "finish_exit") as finish:
+            self.offer_update(window, "ready")              # the download finished and checked out
+        install.assert_called_once_with(self.folder / "x.msi")
+        finish.assert_called_once()
+        self.assertFalse(window.update_requested)
+
+    def test_a_new_version_asks_once_and_promises_nothing_is_lost(self):
+        from PySide6.QtWidgets import QApplication
+
+        from sharever_connect.components import Dialog
+
+        window = self.make(IDLE)
+        window.show()
+        shown = []
+
+        def answer(dialog, result):
+            def exec_(self_):
+                shown.append((self_.heading.text(), self_.detail.text()))
+                return result
+            return exec_
+
+        with patch.object(Dialog, "exec", answer(None, Dialog.DialogCode.Rejected)):
+            self.offer_update(window, popup=True)
+            QApplication.processEvents()
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0][0], "Sharever Connect 9.0.0 is ready")
+        self.assertIn("Nothing will be lost", shown[0][1])
+        self.assertEqual(window.preferences.update_later, "9.0.0")     # "Later": not asked again
+        window.update_told = None
+        with patch.object(Dialog, "exec", answer(None, Dialog.DialogCode.Accepted)):
+            self.offer_update(window, popup=True)
+            QApplication.processEvents()
+        self.assertEqual(len(shown), 1)
+        window.update_told = None
+        window.change_preference("update_later", None)
+        with patch.object(Dialog, "exec", answer(None, Dialog.DialogCode.Accepted)), \
+                patch.object(window, "start_update") as start:
+            self.offer_update(window, popup=True)
+            QApplication.processEvents()
+        start.assert_called_once()
+
     def test_live_world_is_summarized_everywhere(self):
         window = self.make(LIVE)
         home = window.views[0]
@@ -1329,7 +1454,7 @@ class ScreenTests(unittest.TestCase):
         self.assertAlmostEqual(page.meter.value, 0.42)
         current[0] = Handoff("ready", "Island Crew")
         self.observe(LIVE)
-        self.assertEqual(page.title.text(), "Ready. Finish the handover on sharever.app")
+        self.assertEqual(page.title.text(), "Ready. This PC can host it now")
         self.assertFalse(page.eyebrow.isHidden())
         self.assertIn("The adventure didn", home.eyebrow.text())
         with patch.object(window.ctx, "open_web") as web:
@@ -1371,7 +1496,7 @@ class ScreenTests(unittest.TestCase):
         self.assertFalse(page.meter.isHidden())
         self.assertAlmostEqual(page.meter.value, 0.42)
         self.handovers(window, HandoverStatus("h1", OWN_WORLD, "target", "ready", message="Ready"))
-        self.assertEqual(page.title.text(), "Ready. Finish the handover on sharever.app")
+        self.assertEqual(page.title.text(), "Ready. This PC can host it now")
         self.assertFalse(page.open.isHidden())
         self.handovers(window, HandoverStatus("h1", OWN_WORLD, "source", "failed", error="Couldn’t send the world."))
         self.assertEqual(page.title.text(), "The handoff didn’t finish")

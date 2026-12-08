@@ -351,12 +351,15 @@ def keep(items, now=None):
             days[created.date()] = item.seq  # ascending seq: the last one wins
     kept.update(days.values())
     kept.update(item.seq for item in ordered if item.reason not in AUTOMATIC)
-    # Disk cap: drop the oldest kept snapshots (never the newest) until under the cap.
+    # Disk cap: drop the oldest kept snapshots until under the cap. Never the newest, and never the
+    # newest "pre-import": this PC's own save from before a crew's or a handover's copy replaced it.
+    imported = [item.seq for item in ordered if item.reason == "pre-import"]
+    protected = {ordered[-1].seq, *imported[-1:]}
     total = sum(item.size_bytes for item in ordered if item.seq in kept)
     for item in ordered[:-1]:
         if total <= DISK_CAP_BYTES:
             break
-        if item.seq in kept:
+        if item.seq in kept and item.seq not in protected:
             kept.discard(item.seq)
             total -= item.size_bytes
     return kept

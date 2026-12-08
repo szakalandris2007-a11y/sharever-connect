@@ -64,6 +64,8 @@ class Preferences:
     # news_known is None until a feed was first seen; that first feed is a baseline with no "What's new".
     news_seen: tuple = ()
     news_known: tuple | None = None
+    # "Later" on the update popup for this version: not asked again for it (Settings still offers it).
+    update_later: str | None = None
 
 
 DEFAULTS = asdict(Preferences())
@@ -83,6 +85,8 @@ def valid_preference(key, value):
         return type(value) is int and 0 <= value < 32
     if key == "idle_world":
         return value is None or (type(value) is str and 0 < len(value) <= 200)
+    if key == "update_later":
+        return value is None or (type(value) is str and re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){2}", value) is not None)
     if key == "idle_since":
         return value is None or (type(value) in (int, float) and value > 0)
     if key in ("news_seen", "news_known"):

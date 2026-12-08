@@ -36,6 +36,7 @@ REPLICA_INTERVAL = 30 * 60   # seconds between copies while a world runs
 MIN_GAP = 2 * 60             # at most one copy per this many seconds, even after several Saves
 RETRY = 5 * 60
 INDEX = "replica.json"
+KEEP = 3                     # crew copies kept per world on a receiving PC
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,13 @@ class ReplicaState:
 
 
 class ReplicaSender:
-    """Runs on the UI thread; packing and offering run through ``spawn(work, done)``."""
+    """Runs on the UI thread; packing and offering run through ``spawn(work, done)``.
+
+    A copy goes out after every save of a web world hosted here (ARK's autosave and Save now), at
+    most one per MIN_GAP while it runs, and once more for the final save after it stopped. Each
+    package is also this PC's "latest save" for the world (``latest``), which the heartbeat reports
+    so sharever.app knows which crew copy is current (contract 2.7, crewReplicas).
+    """
 
     def __init__(self, engine, transport, folder, spawn, *, interval=REPLICA_INTERVAL, now=time.monotonic,
                  clock=time.time, on_change=lambda state: None):
@@ -58,18 +65,40 @@ class ReplicaSender:
         self.interval, self.now, self.clock, self.on_change = interval, now, clock, on_change
         self.busy = False
         self.sent = {}         # world key -> (seq, monotonic time)
+        self.latest = {}       # world id -> {"sha256", "sizeBytes", "hostEpoch", "savedAt"} of its newest package
+        self.last_world = None  # key of the web world that ran here last: its final save still goes out
         self.not_before = 0.0
+        self.paused = False    # the player turned crew copies off
         self.state = ReplicaState()
+
+    def _world(self, evidence):
+        """(world, running) to copy now, or (None, False)."""
+        run = self.engine.run
+        running = (run is not None and evidence.process_running is True
+                   and evidence.phase.name in ("READY", "PLAYING", "SAVING"))
+        if running:
+            key = run.world
+        elif (run is None and evidence.process_running is not True and evidence.phase.name == "STOPPED"
+              and self.last_world is not None):
+            # Saved and stopped (STOPPED comes after the final copy is kept): that save still goes to the crew.
+            key = self.last_world
+        else:
+            return None, False
+        world = self.engine.worlds.get(key)
+        if world is None or not world.studio or not world.managed_epoch:
+            return None, False
+        retired = getattr(self.engine, "_epoch_retired", None)
+        if callable(retired) and retired(str(uuid.UUID(hex=key)), world.managed_epoch):
+            return None, False   # another PC hosts it now: never pack or send it again
+        if running:
+            self.last_world = key
+        return world, running
 
     def tick(self, evidence):
         """Called with the current hosting evidence (UI thread)."""
-        if self.transport is None or self.busy:
+        if self.busy or self.paused:
             return
-        run = self.engine.run
-        if (run is None or evidence.process_running is not True
-                or evidence.phase.name not in ("READY", "PLAYING", "SAVING")):
-            return
-        world = self.engine.worlds.get(run.world)
+        world, running = self._world(evidence)
         if world is None:
             return
         try:
@@ -83,39 +112,63 @@ class ReplicaSender:
         seq, when = self.sent.get(world.key, (0, None))
         now = self.now()
         if newest.seq <= seq or now < self.not_before:
+            if not running and newest.seq <= seq:
+                self.last_world = None   # the final save went out
             return
-        due = when is None or now - when >= self.interval or newest.reason == "manual"
-        if not due or (when is not None and now - when < MIN_GAP):
+        if running and when is not None and now - when < MIN_GAP:
             return
         world_id = str(uuid.UUID(hex=world.key))
-        epoch = world.managed_epoch or (run.studio_scope.epoch if run.studio_scope else 1)
+        epoch = world.managed_epoch
         folder = self.folder / world_id
+        transport = self.transport
         self.busy = True
 
         def work():
             folder.mkdir(parents=True, exist_ok=True)
-            package = world_handoff.export_package(world, newest, folder, world_id=world_id, host_epoch=epoch)
+            travelling = getattr(self.engine, "travelling", None)   # same settings as a handover package
+            package = world_handoff.export_package(world, newest, folder, world_id=world_id, host_epoch=epoch,
+                                                   play=travelling(world.key) if callable(travelling) else None)
             for item in folder.iterdir():  # newest only
                 if item != package.path and item.name.endswith((world_handoff.SUFFIX, ".partial")):
                     item.unlink(missing_ok=True)
-            result = self.transport.offer_file(world_id, str(package.path))
-            if not isinstance(result, dict) or result.get("sha256") != package.sha256:
-                raise HandoffError("The shared world copy didn’t match.")
-            return package
+            if transport is None:
+                return package, None
+            try:
+                result = transport.offer_file(world_id, str(package.path))
+                if not isinstance(result, dict) or result.get("sha256") != package.sha256:
+                    raise HandoffError("The shared world copy didn’t match.")
+            except Exception as error:
+                return package, error
+            return package, None
 
-        def done(package, error):
+        def done(result, error):
             self.busy = False
+            package, offer_error = result if result is not None else (None, None)
+            if package is not None:
+                self.latest[world_id] = fingerprint(package)
+                self.sent[world.key] = (package.seq, self.now())
+            error = error or offer_error
             if error is not None:
                 log.warning("Crew copy failed (%s)", type(error).__name__)
                 self.not_before = self.now() + RETRY
+                if package is None:
+                    self.sent.pop(world.key, None)
+                else:   # packed but not shared: offer the same copy again after the pause
+                    self.sent[world.key] = (package.seq - 1, None)
                 self._set(ReplicaState(world_id, self.state.last_sent if self.state.world == world_id else None,
                                        self.state.seq if self.state.world == world_id else None, self._targets(world_id),
                                        "Couldn’t share a copy of your world with your crew. Connect tries again."))
                 return
-            self.sent[world.key] = (package.seq, self.now())
+            if transport is None:
+                return
             self._set(ReplicaState(world_id, self.clock(), package.seq, self._targets(world_id)))
 
         self.spawn(work, done)
+
+    def latest_save(self, world_id, epoch):
+        """The fingerprint of this PC's newest package of ``world_id`` at host epoch ``epoch``, or None."""
+        latest = self.latest.get(str(world_id).lower())
+        return dict(latest) if latest is not None and latest["hostEpoch"] == epoch else None
 
     def _targets(self, world_id):
         try:
@@ -138,8 +191,14 @@ class ReplicaSender:
                 log.exception("Replica state could not be shown")
 
 
+def fingerprint(package, saved_at=None):
+    """What sharever.app compares to tell whether a crew copy is the newest save (contract 2.7)."""
+    return {"sha256": package.sha256, "sizeBytes": package.size, "hostEpoch": package.host_epoch,
+            "savedAt": saved_at or package.created_at}
+
+
 class ReplicaStore:
-    """Copies of crew worlds received on this PC, newest per world. Never imported on their own."""
+    """Copies of crew worlds received on this PC: the KEEP newest per world. Never imported on their own."""
 
     def __init__(self, folder):
         self.folder = Path(folder)
@@ -147,8 +206,8 @@ class ReplicaStore:
     def accept(self, world_id, path, sha256=None, size=None):
         """Verify a received package and keep it if it is the newest copy of ``world_id``.
 
-        Returns the kept path. Refuses (StaleHandoff) a copy that isn't newer by seq and host
-        epoch; the received file is removed either way unless it was kept.
+        Returns the kept path. Refuses (StaleHandoff) a copy that isn't newer by host epoch and seq;
+        the received file is removed either way unless it was kept. Older copies beyond KEEP go.
         """
         path = Path(path)
         try:
@@ -162,38 +221,94 @@ class ReplicaStore:
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / f"{package.seq:06d}-e{package.host_epoch}-{package.sha256[:16]}{world_handoff.SUFFIX}"
             shutil.move(str(path), target)
-            index = {"version": 1, "worldId": package.world_id, "seq": package.seq, "hostEpoch": package.host_epoch,
-                     "sha256": package.sha256, "size": package.size, "file": target.name}
+            entry = {"seq": package.seq, "hostEpoch": package.host_epoch, "sha256": package.sha256,
+                     "size": package.size, "savedAt": package.created_at, "file": target.name,
+                     "title": package.title[:80], "map": package.map[:80]}
+            older = [item for item in self._index(folder) if item["file"] != target.name]
+            kept = [entry, *older][:KEEP]
             staged = folder / (INDEX + ".tmp")
-            staged.write_text(json.dumps(index), encoding="utf-8")
+            staged.write_text(json.dumps({"version": 2, "worldId": package.world_id, "copies": kept}), encoding="utf-8")
             os.replace(staged, folder / INDEX)
+            names = {item["file"] for item in kept}
             for item in folder.iterdir():
-                if item.name.endswith(world_handoff.SUFFIX) and item != target:
+                if item.name.endswith(world_handoff.SUFFIX) and item.name not in names:
                     item.unlink(missing_ok=True)
             return target
         finally:
             if path.exists():
                 path.unlink(missing_ok=True)
 
-    def newest(self, world_id):
-        """{"seq", "hostEpoch", "sha256", "size", "path"} of the kept copy, or None."""
-        folder = self.folder / str(uuid.UUID(world_id))
+    @staticmethod
+    def _index(folder):
+        """The kept copies of one world, newest first. Entries whose file is missing or changed size are left out."""
         try:
             index = json.loads((folder / INDEX).read_text(encoding="utf-8"))
-            path = folder / index["file"]
-            if (index.get("version") != 1 or "/" in index["file"] or "\\" in index["file"]
-                    or not path.is_file() or path.stat().st_size != index["size"]):
-                return None
-            return {"seq": index["seq"], "hostEpoch": index["hostEpoch"], "sha256": index["sha256"],
-                    "size": index["size"], "path": path}
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError):
+            return []
+        if not isinstance(index, dict):
+            return []
+        if index.get("version") == 1:   # 0.3.8 before crew hosting: one copy
+            index = {"copies": [{key: index.get(key) for key in ("seq", "hostEpoch", "sha256", "size", "file")}]}
+        elif index.get("version") != 2:
+            return []
+        copies = []
+        for item in index.get("copies") or ():
+            try:
+                name = item["file"]
+                if (not isinstance(name, str) or "/" in name or "\\" in name or ".." in name
+                        or type(item["seq"]) is not int or type(item["hostEpoch"]) is not int
+                        or type(item["size"]) is not int or not isinstance(item["sha256"], str)):
+                    continue
+                path = folder / name
+                if path.is_file() and path.stat().st_size == item["size"]:
+                    copies.append({**item, **{key: item.get(key) if isinstance(item.get(key), str) else None
+                                              for key in ("savedAt", "title", "map")}})
+            except (KeyError, TypeError, OSError):
+                continue
+        return copies
+
+    def newest(self, world_id):
+        """{"seq", "hostEpoch", "sha256", "size", "savedAt", "path"} of the newest kept copy, or None."""
+        folder = self.folder / str(uuid.UUID(world_id))
+        copies = self._index(folder)
+        if not copies:
             return None
+        item = copies[0]
+        return {"seq": item["seq"], "hostEpoch": item["hostEpoch"], "sha256": item["sha256"], "size": item["size"],
+                "savedAt": item["savedAt"], "title": item["title"], "map": item["map"], "path": folder / item["file"]}
+
+    def worlds(self):
+        """World ids with a kept copy on this PC."""
+        try:
+            names = [item.name for item in self.folder.iterdir() if item.is_dir()]
+        except OSError:
+            return ()
+        found = []
+        for name in sorted(names):
+            try:
+                world_id = str(uuid.UUID(name))
+            except ValueError:
+                continue
+            if world_id == name and self.newest(world_id) is not None:
+                found.append(world_id)
+        return tuple(found)
+
+    def fingerprints(self):
+        """Heartbeat ``reported.replicas`` (contract 2.7): the newest copy of each world, by world id."""
+        out = {}
+        for world_id in self.worlds()[:50]:
+            item = self.newest(world_id)
+            if item is not None and item["savedAt"]:
+                out[world_id] = {"sha256": item["sha256"], "sizeBytes": item["size"], "hostEpoch": item["hostEpoch"],
+                                 "savedAt": item["savedAt"]}
+        return out
 
     def matching(self, world_id, sha256, size):
         """The kept copy when it is exactly the package with this SHA-256 and size, else None."""
-        current = self.newest(world_id)
-        if current is None or current["sha256"] != sha256 or current["size"] != size:
-            return None
-        if world_handoff.file_digest(current["path"]) != (sha256, size):
-            return None
-        return current["path"]
+        folder = self.folder / str(uuid.UUID(world_id))
+        for item in self._index(folder):
+            if item["sha256"] == sha256 and item["size"] == size:
+                path = folder / item["file"]
+                if world_handoff.file_digest(path) == (sha256, size):
+                    return path
+        return None

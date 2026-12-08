@@ -42,6 +42,20 @@ class FeedValidationTests(unittest.TestCase):
         self.assertEqual(feed.news[0].date, date(2026, 12, 1))
         self.assertEqual(feed.games[0].features, ("Mods",))
 
+    def test_schema_2_has_versions_and_short_sections(self):
+        item = {"id": "connect-0-3-8", "date": "2026-12-08", "title": "Connect 0.3.8", "body": "", "tag": "release",
+                "version": "0.3.8", "sections": {"new": ["Start here", "Ctrl+K search"], "fixed": ["A fix"]}}
+        entry, = validate(document(schemaVersion=2, news=[item])).news
+        self.assertEqual(entry.version, "0.3.8")
+        self.assertEqual(entry.sections, (("New", ("Start here", "Ctrl+K search")), ("Fixed", ("A fix",))))
+        for odd in ({"new": ["x" * 121]}, {"later": ["x"]}, {"new": ["<b>x</b>"]}, {"new": ["x"] * 9}, ["x"]):
+            with self.subTest(odd=odd), self.assertRaises(FeedError):
+                validate(document(schemaVersion=2, news=[{**item, "sections": odd}]))
+        with self.assertRaises(FeedError):              # schema 1 stays strict
+            validate(document(news=[item]))
+        with self.assertRaises(FeedError):              # without sections a body is still needed
+            validate(document(schemaVersion=2, news=[{**item, "sections": {}}]))
+
     def test_links_only_to_sharever_pages_over_https(self):
         for good in ("https://sharever.app/", "https://sharever.app/#roadmap", "https://www.patreon.com/cw/sharever",
                      "https://patreon.com/cw/sharever/posts", "https://buymeacoffee.com/sharever"):
@@ -65,7 +79,7 @@ class FeedValidationTests(unittest.TestCase):
 
     def test_shape_is_checked_strictly(self):
         bad = [
-            document(schemaVersion=2), document(extra=1), {"schemaVersion": 1, "games": []},
+            document(schemaVersion=3), document(extra=1), {"schemaVersion": 1, "games": []},
             news(tag="rumour"), news(date="2026-13-01"), news(date="1 Dec 2026"), news(id="Has Spaces"),
             news(title=""), news(body=None), news(title="x" * 121),
             document(games=[{"id": "a", "name": "A", "status": "soon", "blurb": ""}]),
@@ -166,7 +180,7 @@ class FeedModelTests(unittest.TestCase):
 
         from PySide6.QtCore import QCoreApplication
 
-        with patch.object(feeds, "FEED_URL", "http://127.0.0.1:9/connect-feed.json"),                 self.assertNoLogs(level="DEBUG"):
+        with patch.object(feeds, "FEED_URL", "http://127.0.0.1:9/connect-feed-v2.json"),                 patch.object(feeds, "FALLBACK_URL", "http://127.0.0.1:9/connect-feed.json"),                 self.assertNoLogs(level="DEBUG"):
             started = time.monotonic()
             model = self.model(fetch=True, bundled=self.folder / "missing.json")
             self.assertTrue(model.refresh(opened=True))
@@ -312,6 +326,23 @@ class PagesTests(unittest.TestCase):
         window.ctx.feed.accept(json.dumps(document(news=[])).encode())
         self.assertTrue(window.views[NEWS].empty.isVisibleTo(window.views[NEWS]))
         self.assertEqual(window.views[NEWS].empty_text.text(), "No news right now. Check back soon.")
+
+    def test_sections_show_five_points_then_read_more(self):
+        from sharever_connect.views.common import NEWS
+        window = self.make()
+        item = {"id": "r", "date": "2026-12-08", "title": "Connect 0.3.8", "body": "", "tag": "release",
+                "version": "0.3.8", "sections": {"new": [f"New {n}" for n in range(4)],
+                                                 "fixed": [f"Fix {n}" for n in range(3)]}}
+        window.ctx.feed.accept(json.dumps(document(schemaVersion=2, news=[item])).encode())
+        window.open_view(NEWS)
+        self.app.processEvents()
+        card = window.views[NEWS].cards[0]
+        shown = [point.text() for _, point in card.points if point.isVisibleTo(card)]
+        self.assertEqual(shown, ["•  New 0", "•  New 1", "•  New 2", "•  New 3", "•  Fix 0"])
+        self.assertFalse(card.body.isVisibleTo(card))
+        self.assertTrue(card.more.isVisibleTo(card))
+        card.more.click()
+        self.assertEqual(sum(point.isVisibleTo(card) for _, point in card.points), 7)
 
     def test_whats_new_once_per_new_release_and_respects_the_switch(self):
         window = self.make()

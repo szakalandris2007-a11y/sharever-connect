@@ -45,7 +45,12 @@ product = node(root, "Product", Id="*", Name="Sharever Connect", Language="1033"
 node(product, "Package", InstallerVersion="500", Compressed="yes", Platform="x64",
      InstallScope="perUser", InstallPrivileges="limited",
      Description="Sharever Connect for Windows", Manufacturer="Sharever")
-node(product, "MajorUpgrade",
+# The new version is installed before the old one is removed (afterInstallExecute). The old version's
+# removal then leaves alone every component the new one shares with it, the "cleanup" component
+# included, so an update keeps Connect's sign-in, settings and Sharever Network's key. (With the default
+# schedule the old version was removed first, and its cleanup deleted them: every update meant linking
+# this PC again.)
+node(product, "MajorUpgrade", Schedule="afterInstallExecute",
      DowngradeErrorMessage="A newer version of Sharever Connect is already installed.")
 node(product, "MediaTemplate", EmbedCab="yes")
 node(product, "Icon", Id="ConnectIcon", SourceFile=str(icon))
@@ -60,6 +65,9 @@ node(product, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", Value="Laun
 node(product, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX", Value="1")
 node(product, "Property", Id="WixShellExecTarget", Value="[#ConnectExe]")
 node(product, "CustomAction", Id="LaunchConnect", BinaryKey="WixCA", DllEntry="WixShellExec", Impersonate="yes")
+# An update started from Connect (msiexec /passive ... SC_RELAUNCH=1) opens Connect again when it's done.
+sequence = node(product, "InstallExecuteSequence")
+node(sequence, "Custom", 'SC_RELAUNCH = "1" AND NOT REMOVE', Action="LaunchConnect", After="InstallFinalize")
 ui = node(product, "UI", Id="ShareverUI")
 for style, size, bold in (("WixUI_Font_Normal", "8", None), ("WixUI_Font_Bigger", "12", None),
                           ("WixUI_Font_Title", "9", "yes")):

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QComboBox, QGraphicsOpacityEffect, QLabel, QVBoxLa
 from ..components import SettingRow, Toggle, button, dialog, group, icon, label
 from ..device_protocol import AGENT_VERSION
 from ..pages import header, page
+from .account_card import AccountCard
 from .common import SUPPORT, LinkCard
 from . import shutdown
 from .support import SOURCE_URL, SUPPORT_LINKS
@@ -126,6 +127,7 @@ class SettingsView(QWidget):
         outer.addWidget(widget)
         header(layout, "Settings")
         self.controls = {}
+        self.account_card = None
 
         if ctx.device is not None:
             account = QWidget()
@@ -134,6 +136,8 @@ class SettingsView(QWidget):
             account_layout.setSpacing(8)
             account_layout.addWidget(label("Account", "group"))
             account_layout.addWidget(LinkCard(ctx, compact=True))
+            self.account_card = AccountCard(ctx)
+            account_layout.addWidget(self.account_card)
             layout.addWidget(account)
 
         general = []
@@ -173,11 +177,23 @@ class SettingsView(QWidget):
             if ctx.ui is not None and ctx.hosting is not None:
                 hosting_rows.append(self._auto_stop_row(ctx.ui))
                 hosting_rows.append(self._shutdown_row(ctx.ui))   # a sub-row: no divider above it
+            if ctx.social is not None:
+                hosting_rows.append(self._crew_host_row())
             layout.addWidget(group("Hosting", hosting_rows))
             prep.changed.connect(self.refresh)
 
-        about = [SettingRow(f"Sharever Connect {AGENT_VERSION}", "Free and community-driven · Windows",
-                            button("Release notes", lambda: ctx.open_web("/releases"), "ghost", "External"))]
+        self.version_row = SettingRow(f"Sharever Connect {AGENT_VERSION}", "Free and community-driven · Windows",
+                                      button("Release notes", lambda: ctx.open_web("/releases"), "ghost", "External"))
+        self.update_button = button("Update now", self.start_update, "primary")
+        self.update_button.setAccessibleName("Update Sharever Connect")
+        self.version_row.add(self.update_button)
+        self.check_button = button("Check for updates", self.check_updates, "secondary")
+        self.check_button.setToolTip("Ask sharever.app whether a newer Sharever Connect is out")
+        self.version_row.add(self.check_button)
+        about = [self.version_row]
+        if ctx.updates is not None:
+            ctx.updates.changed.connect(self.refresh_update)
+        self.refresh_update()
         self.open_source = open_source_rows(self.open_url)
         about.extend(self.open_source)
         about.append(SettingRow("All ways to support", "Patreon, Buy Me a Coffee and GitHub Sponsors",
@@ -220,6 +236,50 @@ class SettingsView(QWidget):
         row_widget.title.setBuddy(self.auto_stop)
         return row_widget
 
+    def _crew_host_row(self):
+        """Account-wide (contract 2.7): keep your crew's worlds from starting on your PCs."""
+        self.crew_host = Toggle("Don’t host on my PCs")
+        self.crew_host.toggled.connect(self.set_crew_host_opt_out)
+        self.crew_host_row = SettingRow("Don’t host on my PCs",
+                                        "Your crew’s worlds won’t start on your PCs. You still get to play, "
+                                        "and you can turn hosting back on anytime.", self.crew_host)
+        self.crew_host_row.title.setBuddy(self.crew_host)
+        self.crew_host_busy = False
+        if self.ctx.device is not None and hasattr(self.ctx.device, "changed"):
+            self.ctx.device.changed.connect(lambda *_: self.refresh_crew_host())
+        self.refresh_crew_host()
+        return self.crew_host_row
+
+    def refresh_crew_host(self):
+        social = self.ctx.social
+        usable = bool(social is not None and social.available and getattr(social, "crew", False))
+        self.crew_host_row.setVisible(usable)
+        if usable and not self.crew_host_busy:
+            self.crew_host.blockSignals(True)
+            self.crew_host.setChecked(getattr(social.session, "host_opt_out", None) is True)
+            self.crew_host.blockSignals(False)
+
+    def set_crew_host_opt_out(self, value):
+        social = self.ctx.social
+        if social is None or self.crew_host_busy:
+            return
+
+        def done(result, error):
+            self.crew_host_busy = False
+            self.crew_host.setEnabled(True)
+            if error:
+                self.ctx.toast("Couldn’t change hosting", error, "error")
+            elif type(result) is bool:
+                social.session.host_opt_out = result
+            self.refresh_crew_host()
+
+        self.crew_host_busy = True
+        self.crew_host.setEnabled(False)
+        if not social.set_host_opt_out(value, done):
+            self.crew_host_busy = False
+            self.crew_host.setEnabled(True)
+            self.refresh_crew_host()
+
     def _shutdown_row(self, ui):
         """Indented under auto-stop: only meaningful once the idle stop is on."""
         self.shutdown_pc = Toggle("Then shut down this PC")
@@ -253,13 +313,47 @@ class SettingsView(QWidget):
         self.ctx.ui.set(notifications=value)
         self.players.setEnabled(value)
 
+    def start_update(self):
+        window = getattr(self.ctx, "window", None)
+        if window is not None and hasattr(window, "start_update"):
+            window.start_update()
+
+    def check_updates(self):
+        updates = self.ctx.updates
+        if updates is not None and not updates.check() and updates.checked != "checking":
+            self.version_row.set_detail("Update checks are off in this copy of Connect.")
+
+    def refresh_update(self):
+        updates = self.ctx.updates
+        state = updates.state if updates is not None else "none"
+        if updates is not None:
+            title, detail = updates.summary()
+            self.version_row.title.setText(title)
+            self.version_row.set_detail(detail)
+        self.update_button.setVisible(state in ("available", "downloading", "ready", "failed"))
+        self.check_button.setVisible(updates is not None and not self.update_button.isVisibleTo(self)
+                                     and state not in ("available", "downloading", "ready", "failed"))
+        self.check_button.setEnabled(updates is not None and updates.checked != "checking")
+        self.update_button.setEnabled(state != "downloading")
+        self.update_button.setText({"ready": "Install update", "downloading": "Downloading…",
+                                    "failed": "Try again"}.get(state, "Update now"))
+        self.update_button.setToolTip("Connect closes, installs the update and opens again. "
+                                      "Save and stop your world first.")
+
     def remove_everything(self):
         hosting = self.ctx.hosting
         window = self.ctx.window
         remove_connect(self.window(), hosting.active if hosting is not None else (lambda: False),
                        window.finish_exit)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.account_card is not None:
+            self.account_card.refresh(load=True)
+
     def refresh(self):
+        if self.account_card is not None:
+            self.account_card.refresh()
         prep = self.ctx.preparation
         if prep is None:
             return

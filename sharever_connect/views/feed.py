@@ -24,10 +24,16 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 
 from ..local import news_ids
 
-FEED_URL = "https://sharever.app/connect-feed.json"
+FEED_URL = "https://sharever.app/connect-feed-v2.json"        # schema 2: what's new in sections
+FALLBACK_URL = "https://sharever.app/connect-feed.json"     # schema 1, for Connect 0.3.6 and older
 BUNDLED = Path(__file__).resolve().parent.parent / "assets" / "feed.json"
 CACHE_NAME = "connect-feed.json"
 SCHEMA_VERSION = 1
+SCHEMA_VERSIONS = (1, 2)       # 2: news items may carry "version" and "sections"
+# What changed, in this order: (key in the feed, heading shown)
+SECTIONS = (("new", "New"), ("improved", "Better"), ("fixed", "Fixed"))
+SECTION_POINTS = 8
+POINT_MAX = 120
 MAX_BYTES = 256 * 1024
 TIMEOUT_MS = 5000
 REFRESH_SECONDS = 6 * 3600
@@ -70,6 +76,8 @@ class NewsItem:
     body: str
     tag: str
     url: str = ""
+    version: str = ""
+    sections: tuple = ()          # ((heading, (point, ...)), ...) in SECTIONS order, empty ones left out
 
 
 @dataclass(frozen=True)
@@ -133,10 +141,24 @@ def _object(value, required, optional=()):
     return value
 
 
+def parse_sections(value):
+    """((heading, (point, ...)), ...) from {"new": [...], "improved": [...], "fixed": [...]}.
+    Plain text points of up to POINT_MAX characters; raises FeedError on anything else."""
+    if value is None:
+        return ()
+    _object(value, (), [key for key, _ in SECTIONS])
+    out = []
+    for key, heading in SECTIONS:
+        points = tuple(_text(point, POINT_MAX) for point in _list(value.get(key, []), SECTION_POINTS))
+        if points:
+            out.append((heading, points))
+    return tuple(out)
+
+
 def validate(document):
     """A Feed from a parsed schema-1 document. Raises FeedError on anything unexpected."""
     doc = _object(document, ("schemaVersion", "games", "news"))
-    if type(doc["schemaVersion"]) is not int or doc["schemaVersion"] != SCHEMA_VERSION:
+    if type(doc["schemaVersion"]) is not int or doc["schemaVersion"] not in SCHEMA_VERSIONS:
         raise FeedError("schema version")
     games, seen = [], set()
     for raw in _list(doc["games"], 24):
@@ -152,7 +174,8 @@ def validate(document):
         games.append(game)
     news, seen = [], set()
     for raw in _list(doc["news"], 50):
-        item = _object(raw, ("id", "date", "title", "body", "tag"), ("url",))
+        later = ("version", "sections") if doc["schemaVersion"] >= 2 else ()
+        item = _object(raw, ("id", "date", "title", "body", "tag"), ("url", *later))
         if item["tag"] not in NEWS_TAGS:
             raise FeedError("news tag")
         if not isinstance(item["date"], str) or not DAY.fullmatch(item["date"]):
@@ -164,7 +187,10 @@ def validate(document):
         url = item.get("url", "")
         if url and not allowed_link(url):
             raise FeedError("link not allowed")
-        entry = NewsItem(_id(item["id"]), day, _text(item["title"], 120), _text(item["body"], 2000), item["tag"], url)
+        sections = parse_sections(item.get("sections"))
+        version = _text(item["version"], 20) if "version" in item else ""
+        entry = NewsItem(_id(item["id"]), day, _text(item["title"], 120),
+                         _text(item["body"], 2000, empty=bool(sections)), item["tag"], url, version, sections)
         if entry.id in seen:
             raise FeedError("duplicate id")
         seen.add(entry.id)
@@ -323,14 +349,20 @@ class FeedModel(QObject):
 
         if self.manager is None:
             self.manager = QNetworkAccessManager(self)
-        request = QNetworkRequest(QUrl(FEED_URL))
+        self._get(FEED_URL)
+        return True
+
+    def _get(self, url):
+        from PySide6.QtNetwork import QNetworkRequest
+
+        self.url = url
+        request = QNetworkRequest(QUrl(url))
         request.setTransferTimeout(TIMEOUT_MS)
         request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
                              QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
         request.setRawHeader(b"Accept", b"application/json")
         self.reply = self.manager.get(request)
         self.reply.finished.connect(self._finished)
-        return True
 
     def _finished(self):
         reply, self.reply = self.reply, None
@@ -339,11 +371,12 @@ class FeedModel(QObject):
         try:
             from PySide6.QtNetwork import QNetworkReply
 
-            if reply.error() != QNetworkReply.NetworkError.NoError:
-                return
-            self.accept(bytes(reply.read(MAX_BYTES + 1)))
+            used = reply.error() == QNetworkReply.NetworkError.NoError and self.accept(bytes(reply.read(MAX_BYTES + 1)))
         finally:
             reply.deleteLater()
+        if not used and getattr(self, "url", FEED_URL) == FEED_URL:
+            self._get(FALLBACK_URL)   # the schema-2 feed is missing or odd: the older one still has the news
+
 
     def accept(self, data):
         """Use ``data`` (raw feed bytes) when it validates, and cache it. Returns True when it was used."""

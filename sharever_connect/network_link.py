@@ -17,6 +17,7 @@ A failing netd never raises into hosting; it only shows up as ``NetworkStatus.pr
 
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
@@ -60,6 +61,7 @@ class NetworkMember:
     warnings: tuple = ()          # "relay", "high_ping", "very_high_ping", "packet_loss", "unstable"
     is_host: bool = False         # hosts the world this member is listed under (in WorldNetwork.members)
     device_id: str | None = None  # the member's Sharever device id, when netd knows it
+    jitter_ms: int | None = None  # spread of netd's recent pings (slowest minus fastest)
 
 
 @dataclass(frozen=True)
@@ -163,7 +165,39 @@ def _member(item):
         state=item.get("state") if item.get("state") in ("connected", "searching", "reconnecting") else "searching",
         path=path, ping_ms=_int(quality.get("pingMs")), loss_percent=_int(quality.get("lossPct"), high=100),
         rating=rating, warnings=warnings, is_host=item.get("role") == "host",
-        device_id=device[:64] if isinstance(device, str) and device else None)
+        device_id=device[:64] if isinstance(device, str) and device else None,
+        jitter_ms=_int(quality.get("jitterMs")))
+
+
+# netd calls a link "unstable" when its last 12 pings (one minute) differ by 80 ms or more, so one slow
+# ping, say while ARK loads a map, marks a steady 20 ms link for a minute. Connect shows it only once
+# it has lasted longer than that window: then it's more than a single spike.
+UNSTABLE_HOLD = 75
+
+
+def steady_warnings(status, since, now):
+    """``status`` with "unstable" kept only for members that have reported it for UNSTABLE_HOLD seconds.
+
+    ``since`` maps a member (device id or name) to when its current "unstable" run began; returns the
+    status and the updated map."""
+    seen = {}
+
+    def keep(member):
+        if "unstable" not in member.warnings:
+            return member
+        key = member.device_id or member.name
+        start = seen[key] = since.get(key, now)
+        if now - start >= UNSTABLE_HOLD:
+            return member
+        warnings = tuple(code for code in member.warnings if code != "unstable")
+        # netd marks a jittery link "ok" rather than "good"; undo that too while the spike is ignored.
+        steady = (member.rating == "ok" and member.ping_ms is not None and member.ping_ms < 150
+                  and (member.loss_percent or 0) < 5)
+        return replace(member, warnings=warnings, rating="good" if steady else member.rating)
+
+    worlds = tuple(replace(world, members=tuple(keep(member) for member in world.members))
+                   for world in status.worlds)
+    return replace(status, worlds=worlds, members=tuple(keep(member) for member in status.members)), seen
 
 
 def summarize(raw):
@@ -366,6 +400,14 @@ class HandoverTransport:
             remember(world_id, from_device_id or "*", sha256, size, dest_dir)
         return self.link._supervisor().fetch_file(world_id, from_device_id or "*", sha256, size, str(dest_dir))
 
+    def open_world(self, world_id):
+        """Join ``world_id``'s network only to copy files (crew hosting pulls the latest save). False
+        when it can't now (Connect visits another world)."""
+        return self.link.copy_world(world_id)
+
+    def close_world(self, world_id):
+        self.link.end_copy(world_id)
+
     def cancel_transfer(self, sha256):
         supervisor = self.link.supervisor
         if supervisor is not None and callable(getattr(supervisor, "cancel_transfer", None)):
@@ -389,6 +431,7 @@ class NetworkLink:
         self.supervisor = None
         self.host_session = None    # (world, ports) while a local world is Live
         self.guest_session = None   # (world, ports, port_map) while visiting a friend's world
+        self.copy_session = None    # world joined only to copy a crew save (no game ports)
         self.applied = {}           # world -> (role, ports, port_map) the supervisor was given
         self.status = OFF
         self.failed = False
@@ -398,6 +441,7 @@ class NetworkLink:
         self.copy_failures = {}     # (sha256, direction) -> failures seen while Connect ran normally
         self.copy_states = {}       # (sha256, direction) -> netd's last state, to count each failure once
         self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-network-status")
+        self.unstable_since = {}    # member -> when netd began calling its link unstable (reader thread)
 
     # Copies -----------------------------------------------------------------------------------
     def remember_fetch(self, world_id, from_device_id, sha256, size, dest_dir):
@@ -473,9 +517,25 @@ class NetworkLink:
     def guest_world(self):
         return self.guest_session[0] if self.guest_session is not None else None
 
+    def copy_world(self, world):
+        """Join a world's network only for file copies. One at a time, and never next to a visit: a
+        second guest session would need its own port map."""
+        if self.guest_session is not None or self.copy_session not in (None, world):
+            return False
+        self.copy_session = world
+        self._apply()
+        return True
+
+    def end_copy(self, world):
+        if self.copy_session == world:
+            self.copy_session = None
+            self._apply()
+
     def _wanted(self):
         """world -> (role, ports, port_map). Hosting and visiting run side by side."""
         wanted = {}
+        if self.copy_session is not None and self.guest_session is None:
+            wanted[self.copy_session] = ("guest", (), None)
         if self.host_session is not None:
             world, ports = self.host_session
             wanted[world] = ("host", ports, None)
@@ -603,6 +663,7 @@ class NetworkLink:
             status = replace(status, worlds=tuple(world for world in status.worlds if world.world in applied))
         if status.transfers:
             status = replace(status, transfers=self._settle_transfers(status.transfers))
+        status, self.unstable_since = steady_warnings(status, self.unstable_since, time.monotonic())
         self._publish(status)
 
     def _publish(self, status):

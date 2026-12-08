@@ -5,10 +5,129 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar, QVBoxLayou
 
 from ..ark_join import JoinStage
 from ..ark_process import SERVER_PROCESS
-from ..components import Activity, Collapsible, Meter, Pill, Stepper, button, card, confirm, label
+from ..ark_local_protocol import AdminAction, AdminCommand
+from ..components import Activity, Collapsible, Meter, Pill, Stepper, button, card, confirm, label, line_edit
 from ..pages import header, page
 from ..server_preparation import GIB, windows_supported
 from .common import WORLDS, save_and_stop, save_now
+
+
+class PlayersCard(QWidget):
+    """Who's in the running world: kick or ban someone, or message everyone. Runs on the server itself."""
+
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        self.running = False
+        frame, layout = card(spacing=8, margins=(18, 14, 18, 14))
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(frame)
+        top = QHBoxLayout()
+        top.addWidget(label("Players", "row-title"))
+        top.addStretch()
+        self.show_button = button("Show players", self.load, "secondary")
+        top.addWidget(self.show_button)
+        layout.addLayout(top)
+        self.note = label("See who’s playing, kick or ban someone, or send everyone a message.", "small", wrap=True)
+        layout.addWidget(self.note)
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(4)
+        layout.addLayout(self.rows)
+        say = QHBoxLayout()
+        self.message = line_edit("Message everyone in the world")
+        self.message.setMaxLength(200)
+        self.message.returnPressed.connect(self.broadcast)
+        say.addWidget(self.message, 1)
+        self.send = button("Send", self.broadcast, "secondary")
+        say.addWidget(self.send)
+        layout.addLayout(say)
+        self.players = []
+        self.hide()
+
+    def set_running(self, running):
+        if running != self.running:
+            self.running = running
+            self.players = []
+            self.show_rows()
+            self.note.setText("See who’s playing, kick or ban someone, or send everyone a message.")
+        self.setVisible(running)
+
+    def run(self, command, done):
+        hosting = self.ctx.hosting
+        if hosting is None or not hosting.admin(command, done):
+            self.ctx.toast("Try again in a moment", "The server is busy starting or stopping.", "info")
+
+    def load(self):
+        def done(players, problem):
+            if problem:
+                self.note.setText(problem)
+                return
+            self.players = list(players or [])
+            self.note.setText(f"{len(self.players)} playing now." if self.players else "Nobody is playing right now.")
+            self.show_rows()
+
+        self.note.setText("Asking the server…")
+        self.run(AdminCommand(AdminAction.PLAYERS), done)
+
+    def show_rows(self):
+        while self.rows.count():
+            item = self.rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+            elif item.layout():
+                while item.layout().count():
+                    child = item.layout().takeAt(0)
+                    if child.widget():
+                        child.widget().deleteLater()
+        for player in self.players:
+            line = QHBoxLayout()
+            name = player.get("name") or "Player"
+            line.addWidget(label(name, "body"), 1)
+            kick = button("Kick", lambda checked=False, p=player: self.act(p, AdminAction.KICK), "ghost")
+            kick.setAccessibleName(f"Kick {name}")
+            ban = button("Ban", lambda checked=False, p=player: self.act(p, AdminAction.BAN), "ghost")
+            ban.setAccessibleName(f"Ban {name}")
+            line.addWidget(kick)
+            line.addWidget(ban)
+            self.rows.addLayout(line)
+
+    def act(self, player, action):
+        name = player.get("name") or "this player"
+        if action is AdminAction.KICK:
+            title, text, word = f"Kick {name}?", "They leave the world now and can join again.", "Kick"
+        else:
+            title, text, word = f"Ban {name}?", "They leave the world now and can’t join it again.", "Ban"
+        if not confirm(self.window(), title, text, word, destructive=action is AdminAction.BAN):
+            return
+
+        def done(_, problem):
+            if problem:
+                self.ctx.toast(f"Couldn’t {word.lower()} {name}", problem, "error")
+                return
+            self.ctx.toast(f"{name} was {'kicked' if action is AdminAction.KICK else 'banned'}", "", "success")
+            self.load()
+
+        self.run(AdminCommand(action, player["steamId"]), done)
+
+    def broadcast(self):
+        text = " ".join(self.message.text().split())
+        if not text:
+            return
+        try:
+            command = AdminCommand(AdminAction.BROADCAST, text)
+        except ValueError:
+            self.ctx.toast("That message can’t be sent", "Use plain text, up to 200 characters.", "error")
+            return
+
+        def done(_, problem):
+            if problem:
+                self.ctx.toast("Message not sent", problem, "error")
+            else:
+                self.message.clear()
+                self.ctx.toast("Message sent", "Everyone in the world sees it.", "success")
+
+        self.run(command, done)
 from .home import total_memory
 from .network import CrewCard, FirewallRow, HandoffCard, TransferList, VisitCard, network_of
 from .state import (FIRST_JOIN_NOTE, JOIN_TIP, STEPS, ago, join_elapsed_text, map_name, replica_text,
@@ -126,7 +245,7 @@ class HostingView(QWidget):
         hosting = ctx.hosting
         if hosting is None or ctx.view is None:
             if ctx.preparation is not None:
-                self.subtitle.setText("Download the server files once, then host worlds for your crew.")
+                self.subtitle.setText("Download the server files once, then host worlds for your friends.")
                 layout.addWidget(PrepareCard(ctx))
             else:
                 self.subtitle.setText("Hosting isn’t available in this build.")
@@ -255,6 +374,8 @@ class HostingView(QWidget):
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         layout.addWidget(self.live)
+        self.roster = PlayersCard(ctx)
+        layout.addWidget(self.roster)
         self.crew = CrewCard(ctx)
         layout.addWidget(self.crew)
 
@@ -396,7 +517,7 @@ class HostingView(QWidget):
         elif preparing:
             self.subtitle.setText("Downloading the ARK server files to this PC.")
         elif not ready:
-            self.subtitle.setText("Download the server files once, then host worlds for your crew.")
+            self.subtitle.setText("Download the server files once, then host worlds for your friends.")
         else:
             self.subtitle.setText("Start a world from Worlds and keep an eye on it here.")
 
@@ -448,6 +569,7 @@ class HostingView(QWidget):
             self.prepare.setVisible(preparing or not ready)
 
         self.live.setVisible(running)
+        self.roster.set_running(running and hasattr(hosting, "admin"))
         self.console.setText("Hide server console" if getattr(hosting, "console_visible", False)
                              else "Show server console")
         self.console.setVisible(hasattr(hosting, "show_console"))

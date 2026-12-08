@@ -3,6 +3,7 @@
 import sqlite3
 import threading
 import time
+import uuid
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QMessageBox
@@ -11,13 +12,18 @@ from .command_execution import INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
 from .command_journal import CommandJournal
 from .ark_hosting import Phase
 from .command_worker import NEEDS_REVIEW, CommandWorker
+from .social import PRESENCE_MINOR as PASSWORD_MINOR
 
 STARTED = "ARK answered the local game and Workshop readiness checks."
 # What the heartbeat says about the web world running on this PC, by hosting phase.
 PROCESS = {Phase.STARTING: "starting", Phase.RUNNING: "starting", Phase.READY: "running", Phase.PLAYING: "running",
-           Phase.SAVING: "running", Phase.STOPPING: "stopping"}
+           Phase.SAVING: "running", Phase.STOPPING: "stopping", Phase.CRASHED: "crashed"}
+# After a web world stops here, heartbeats say "stopped" for this long (then the site knows; and
+# the world may be hosted elsewhere by then, which only that PC reports).
+STOPPED_REPORT_SECONDS = 600
 from . import uninstall
 from .handover import HandoverWorker, thread_runner
+from .crew_hosting import CrewHosting
 from .replication import ReplicaSender, ReplicaStore
 from .preparation_io import PrepareError
 from .server_preparation import GIB, MIN_FREE, RECEIPT, windows_supported
@@ -42,6 +48,8 @@ class CommandJobs(QObject):
         self.fence_identity = None
         self.next_fence_attempt = 0
         self.settled = None
+        self.last_web = None        # (world id, revision, stopped at or None) of the web world this PC last ran
+        self.reported = None        # what reported_worlds() said at the last tick
         try:
             if not windows_supported():
                 return
@@ -66,6 +74,14 @@ class CommandJobs(QObject):
                                          thread_runner(self.handover_done.emit), on_change=hosting.set_replica)
         if transport is not None and callable(getattr(transport, "set_replica_handler", None)):
             transport.set_replica_handler(self._replica_received)
+        self.crew = CrewHosting(hosting.engine, self.replicas,
+                                lambda: self.preparation.root if getattr(self.preparation, "ready", False) else None,
+                                self._handover_submit, getattr(getattr(window, "ctx", None), "social", None),
+                                transport=transport, spawn=thread_runner(self.handover_done.emit),
+                                folder=folder / "crew")
+        self.crew.sender = self.replication
+        if getattr(window, "ctx", None) is not None:
+            window.ctx.crew = self.crew
         hosting.handover_retry = self.handovers.retry
         hosting.handover_safe = self.handovers.safe_to_shutdown
         self.finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
@@ -79,6 +95,7 @@ class CommandJobs(QObject):
         self.timer.start()
         device.on_heartbeat = self.heartbeat
         device.reported_worlds = self.reported_worlds
+        device.reported_replicas = self.replicas.fingerprints
         device.command_worker_enabled = True
         device.extra_features = self.handovers.features
 
@@ -149,6 +166,20 @@ class CommandJobs(QObject):
         except sqlite3.Error:
             self.worker.fault()
 
+    def _report_changes(self):
+        """A web world that starts, stops or crashes here reaches sharever.app within seconds."""
+        if self.worker.closed:
+            return
+        try:
+            reported = self.reported_worlds()
+        except Exception:  # noqa: BLE001  the next heartbeat asks again
+            return
+        if reported != self.reported:
+            first, self.reported = self.reported is None, reported
+            report = getattr(self.worker.device, "report_now", None)
+            if not first and callable(report):
+                report()
+
     def reported_worlds(self):
         """Heartbeat ``reported.worlds``: fenced worlds as stopped, and the web world running here."""
         if self.fence_identity != self.worker.device.command_identity:
@@ -157,14 +188,67 @@ class CommandJobs(QObject):
             worlds = {world: {"process": "stopped"} for world in sorted(self.confirmed)[:32]}
         scope = self._running_scope()
         evidence = getattr(self.hosting, "evidence", None)
+        if scope is not None:
+            self.last_web = (scope.world_id, scope.revision, None)
+        elif self.last_web is not None and self.worker.device.command_identity is not None:
+            # It stopped here (from Connect, a crash or its window closed): say so, or the site keeps
+            # showing it running. Not for a world another PC took over (fenced).
+            world, revision, stopped = self.last_web
+            now = time.monotonic()
+            if stopped is None:
+                self.last_web, stopped = (world, revision, now), now
+            if (now - stopped < STOPPED_REPORT_SECONDS and world not in worlds and world.lower() not in self.fences
+                    and not self.hosting.engine.web_deleted(world)):
+                crashed = evidence is not None and evidence.phase is Phase.CRASHED
+                worlds[world] = {"process": "crashed" if crashed else "stopped", "appliedRevision": revision}
+        if self.fence_identity == self.worker.device.command_identity is not None:
+            # Every other web world this PC hosts is stopped: sharever.app squares a world it still
+            # shows as running with that (contract 2.6), e.g. after Connect or Windows restarted.
+            # Only the current host's word counts there, and a world another PC took over is fenced.
+            running = scope.world_id.lower() if scope is not None else None
+            for world in tuple(getattr(self.hosting, "web_worlds", ()) or ())[:64]:
+                try:
+                    world_id = str(uuid.UUID(hex=world.key))
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                if (getattr(world, "managed_epoch", None) is None or world_id in worlds or world_id == running
+                        or world_id in self.fences or self.hosting.engine.web_deleted(world_id) or len(worlds) >= 32):
+                    continue
+                worlds[world_id] = {"process": "stopped"}
+                self._latest_save(worlds[world_id], world_id, world.managed_epoch)
         if scope is not None and evidence is not None and self.worker.device.command_identity is not None:
             process = PROCESS.get(evidence.phase)
             if process is not None and not self.hosting.engine.web_deleted(scope.world_id):
                 worlds[scope.world_id] = {"process": process, "appliedRevision": scope.revision}
+                self._latest_save(worlds[scope.world_id], scope.world_id, scope.epoch)
+                run = self.hosting.engine.run
+                minor = self.worker.device.site_minor   # the site's own minor: server_minor stops at what Connect speaks
+                if type(minor) is int and minor >= PASSWORD_MINOR and run is not None:
+                    # Only whether it has one (contract 2.5); the password itself never leaves this PC.
+                    worlds[scope.world_id]["passwordProtected"] = run.server_key is not None
+        if self.fence_identity == self.worker.device.command_identity is not None:
+            for world in tuple(getattr(self.hosting, "web_worlds", ()) or ())[:64]:   # e.g. it just stopped here
+                try:
+                    world_id = str(uuid.UUID(hex=world.key))
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                entry = worlds.get(world_id)
+                if (entry is not None and "latestSave" not in entry and world_id not in self.fences
+                        and getattr(world, "managed_epoch", None)):
+                    self._latest_save(entry, world_id, world.managed_epoch)
         return worlds
+
+    def _latest_save(self, entry, world_id, epoch):
+        """Add this PC's newest save of the world it hosts at ``epoch`` (contract 2.7, crewReplicas)."""
+        if getattr(self.worker.device, "crew_replicas", False) is not True:
+            return
+        latest = self.replication.latest_save(world_id, epoch)
+        if latest is not None:
+            entry["latestSave"] = latest
 
     def tick(self):
         self.worker.tick()
+        self._report_changes()
         evidence = getattr(self.hosting, "evidence", None)
         if evidence is not None and evidence.phase in (Phase.READY, Phase.PLAYING) and not self.worker.closed:
             self._settle_started()

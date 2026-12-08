@@ -260,6 +260,31 @@ def access_lists(world):
             "admins": _steam_ids(configs.read_access(owner, ADMINS))}
 
 
+def world_settings_text(world):
+    """The world's own GameUserSettings.ini as text, read only: from disk while its settings are on
+    disk, else its copy (a local world never started: the install's original). None when unreadable."""
+    from .ark_studio_config import SAFE_INI_SIZE, decode_ini
+    try:
+        configs, owner = WorldConfigs(world.install), world_owner(world)
+        if configs.switch_path.exists():
+            return None
+        current = configs.owner()
+        if current == owner:
+            raw = configs._disk()[0]
+        else:
+            files = configs.stored(owner)
+            if files is None and not world.studio:
+                files = configs._disk() if current == SHARED else configs.stored(SHARED)
+            raw = files[0] if files is not None else None
+        if raw is None:
+            return ""
+        if len(raw) > SAFE_INI_SIZE:
+            return None
+        return decode_ini(raw)[0]
+    except Exception:  # noqa: BLE001  display only: a damaged copy is reported where it is used
+        return None
+
+
 def restore_access(world, access):
     """Write a handover package's bans and admins as the world's own lists (caller holds the lock)."""
     configs, owner = WorldConfigs(world.install), world_owner(world)

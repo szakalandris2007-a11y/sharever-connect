@@ -138,7 +138,7 @@ class HandoverTests(unittest.TestCase):
         self.assertEqual(replica["sourceSnapshotId"], self.source_snapshot()["snapshotId"])
         status = self.status(self.b)
         self.assertEqual((status.role, status.state, status.message),
-                         ("target", "ready", "Ready — finish the handover on sharever.app."))
+                         ("target", "ready", "Ready. This PC has the latest save and can host it now."))
         imported = self.b.engine.worlds[KEY]
         self.assertTrue(imported.studio and imported.has_verified_save)
         self.assertIsNone(imported.managed_epoch)  # set by its first start at the new epoch
@@ -190,6 +190,57 @@ class HandoverTests(unittest.TestCase):
         self.b.worker.tick()
         self.assertEqual(self.status(self.b).state, "ready")
 
+    def test_an_import_that_stopped_halfway_is_finished_on_retry(self):
+        # The saves were already put in place when listing the world failed (disk full, Connect closed).
+        # The retry must finish it, not refuse it as "already has the same save".
+        from unittest.mock import patch
+
+        from sharever_connect import ark_hosting
+        world = self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        calls = []
+
+        def flaky(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise OSError("disk full")
+
+        with patch.object(ark_hosting, "restore_access", side_effect=flaky):
+            self.heartbeat(self.b, "target", source=self.source_snapshot())
+            status = self.status(self.b)
+            self.assertEqual((status.state, status.retrying), ("failed", True))
+            self.assertNotIn(KEY, self.b.engine.worlds)
+            self.clock[0] += 31
+            self.b.worker.tick()
+        self.assertEqual(self.status(self.b).state, "ready")
+        imported = self.b.engine.worlds[KEY]
+        self.assertEqual((imported.directory / "TheIsland.ark").read_bytes(),
+                         (world.directory / "TheIsland.ark").read_bytes())
+        self.assertEqual([(item.seq, item.reason) for item in world_saves.snapshots(imported)], [(1, "handoff")])
+
+    def test_settings_travel_but_the_password_never_does(self):
+        from sharever_connect.preparation_io import PrepareError
+        from sharever_connect.world_access import NEEDS_PASSWORD, Access
+        self.host_world(self.a)
+        self.a.engine.access.set(KEY, Access("Raptor-42", 8, pve=True, gamma=True, damage=False))
+        self.heartbeat(self.a, "source")
+        data = self.files[WORLD_ID][0]
+        self.assertNotIn(b"Raptor-42", data)
+        self.heartbeat(self.b, "target", source=self.source_snapshot())
+        self.assertEqual(self.status(self.b).state, "ready")
+        arrived = self.b.engine.access.get(KEY)
+        self.assertEqual(arrived, Access("", 8, True, True, False, needs_password=True))
+        world = self.b.engine.worlds[KEY]
+        from unittest.mock import patch
+
+        from sharever_connect import ark_hosting
+        untouched = AssertionError("no port or firewall rule before the password is set")
+        with (patch.object(ark_hosting, "take_ports", side_effect=untouched),
+              patch.object(ark_hosting.firewall, "ensure_rules", side_effect=untouched),
+              self.assertRaises(PrepareError) as refused):   # never starts open to everyone
+            self.b.engine._launch(world, self.b.install / "server" / "ShooterGame.exe")
+        self.assertEqual(str(refused.exception), NEEDS_PASSWORD)
+
     def test_corrupted_package_is_refused(self):
         self.host_world(self.a)
         self.heartbeat(self.a, "source")
@@ -216,18 +267,19 @@ class HandoverTests(unittest.TestCase):
         self.assertNotIn(KEY, self.b.engine.worlds)
         self.assertEqual(self.b.device.reports, [])
 
-    def test_stale_import_is_refused_no_fork(self):
+    def test_a_pc_that_had_the_world_before_takes_the_current_hosts_save(self):
         self.host_world(self.a)
         self.heartbeat(self.a, "source")
-        # B already holds this world at the same seq (it was here before): importing would fork it.
+        # B had this world before, with the same snapshot numbers (they count per PC): A→B→A.
         mine = self.host_world(self.b, content=b"b-own")
         self.b.engine.worlds[KEY] = mine.__class__(**{**mine.__dict__, "managed_epoch": None})
         self.heartbeat(self.b, "target", source=self.source_snapshot())
-        status = self.status(self.b)
-        self.assertEqual((status.state, status.retrying), ("failed", False))
-        self.assertIn("same or a newer save", status.error)
-        self.assertEqual((mine.directory / "TheIsland.ark").read_bytes(), b"b-own" * 1000)  # untouched
-        self.assertEqual(self.b.device.reports, [])
+        self.assertNotEqual(self.status(self.b).state, "failed")
+        self.assertNotEqual((mine.directory / "TheIsland.ark").read_bytes(), b"b-own" * 1000)
+        items = world_saves.snapshots(mine)
+        self.assertIn(items[0].reason, ("pre-stop", "pre-import"))                 # B's own save stays
+        self.assertEqual(items[-1].reason, "handoff")
+        self.assertEqual(len({item.seq for item in items}), len(items))             # no number used twice
 
     def test_superseded_world_is_never_packed_or_replicated(self):
         self.host_world(self.a)
@@ -356,7 +408,7 @@ class ReplicationTests(unittest.TestCase):
         (self.world.directory / "TheIsland.ark").write_bytes(content * 1000)
         return world_saves.take(self.world, reason)[0]
 
-    def test_sends_the_newest_copy_on_save_and_on_the_interval_only(self):
+    def test_sends_a_copy_after_every_save_at_most_every_two_minutes(self):
         self.snapshot(b"one", "automatic")
         self.sender.tick(self.evidence)
         self.assertEqual(len(self.transport.offers), 1)  # first copy right away
@@ -365,23 +417,56 @@ class ReplicationTests(unittest.TestCase):
         self.sender.tick(self.evidence)
         self.assertEqual(len(self.transport.offers), 1)  # nothing new
         self.snapshot(b"two", "automatic")
-        self.clock[0] += 600
-        self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 1)  # an autosave waits for the 30-minute interval
-        self.snapshot(b"three", "manual")
-        self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 2)  # a Save goes out soon
-        self.assertEqual(self.states[-1].seq, 3)
-        package = world_handoff.read_package(self.transport.offers[-1][1])
-        self.assertEqual((package.seq, package.host_epoch), (3, 2))
-        self.assertEqual(len(list((self.root / "out" / WORLD_ID).iterdir())), 1)  # newest only
-        self.snapshot(b"four", "manual")
         self.clock[0] += 30
         self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 2)  # throttled: two minutes between copies
+        self.assertEqual(len(self.transport.offers), 1)  # throttled: two minutes between copies
         self.clock[0] += 120
         self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 3)
+        self.assertEqual(len(self.transport.offers), 2)  # ARK's autosave goes out too
+        package = world_handoff.read_package(self.transport.offers[-1][1])
+        self.assertEqual((package.seq, package.host_epoch), (2, 2))
+        self.assertEqual(len(list((self.root / "out" / WORLD_ID).iterdir())), 1)  # newest only
+        self.assertEqual(self.sender.latest_save(WORLD_ID, 2),
+                         {"sha256": package.sha256, "sizeBytes": package.size, "hostEpoch": 2,
+                          "savedAt": package.created_at})
+        self.assertIsNone(self.sender.latest_save(WORLD_ID, 3))   # only for the epoch it was packed at
+
+    def test_the_final_save_goes_out_after_the_world_stopped(self):
+        from sharever_connect.ark_hosting import Phase
+        self.snapshot(b"one", "automatic")
+        self.sender.tick(self.evidence)
+        self.engine.run = None                            # Save and stop: the run ends before the last copy is kept
+        self.sender.tick(SimpleNamespace(process_running=False, phase=Phase.STOPPING))
+        self.assertEqual(self.sender.last_world, KEY)     # not given up before STOPPED
+        self.snapshot(b"last", "pre-stop")
+        stopped = SimpleNamespace(process_running=False, phase=Phase.STOPPED)
+        self.sender.tick(stopped)
+        self.assertEqual(len(self.transport.offers), 2)   # no two-minute wait for the last one
+        self.assertEqual(world_handoff.read_package(self.transport.offers[-1][1]).seq, 2)
+        self.sender.tick(stopped)
+        self.assertIsNone(self.sender.last_world)
+        self.snapshot(b"later", "manual")                 # a backup taken while stopped isn't a play save
+        self.sender.tick(stopped)
+        self.assertEqual(len(self.transport.offers), 2)
+
+    def test_only_web_worlds_this_pc_still_hosts(self):
+        from dataclasses import replace
+        self.snapshot(b"one", "manual")
+        self.engine.worlds[KEY] = replace(self.world, studio=False, managed_epoch=None)
+        self.sender.tick(self.evidence)
+        self.assertEqual(self.transport.offers, [])       # a world made on this PC has no crew
+        self.engine.worlds[KEY] = self.world
+        self.engine.mark_superseded({WORLD_ID: 2})
+        self.sender.tick(self.evidence)
+        self.assertEqual(self.transport.offers, [])       # another PC hosts it now
+        self.sender.paused = False
+
+    def test_without_sharever_network_the_latest_save_is_still_known(self):
+        self.sender.transport = None
+        self.snapshot(b"one", "manual")
+        self.sender.tick(self.evidence)
+        self.assertEqual(self.sender.latest_save(WORLD_ID, 2)["hostEpoch"], 2)
+        self.assertEqual(self.states, [])
 
     def test_never_while_stopped_and_failures_back_off(self):
         self.snapshot(b"one", "manual")
@@ -420,6 +505,42 @@ class ReplicationTests(unittest.TestCase):
         self.assertFalse(broken.exists())
         self.assertEqual(len([item for item in (self.root / "replicas" / WORLD_ID).iterdir()
                               if item.suffix == ".sharever-world"]), 1)
+
+    def test_store_keeps_three_copies_and_reports_the_newest(self):
+        from sharever_connect.replication import ReplicaStore
+
+        store = ReplicaStore(self.root / "replicas")
+        packages = []
+        for n in range(4):
+            package = world_handoff.export_package(self.world, self.snapshot(bytes([65 + n]) * 3, "manual"),
+                                                   self.root / f"p{n}", world_id=WORLD_ID, host_epoch=2)
+            packages.append((package.sha256, package.size, package.created_at))
+            store.accept(WORLD_ID, package.path, package.sha256, package.size)
+        files = [item for item in (self.root / "replicas" / WORLD_ID).iterdir() if item.suffix == ".sharever-world"]
+        self.assertEqual(len(files), 3)
+        self.assertIsNone(store.matching(WORLD_ID, *packages[0][:2]))      # the oldest went
+        self.assertIsNotNone(store.matching(WORLD_ID, *packages[1][:2]))   # an older kept copy still matches
+        self.assertEqual(store.worlds(), (WORLD_ID,))
+        self.assertEqual(store.fingerprints(), {WORLD_ID: {"sha256": packages[3][0], "sizeBytes": packages[3][1],
+                                                           "hostEpoch": 2, "savedAt": packages[3][2]}})
+
+    def test_store_reads_a_copy_kept_by_an_earlier_0_3_8_build(self):
+        import json
+        from sharever_connect.replication import ReplicaStore
+
+        package = world_handoff.export_package(self.world, self.snapshot(b"one", "manual"), self.root / "a",
+                                               world_id=WORLD_ID, host_epoch=2)
+        folder = self.root / "replicas" / WORLD_ID
+        folder.mkdir(parents=True)
+        shutil.move(str(package.path), folder / "old.sharever-world")
+        (folder / "replica.json").write_text(json.dumps({
+            "version": 1, "worldId": WORLD_ID, "seq": package.seq, "hostEpoch": 2, "sha256": package.sha256,
+            "size": package.size, "file": "old.sharever-world"}), encoding="utf-8")
+        store = ReplicaStore(self.root / "replicas")
+        self.assertEqual(store.newest(WORLD_ID)["sha256"], package.sha256)
+        self.assertEqual(store.fingerprints(), {})                # no save time: not reported until the next copy
+        (folder / "replica.json").write_text('{"version": 2, "copies": [{"file": "../x", "seq": 1}]}', encoding="utf-8")
+        self.assertIsNone(store.newest(WORLD_ID))
 
 
 def damage(data):
@@ -504,6 +625,28 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(world_saves.take(copy, "manual")[0].seq, 4)  # seqs go on from the import
         with self.assertRaises(StaleHandoff):
             world_handoff.install_package(copy, package)  # the same seq again: no fork
+
+    def test_an_interrupted_import_resumes_without_losing_either_copy(self):
+        from unittest.mock import patch
+        for content in (b"map-2", b"map-3"):
+            (self.world.directory / "TheIsland.ark").write_bytes(content * 1000)
+            self.snapshot, _ = world_saves.take(self.world, "manual")
+        package = self.export()
+        copy = World("b" * 32, "TheIsland", "Copy", str(self.root / "hosting"))
+        write_saves(copy, b"other")
+        with patch.object(world_saves, "restore", side_effect=OSError("closed")), self.assertRaises(OSError):
+            world_handoff.install_package(copy, package)       # received, but not put in place
+        self.assertEqual((copy.directory / "TheIsland.ark").read_bytes(), b"other" * 1000)
+        world_handoff.install_package(copy, package)           # the retry finishes it
+        self.assertEqual((copy.directory / "TheIsland.ark").read_bytes(), b"map-3" * 1000)
+        self.assertEqual([(item.seq, item.reason) for item in world_saves.snapshots(copy)],
+                         [(1, "pre-import"), (3, "handoff")])  # the PC's own copy is still kept
+        world_handoff.install_package(copy, package)           # done already: changes nothing
+        self.assertEqual(len(world_saves.snapshots(copy)), 2)
+        (copy.directory / "TheIsland.ark").write_bytes(b"newer" * 1000)
+        with self.assertRaises(StaleHandoff):                  # played on since: never put back
+            world_handoff.install_package(copy, package)
+        self.assertEqual((copy.directory / "TheIsland.ark").read_bytes(), b"newer" * 1000)
 
     def test_snapshot_report_contract(self):
         payload = {"contract": 2, "worldId": WORLD_ID, "hostEpoch": 4, "role": "replica",

@@ -496,7 +496,7 @@ class SetupGuide(QWidget):
 
     def _refresh_welcome(self, done):
         self.title.setText("Welcome to Sharever Connect")
-        self.text.setText("Play together. Host together. Run ARK worlds for your crew right from this PC. "
+        self.text.setText("Play together. Host together. Run ARK worlds for your friends right from this PC. "
                           "No rented server, and your saves stay with you.")
         self._primary("Let’s go")
 
@@ -627,7 +627,7 @@ class SetupGuide(QWidget):
 
     def _refresh_invite(self, done):
         self.invite.setText(invite_text(self.ctx))
-        self.title.setText("Invite your crew")
+        self.title.setText("Invite your friends")
         self.text.setText("Friends open ARK, choose Join ARK and pick your world from the LAN list. "
                           "Send them this:")
         self._primary("Copy invite" if not done else "Finish")
@@ -666,7 +666,7 @@ class SetupGuide(QWidget):
                 return
             QApplication.clipboard().setText(invite_text(ctx))
             self.ui.set(invited=True)
-            ctx.toast("Invite copied", "Paste it into your crew’s chat.", "success")
+            ctx.toast("Invite copied", "Paste it into your friends’ chat.", "success")
             self.check.set_state(True, animate=True)
             self.refresh()
 
@@ -743,7 +743,7 @@ class SetupCard(QFrame):
             "ark": "Next: show Connect where ARK is installed.",
             "files": "Next: download the ARK server files.",
             "world": "Next: start your first world.",
-            "invite": "Next: invite your crew to your world.",
+            "invite": "Next: invite your friends to your world.",
         }
         self.next_text.setText(hints.get(current, ""))
         reveal(self, self.wanted, animate=False)

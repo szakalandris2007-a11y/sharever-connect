@@ -158,6 +158,12 @@ class RetentionTests(unittest.TestCase):
         items = [fake(1, "manual", now, cap), fake(2, "manual", now, cap), fake(3, "automatic", now, cap * 2)]
         self.assertEqual(world_saves.keep(items, now), {3})
 
+    def test_disk_cap_keeps_this_pcs_own_save_from_before_an_import(self):
+        now = datetime(2026, 12, 4, tzinfo=UTC)
+        cap = world_saves.DISK_CAP_BYTES
+        items = [fake(1, "pre-import", now, cap), fake(2, "manual", now, cap), fake(3, "handoff", now, cap)]
+        self.assertEqual(world_saves.keep(items, now), {1, 3})
+
 
 class RestoreTests(Base):
     def test_restore_keeps_current_saves_first_then_puts_back_exact_files(self):

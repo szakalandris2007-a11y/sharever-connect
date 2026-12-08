@@ -1,0 +1,186 @@
+"""Who may join a world and how it plays: its server password, player limit and, for worlds made on
+this PC, PvE, gamma and damage numbers. Kept only on the PC that hosts it.
+
+The file (world-access.dpapi, next to the hosting record) is encrypted for this Windows user. The
+password goes to ARK on the server's command line at start and nowhere else: never logged, never
+sent to sharever.app. sharever.app only learns *whether* a web world has one (passwordProtected).
+"""
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Lock
+
+PASSWORD = re.compile(r"[A-Za-z0-9_.-]{4,32}", re.ASCII)
+PASSWORD_RULE = "4 to 32 letters, numbers, dots, dashes or underscores."
+MAX_PLAYERS = (1, 70)          # what ARK SE and Game Studio allow
+DEFAULT_LOCAL_PLAYERS = 4      # what local worlds always started with
+FILE_NAME = "world-access.dpapi"
+UNREADABLE = "Connect couldn’t read this PC’s world passwords. Set the password again in Worlds → More."
+
+
+@dataclass(frozen=True)
+class Access:
+    password: str = ""
+    max_players: int | None = None   # None: the default (4 for local worlds, Game Studio's for web worlds)
+    # Local worlds only. None leaves the world's own GameUserSettings.ini as it is (worlds made before 0.3.7).
+    pve: bool | None = None          # ServerPVE
+    gamma: bool | None = None        # players may use the gamma command (EnablePvPGamma / not DisablePvEGamma)
+    damage: bool | None = None       # ShowFloatingDamageText: damage numbers float up from what you hit
+    # Moved here from a host where it had a password, which never travels: it can't start without one.
+    needs_password: bool = False
+
+    @property
+    def protected(self):
+        return bool(self.password)
+
+
+def valid_password(value):
+    return isinstance(value, str) and PASSWORD.fullmatch(value) is not None
+
+
+def valid_players(value):
+    return value is None or (type(value) is int and MAX_PLAYERS[0] <= value <= MAX_PLAYERS[1])
+
+
+def _switch(value):
+    return value is None or type(value) is bool
+
+
+# How a new world made on this PC plays: together, not against each other, gamma allowed, damage shown.
+NEW_LOCAL_WORLD = Access(pve=True, gamma=True, damage=True)
+
+
+def play_settings(access):
+    """The ServerSettings lines Connect writes at start for ``access`` (only those it sets)."""
+    values = {}
+    if access.pve is not None:
+        values["ServerPVE"] = str(access.pve)
+    if access.gamma is not None:
+        values["EnablePvPGamma"] = str(access.gamma)
+        values["DisablePvEGamma"] = str(not access.gamma)
+    if access.damage is not None:
+        values["ShowFloatingDamageText"] = str(access.damage)
+    return values
+
+
+def ini_max_players(ini_text):
+    """[/Script/Engine.GameSession] MaxPlayers from a GameUserSettings.ini text, or None."""
+    section = ""
+    for line in (ini_text or "").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().casefold()
+        elif section == "/script/engine.gamesession" and line.casefold().startswith("maxplayers="):
+            value = line.split("=", 1)[1].strip()
+            return int(value) if value.isdigit() and 0 < int(value) <= 1000 else None
+    return None
+
+
+NEEDS_PASSWORD = ("This world had a server password on its last host, and passwords never leave a PC. "
+                  "Set it in Worlds → More → World settings… before starting.")
+
+
+def travelling(access):
+    """What moves with the world to another PC (handover package "play"): never the password itself."""
+    return {"maxPlayers": access.max_players, "pve": access.pve, "gamma": access.gamma, "damage": access.damage,
+            "passwordProtected": access.protected or access.needs_password}
+
+
+def valid_travelling(play):
+    return (isinstance(play, dict)
+            and play.keys() == {"maxPlayers", "pve", "gamma", "damage", "passwordProtected"}
+            and valid_players(play["maxPlayers"]) and all(map(_switch, (play["pve"], play["gamma"], play["damage"])))
+            and type(play["passwordProtected"]) is bool)
+
+
+def arrived(mine, play):
+    """This PC's Access for a world that arrives with ``play``: its settings, and the password this PC
+    already had for it (a world coming back); without one, a password-protected world waits for it."""
+    return Access(mine.password, play["maxPlayers"], play["pve"], play["gamma"], play["damage"],
+                  needs_password=play["passwordProtected"] and not mine.password)
+
+
+def _true(value):
+    return value.strip().strip('"').casefold() == "true"
+
+
+def read_play(ini_text):
+    """(pve, gamma, damage) as ARK runs a world with this GameUserSettings.ini text (ARK's defaults
+    where a line is missing). None for text that couldn't be read."""
+    if ini_text is None:
+        return None
+    found, section = {}, ""
+    for line in ini_text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().casefold()
+        elif section == "serversettings" and "=" in line and not line.startswith((";", "#")):
+            key, value = line.split("=", 1)
+            found.setdefault(key.strip().casefold(), value)
+    pve = _true(found.get("serverpve", "False"))
+    gamma = (not _true(found.get("disablepvegamma", "False"))) if pve else _true(found.get("enablepvpgamma", "False"))
+    return pve, gamma, _true(found.get("showfloatingdamagetext", "False"))
+
+
+class WorldAccess:
+    def __init__(self, path, protection):
+        self.path = Path(path)
+        self.protection = protection
+        self.lock = Lock()
+
+    def _load(self):
+        try:
+            data = self.path.read_bytes()
+        except FileNotFoundError:
+            return {}
+        document = json.loads(self.protection.unprotect(data).decode("utf-8"))
+        if not isinstance(document, dict) or document.get("version") != 1 or not isinstance(document.get("worlds"), dict):
+            raise ValueError("Unreadable world access file.")
+        worlds = {}
+        for key, item in document["worlds"].items():
+            if not re.fullmatch(r"[a-f0-9]{32}", key) or not isinstance(item, dict):
+                continue
+            password, players = item.get("password", ""), item.get("maxPlayers")
+            switches = item.get("pve"), item.get("gamma"), item.get("damage")
+            waiting = item.get("needsPassword", False)
+            if ((password and not valid_password(password)) or not valid_players(players)
+                    or not all(map(_switch, switches)) or type(waiting) is not bool):
+                continue
+            worlds[key] = Access(password or "", players, *switches, needs_password=waiting)
+        return worlds
+
+    def get(self, key):
+        """This world's Access (the defaults when none is set). Raises ValueError when the file can't be
+        read: a world with a password must not start without it."""
+        with self.lock:
+            try:
+                return self._load().get(key, Access())
+            except Exception as error:  # noqa: BLE001  unreadable, or DPAPI refused
+                raise ValueError(UNREADABLE) from error
+
+    def set(self, key, access):
+        if not re.fullmatch(r"[a-f0-9]{32}", key or ""):
+            raise ValueError("Unknown world.")
+        if (access.password and not valid_password(access.password)) or not valid_players(access.max_players):
+            raise ValueError(PASSWORD_RULE)
+        if not all(map(_switch, (access.pve, access.gamma, access.damage))) or type(access.needs_password) is not bool:
+            raise ValueError("Invalid world settings.")
+        with self.lock:
+            try:
+                worlds = self._load()
+            except Exception:  # noqa: BLE001  an unreadable file is replaced by what the player sets now
+                worlds = {}
+            if access == Access():
+                worlds.pop(key, None)
+            else:
+                worlds[key] = access
+            document = {"version": 1, "worlds": {
+                key: {"password": item.password, "maxPlayers": item.max_players, "pve": item.pve, "gamma": item.gamma,
+                      "damage": item.damage, "needsPassword": item.needs_password}
+                for key, item in worlds.items()}}
+            data = self.protection.protect(json.dumps(document).encode("utf-8"))
+            staged = self.path.with_name(self.path.name + ".tmp")
+            staged.write_bytes(data)
+            staged.replace(self.path)

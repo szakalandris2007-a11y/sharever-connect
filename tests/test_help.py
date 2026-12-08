@@ -308,12 +308,31 @@ class HelpPageTests(unittest.TestCase):
         page.run_search()
         self.assertEqual(self.backend.searches, ["friends"])  # too short to search
 
+    def test_connects_own_places_come_first_even_offline(self):
+        from sharever_connect.views.common import SETTINGS
+        from sharever_connect.views.help import PlaceRow, in_app
+
+        self.assertEqual(in_app("check for updates")[0][2], SETTINGS)
+        self.assertEqual(in_app("xyzzy"), [])
+        window = self.make()
+        page = self.page
+        page.search.setText("update")
+        page.run_search()
+        self.backend._searched("update", 0, None)               # the help site can't be reached
+        self.assertTrue(self.visible(page.results_card))
+        place = page.result_rows[0]
+        self.assertIsInstance(place, PlaceRow)
+        place.open.click()
+        self.assertEqual(window.stack.currentIndex(), SETTINGS)
+        window.open_search()                                      # Ctrl+K
+        self.assertEqual(window.stack.currentIndex(), HELP)
+
     def test_results_render_as_cards_and_fall_back_to_the_help_site(self):
         self.make()
         page = self.page
-        page.search.setText("join")
+        page.search.setText("firewall")
         page.run_search()
-        self.backend._searched("join", 200, {"results": [
+        self.backend._searched("firewall", 200, {"results": [
             {"id": "a", "title": "Friends can’t join", "snippet": "Check the firewall.",
              "url": "https://sharever.app/help/join"},
             {"id": "b", "title": "Saves", "snippet": "", "url": "https://sharever.app/help/saves"}]})
@@ -323,10 +342,10 @@ class HelpPageTests(unittest.TestCase):
         with patch("sharever_connect.views.help.QDesktopServices.openUrl") as opened:
             page.result_rows[0].open.click()
         self.assertEqual(opened.call_args[0][0].toString(), "https://sharever.app/help/join")
-        self.backend._searched("join", 200, {"results": []})
+        self.backend._searched("firewall", 200, {"results": []})
         self.assertTrue(self.visible(page.empty))
         self.assertTrue(self.visible(page.browse))
-        self.backend._searched("join", 404, None)
+        self.backend._searched("firewall", 404, None)
         self.assertFalse(self.visible(page.results_card))
         self.assertTrue(self.visible(page.browse))
         self.assertEqual(page.browse.text(), "Browse help on sharever.app")

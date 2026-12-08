@@ -60,6 +60,9 @@ def loss_text(percent):
 
 def warnings_text(member):
     words = [WARNINGS.get(code, "") for code in member.warnings]
+    if "unstable" in member.warnings and member.ping_ms and member.jitter_ms:
+        words[member.warnings.index("unstable")] += (f" (ping {member.ping_ms} ms, but it varied by up to "
+                                                     f"{member.jitter_ms} ms over the last minute)")
     # The path badge already says "Relay"; repeat it only when it's not shown.
     if member.path == "relay":
         words = [word for code, word in zip(member.warnings, words) if code != "relay"]
@@ -672,7 +675,7 @@ class CrewWorldsCard(QWidget):
 
 # Handoff -------------------------------------------------------------------------------------
 HANDOFF_SLOGAN = "The host left. The adventure didn’t."
-HANDOFF_READY = "Ready. Finish the handover on sharever.app"
+HANDOFF_READY = "Ready. This PC can host it now"
 HANDOFF_DELIVERED = "Your world is with its new host"
 HANDOFF_SUPERSEDED = "Someone else took over this world. Nothing was lost."
 HANDOFF_RETRYING = "Retrying…"

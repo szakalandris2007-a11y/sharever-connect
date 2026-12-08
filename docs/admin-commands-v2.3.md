@@ -1,6 +1,6 @@
 # Admin commands for contract v2.3
 
-Status: shipped in Connect 0.3.0 and on sharever.app.
+Status: implemented in Connect on branch `admin-v23`, not released. The website side is not built yet.
 
 Goal: world admins manage players from sharever.app: player list, kick, ban/unban, a broadcast
 message, and who is an in-game admin. Connect carries each one out on the host PC.

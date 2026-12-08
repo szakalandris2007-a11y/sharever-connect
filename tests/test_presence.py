@@ -159,7 +159,9 @@ class ReportedWorldsTests(unittest.TestCase):
         self.assertEqual(worlds[web]["process"], "running")
         validate("Heartbeat", {"contract": 2, "agentVersion": "0.3.5", "reported": {"worlds": worlds}})
         hosting.engine.run = None
-        self.assertEqual(jobs.reported_worlds(), {})
+        hosting.evidence = SimpleNamespace(phase=Phase.STOPPED)
+        # Stopped here: said so, so the site doesn't keep showing it running (0.3.7).
+        self.assertEqual(jobs.reported_worlds(), {web: {"process": "stopped", "appliedRevision": 3}})
 
 
 class PresenceParsingTests(unittest.TestCase):
@@ -176,9 +178,33 @@ class PresenceParsingTests(unittest.TestCase):
         self.assertIsNone(Person.read({"userId": ALEX}).presence)   # contract 2.4 answers have none
         doc["friends"][0]["presence"] = {"online": "yes"}
         social, _ = client({"social/friends": doc})
-        from sharever_connect.social import SocialError
-        with self.assertRaises(SocialError):
-            social.friends()
+        with self.assertLogs("sharever_connect.social", "WARNING") as logged:
+            friends = social.friends().friends
+        self.assertEqual([friend.user_id for friend in friends], [BEA])   # only the unreadable one goes
+        self.assertNotIn("Alex", " ".join(logged.output))                 # and its content isn't logged
+
+    def test_the_sites_null_fields_are_read(self):
+        doc = json.loads(json.dumps(FRIENDS))
+        doc["friends"][0]["presence"] = {"online": True, "lastSeenAt": None, "activity": None,
+                                         "world": {"worldId": WORLD, "name": None, "running": None,
+                                                   "canJoin": None, "passwordProtected": None}}
+        doc["friends"][1]["presence"] = {"online": False, "lastSeenAt": None, "activity": None, "world": None}
+        social, _ = client({"social/friends": doc})
+        alex, bea = social.friends().friends
+        self.assertEqual(alex.presence, Presence(True, "", "", WORLD, "", False, False, False))
+        self.assertEqual((alex.presence.text(), bea.presence.text()), ("Online", "Offline"))
+
+    def test_an_unreadable_crew_member_leaves_the_crew(self):
+        from tests.test_social import CREWS
+
+        doc = json.loads(json.dumps(CREWS))
+        doc["crews"][0]["members"][1]["canHost"] = None          # the site's "unknown"
+        doc["crews"][0]["members"].append({"displayName": "No id"})
+        social, _ = client({"social/crews": doc})
+        with self.assertLogs("sharever_connect.social", "WARNING"):
+            crew, = social.crews()
+        self.assertEqual(len(crew.members), 2)
+        self.assertFalse(crew.members[1].can_host)
 
     def test_activity_words(self):
         self.assertEqual(Presence(True, activity="playing", world_name="X").text(), "Playing in X")

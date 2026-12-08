@@ -105,6 +105,34 @@ class CommandTests(unittest.TestCase):
         host.note_web_world.assert_not_called()
 
 
+
+    def test_stopping_a_world_that_already_stopped_succeeds(self):
+        # The site asked to stop a world closed here earlier: done, not "error" (TestWorlds1, 0.3.7).
+        from sharever_connect import command_execution
+        from sharever_connect.command_execution import ALREADY_STOPPED, Execution, Lease, parse_payload
+        from sharever_connect.command_worker import Claim
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        world = World(uuid.UUID(WORLD).hex, "TheIsland", "Web", str(root), studio=True, managed_epoch=1)
+        host = SimpleNamespace(storage_available=True, worlds={world.key: world}, run=None,
+                               _superseded=lambda scope: False, web_deleted=lambda world: False,
+                               note_web_world=MagicMock(), _need_idle=MagicMock())
+        lease = Lease()
+        lease.renew(float("inf"))
+        claim = Claim.parse(envelope("world.stop", idem="stop", payload={"hostEpoch": 1, "saveFirst": True}))
+        with patch.object(command_execution, "uses_executable", return_value=False):
+            outcome = Execution(host, root).perform(claim, parse_payload(claim), lease)
+        self.assertEqual((outcome.state, outcome.detail), ("succeeded", ALREADY_STOPPED))
+        with patch.object(command_execution, "uses_executable", return_value=True):   # an ARK we don't know
+            outcome = Execution(host, root).perform(claim, parse_payload(claim), lease)
+        self.assertEqual(outcome.state, "failed")
+        claim = Claim.parse(envelope("world.save", idem="save", payload={"game": "ark_se", "mapId": "TheIsland",
+                                                                        "hostEpoch": 1}))
+        with patch.object(command_execution, "uses_executable", return_value=False):
+            outcome = Execution(host, root).perform(claim, parse_payload(claim), lease)
+        self.assertEqual(outcome.state, "failed")                                     # nothing to save
+
+
 class ScreenTests(unittest.TestCase):
     def test_a_deleted_web_world_is_not_reported_as_running(self):
         from PySide6.QtWidgets import QApplication

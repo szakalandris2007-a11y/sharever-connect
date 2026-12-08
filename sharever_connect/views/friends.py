@@ -5,13 +5,14 @@ display text from other players: they are shown as plain text and never logged.
 """
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from ..components import Activity, Dialog, Dot, Pill, button, card, icon, label, line_edit, row
 from ..pages import header, page
 from ..social import handle_text
 from ..social_qt import REFRESH_EVERY
 from .common import HOME
+from .friends_manage import FriendsManager, search_rows
 from .network import CrewWorldsCard, join_friend
 
 WEB_FRIENDS = "/app/friends"
@@ -54,11 +55,48 @@ def person_row(person, detail="", *actions, dot=None):
     return line
 
 
+HOSTING_GUIDE = "/help/hosting"
+# The same words as sharever.app, so friends and crews mean one thing everywhere.
+ROLES_TITLE = "Friends: play together. Crew: play and host."
+ROLES_TEXT = ("Every crew PC keeps a copy of the latest save, so anyone in the crew can start the world right "
+              "where it stopped. One PC hosts at a time.")
+ROLES = (("See the world", "Yes", "Yes"), ("Join and play", "Yes", "Yes"), ("Host", "No", "Yes"),
+         ("Gets save copies", "No", "Yes"), ("Can opt out of hosting", "—", "Yes"))
+
+
+def roles_card(ctx):
+    """Friends or crew? A short card with the same table as the website."""
+    box, layout = card(spacing=8, margins=(18, 14, 18, 14))
+    layout.addWidget(label(ROLES_TITLE, "row-title"))
+    layout.addWidget(label(ROLES_TEXT, "small", wrap=True))
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(18)
+    grid.setVerticalSpacing(4)
+    for column, text in enumerate(("", "Friend", "Crew member")):
+        if text:
+            grid.addWidget(label(text, "row-title"), 0, column)
+    for line, (what, friend, crew) in enumerate(ROLES, start=1):
+        grid.addWidget(label(what, "small"), line, 0)
+        for column, value in ((1, friend), (2, crew)):
+            cell = label(value, "small")
+            cell.setAccessibleName(f"{what}, {'friend' if column == 1 else 'crew member'}: "
+                                   f"{'not applicable' if value == '—' else value}")
+            grid.addWidget(cell, line, column)
+    grid.setColumnStretch(3, 1)
+    layout.addLayout(grid)
+    more = button("Learn more", lambda: ctx.open_web(HOSTING_GUIDE), "ghost", "External")
+    more.setToolTip("How hosting works on sharever.app")
+    layout.addLayout(row(more, None))
+    box.setAccessibleName("Friends or crew")
+    return box
+
+
 class FriendsView(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.social = getattr(ctx, "social", None)
+        self.manage = FriendsManager(self)
         widget, layout = page()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -100,6 +138,8 @@ class FriendsView(QWidget):
         self.problem.hide()
         body.addWidget(self.problem)
 
+        body.addWidget(roles_card(ctx))
+
         # Add a friend by handle.
         add_card, add_layout = card(spacing=8, margins=(18, 14, 18, 14))
         add_layout.addWidget(label("Add a friend", "row-title"))
@@ -108,11 +148,16 @@ class FriendsView(QWidget):
         self.handle.setMaxLength(41)
         self.handle.returnPressed.connect(self.add_friend)
         self.handle.textChanged.connect(self.update_buttons)
-        self.send = button("Send request", self.add_friend, "primary", "Plus")
-        add_layout.addLayout(row(self.handle, self.send, stretch_at=0))
+        self.send = button("Send request", lambda: self.add_friend(), "primary", "Plus")
+        self.find = button("Find", self.find_players, "secondary", "Search")
+        self.find.setToolTip("Find players by the start of their handle")
+        add_layout.addLayout(row(self.handle, self.find, self.send, stretch_at=0))
         self.add_note = label("", "small", wrap=True)
         self.add_note.hide()
         add_layout.addWidget(self.add_note)
+        self.found = QVBoxLayout()
+        self.found.setSpacing(6)
+        add_layout.addLayout(self.found)
         body.addWidget(add_card)
 
         # Friend requests, both ways.
@@ -135,6 +180,10 @@ class FriendsView(QWidget):
         self.friends = QVBoxLayout()
         self.friends.setSpacing(0)
         friends_layout.addLayout(self.friends)
+        self.blocked = button("Blocked players…", self.manage.show_blocked, "link")
+        blocked_row = row(self.blocked, None)
+        blocked_row.setContentsMargins(18, 4, 18, 4)
+        friends_layout.addLayout(blocked_row)
         body.addWidget(friends_card)
 
         # Crews, and joining one by its invite code.
@@ -160,6 +209,17 @@ class FriendsView(QWidget):
         self.join_note = label("", "small", wrap=True)
         self.join_note.hide()
         join.addWidget(self.join_note)
+        self.crew_name = line_edit("New crew name")
+        self.crew_name.setAccessibleName("New crew name")
+        self.crew_name.setMaxLength(40)
+        self.crew_name.returnPressed.connect(self.create_crew)
+        self.make_crew = button("Make crew", self.create_crew, "secondary", "Plus")
+        self.create_row = QWidget()
+        create_layout = QHBoxLayout(self.create_row)
+        create_layout.setContentsMargins(0, 0, 0, 0)
+        create_layout.addWidget(self.crew_name, 1)
+        create_layout.addWidget(self.make_crew)
+        join.addWidget(self.create_row)
         crews_layout.addLayout(join)
         body.addWidget(crews_card)
 
@@ -241,7 +301,11 @@ class FriendsView(QWidget):
         self.problem.setText(social.error)
         self.problem.setVisible(bool(social.error))
         self.update_buttons()
-        signature = (social.friends, social.crews, social.presence)
+        parity = self.manage.available
+        self.find.setVisible(parity)
+        self.blocked.setVisible(parity)
+        self.create_row.setVisible(parity)
+        signature = (social.friends, social.crews, social.presence, parity)
         if signature == self.signature:
             self.update_joins()
             return
@@ -280,7 +344,8 @@ class FriendsView(QWidget):
             if seen is None:
                 how = button("How to join", lambda checked=False, p=person: self.how_to_join(p), "ghost")
                 how.setAccessibleName(f"How to join {person.label}")
-                self.friends.addWidget(person_row(person, "", how))
+                extra = (self.manage.friend_menu(person),) if self.manage.available else ()
+                self.friends.addWidget(person_row(person, "", how, *extra))
                 continue
             detail = seen.text()
             if seen.password and seen.world_id:
@@ -288,7 +353,8 @@ class FriendsView(QWidget):
             join = button("Join", lambda checked=False, p=person: self.join_world(p), "primary", "Play")
             join.setAccessibleName(f"Join {person.label}")
             join.setMinimumWidth(96)
-            line = person_row(person, detail, join, dot=Dot("success" if seen.online else "neutral", 8))
+            extra = (self.manage.friend_menu(person),) if self.manage.available else ()
+            line = person_row(person, detail, join, *extra, dot=Dot("success" if seen.online else "neutral", 8))
             self.friend_joins[person.user_id] = (join, person)
             self.friends.addWidget(line)
         self.friends_empty.setVisible(not people)
@@ -345,7 +411,8 @@ class FriendsView(QWidget):
             layout.setContentsMargins(18, 10, 18, 10)
             layout.setSpacing(4)
             title = row(label(crew.name or "Crew", "row-title"), None,
-                        Pill(ROLE.get(crew.role, crew.role.title() or "Member"), "neutral"))
+                        Pill(ROLE.get(crew.role, crew.role.title() or "Member"), "neutral"),
+                        *((self.manage.crew_actions(crew),) if self.manage.available else ()))
             layout.addLayout(title)
             names = ", ".join(member.label for member in crew.members[:8])
             if len(crew.members) > 8:
@@ -373,8 +440,25 @@ class FriendsView(QWidget):
         widget.setText(text)
         widget.setVisible(bool(text))
 
-    def add_friend(self):
-        handle = handle_text(self.handle.text())
+    def find_players(self):
+        def show(players, error):
+            self.find.setEnabled(True)
+            clear(self.found)
+            if error:
+                self.note(self.add_note, error, "error")
+                return
+            self.note(self.add_note, "" if players else "Nobody with a handle like that.")
+            search_rows(self.found, players[:8], lambda handle: self.add_friend(handle))
+
+        self.find.setEnabled(False)
+        self.manage.search(self.handle.text(), show)
+
+    def create_crew(self):
+        if self.crew_name.text().strip():
+            self.manage.create_crew(self.crew_name.text(), self.crew_name.clear)
+
+    def add_friend(self, handle=None):
+        handle = handle_text(self.handle.text() if handle is None else handle)
         if handle is None:
             self.note(self.add_note, "A handle is 1 to 40 letters, numbers, dots, dashes or underscores.", "error")
             return

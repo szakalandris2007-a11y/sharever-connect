@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from .device_protocol import AGENT_VERSION, COMMAND_ENDPOINTS, HANDOVER_FEATURES, account_display_name, ADMIN_MINOR, command_types, MAJOR, MINOR, ProtocolError, Reply, new_pkce, timestamp
+from .device_protocol import CREW_MINOR, PARITY_MINOR, REQUESTS_MINOR, V26_FEATURES, V27_FEATURES, V28_FEATURES, AGENT_VERSION, COMMAND_ENDPOINTS, HANDOVER_FEATURES, account_display_name, ADMIN_MINOR, command_types, MAJOR, MINOR, ProtocolError, Reply, new_pkce, timestamp
 from .device_store import Credential, CredentialStorageError
 
 
@@ -40,6 +40,7 @@ class _Pairing:
 # A heartbeat may arrive this much later than announced (a busy PC loading ARK, a slow network) before
 # commands and Sharever Network treat the link as unverified. 12 s was too tight on a loaded laptop.
 AUTHORIZATION_GRACE = 45
+REPORT_GAP = 2   # seconds between heartbeats sent early for a change of the web world's state
 
 class DeviceSession:
     def __init__(self, store, transport, after, *, agent_version=AGENT_VERSION,
@@ -55,6 +56,7 @@ class DeviceSession:
         self.on_change = lambda state: None
         self.on_heartbeat = lambda body: None
         self.reported_worlds = lambda: {}
+        self.reported_replicas = lambda: {}   # crew copies kept here (contract 2.7), by world id
         self.command_worker_enabled = False
         self.extra_features = lambda: ()
         self.server_minor = None
@@ -63,6 +65,16 @@ class DeviceSession:
         # in this session advertise only the base commands, and the connection stays up.
         self.admin_refused = False
         self._advertised_admin = False
+        self.requests_refused = False     # the site refused the v2.6 features once: don't offer them again
+        self._advertised_requests = False
+        self.crew_refused = False         # the same for v2.7 crew copies
+        self.crew_replicas = False        # crewReplicas is advertised in the heartbeat being built or sent
+        self.parity_refused = False       # the same for v2.8 app parity
+        self.app_parity = False           # appParity is advertised: Connect shows the 2.8 screens
+        # Whether the player appears offline to friends (contract 2.6 heartbeat "appearOffline");
+        # None until the site says.
+        self.appear_offline = None
+        self.host_opt_out = None   # contract 2.7: crew worlds kept off this player's PCs
         self.account_display_name = None  # in memory only; never persisted or logged
         self._credential = None
         self._pairing = None
@@ -71,6 +83,8 @@ class DeviceSession:
         self._cancel_report = None
         self._cancel_snapshot = None
         self._report_not_before = 0
+        self._state_not_before = 0       # report_now: the web world's state goes out at most this often
+        self._state_again = False
         self._generation = 0
         self._start_not_before = 0
         self._rotate_not_before = 0
@@ -135,6 +149,21 @@ class DeviceSession:
         self._schedule(0, self._heartbeat)
         return True
 
+    def report_now(self):
+        """The web world hosted here changed state (started, stopped, crashed): tell sharever.app within
+        seconds instead of at the next scheduled heartbeat. At most every REPORT_GAP seconds; a change
+        while a heartbeat is on its way is sent right after it."""
+        if (self.connection.state is not ConnectionState.CONNECTED or self._credential is None
+                or self._credential.rotation_pending):
+            return False
+        if self._cancel_request is not None:
+            self._state_again = True
+            return True
+        self._heartbeat_not_before = 0
+        self._schedule(max(0, self._state_not_before - self.now()), self._heartbeat)
+        self._state_not_before = self.now() + REPORT_GAP
+        return True
+
     def start(self):
         try:
             self._credential = self.store.load()
@@ -176,6 +205,8 @@ class DeviceSession:
         self._verified_until = 0
         self.server_minor = None
         self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
+        self.appear_offline = None
+        self.host_opt_out = None   # contract 2.7: crew worlds kept off this player's PCs
         self.account_display_name = None
 
     def _set_account(self, name):
@@ -375,14 +406,35 @@ class DeviceSession:
             self._advertised_admin = len(commands) > len(command_types(None))
             if self._advertised_admin:
                 extra.append("worldName")  # v2.3, so it falls back together with the admin commands
+            self._advertised_requests = (self.site_minor or 0) >= REQUESTS_MINOR and not self.requests_refused
+            if self._advertised_requests:
+                extra.extend(V26_FEATURES)
+                capabilities["contractMinor"] = REQUESTS_MINOR   # the highest minor Connect fully speaks then
+            self.crew_replicas = (self._advertised_requests and (self.site_minor or 0) >= CREW_MINOR
+                                  and not self.crew_refused)
+            if self.crew_replicas:
+                extra.extend(V27_FEATURES)
+                capabilities["contractMinor"] = CREW_MINOR
+            self.app_parity = (self.crew_replicas and (self.site_minor or 0) >= PARITY_MINOR
+                               and not self.parity_refused)
+            if self.app_parity:
+                extra.extend(V28_FEATURES)
+                capabilities["contractMinor"] = PARITY_MINOR
             capabilities |= {"games": {"ark_se": {"branches": ["public"], "commands": list(commands)}},
                              "features": ["worldReport", "commandLease", "deletedWorlds", *extra]}
         else:
-            self._advertised_admin = False
+            self._advertised_admin = self._advertised_requests = self.crew_replicas = self.app_parity = False
         reported = {"capabilities": capabilities}
         worlds = self.reported_worlds()
         if worlds:
             reported["worlds"] = worlds
+        if self.crew_replicas:
+            try:
+                replicas = dict(list(self.reported_replicas().items())[:50])   # the site keeps 50
+            except Exception:   # a copy that can't be read now is reported next time
+                replicas = {}
+            if replicas:
+                reported["replicas"] = replicas
         self._send("heartbeat", {
             "contract": MAJOR, "agentVersion": self.agent_version,
             "reported": reported,
@@ -392,10 +444,18 @@ class DeviceSession:
         if reply.error in ("unauthorized", "forbidden", "expired"):
             self._require_reconnect(UNLINKED)
             return
-        if reply.error in ("invalid_request", "protocol_error") and self._advertised_admin:
-            # The site (or Connect's own wire check) refused the admin command list. Keep the
-            # connection and send the base capabilities right away.
-            self.admin_refused = True
+        if reply.error in ("invalid_request", "protocol_error") and (
+                self._advertised_admin or self._advertised_requests or self.crew_replicas):
+            # The site (or Connect's own wire check) refused the newer capabilities. Keep the
+            # connection and send older ones right away: the v2.6 features go first, then the admin commands.
+            if self.app_parity:
+                self.parity_refused = True
+            elif self.crew_replicas:
+                self.crew_refused = True
+            elif self._advertised_requests:
+                self.requests_refused = True
+            else:
+                self.admin_refused = True
             self._heartbeat_not_before = 0
             self._schedule(1, self._heartbeat)
             return
@@ -419,7 +479,15 @@ class DeviceSession:
         self.server_minor = min(MINOR, max(0, data.get("contractMinor", 0)))
         minor = data.get("contractMinor", 0)
         before, self.site_minor = self.site_minor, minor if type(minor) is int and 0 <= minor < 1000 else 0
-        if self.site_minor != before and self.connection.state is ConnectionState.CONNECTED:
+        offline = data.get("appearOffline") if self._advertised_requests else None
+        offline_changed = type(offline) is bool and offline != self.appear_offline
+        if offline_changed:
+            self.appear_offline = offline
+        opt_out = data.get("hostOptOut") if self.crew_replicas else None
+        if type(opt_out) is bool and opt_out != self.host_opt_out:
+            self.host_opt_out = opt_out
+            offline_changed = True   # Settings shows it
+        if (self.site_minor != before or offline_changed) and self.connection.state is ConnectionState.CONNECTED:
             self.on_change(self.connection)   # pages gated on the site's contract (Friends) look again
         recovered_rotation = self._credential.rotation_pending
         changed = replace(self._credential, expires_at=data["credentialExpiresAt"], rotation_pending=False)
@@ -441,6 +509,11 @@ class DeviceSession:
             self._rotate()
         else:
             self._schedule(min(interval, seconds_left), self._heartbeat)
+            if self._state_again:      # the world changed while this heartbeat was on its way
+                self._state_again = False
+                self._heartbeat_not_before = 0
+                self._schedule(REPORT_GAP, self._heartbeat)
+                self._state_not_before = self.now() + 2 * REPORT_GAP
             self.on_heartbeat(data)
 
     def _rotate(self):
@@ -481,12 +554,15 @@ class DeviceSession:
         reference = reply.server_date if reply.server_date is not None else self.wall_time()
         self._expires = self.now() + timestamp(renewed.expires_at) - reference
         self._publish(ConnectionState.LOST, "Checking the renewed connection to Sharever.")
+        self._heartbeat_not_before = 0   # check it now: not after the interval of the heartbeat before
         self._heartbeat()
 
     def _connection_lost(self, reply, detail="Connect will retry the connection to Sharever.", *, honor_retry=True):
         self._verified_until = 0
         self.server_minor = None
         self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
+        self.appear_offline = None
+        self.host_opt_out = None   # contract 2.7: crew worlds kept off this player's PCs
         self._publish(ConnectionState.LOST, detail)
         delay = self._retry
         if reply and honor_retry:
@@ -500,6 +576,8 @@ class DeviceSession:
         self._verified_until = 0
         self.server_minor = None
         self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
+        self.appear_offline = None
+        self.host_opt_out = None   # contract 2.7: crew worlds kept off this player's PCs
         try:
             self.store.save(None)
         except CredentialStorageError:

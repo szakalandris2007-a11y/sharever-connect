@@ -1,0 +1,232 @@
+"""In-app updates: the signed manifest, the verified download, the install hand-off and the MSI rules."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+from sharever_connect import ed25519, updates
+from sharever_connect.updates import (
+    PUBLIC_KEY, Update, UpdateError, allowed_url, file_matches, install_after_exit, newer, parse_manifest,
+    signed_text)
+
+ROOT = Path(__file__).resolve().parents[1]
+SECRET = bytes(range(32))                      # a test key; Connect trusts only the release key
+PUBLIC = ed25519.public_key(SECRET)
+URL = "https://sharever.app/downloads/Sharever-Connect-Setup-x64-9.0.0.msi"
+
+
+def manifest(version="9.0.0", url=URL, size=5, sha256="a" * 64, secret=SECRET, **extra):
+    signature = ed25519.sign(secret, signed_text(version, size, sha256, url)).hex()
+    return json.dumps({"version": version, "url": url, "size": size, "sha256": sha256,
+                       "notes": "Faster starts.", "signature": signature, **extra}).encode()
+
+
+class SignatureTests(unittest.TestCase):
+    def test_rfc_8032_test_vector(self):
+        secret = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        self.assertEqual(ed25519.public_key(secret).hex(),
+                         "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        self.assertEqual(ed25519.sign(secret, b"").hex(),
+                         "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e3970"
+                         "1cf9b46bd25bf5f0595bbe24655141438e7a100b")
+
+    def test_only_the_signed_text_verifies(self):
+        signature = ed25519.sign(SECRET, b"hello")
+        self.assertTrue(ed25519.verify(PUBLIC, b"hello", signature))
+        self.assertFalse(ed25519.verify(PUBLIC, b"hellO", signature))
+        self.assertFalse(ed25519.verify(PUBLIC, b"hello", signature[:-1] + bytes([signature[-1] ^ 1])))
+        self.assertFalse(ed25519.verify(PUBLIC_KEY, b"hello", signature))   # another key
+        self.assertFalse(ed25519.verify(PUBLIC, b"hello", b"short"))
+
+    def test_the_pinned_key_is_a_valid_point(self):
+        self.assertEqual(len(PUBLIC_KEY), 32)
+        self.assertIsNotNone(ed25519._decompress(PUBLIC_KEY))
+
+
+class ManifestTests(unittest.TestCase):
+    def test_a_signed_manifest_is_accepted(self):
+        update = parse_manifest(manifest(extra="later fields are fine"), PUBLIC)
+        self.assertEqual(update, Update("9.0.0", URL, 5, "a" * 64, "Faster starts."))
+        self.assertEqual(update.file_name, "Sharever-Connect-Setup-x64-9.0.0.msi")
+
+    def test_whats_new_sections_are_plain_and_never_block_the_update(self):
+        update = parse_manifest(manifest(sections={"new": ["Start here"], "improved": ["Faster"]}), PUBLIC)
+        self.assertEqual(update.sections, (("New", ("Start here",)), ("Better", ("Faster",))))
+        odd = parse_manifest(manifest(sections={"new": ["<script>x</script>"]}), PUBLIC)
+        self.assertEqual(odd.sections, ())
+
+    def test_anything_unsigned_or_off_site_is_refused(self):
+        bad = [manifest(secret=bytes(32)),                                       # someone else's key
+               manifest(url="http://sharever.app/x.msi"),
+               manifest(url="https://evil.example/x.msi"),
+               manifest(url="https://sharever.app.evil.example/x.msi"),
+               manifest(url="https://sharever.app:8443/x.msi"),
+               manifest(url="https://sharever.app/x.exe"),
+               manifest(url="https://sharever.app/x.msi?y=1"),
+               manifest(version="1.2"), manifest(size=0), manifest(size=True), manifest(sha256="A" * 64),
+               b"[]", b"not json", b"{" + b" " * 20000 + b"}"]
+        for data in bad:
+            with self.subTest(data[:60]), self.assertRaises(UpdateError):
+                parse_manifest(data, PUBLIC)
+        signed = json.loads(manifest())
+        signed["size"] = 6                                                        # changed after signing
+        with self.assertRaises(UpdateError):
+            parse_manifest(json.dumps(signed).encode(), PUBLIC)
+
+    def test_only_a_newer_version_counts(self):
+        self.assertTrue(newer("0.3.10", "0.3.9"))
+        self.assertTrue(newer("1.0.0", "0.9.9"))
+        self.assertFalse(newer("0.3.6", "0.3.6"))
+        self.assertFalse(newer("0.3.5", "0.3.6"))
+        self.assertFalse(newer("junk", "0.3.6"))
+        self.assertTrue(allowed_url("https://www.sharever.app/a/b.msi"))
+
+    def test_the_file_must_match_size_and_hash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "x.msi"
+            path.write_bytes(b"hello")
+            good = Update("9.0.0", URL, 5, hashlib.sha256(b"hello").hexdigest())
+            self.assertTrue(file_matches(path, good))
+            self.assertFalse(file_matches(path, Update("9.0.0", URL, 5, "0" * 64)))
+            self.assertFalse(file_matches(path, Update("9.0.0", URL, 6, good.sha256)))
+            self.assertFalse(file_matches(Path(folder) / "missing.msi", good))
+
+
+class InstallTests(unittest.TestCase):
+    def test_the_install_waits_for_connect_and_reopens_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            msi = Path(folder) / "Sharever-Connect-Setup-x64-9.0.0.msi"
+            msi.write_bytes(b"x")
+            with patch.object(updates.subprocess, "Popen") as popen:
+                self.assertTrue(install_after_exit(msi, pid=4242))
+            command = popen.call_args.args[0]
+            self.assertIn("-EncodedCommand", command)
+            self.assertIn(f'msiexec.exe" /i "{msi}" /passive /norestart SC_RELAUNCH=1', command)
+            self.assertLess(command.index("EncodedCommand"), command.index("msiexec"))
+            with patch.object(updates.subprocess, "Popen") as popen:
+                self.assertFalse(install_after_exit(Path(folder) / "a&b.msi"))
+                self.assertFalse(install_after_exit(Path(folder) / "missing.msi"))
+            popen.assert_not_called()
+
+
+class ModelTests(unittest.TestCase):
+    def setUp(self):
+        from PySide6.QtWidgets import QApplication
+
+        from sharever_connect import update_qt
+
+        self.app = QApplication.instance() or QApplication([])
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "updates"
+        real = update_qt.parse_manifest
+        self.enterContext(patch.object(update_qt, "parse_manifest", lambda data: real(data, PUBLIC)))
+        self.update_qt = update_qt
+
+    def model(self, current="0.3.7"):
+        model = self.update_qt.UpdateModel(self.folder, fetch=False, current=current)
+        self.addCleanup(model.close)
+        return model
+
+    def test_a_newer_signed_version_is_offered_and_an_older_one_ignored(self):
+        model = self.model()
+        self.assertFalse(model.accept(manifest(version="0.3.6")))
+        self.assertEqual(model.state, "none")
+        self.assertTrue(model.accept(manifest()))
+        self.assertEqual((model.state, model.version), ("available", "9.0.0"))
+        self.assertIn("9.0.0 is available", model.summary()[0])
+
+    def test_every_check_says_how_it_went(self):
+        model = self.model()
+        self.assertEqual(model.summary()[1], "Free and community-driven · Windows")
+        model.accept(manifest(version="0.3.6"))
+        self.assertEqual(model.summary(), ("Sharever Connect 0.3.7", "You’re up to date."))
+        model._checked_as("unpublished")
+        self.assertIn("No update published yet", model.summary()[1])
+        model._checked_as("failed", "no connection to sharever.app")
+        self.assertEqual(model.summary()[1], "Couldn’t check for updates: no connection to sharever.app. "
+                                             "Try again in a moment.")
+        self.assertFalse(model.accept(b"{}"))
+        self.assertIn("wasn’t signed by Sharever", model.summary()[1])
+
+    def test_a_download_is_checked_before_it_can_be_installed(self):
+        source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Sharever-Connect-Setup-x64-9.0.0.msi"
+        source.write_bytes(b"pretend installer " * 1000)
+        for content, state in ((source.read_bytes(), "ready"), (b"something else", "failed")):
+            with self.subTest(state):
+                model = self.model()
+                model.accept(manifest(size=len(content), sha256=hashlib.sha256(content).hexdigest()))
+                # The manifest names sharever.app; the test serves the bytes from a local file instead.
+                model.update = Update(model.update.version, source.as_uri(), model.update.size,
+                                      model.update.sha256)
+                self.assertTrue(model.start_download())
+                deadline = time.monotonic() + 10
+                while model.state == "downloading" and time.monotonic() < deadline:
+                    self.app.processEvents()
+                self.assertEqual(model.state, state)
+                final = self.folder / "Sharever-Connect-Setup-x64-9.0.0.msi"
+                self.assertEqual(final.is_file(), state == "ready")
+                self.assertFalse((self.folder / (final.name + ".part")).exists())
+                if state == "ready":
+                    self.assertEqual(model.file, final)
+                    again = self.model()
+                    again.accept(manifest(size=len(content), sha256=hashlib.sha256(content).hexdigest()))
+                    self.assertEqual(again.state, "ready")        # already downloaded and checked
+                    final.unlink()
+
+    def test_old_downloads_are_cleared_after_updating(self):
+        self.folder.mkdir()
+        for name in ("Sharever-Connect-Setup-x64-0.3.6.msi", "Sharever-Connect-Setup-x64-0.3.7.msi",
+                     "Sharever-Connect-Setup-x64-0.3.8.msi.part", "Sharever-Connect-Setup-x64-0.3.8.msi"):
+            (self.folder / name).write_bytes(b"x")
+        self.model(current="0.3.7")
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["Sharever-Connect-Setup-x64-0.3.8.msi"])
+
+
+class SignScriptTests(unittest.TestCase):
+    def test_the_release_script_writes_a_manifest_connect_accepts(self):
+        sys.path.insert(0, str(ROOT / "packaging"))
+        self.addCleanup(sys.path.remove, str(ROOT / "packaging"))
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("sign_update", ROOT / "packaging" / "sign-update.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        with tempfile.TemporaryDirectory() as folder:
+            msi = Path(folder) / "Sharever-Connect-Setup-x64-9.0.0.msi"
+            msi.write_bytes(b"installer")
+            data = script.manifest(msi, URL, SECRET, "Notes")
+            update = parse_manifest(data, PUBLIC)
+            self.assertEqual((update.version, update.size), ("9.0.0", 9))
+            self.assertTrue(file_matches(msi, update))
+            self.assertNotIn(SECRET.hex(), data.decode())
+
+
+class InstallerTests(unittest.TestCase):
+    def test_an_upgrade_installs_first_and_an_update_reopens_connect(self):
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "dist"
+            (payload / "network").mkdir(parents=True)
+            (payload / "Sharever Connect.exe").write_bytes(b"MZ")
+            (payload / "network" / "sharever-netd.exe").write_bytes(b"MZ")
+            source = Path(folder) / "Connect.wxs"
+            result = subprocess.run([sys.executable, str(ROOT / "packaging" / "make-msi.py"), str(payload),
+                                     str(source), str(ROOT / "sharever_connect" / "assets" / "sharever.ico")],
+                                    capture_output=True, text=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ns = {"w": "http://schemas.microsoft.com/wix/2006/wi"}
+            product = ET.parse(source).getroot().find("w:Product", ns)
+            self.assertEqual(product.find("w:MajorUpgrade", ns).get("Schedule"), "afterInstallExecute")
+            custom = product.find("w:InstallExecuteSequence/w:Custom", ns)
+            self.assertEqual((custom.get("Action"), custom.get("After")), ("LaunchConnect", "InstallFinalize"))
+            self.assertEqual(custom.text, 'SC_RELAUNCH = "1" AND NOT REMOVE')
+
+
+if __name__ == "__main__":
+    unittest.main()

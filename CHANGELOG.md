@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.3.8
+
+Each version: **New**, **Better**, **Fixed**. Short points, one thing each.
+
+### New
+- **Start here**: continue your crew's world on your PC, right where it stopped.
+- Every crew PC keeps a copy of the latest save, sent after each save.
+- If your copy is old, Connect gets the newest save from your crew first.
+- **Start** and **Save and stop** web worlds right in Worlds.
+- **Appear offline** switch next to your name.
+- **Ctrl+K** searches Connect and the help pages.
+- Worlds shows every world on sharever.app with the website's status, like “Running on Anna's PC”.
+- Edit a web world's settings and mods, who can join, members and backups, or delete it, in Connect.
+- Make a web world from Connect.
+- Friends: find players by handle, remove or block a friend, unblock.
+- Crews: make one, share its invite code, remove members, leave or delete it.
+- Settings: change your name and handle, and see or remove your linked PCs.
+- **Players** on Hosting: see who plays, kick, ban or message everyone.
+
+### Better
+- **Don't host on my PCs** in Settings, same as on sharever.app.
+- A world's Details show when your crew copy was made.
+- Friends page explains Friends vs Crew in one small table.
+- News and the update window show changes as New / Better / Fixed.
+
+### Fixed
+- Worlds you stopped no longer show as running on sharever.app after a restart.
+- A handover that stopped halfway now finishes, settings included.
+
+## 0.3.7
+
+### Updates
+- Updating Connect keeps this PC linked. Until now the installer removed the old version first, and
+  with it Connect's sign-in, settings and Sharever Network's key, so every update meant linking the
+  PC again. From 0.3.7 the new version is installed first and nothing of yours is removed.
+- After an update Connect confirms its renewed connection right away, instead of showing a yellow
+  "Checking the renewed connection" for a minute.
+- Connect checks sharever.app for a newer version and offers it in Settings, with a notice when one
+  comes out. **Update now** downloads it, checks that it is exactly what Sharever signed, closes
+  Connect, installs it and opens Connect again. No administrator prompt. Nothing installs without
+  your click, and it waits until your world is saved and stopped.
+- When a new version is ready, Connect asks once when you open it: **Update now** or **Later**.
+  Your worlds, saves, settings and link stay exactly as they are.
+- **Check for updates** in Settings → About, always there: it says whether you’re up to date, that no
+  update is published yet, or why it couldn’t check.
+
+### Worlds
+- Stopping a world from sharever.app when no server for it runs on this PC now succeeds right away
+  ("Already stopped") instead of failing.
+- Max players for a world you host from Connect can be set from 1 to 70 in **World settings…**;
+  for worlds set up on sharever.app it comes from Game Studio.
+- **World settings…** in a world's More menu: give the world a server password, so people who
+  find it in ARK's server list can't join without it. ARK asks your friends for it when they join.
+  The password stays on the PC that hosts the world (encrypted for your Windows account) and is never
+  sent to sharever.app; the website only learns that the world has one.
+- Set the most players at once. Worlds made on this PC still default to 4; web worlds use the number
+  from Game Studio unless you set one here.
+- New worlds made on this PC are PvE, allow gamma and show damage numbers: Sharever worlds are for
+  playing together. Change any of it in **World settings…**; the world list shows "PvE · Gamma on".
+  Worlds you already have keep their settings.
+- **Details…** in a world's More menu: when it was created and last saved, its size, backups, player
+  limit, password, PvE/PvP, gamma, damage numbers, and its mods with links to their Workshop pages.
+
+### Web worlds
+- sharever.app learns within seconds when a web world starts, stops or crashes on this PC. A world
+  stopped in Connect (or whose server window was closed) kept showing as running on the website
+  until much later.
+
+### Friends
+- The friends list loads again when sharever.app leaves some details of a friend's world unknown.
+  It said "Sharever sent an answer Connect couldn't read". One unreadable entry no longer hides the
+  whole list.
+
+### Sharever Network
+- "The connection is unstable" no longer shows for a steady link. A single slow ping (for example
+  while a world loads) made the warning stay up for a minute even at under 20 ms. Connect now shows
+  it only when the link keeps varying for more than a minute, and says by how much.
+
 ## 0.3.6
 
 ### Web worlds

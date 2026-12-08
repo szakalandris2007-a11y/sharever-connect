@@ -12,7 +12,7 @@ completes a handover itself (the owner does that in the browser). The rules it k
 * Target (role "target", sourceSnapshot set): fetch the file through the Transport, check its
   SHA-256 and size against sourceSnapshot, verify and import it (refused when stale: no forks),
   then report the replica (snapshots/report, role "replica", same SHA-256 and size,
-  sourceSnapshotId). The UI then says to finish the handover on sharever.app.
+  sourceSnapshotId). The UI then says this PC can host it now.
 * After completion the new host gets prepare/applyConfig/start commands as usual; the old one
   sees the world in supersededWorlds and shows it as moved.
 
@@ -65,7 +65,7 @@ MESSAGES = {
     "waiting_for_source": "Waiting for the current host to send the world…",
     "fetching": "Downloading the world from its current host…",
     "importing": "Checking and importing the world…",
-    "ready": "Ready — finish the handover on sharever.app.",
+    "ready": "Ready. This PC has the latest save and can host it now.",
 }
 
 

@@ -31,6 +31,8 @@ from .device_store import CredentialStorageError, CurrentUserDPAPI
 from .estimates import Estimate, StartupHistory
 from .preparation_io import PrepareCancelled, PrepareError
 from .server_preparation import edit_server_settings, install_lock, windows_supported
+from .world_access import (Access, DEFAULT_LOCAL_PLAYERS, FILE_NAME as ACCESS_FILE, NEEDS_PASSWORD, NEW_LOCAL_WORLD,
+                           WorldAccess, arrived, play_settings, travelling, valid_password, valid_players)
 from .world_config import STUDIO, WorldConfigs, local_owner, restore_access
 
 
@@ -118,6 +120,9 @@ class Run:
     flags: tuple[str, ...] = ()
     mods: tuple[str, ...] = ()
     session_name: str | None = None  # None only in records written before names were stable
+    # Who may join (world_access): fixed for the whole run, since the command line identifies the process.
+    server_key: str | None = None    # the server password, protected like protected_key
+    max_players: int | None = None
 
     @classmethod
     def read(cls, record):
@@ -137,6 +142,9 @@ class Run:
             raise ValueError("Invalid local server record.")
         if not isinstance(run.protected_key, str) or not 1 <= len(run.protected_key) <= 1024:
             raise ValueError("Invalid local control credential record.")
+        if (run.server_key is not None and (not isinstance(run.server_key, str) or not 1 <= len(run.server_key) <= 1024)
+                or not valid_players(run.max_players)):
+            raise ValueError("Invalid world access record.")
         if (run.studio_scope and uuid.UUID(run.studio_scope.world_id).hex != run.world
                 or run.studio_scope is None and (run.flags or run.mods)):
             raise ValueError("Invalid Studio launch record.")
@@ -146,12 +154,15 @@ class Run:
     def session(self):
         return self.session_name or "Sharever-" + self.nonce[:12]
 
-    def arguments(self, world, password):
-        local_slots = "" if self.studio_scope else "?MaxPlayers=4"
+    def arguments(self, world, password, server_password=""):
+        # Web worlds take their player limit from Game Studio (their INI), never from this PC.
+        players = None if self.studio_scope else (self.max_players or DEFAULT_LOCAL_PLAYERS)
+        slots = f"?MaxPlayers={players}" if players else ""
+        locked = f"?ServerPassword={server_password}" if server_password else ""
         return [
             f"{world.map}?listen?SessionName={self.session}?Port={self.ports.game}"
             f"?QueryPort={self.ports.query}?AltSaveDirectoryName={world.slot}"
-            f"?RCONEnabled=True?RCONPort={self.ports.rcon}?ServerAdminPassword={password}{local_slots}",
+            f"?RCONEnabled=True?RCONPort={self.ports.rcon}?ServerAdminPassword={password}{slots}{locked}",
             "-server",
             *(self.flags if self.studio_scope else ("-NoBattlEye",)),
             "-silent", "-nowrite", "-abslog=NUL",
@@ -220,6 +231,7 @@ class ArkHosting:
         self.path = path
         self.publish = publish
         self.protection = protection or _LocalDPAPI()
+        self.access = WorldAccess(Path(path).parent / ACCESS_FILE, self.protection)
         self.worlds = {}
         self.run = None
         self.child = None
@@ -374,7 +386,8 @@ class ArkHosting:
 
     def _process(self, run, world):
         try:
-            return owned_process(world.executable, run.arguments(world, self._password(run)), run.pid, run.created)
+            return owned_process(world.executable, run.arguments(world, self._password(run), self._server_password(run)),
+                                 run.pid, run.created)
         except psutil.NoSuchProcess:
             return None
 
@@ -402,6 +415,7 @@ class ArkHosting:
                 index += 1
             world = World(uuid.uuid4().hex, map_name, title, str(install),
                           allow_steam_family_sharing=allow_steam_family_sharing is not False)
+            self.access.set(world.key, NEW_LOCAL_WORLD)   # co-op defaults; the player can change them
         else:
             world = self.worlds.get(world_key)
             if world is None or world.studio:
@@ -482,6 +496,13 @@ class ArkHosting:
         if world.has_verified_save and current_map_file(world, existing) is None:
             raise PrepareError("Your world’s last save is missing. Restore it before starting.")
         check_disk(world, existing)
+        # Who may join, read before any port or firewall rule is touched.
+        try:
+            access = self.access.get(world.key)
+        except ValueError as error:
+            raise PrepareError(str(error)) from None
+        if access.needs_password and not access.password:
+            raise PrepareError(NEEDS_PASSWORD)
         reserve, game, query, rcon = take_ports()
         with reserve:
             # One Windows prompt at most: allow this run's UDP game/query ports,
@@ -491,16 +512,19 @@ class ArkHosting:
             self.protection_checked, self.protection_ok = time.monotonic(), True
             password = secrets.token_hex(24)
             protected_key = b64encode(self.protection.protect(password.encode("ascii"))).decode("ascii")
+            server_key = (b64encode(self.protection.protect(access.password.encode("ascii"))).decode("ascii")
+                          if access.password else None)
             run = Run(world.key, uuid.uuid4().hex, Ports(game, query, rcon), time.time(), protected_key,
                       studio_scope=studio.preparation.scope if studio else None,
                       flags=studio.flags if studio else (), mods=studio.preparation.active_mods if studio else (),
-                      session_name=world.session_name)
+                      session_name=world.session_name, server_key=server_key, max_players=access.max_players)
             if studio is None:
                 edit_server_settings(world.server, {
                     "ServerAdminPassword": None,
                     "AllowSharedConnections": "True" if world.allow_steam_family_sharing else None,
                     # Local worlds run without Workshop mods; Studio worlds keep theirs in their own INIs.
                     "ActiveMods": None,
+                    **play_settings(access),
                 }, settings_version=5 if world.allow_steam_family_sharing else None)
             self.worlds[world.key] = world
             try:
@@ -519,7 +543,8 @@ class ArkHosting:
             window_mode.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             window_mode.wShowWindow = subprocess.SW_HIDE
             guard()
-            self.child = subprocess.Popen([str(executable), *run.arguments(world, password)], cwd=executable.parent,
+            self.child = subprocess.Popen([str(executable), *run.arguments(world, password, access.password)],
+                                          cwd=executable.parent,
                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                           creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                                           startupinfo=window_mode)
@@ -728,6 +753,23 @@ class ArkHosting:
                 or run.exit_requested or self._superseded(active)):
             raise PrepareError("This world is not running on this PC.")
         return self._command(run, world, command)
+
+    def local_admin(self, command):
+        """Run one admin command (AdminCommand) from Connect's own Players card on the world running
+        here, web world or not. Returns the player list for PLAYERS."""
+        run = self.run
+        world = self.worlds.get(run.world) if run is not None else None
+        if world is None or run.exit_requested or (run.studio_scope is not None and self._superseded(run.studio_scope)):
+            raise PrepareError("No world is running on this PC.")
+        return self._command(run, world, command)
+
+    def _server_password(self, run):
+        if run.server_key is None:
+            return ""
+        password = self.protection.unprotect(b64decode(run.server_key, validate=True)).decode("ascii")
+        if not valid_password(password):
+            raise CredentialStorageError
+        return password
 
     def _password(self, run):
         password = self.protection.unprotect(b64decode(run.protected_key, validate=True)).decode("ascii")
@@ -1036,7 +1078,15 @@ class ArkHosting:
         snapshot, _ = world_saves.take(world, "manual", server_build=server_build(world.install), stamp=stamp)
         if save_stamp(world) != stamp:
             raise PrepareError("The world changed while Connect packed it. Stop it and try again.")
-        return world_handoff.export_package(world, snapshot, folder, world_id=world_id, host_epoch=host_epoch)
+        return world_handoff.export_package(world, snapshot, folder, world_id=world_id, host_epoch=host_epoch,
+                                            play=self.travelling(world_key))
+
+    def travelling(self, key):
+        """The world's settings for a package. Unreadable: say it has a password, so the next host asks."""
+        try:
+            return travelling(self.access.get(key))
+        except ValueError:
+            return {"maxPlayers": None, "pve": None, "gamma": None, "damage": None, "passwordProtected": True}
 
     def import_handover(self, install, package, *, key=None):
         """Make a verified handover package this PC's copy of the world (world_handoff.install_package).
@@ -1076,6 +1126,12 @@ class ArkHosting:
             world_handoff.install_package(world, package, server_build=server_build(install))
             if package.access is not None:
                 restore_access(world, package.access)
+            if package.play is not None:
+                try:
+                    mine = self.access.get(key)
+                except ValueError:
+                    mine = Access()        # unreadable here: a protected world waits for its password
+                self.access.set(key, arrived(mine, package.play))
             self.worlds[key] = replace(world, has_verified_save=True)
             try:
                 self._write(run=self.run, last=self.last)

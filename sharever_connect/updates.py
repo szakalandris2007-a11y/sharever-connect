@@ -1,0 +1,146 @@
+"""In-app updates: a signed manifest from sharever.app, a verified MSI download, and the install.
+
+The manifest (UPDATE_URL) is a small JSON document:
+    {"version": "0.3.7", "url": "https://sharever.app/...msi", "size": 46160786,
+     "sha256": "<64 hex>", "notes": "plain text", "signature": "<128 hex>"}
+``signature`` is Ed25519 over "version|size|sha256|url" (UTF-8) by the release key whose public half
+is pinned below (packaging/sign-update.py makes it). Connect uses an update only when the signature
+verifies, the link is an https sharever.app link, and the downloaded file has exactly that size and
+SHA-256. It never installs without the user's click.
+
+Installing: Connect starts a small script that waits until this Connect has exited, then runs
+Windows Installer for the per-user MSI (no administrator prompt) with SC_RELAUNCH=1, so the new
+Connect opens again when it's done. A file Connect downloads itself carries no "downloaded from the
+internet" mark, so Windows SmartScreen doesn't stop the install.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import ed25519
+from .device_protocol import AGENT_VERSION
+
+UPDATE_URL = "https://sharever.app/connect-update.json"
+PUBLIC_KEY = bytes.fromhex("62c3c7767b3d93296c9b666cc667ff2b85e1b3f67211d0ba52327aa202c9f89e")
+MANIFEST_LIMIT = 16 * 1024
+SIZE_LIMIT = 512 * 1024**2
+HOSTS = ("sharever.app", "www.sharever.app")
+VERSION = re.compile(r"(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+HEX128 = re.compile(r"[0-9a-f]{128}")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CMD_UNSAFE = set('"%&^|<>!\r\n')
+
+
+class UpdateError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Update:
+    version: str
+    url: str
+    size: int
+    sha256: str
+    notes: str = ""
+    sections: tuple = ()          # ((heading, (point, ...)), ...): New / Better / Fixed
+
+    @property
+    def file_name(self):
+        return f"Sharever-Connect-Setup-x64-{self.version}.msi"
+
+
+def version_key(text):
+    match = VERSION.fullmatch(text) if isinstance(text, str) else None
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def newer(version, current=AGENT_VERSION):
+    mine, theirs = version_key(current), version_key(version)
+    return mine is not None and theirs is not None and theirs > mine
+
+
+def signed_text(version, size, sha256, url):
+    return f"{version}|{size}|{sha256}|{url}".encode("utf-8")
+
+
+def allowed_url(url):
+    if not isinstance(url, str) or len(url) > 300 or CONTROL.search(url) or " " in url:
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and not parts.username and not parts.password and port is None
+            and (parts.hostname or "").lower() in HOSTS and parts.path.lower().endswith(".msi")
+            and not parts.query and not parts.fragment)
+
+
+def parse_manifest(data, public=PUBLIC_KEY):
+    """An Update from the manifest bytes. Raises UpdateError unless every check passes."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) > MANIFEST_LIMIT:
+        raise UpdateError("The update information is too large.")
+    try:
+        doc = json.loads(bytes(data).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise UpdateError("The update information isn't valid.") from error
+    if not isinstance(doc, dict):
+        raise UpdateError("The update information isn't valid.")
+    version, url, size = doc.get("version"), doc.get("url"), doc.get("size")
+    sha256, signature, notes = doc.get("sha256"), doc.get("signature"), doc.get("notes", "")
+    if (version_key(version) is None or not allowed_url(url) or type(size) is not int
+            or not 0 < size <= SIZE_LIMIT or not isinstance(sha256, str) or not HEX64.fullmatch(sha256)
+            or not isinstance(signature, str) or not HEX128.fullmatch(signature)
+            or not isinstance(notes, str) or len(notes) > 2000 or CONTROL.search(notes)):
+        raise UpdateError("The update information isn't valid.")
+    if not ed25519.verify(public, signed_text(version, size, sha256, url), bytes.fromhex(signature)):
+        raise UpdateError("The update isn't signed by Sharever.")
+    from .views.feed import FeedError, parse_sections
+    try:
+        sections = parse_sections(doc.get("sections"))
+    except FeedError:
+        sections = ()   # what's new is a nicety: an odd list never blocks the update
+    return Update(version, url, size, sha256, notes.strip(), sections)
+
+
+def file_matches(path, update):
+    """True when ``path`` is exactly the file the manifest describes."""
+    try:
+        path = Path(path)
+        if path.stat().st_size != update.size:
+            return False
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest() == update.sha256
+    except OSError:
+        return False
+
+
+def install_after_exit(msi, pid=None):
+    """Start the install of ``msi`` once this Connect (``pid``) has exited. Returns False if it can't."""
+    msi = Path(msi)
+    if _CMD_UNSAFE & set(str(msi)) or not msi.is_file():
+        return False
+    pid = os.getpid() if pid is None else pid
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    powershell = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    wait = f"Wait-Process -Id {int(pid)} -Timeout 300 -ErrorAction SilentlyContinue"
+    encoded = base64.b64encode(wait.encode("utf-16-le")).decode("ascii")
+    commands = [f'"{powershell}" -NoProfile -NonInteractive -EncodedCommand {encoded}',
+                "ping -n 3 127.0.0.1 >nul",   # a moment more for Sharever Network to close
+                f'"{system / "msiexec.exe"}" /i "{msi}" /passive /norestart SC_RELAUNCH=1']
+    subprocess.Popen(f'"{system / "cmd.exe"}" /d /c "{" & ".join(commands)}"',
+                     cwd=str(system), close_fds=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+    return True
