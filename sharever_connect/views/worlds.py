@@ -4,20 +4,22 @@ import time
 import uuid
 from html import escape
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QGridLayout,     QCheckBox, QFrame, QHBoxLayout, QLineEdit, QMenu, QSpinBox, QVBoxLayout, QWidget)
+    QApplication, QGridLayout, QCheckBox, QFrame, QHBoxLayout, QLineEdit, QMenu, QSpinBox, QVBoxLayout, QWidget)
 
-from ..components import Collapsible, Dialog, Pill, button, card, confirm, divider, hint, icon, label, reveal, row
+from ..ark_worlds import World
+from ..components import Collapsible, Dialog, Pill, button, card, confirm, divider, hint, hinted, icon, label, reveal, row
 from ..pages import header, page
 from .common import HOSTING, map_badge
 from .mods import ModsLine, ServerLine
 from .network import CrewWorldsCard
 from .state import ago, map_name, size_text
-from ..crew_hosting import saved_text
-from .start_steps import StartSteps, current_step
-from .web_worlds import STATUS_TONES, WebWorlds, host_blocked_reason, joinable, status_text
+from ..crew_hosting import NO_CREW_COPY, NO_CREW_COPY_TIP, saved_text
+from .start_steps import StartSteps, StepHistory, current_step
+from .web_worlds import FOCUS_GAP, STATUS_TONES, WebWorlds, host_blocked_reason, joinable, status_text
 from ..world_access import DEFAULT_LOCAL_PLAYERS, MAX_PLAYERS, PASSWORD_RULE, Access, valid_password
 
 REASONS = {
@@ -284,9 +286,16 @@ def _date(timestamp):
 
 
 def pull_text(pulling):
-    """Start here's button while the latest save comes from a crew PC."""
+    """Start here's button while the latest save comes from a crew PC: short, so the row never overflows.
+    The save line under the world's name says where it comes from."""
     progress = pulling[1] if pulling else None
-    return f"Getting the latest save… {int(progress * 100)}%" if progress is not None else "Getting the latest save…"
+    return f"Getting save… {int(progress * 100)}%" if progress is not None else "Getting save…"
+
+
+def pull_tip(host):
+    where = f"{host}’s PC" if host else "a crew PC"
+    return (f"Connect is copying the newest save of this world from {where}. It checks the save, then starts the "
+            "world here.")
 
 
 def details_lines(world, facts, access, style, mods, crew=""):
@@ -347,18 +356,35 @@ class DetailsDialog(Dialog):
         self.body.addWidget(listing)
         if mods:
             self.body.addWidget(label("Mods, in load order", "row-title"))
-            for number, name in mods[:50]:
-                if not str(number).isdigit():
-                    continue
-                # Mod names come from Steam Workshop files: escaped, never markup.
-                link = label(f'{escape(name or "Workshop item")} · <a href="{WORKSHOP}{number}">{number}</a>', "small")
-                link.setTextFormat(Qt.TextFormat.RichText)
-                link.setOpenExternalLinks(True)
-                link.setToolTip("Open its Steam Workshop page")
-                self.body.addWidget(link)
+            mod_links(self.body, mods)
         elif not world.studio:
             self.body.addWidget(label("Worlds made on this PC run without mods. Add mods to a world in Game Studio "
                                       "on sharever.app.", "small", wrap=True))
+
+
+def mod_links(layout, mods):
+    """One line per mod, in load order, each linking to its Steam Workshop page."""
+    for number, name in mods[:50]:
+        if not str(number).isdigit():
+            continue
+        # Mod names come from Steam Workshop files: escaped, never markup.
+        link = label(f'{escape(name or "Workshop item")} · <a href="{WORKSHOP}{number}">{number}</a>', "small")
+        link.setTextFormat(Qt.TextFormat.RichText)
+        link.setOpenExternalLinks(True)
+        link.setToolTip("Open its Steam Workshop page")
+        layout.addWidget(link)
+
+
+class ModsDialog(Dialog):
+    """The mods a world runs with, in load order."""
+
+    def __init__(self, parent, world, mods):
+        count = sum(1 for number, _ in mods if str(number).isdigit())
+        super().__init__(parent, f"Mods · {world.title}",
+                         f"This world runs with {count} mod{'s' if count != 1 else ''}, loaded in this order. Change "
+                         "them on sharever.app.", confirm="Close", cancel=None)
+        self.setMinimumWidth(420)
+        mod_links(self.body, mods)
 
 
 PASSWORD_TIP = ("ARK asks for the server password when someone joins. It’s stored only on the PC that hosts "
@@ -384,14 +410,10 @@ def crew_line(ctx, world_id):
         return None
     if not text:
         return None
-    ok = not text.startswith("No copy")
     line = QHBoxLayout()
     line.setSpacing(6)
-    words = label(("✓ " if ok else "") + text, "small")
-    words.setAccessibleName(text)
-    line.addWidget(words)
-    line.addWidget(hint(CREW_TIP))
-    line.addStretch()
+    # wraps in a narrow window instead of pushing Start off the row; the "?" stays right after the last word
+    line.addWidget(hinted(text, NO_CREW_COPY_TIP if NO_CREW_COPY in text else CREW_TIP), 1)
     return line
 
 
@@ -429,6 +451,9 @@ def web_path(world_id, section=""):
     return f"/app/worlds/{world_id}" + (f"#{section}" if section else "") if world_id else "/app/worlds"
 
 
+SYNC_GAP = 2 * 60        # seconds between checks for a newer crew save (and whether the crew got ours)
+SYNC_FIRST = 30          # the first check, this long after Connect starts
+SYNC_AFTER_STOP = 20     # a check this long after a crew world stopped on another PC: its last save is ready
 START_PATIENCE_S = 120   # how long Worlds keeps showing a start that sharever.app hasn't sent here yet
 
 
@@ -477,11 +502,26 @@ class WorldsView(QWidget):
         files_layout.addLayout(files_row)
         layout.addWidget(self.files)
 
-        self.steps = StartSteps()
+        startup = getattr(getattr(getattr(ctx, "hosting", None), "engine", None), "startup", None)
+        folder = getattr(getattr(startup, "path", None), "parent", None)
+        self.steps = StartSteps(StepHistory(folder / "start-steps.json" if isinstance(folder, Path) else None))
         layout.addWidget(self.steps.widget)
         self.steps_timer = QTimer(self)
         self.steps_timer.setInterval(1000)
         self.steps_timer.timeout.connect(self.steps.tick)
+        # The sharever.app list stays current while Worlds is on screen and Connect's window is in front.
+        self.live_timer = QTimer(self)
+        self.live_timer.setInterval(1000)
+        self.live_timer.timeout.connect(self.live_tick)
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self.app_state_changed)
+        # Crew copies: every SYNC_GAP this PC gets the newest save of its crew's worlds (first one soon after start).
+        self.sync_timer = QTimer(self)
+        self.sync_timer.setInterval(SYNC_GAP * 1000)
+        self.sync_timer.timeout.connect(self.sync_copies)
+        self.sync_timer.start()
+        QTimer.singleShot(SYNC_FIRST * 1000, self, self.sync_copies)
         self.list_card, self.list_layout = card(spacing=0, margins=(0, 0, 0, 0))
         layout.addWidget(self.list_card)
         self.web_note = label("", "small", wrap=True)
@@ -580,11 +620,47 @@ class WorldsView(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.web.refresh(load=True)
+        self.web.refresh(load=True, gap=FOCUS_GAP)
         self.refresh()
+        self.live_timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.live_timer.stop()
+
+    def sync_copies(self):
+        """Load the world list when it's old, then fetch any newer crew save (WebWorlds.sync_copies)."""
+        if not self.web.available:
+            return
+        def then():
+            # This PC's own stopped worlds: has a crew PC got their last save yet? Then fetch newer crew saves.
+            if not self.web.check_seeds(done=lambda: self.web.sync_copies(done=self.crew_tick)):
+                self.web.sync_copies(done=self.crew_tick)
+
+        if time.monotonic() - self.web.loaded_at > SYNC_GAP / 2 and not self.web.loading:
+            self.web.load()
+            QTimer.singleShot(15000, self, then)
+        else:
+            then()
+        self.crew_timer.start()
+
+    def live_tick(self):
+        window = self.window()
+        if self.isVisible() and window is not None and window.isActiveWindow():
+            self.web.refresh(load=True)
+
+    def app_state_changed(self, state):
+        if state == Qt.ApplicationState.ApplicationActive and self.isVisible():
+            self.web.refresh(load=True, gap=FOCUS_GAP)
 
     def web_changed(self):
         self.signature = None
+        statuses = {world.get("worldId"): world.get("status") for world in self.web.worlds if world.get("crewName")}
+        before, self.crew_statuses = getattr(self, "crew_statuses", None), statuses
+        if before and any(before.get(world_id) in ("running", "stopping") and status not in ("running", "stopping")
+                          for world_id, status in statuses.items()):
+            # A crew world just stopped on another PC: its last save is ready there. Get it now, not later.
+            QTimer.singleShot(SYNC_AFTER_STOP * 1000, self, self.sync_copies)
         self.refresh()
 
     def refresh_steps(self):
@@ -593,7 +669,9 @@ class WorldsView(QWidget):
         started = self.web.started_here
         recent = started is not None and time.monotonic() - started[1] < START_PATIENCE_S
         phase = getattr(getattr(getattr(hosting, "evidence", None), "phase", None), "name", "")
-        if phase in ("READY", "PLAYING", "ATTENTION", "CRASHED"):
+        if phase in ("READY", "PLAYING") or (phase in ("ATTENTION", "CRASHED") and started is not None
+                                              and phase != started[2]):
+            # Done, or this start ran into a problem (a problem left over from an earlier run doesn't count).
             self.web.started_here = None
             recent = False
         state = current_step(self.ctx, requested=recent or bool(self.web.starting))
@@ -799,8 +877,12 @@ class WorldsView(QWidget):
         crew = getattr(self.ctx, "crew", None)
         self.signature = None
         self.refresh()
-        if crew is None or crew.starting is None:
+        if crew is None or (crew.starting is None and not self.web.fetching):
             self.crew_timer.stop()
+
+    def get_latest(self, world):
+        if self.web.get_latest(world, done=self.crew_tick):
+            self.crew_timer.start()
 
     def web_button(self, summary):
         """Start / Stop for a world on sharever.app, with the crew pull's progress on it."""
@@ -812,6 +894,7 @@ class WorldsView(QWidget):
         world_id = str(summary.get("worldId") or "").lower()
         if pulling and str(pulling[0]).lower() == world_id and world_id in self.web.starting:
             action.setText(pull_text(pulling))
+            action.setToolTip(pull_tip(summary.get("hostName")))
         if world_id in self.web.starting and crew is not None and getattr(crew, "starting", None):
             self.crew_timer.start()
         return action
@@ -888,7 +971,8 @@ class WorldsView(QWidget):
         backups = button("Backups…", lambda checked=False, w=world: self.show_backups(w), "ghost")
         actions.addWidget(backups)
         if mods:
-            actions.addWidget(button("Mods…", lambda checked=False, w=world: self.show_details(w), "ghost"))
+            actions.addWidget(button("Mods…", lambda checked=False, w=world, m=mods: ModsDialog(self.window(), w, m).exec(),
+                                     "ghost"))
         actions.addStretch()
         panel.addLayout(actions)
         if world.studio and not deleted_on_web(self.ctx, world):
@@ -925,6 +1009,20 @@ class WorldsView(QWidget):
             lambda checked=False, w=world: self.ctx.open_web(web_path(w.get("worldId"))))
         if self.web.can_stop(world) and not world.get("hostIsThisDevice"):
             menu.addAction(f"Stop {name}…").triggered.connect(lambda checked=False, w=world: self.web.stop(w))
+        if self.web.can_get_latest(world):
+            # Start here gets the newest save by itself; this is for getting it ahead of time.
+            fetch = menu.addAction("Get latest save")
+            fetch.setToolTip("Copies the newest save of this world from a crew PC that has it, ahead of Start.")
+            fetch.setEnabled(str(world.get("worldId") or "").lower() not in self.web.starting
+                             and getattr(getattr(self.ctx, "crew", None), "starting", None) is None)
+            fetch.triggered.connect(lambda checked=False, w=world: self.get_latest(w))
+        local = self.web_world(world)
+        if local is not None:
+            # Also before the first start: the password is kept on this PC and used whenever it hosts the world.
+            locked = menu.addAction("Server password and players…")
+            locked.setToolTip("Set a server password and the player limit. Both are stored on this PC and used "
+                              "whenever this PC hosts the world, also its first start.")
+            locked.triggered.connect(lambda checked=False, w=local: self.edit_access(w))
         more.setMenu(menu)
         line.menu = menu
         layout.addWidget(more)
@@ -1000,11 +1098,10 @@ class WorldsView(QWidget):
                 action.setToolTip(f"Start {world.title}. sharever.app starts it on its host PC, which may be "
                                   "this one.")
             else:
-                page = web_path(web_world_id(world)) if web_world_id(world) else "/app/worlds"
-                action = button("Start on website", lambda checked=False, p=page: self.ctx.open_web(p), "secondary",
-                                "External")
-                action.setToolTip("Worlds from sharever.app are started from the website. If this PC is the "
-                                  "host, the world starts here automatically.")
+                action = button("Start", lambda checked=False: None, "primary", "Play")
+                action.setEnabled(False)
+                action.setToolTip("Connect is still connecting to sharever.app. Start works as soon as it’s "
+                                  "connected, usually within a few seconds.")
         else:
             layout.addWidget(Pill("Stopped", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
             action = button("Start", lambda checked=False, w=world: self.host(w), "primary", "Play")
@@ -1080,6 +1177,19 @@ class WorldsView(QWidget):
             ctx.toast(f"Bringing back {world.title}", "Connect puts back its newest backup. This usually takes "
                                                       "under a minute.", "info")
 
+    def delete_forever(self, world):
+        ctx = self.ctx
+        if ctx.hosting is None or ctx.hosting.busy or ctx.hosting.active() is not False:
+            return
+        if not confirm(self.window(), f"Delete {world.title} for good?",
+                       f"This deletes the backups of {world.title} from this PC. You can’t bring it back here "
+                       "afterwards. Copies on other PCs and on sharever.app stay as they are.",
+                       "Delete forever", destructive=True):
+            return
+        self.problem.hide()
+        if ctx.hosting.purge_deleted(world):
+            ctx.toast(f"Deleting {world.title}", "Connect removes its backups from this PC.", "info")
+
     def refresh_deleted(self, keys, reason):
         hosting = self.ctx.hosting
         if hosting is None or not hasattr(hosting, "deleted_worlds"):
@@ -1107,6 +1217,13 @@ class WorldsView(QWidget):
             back.setEnabled(not busy)
             back.setToolTip("Stop the running world first." if busy else "Put this world back with its newest backup")
             row_layout.addWidget(back)
+            if hasattr(hosting, "purge_deleted"):
+                gone = button("Delete forever", lambda checked=False, w=world: self.delete_forever(w), "ghost")
+                gone.setAccessibleName(f"Delete {world.title} forever")
+                gone.setEnabled(not busy)
+                gone.setToolTip("Stop the running world first." if busy else
+                                "Delete its backups from this PC. This can’t be undone.")
+                row_layout.addWidget(gone)
             self.deleted_rows.addWidget(line)
         self.deleted_card.setVisible(bool(self.deleted))
 
@@ -1127,7 +1244,23 @@ class WorldsView(QWidget):
 
         if social.request_world(web_world_id(world), "start", done):
             self.requested.add(key)
+            phase = getattr(getattr(getattr(self.ctx.hosting, "evidence", None), "phase", None), "name", "")
+            self.web.started_here = (title, time.monotonic(), phase)   # the step card shows at once
             self.refresh()
+
+    def web_world(self, summary):
+        """A sharever.app world this PC doesn't keep yet, as the World it becomes once it starts here (for its
+        password and player limit), or None when this PC can't host it."""
+        hosting, prep = self.ctx.hosting, getattr(self.ctx, "preparation", None)
+        if hosting is None or not hasattr(hosting, "world_access") or summary.get("role") == "viewer":
+            return None
+        try:
+            key = uuid.UUID(str(summary.get("worldId"))).hex
+        except (TypeError, ValueError):
+            return None
+        root = getattr(getattr(prep, "jobs", None), "root", None)
+        return World(key, summary.get("mapId") or "", summary.get("name") or "World",
+                     str(root) if root is not None else "", studio=True)
 
     def edit_access(self, world):
         hosting = self.ctx.hosting
@@ -1139,8 +1272,14 @@ class WorldsView(QWidget):
             access = Access()     # unreadable: whatever is saved now replaces it
         evidence = hosting.evidence
         running = bool(evidence is not None and evidence.process_running and evidence.world == world.key)
-        style = hosting.play_style(world) if hasattr(hosting, "play_style") else None
-        limit = hosting.web_max_players(world) if world.studio and hasattr(hosting, "web_max_players") else None
+        try:
+            style = hosting.play_style(world) if hasattr(hosting, "play_style") else None
+        except (OSError, ValueError):
+            style = None
+        try:
+            limit = hosting.web_max_players(world) if world.studio and hasattr(hosting, "web_max_players") else None
+        except (OSError, ValueError):
+            limit = None   # a world that never ran here has no settings file yet
         dialog = AccessDialog(self.window(), world, access, running, style, limit)
         if dialog.exec() != Dialog.DialogCode.Accepted:
             return

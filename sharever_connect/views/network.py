@@ -12,7 +12,8 @@ import time
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..components import Activity, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label
+from ..components import (Activity, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
+                          set_shown)
 from ..local import Event
 from .common import map_badge
 from .state import (OFFLINE_JOIN, appearing_offline, RELAY_COPY_NOTE, TRANSFER_TITLES, TRANSFER_WORDS, map_name, replica_text, seconds_left_text,
@@ -98,7 +99,7 @@ def host_of(visit):
 
 # sharever.app answers that settle by themselves while a join gets going: no red until this long.
 # "forbidden" isn't one of them since 2.10: it means this player isn't allowed in, and says so at once.
-SETTLING_CODES = ("not_running", "world_not_running")
+SETTLING_CODES = ("not_running", "world_not_running", "not_announced")
 JOIN_GRACE_S = 60
 SETTLING_TEXT = "Getting connection details from sharever.app… usually under 30 seconds"
 SETTLING_TIP = ("Connect asks sharever.app for the host PC’s address, then connects to it directly or through "
@@ -324,7 +325,7 @@ class FirewallRow(QWidget):
         network = network_of(self.ctx)
         state = getattr(network, "firewall", "unknown") if network is not None else "unknown"
         self.text.setText(FIREWALL_ROW_DECLINED if state == "declined" else FIREWALL_ROW)
-        self.setVisible(state in ("needs_permission", "declined"))
+        set_shown(self, state in ("needs_permission", "declined"))
 
 
 # Crew ----------------------------------------------------------------------------------------
@@ -414,7 +415,7 @@ class CrewCard(QWidget):
     def refresh(self):
         network = network_of(self.ctx)
         world = network.host if network is not None else None
-        self.setVisible(world is not None)
+        set_shown(self, world is not None)
         if world is None:
             return
         connected = world.members_connected
@@ -531,7 +532,7 @@ class VisitCard(QWidget):
         network = network_of(self.ctx)
         visit = network.guest if network is not None else None
         pending = self.joining() if visit is None else None
-        self.setVisible(visit is not None or pending is not None)
+        set_shown(self, visit is not None or pending is not None)
         if pending is not None:
             self.title.setText(f"Joining {pending.session}")
             self.pill.set("Joining…", "warning")
@@ -881,7 +882,7 @@ class HandoffCard(QWidget):
         model = getattr(self.ctx, "handoff", None)
         handoffs = model.rows() if model is not None else []
         safe = model.safe() if model is not None else False
-        self.setVisible(bool(handoffs) or safe)
+        set_shown(self, bool(handoffs) or safe)
         if not handoffs and not safe:
             return
         self.transfers.setVisible(bool(handoffs))
@@ -989,7 +990,7 @@ class TransferList(QWidget):
         self.hide_timer = QTimer(self)
         self.hide_timer.setSingleShot(True)
         self.hide_timer.timeout.connect(self.refresh)
-        self.setVisible(False)
+        set_shown(self, False)
 
     def items(self):
         model = getattr(self.ctx, "transfers", None)
@@ -1014,7 +1015,7 @@ class TransferList(QWidget):
             for key, item in zip(keys, items):
                 self.rows[key].show_item(item)
         self.note.setVisible(bool(items) and model is not None and model.relay(items))
-        self.setVisible(bool(items))
+        set_shown(self, bool(items))
         wait = model.next_hide() if model is not None else None
         if wait is None:
             self.hide_timer.stop()

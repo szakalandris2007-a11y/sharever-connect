@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.4.5
+
+Fixes from the first two-PC test: one host at a time, a start you can follow, fewer false alarms.
+
+### New
+- **Get latest save** next to Start on a crew world: copies the newest save from a crew PC before you host,
+  with the progress on the button. If the world has never been saved, Connect says so.
+- **Host handover, one click:** Start here on a stopped crew world first gets the newest save from the crew PC that has it ("Getting the latest save from Laptop’s PC… 45%"), checks it, brings it in, and only then makes this PC the host. Missing server files, a host PC that's offline with the newest save, and a copy that stopped halfway each say what happened and offer the next step (Get this PC ready, Continue from my copy, Try again).
+- Every crew world shows where its newest save is: "Latest save on this PC ✓ · 3 min ago", "Newer save on Laptop’s PC: getting it…", or "Not saved yet anywhere". The host shows "Saved · sending the copy to your crew…" and then "Saved · copy sent to your crew ✓".
+- Fixed: the last save after **Save and stop** never reached the crew, because the world's network session ended with the run. The host now offers that save from a guest session of the world until sharever.app lists a crew copy of it, also after Connect restarts. Crew PCs check for newer saves every 2 minutes and right after a crew world stops elsewhere.
+- Joining a friend's world that is still starting waits quietly instead of warning, and Connect announces this PC to sharever.app again at once when sharever.app has missed it.
+- Crew PCs get the newest save of their crew's worlds by themselves, every 10 minutes and soon after Connect
+  starts, so Start here is ready when the host goes offline. A copy can also come in while you play there.
+- **Delete forever** in Recently deleted removes a world's backups from this PC, after a clear warning.
+- Server password and player limit can be set before a world's first start too.
+
+### Better
+- While a world starts, runs or stops on another PC, Start is off on every other PC and says where it runs.
+- The start steps appear the moment you press Start, with plain names (Getting ready, Downloading mods,
+  Applying world settings, Loading the world, Opening to friends, Ready to join).
+- Time estimates are realistic and learn from this PC's own starts, with a total for the whole start.
+- Mod downloads never jump backwards, show overall progress and the download speed from Steam.
+- Worlds stays up to date while it's open, when you come back to Connect and right after a Start or Stop.
+- **Mods…** opens the world's mod list.
+- Removing Connect also removes this PC from your Sharever account, so a new install doesn't list it twice.
+- Nothing tells you to start worlds on the website anymore: worlds start in Connect.
+
+### Fixed
+- Start here on a crew PC always said "Get this PC ready to host first", even with the server files ready.
+- "<name> left your crew" showed when a friend left the game or the server stopped. Connect now says when
+  someone connects to or leaves your world, and only when it really happened.
+- A small white box flashed when Connect loaded worlds from sharever.app.
+- "Your world is ready" no longer repeats long after the world started.
+- No more "Sharever Network needs attention" or "Connection lost" warnings while a world is still starting.
+- Joining a friend's world while its host is still starting it no longer warns that sharever.app doesn't let
+  this PC in. Sharever Network's log now notes which call sharever.app refused, without names or addresses.
+
 ## 0.4.4
 
 The host gets a world ready before its first Start, and every mod has its name.

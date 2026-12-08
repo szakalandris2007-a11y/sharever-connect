@@ -4,14 +4,16 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ..client_mods import BY_CONNECT, BY_GAME, BY_STEAM
 from ..client_mods_qt import SERVER, count_text, server_offer, server_status, size_text
-from ..components import Dialog, Meter, SettingRow, button, hint, label
+from ..components import Dialog, Meter, SettingRow, button, hint, label, set_shown
 
 MODS_TIP = ("ARK needs the same mods as the world. If they’re missing, ARK downloads them when you join, which can "
             "take a long time or fail. Connect can download them before you join. It gets them from the Steam "
-            "Workshop and puts them in ARK’s Mods folder. It never does this while ARK is open.")
+            "Workshop and puts them in ARK’s Mods folder. It never does this while ARK is open. How fast they "
+            "download depends on Steam: the speed you see is what Steam sends.")
 SERVER_TIP = ("This PC hosts this world. Its server needs the same mods, and the first Start downloads them, "
               "which can take a while. Get ready now downloads them ahead, into the ARK server files on this PC. "
-              "Nothing starts and nothing changes in the world: the mods are only used when you press Start.")
+              "Nothing starts and nothing changes in the world: the mods are only used when you press Start. "
+              "They come from Steam, so how fast they download depends on Steam.")
 NO_ARK = "ARK: Survival Evolved wasn’t found on this PC, so there’s no Mods folder yet."
 FOLDER_TIP = "Opens ARK’s Mods folder (ShooterGame\\Content\\Mods) in File Explorer."
 STATE_WORDS = {"ready": "on this PC", "update": "update available", "missing": "not on this PC yet"}
@@ -72,7 +74,7 @@ class ModsLine(QWidget):
     def refresh(self):
         model = self.model()
         mods = model.world(self.world_id) if model is not None else None
-        self.setVisible(mods is not None)
+        set_shown(self, mods is not None)
         if mods is None:
             return
         busy = mods.job is not None
@@ -155,7 +157,7 @@ class ServerLine(QWidget):
     def refresh(self):
         model = self.model()
         mods = model.server(self.world_id) if model is not None else None
-        self.setVisible(mods is not None)
+        set_shown(self, mods is not None)
         if mods is None:
             return
         busy = mods.job is not None

@@ -90,6 +90,22 @@ class DeleteWorldTests(Engine):
         self.host.delete_world(self.world.key)
         self.assertEqual((other.directory / "TheIsland.ark").read_bytes(), b"other")
 
+    def test_delete_forever_removes_only_that_deleted_worlds_backups(self):
+        other = World("c" * 32, "TheIsland", "Other", str(self.install))
+        own_world_directory(other, allow_create=True)
+        (other.directory / "TheIsland.ark").write_bytes(b"other")
+        self.host.worlds[other.key] = other
+        with self.assertRaisesRegex(PrepareError, "Couldn’t find"):
+            self.host.purge_deleted(str(self.install), self.world.key)   # not deleted: never purged
+        self.host.delete_world(self.world.key)
+        self.host.purge_deleted(str(self.install), self.world.key)
+        self.assertFalse((self.install / "worlds" / self.world.key).exists())
+        self.assertEqual(self.host.deleted_worlds([str(self.install)]), [])
+        self.assertEqual((other.directory / "TheIsland.ark").read_bytes(), b"other")
+        self.assertIn("for good", self.observed[-1].message)
+        with self.assertRaisesRegex(PrepareError, "Couldn’t find"):
+            self.host.restore_deleted(str(self.install), self.world.key)
+
     def test_a_tampered_deleted_note_is_ignored(self):
         self.host.delete_world(self.world.key)
         note = self.install / "worlds" / self.world.key / "deleted.json"

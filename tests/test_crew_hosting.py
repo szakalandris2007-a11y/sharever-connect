@@ -10,10 +10,12 @@ from pathlib import Path
 from sharever_connect import world_handoff, world_saves
 from sharever_connect.ark_hosting import ArkHosting
 from sharever_connect.ark_worlds import World
-from sharever_connect.crew_hosting import NEWER_AGAIN, NO_PEER, CrewHosting, saved_text
+from sharever_connect.crew_hosting import NEWER_AGAIN, CrewHosting, offline_text, saved_text
 from sharever_connect.handover import MemoryTransport
 from sharever_connect.replication import ReplicaStore
 from tests.test_handover import KEY, WORLD_ID, write_saves
+
+NO_PEER = offline_text(None)
 
 
 class FakeSocial:
@@ -156,6 +158,28 @@ class StartHereTests(unittest.TestCase):
         self.assertIsNone(self.crew.pulling)
         self.assertEqual([item.name for item in (self.root / "crew" / "pull").iterdir()], [])
 
+    def test_get_latest_save_fetches_it_ahead_of_start_without_claiming(self):
+        package, latest = self.newer_save()
+        transport = MemoryTransport()
+        transport.peer().offer_file(WORLD_ID, package.path)
+        self.pulling_crew(transport)
+        got = []
+        self.assertTrue(self.crew.fetch_latest(WORLD_ID, latest, lambda error, code: got.append((error, code))))
+        self.assertEqual(got, [(None, "fetched")])
+        self.assertEqual(self.social.calls, [])                   # sharever.app isn't asked to make this PC host
+        self.assertTrue(self.crew.has_save(WORLD_ID, latest["sha256"]))
+        self.assertIsNone(self.crew.starting)
+        self.crew.fetch_latest(WORLD_ID, latest, lambda error, code: got.append((error, code)))
+        self.assertEqual(got[-1], (None, "here"))                 # already here: nothing moves
+
+    def test_get_latest_save_says_when_no_crew_pc_has_it(self):
+        _, latest = self.newer_save()
+        self.pulling_crew(MemoryTransport())
+        got = []
+        self.crew.fetch_latest(WORLD_ID, latest, lambda error, code: got.append((error, code)))
+        self.assertEqual(got, [(NO_PEER, "no_peer")])
+        self.assertIsNone(self.crew.pulling)
+
     def test_a_save_newer_than_the_one_fetched_says_so(self):
         package, latest = self.newer_save()
         transport = MemoryTransport()
@@ -214,6 +238,23 @@ class StartHereTests(unittest.TestCase):
                          "from Dec 6, 18:00")
         self.assertEqual(saved_text(None), "")
         self.assertEqual(saved_text("yesterday"), "")
+
+
+class ServerRootTest(unittest.TestCase):
+    """0.4.4 regression: Start here always said "Get this PC ready to host first", because it asked
+    PreparationJobs for a ``ready`` it doesn't have. Readiness is the server files' receipt."""
+
+    def test_the_server_folder_counts_once_its_receipt_is_there(self):
+        from types import SimpleNamespace
+        from sharever_connect.command_qt import CommandJobs
+        from sharever_connect.server_preparation import RECEIPT
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        jobs = SimpleNamespace(preparation=SimpleNamespace(root=root))
+        self.assertIsNone(CommandJobs._server_root(jobs))
+        (root / RECEIPT).parent.mkdir(parents=True, exist_ok=True)
+        (root / RECEIPT).write_text("{}", encoding="utf-8")
+        self.assertEqual(CommandJobs._server_root(jobs), root)
 
 if __name__ == "__main__":
     unittest.main()

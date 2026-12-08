@@ -1093,6 +1093,32 @@ class ArkHosting:
             deleted_note(world).unlink(missing_ok=True)
         self._emit(Phase.STOPPED, message=f"{world.title} is back. Start it to play.")
 
+    def purge_deleted(self, install, world_key):
+        """Delete a deleted world's backups from this PC for good: its whole worlds/<key> folder.
+        Only for a world on the Recently deleted list, and never through a link."""
+        import os
+        import shutil
+        self._need_idle()
+        match = [item for item in self.deleted_worlds([install]) if item[0].key == world_key]
+        if not match or world_key in self.worlds:
+            raise PrepareError("Couldn’t find that deleted world on this PC.")
+        world = match[0][0]
+        folder = deleted_note(world).parent
+        if folder.parent != Path(world.install) / "worlds" or folder.name != world.key:
+            raise PrepareError("Refusing to delete a folder outside the world.")
+        with install_lock(Path(world.install)):
+            for base, folders, files in os.walk(folder):
+                for name in folders + files:
+                    path = Path(base) / name
+                    if path.is_symlink() or os.path.isjunction(path):
+                        raise PrepareError("The world’s backups contain a link. Its files need to be reviewed first.")
+            if folder.is_symlink() or os.path.isjunction(folder):
+                raise PrepareError("The world’s backups folder is a link. Its files need to be reviewed first.")
+            shutil.rmtree(folder, ignore_errors=True)
+            if folder.exists():
+                raise PrepareError("Some of its backup files are in use. Try again after restarting Connect.")
+        self._emit(Phase.STOPPED, message=f"Deleted {world.title} and its backups from this PC for good.")
+
     # Host handover -------------------------------------------------------------------------------
     def export_handover(self, world_key, folder, *, world_id, host_epoch):
         """Pack the world's newest verified save into one handover package (world_handoff).

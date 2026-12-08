@@ -278,6 +278,43 @@ class SupervisorTests(unittest.TestCase):
         finally:
             s.close()
 
+    def test_not_announced_announces_again_at_once(self):
+        tmp_path = self.tmp
+
+        class Forgetful(FakeBackend):
+            missed = 1
+
+            def peers(self, world_id):
+                self._log("peers", world_id)
+                if self.missed:
+                    self.missed -= 1
+                    raise BackendError("not_announced", 409, "network/peers")
+                return list(self.peer_list)
+
+        b = Forgetful(peers=[HOST_PEER])
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "guest")
+            wait_for(lambda: calls(tmp_path, "put") and calls(tmp_path, "put")[-1]["body"]["peers"])
+            kinds = [c[0] for c in b.calls[:4]]
+            assert kinds == ["announce", "peers", "announce", "peers"], kinds
+            assert s.status()["supervisor"]["backendError"] is None
+        finally:
+            s.close()
+
+    def test_guest_waits_while_the_world_is_not_running(self):
+        tmp_path = self.tmp
+        b = FakeBackend(peers=[HOST_PEER])
+        b.fail = "not_running"
+        s = make(tmp_path, b)
+        try:
+            s.start(WORLD, "guest")
+            wait_for(lambda: s.status()["supervisor"]["backendError"] == "not_running")
+            b.fail = None
+            wait_for(lambda: s.status()["supervisor"]["backendError"] is None)
+        finally:
+            s.close()
+
     def test_unlinked_pc_drops_every_peer(self):
         tmp_path = self.tmp
         b = FakeBackend(peers=[GUEST_PEER])

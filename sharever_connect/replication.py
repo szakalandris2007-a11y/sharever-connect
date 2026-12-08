@@ -37,6 +37,27 @@ MIN_GAP = 2 * 60             # at most one copy per this many seconds, even afte
 RETRY = 5 * 60
 INDEX = "replica.json"
 KEEP = 3                     # crew copies kept per world on a receiving PC
+SEED_RETRY = 60              # seconds before a stopped world's copy is offered again when that failed
+
+
+@dataclass
+class Seed:
+    """A stopped world's last save that this PC keeps offering until a crew PC has it.
+
+    Once a world stops here its host session on Sharever Network ends (sharever.app lets only a running
+    world's host announce as host), so the copy is offered from a guest session of the world instead
+    (``transport.open_world``), like a crew PC that pulls a save. It stays until sharever.app lists a crew
+    copy with the same SHA-256 (``confirmed``), or another PC hosts the world."""
+
+    world_id: str
+    path: Path
+    sha256: str
+    size: int
+    saved_at: str | None = None
+    state: str = "sending"     # "sending" | "sent" | "waiting" (this PC visits another world) | "failed"
+    error: str = ""
+    opened: bool = False
+    next_try: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -72,6 +93,8 @@ class ReplicaSender:
         self.state = ReplicaState()
         self.recovered = False  # the packages already on disk were read back (after a restart)
         self.backlog = []       # keys of stopped web worlds hosted here whose last save may not have gone out
+        self.seeds = {}         # world id -> Seed: stopped worlds' last saves still on their way to the crew
+        self.done = {}          # world id -> sha256 of the last save a crew PC confirmed having
 
     def _world(self, evidence):
         """(world, running) to copy now, or (None, False)."""
@@ -126,14 +149,15 @@ class ReplicaSender:
         now = self.now()
         if newest.seq <= seq or now < self.not_before:
             if not running and newest.seq <= seq:
-                self.last_world = None   # the final save went out
+                self.last_world = None   # the final save is packed already: it goes out as a seed
+                self._seed_packed(str(uuid.UUID(hex=world.key)))
             return
         if running and when is not None and now - when < MIN_GAP:
             return
         world_id = str(uuid.UUID(hex=world.key))
         epoch = world.managed_epoch
         folder = self.folder / world_id
-        transport = self.transport
+        transport = None if not running else self.transport   # a stopped world's copy goes out as a seed
         self.busy = True
 
         def work():
@@ -160,6 +184,9 @@ class ReplicaSender:
             if package is not None:
                 self.latest[world_id] = fingerprint(package)
                 self.sent[world.key] = (package.seq, self.now())
+                if not running and self.transport is not None:
+                    self.seed(world_id, package.path, package.sha256, package.size, package.created_at)
+                    return
             error = error or offer_error
             if error is not None:
                 log.warning("Crew copy failed (%s)", type(error).__name__)
@@ -177,6 +204,132 @@ class ReplicaSender:
             self._set(ReplicaState(world_id, self.clock(), package.seq, self._targets(world_id)))
 
         self.spawn(work, done)
+
+    # Seeds: a stopped world's last save, offered until a crew PC has it ---------------------------
+
+    def seed(self, world_id, path, sha256, size, saved_at=None):
+        """Keep offering a stopped world's package to the crew (Seed). Replaces an older seed of it."""
+        world_id = str(world_id).lower()
+        if self.done.get(world_id) == sha256:
+            return
+        current = self.seeds.get(world_id)
+        if current is not None and current.sha256 == sha256:
+            return
+        if current is not None:
+            self._unseed(current)
+        self.seeds[world_id] = Seed(world_id, Path(path), sha256, size, saved_at)
+        self._seed_changed()
+
+    def confirmed(self, world_id, sha256):
+        """sharever.app lists a crew copy with this SHA-256 (or a newer save made elsewhere): stop offering."""
+        world_id = str(world_id).lower()
+        seed = self.seeds.get(world_id)
+        self.done[world_id] = sha256
+        if seed is not None and (seed.sha256 == sha256 or sha256 is None):
+            self._unseed(seed)
+            self.seeds.pop(world_id, None)
+            self._seed_changed()
+
+    def drop(self, world_id):
+        """Another PC hosts the world now: its old save isn't needed anymore."""
+        seed = self.seeds.pop(str(world_id).lower(), None)
+        if seed is not None:
+            self._unseed(seed)
+            self._seed_changed()
+
+    def copy_state(self, world_id):
+        """("sending" | "sent" | "waiting" | "failed" | "confirmed", error text) of a stopped world's last
+        save, or (None, "") when nothing is on its way."""
+        world_id = str(world_id).lower()
+        seed = self.seeds.get(world_id)
+        if seed is not None:
+            return seed.state, seed.error
+        latest = self.latest.get(world_id)
+        if latest is not None and self.done.get(world_id) == latest.get("sha256"):
+            return "confirmed", ""
+        return None, ""
+
+    def seed_tick(self, running_world=None):
+        """Offer each seed from a guest session of its world. One world's network at a time: the others
+        wait. Runs on the UI thread; the offer itself through ``spawn``."""
+        if self.busy or self.transport is None:
+            return
+        now = self.now()
+        for world_id, seed in list(self.seeds.items()):
+            if running_world is not None and running_world == uuid.UUID(world_id).hex:
+                self.drop(world_id)   # it runs here again: the host session offers its copies
+                continue
+            if seed.state == "sent" or now < seed.next_try:
+                continue
+            if not seed.path.is_file():
+                self.seeds.pop(world_id, None)
+                self._seed_changed()
+                continue
+            self.busy = True
+            transport = self.transport
+
+            def work(seed=seed):
+                opened = getattr(transport, "open_world", None)
+                if callable(opened) and opened(seed.world_id) is False:
+                    return "waiting"
+                result = transport.offer_file(seed.world_id, str(seed.path))
+                if not isinstance(result, dict) or result.get("sha256") != seed.sha256:
+                    raise HandoffError("The shared world copy didn’t match.")
+                return "sent"
+
+            def done(state, error, seed=seed):
+                self.busy = False
+                if self.seeds.get(seed.world_id) is not seed:
+                    return
+                if error is not None:
+                    log.warning("Crew copy of a stopped world failed (%s)", type(error).__name__)
+                    seed.state, seed.error = "failed", "Sharever Network couldn’t offer it. Connect tries again."
+                    seed.next_try = self.now() + SEED_RETRY
+                elif state == "waiting":
+                    seed.state, seed.error = "waiting", "It goes out once you leave the world you’re visiting."
+                    seed.next_try = self.now() + SEED_RETRY
+                else:
+                    seed.state, seed.error, seed.opened = "sent", "", True
+                self._seed_changed()
+
+            self.spawn(work, done)
+            return   # one at a time
+
+    def _seed_packed(self, world_id):
+        """Seed the package already packed for ``world_id`` (its newest), when there is one."""
+        latest = self.latest.get(world_id)
+        if latest is None or self.transport is None or self.done.get(world_id) == latest["sha256"]:
+            return
+        try:
+            packages = sorted((self.folder / world_id).glob("*" + world_handoff.SUFFIX))
+        except OSError:
+            return
+        for path in packages:
+            try:
+                if path.stat().st_size == latest["sizeBytes"]:
+                    self.seed(world_id, path, latest["sha256"], latest["sizeBytes"], latest.get("savedAt"))
+                    return
+            except OSError:
+                continue
+
+    def _unseed(self, seed):
+        if not seed.opened or self.transport is None:
+            return
+        closed = getattr(self.transport, "close_world", None)
+        cancel = getattr(self.transport, "cancel_transfer", None)
+        try:
+            if callable(cancel):
+                cancel(seed.sha256)
+            if callable(closed):
+                closed(seed.world_id)
+        except Exception:
+            log.warning("Sharever Network kept a copy session open")
+
+    def _seed_changed(self):
+        try:
+            self.on_change(self.state)
+        except Exception:
+            log.exception("Replica state could not be shown")
 
     def recover(self):
         """Read back the newest package of each world from disk (on a thread): after Connect restarts,
@@ -222,6 +375,16 @@ class ReplicaSender:
             self.backlog = [key for key, world in sorted(self.engine.worlds.items())
                             if key != running and getattr(world, "studio", False) and getattr(world, "managed_epoch", None)
                             ][:32]
+            # A stopped world's last save that may never have reached the crew (Connect was closed while it
+            # went out): offer it again until sharever.app lists a crew copy of it.
+            retired = getattr(self.engine, "_epoch_retired", None)
+            for world_id, package in (found or {}).items():
+                world = self.engine.worlds.get(package.key)
+                if (world is None or package.key == running or not getattr(world, "studio", False)
+                        or getattr(world, "managed_epoch", None) != package.host_epoch
+                        or (callable(retired) and retired(world_id, package.host_epoch))):
+                    continue
+                self.seed(world_id, package.path, package.sha256, package.size, package.created_at)
 
         self.spawn(work, done)
 

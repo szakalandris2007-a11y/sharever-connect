@@ -18,7 +18,8 @@ from sharever_connect.client_mods import (
     ARK_OPEN, BY_CONNECT, BY_GAME, BY_OTHER, BY_STEAM, MISSING, READY, UPDATE, ClientMods, ModInfo, ModState, fetch_details,
     folder_size, mod_ids, parse_details, steam_subscribed,
 )
-from sharever_connect.client_mods_qt import ClientModsModel, Job, WorldMods, count_text, size_text, time_text
+from sharever_connect.client_mods_qt import (ClientModsModel, Job, WorldMods, count_text, size_text, speed_text,
+                                             time_text)
 from sharever_connect.components import apply_theme
 from sharever_connect.preparation_io import PrepareCancelled, PrepareError
 
@@ -288,6 +289,24 @@ class WordsTests(unittest.TestCase):
         job.total = None
         self.assertEqual(busy.status(), "Downloading mods… mod 2 of 2")
 
+    def test_progress_never_goes_back_and_shows_the_speed(self):
+        mb = 1024**2
+        job = Job(WORLD, (S_PLUS, SPYGLASS), total=100 * mb)
+        busy = WorldMods((ModState(S_PLUS, "", 50 * mb, MISSING), ModState(SPYGLASS, "", 50 * mb, MISSING)), job)
+        job.next_mod(0, "Plus")
+        job.advance(20 * mb, 50 * mb, now=0.0)
+        job.advance(50 * mb, 50 * mb, now=5.0)
+        self.assertEqual(busy.status(), "Downloading mods… 50% · mod 1 of 2 · 6.0 MB/s")
+        job.advance(49 * mb, 50 * mb, now=6.0)   # Steam's folder shrank while it unpacked
+        self.assertEqual(job.fraction, 0.5)
+        job.complete(50 * mb)
+        job.next_mod(1, "Spyglass")
+        self.assertEqual(job.fraction, 0.5)
+        job.advance(10 * mb, 50 * mb, now=7.0)
+        self.assertEqual(int(job.fraction * 100), 60)
+        self.assertEqual(speed_text(None), "")
+        self.assertEqual(speed_text(300 * 1024), "300 KB/s")
+
 
 class FakeSocial:
     parity = True
@@ -493,8 +512,12 @@ class ViewTests(QtCase):
         self.ctx = SimpleNamespace(client_mods=self.model, window=None)
 
     def test_line_offers_then_shows_ready(self):
+        from PySide6.QtWidgets import QWidget
         from sharever_connect.views.mods import ModsLine
         line = ModsLine(self.ctx, WORLD, "TesztiMeszti")
+        self.assertFalse(line.isVisible())   # never a window of its own before a layout takes it (no flash)
+        holder = QWidget()
+        line.setParent(holder)
         self.model.changed.connect(line.refresh)
         self.assertTrue(line.isHidden())
         self.model.track([(WORLD, "TesztiMeszti")])
@@ -738,6 +761,11 @@ class HostModelTests(QtCase):
         opened = []
         ctx = SimpleNamespace(client_mods=model, open_view=opened.append)
         line = ServerLine(ctx, WORLD, "TesztiMeszti")
+        self.assertFalse(line.isVisible())   # not shown on its own before it has a parent
+        from PySide6.QtWidgets import QWidget
+        holder = QWidget()
+        line.setParent(holder)
+        line.refresh()
         self.assertFalse(line.isHidden())
         self.assertEqual(line.status.text(), "Server: 1 mod to download · 400 MB")
         self.assertTrue(line.offer.text().startswith("Get ready now: download 1 mod (400 MB"))

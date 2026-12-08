@@ -39,7 +39,8 @@ GUEST_INTERVAL_STABLE = 30.0
 RATE_LIMITED_INTERVAL = 60.0
 ERROR_INTERVAL = 15.0
 GUEST_WAIT_INTERVAL = 5.0  # a guest the site doesn't let in yet asks again soon: the host is usually seconds away
-GUEST_WAIT_CODES = ("forbidden", "not_running", "world_not_running")
+GUEST_WAIT_CODES = ("forbidden", "not_running", "world_not_running", "not_announced")
+REANNOUNCE_INTERVAL = 1.0  # sharever.app missed this PC's announce: announce again almost at once
 READY_TIMEOUT = 15.0
 MAX_BACKOFF = 30.0
 STABLE_RESET = 300.0       # running this long resets the restart backoff
@@ -405,8 +406,16 @@ class NetworkSupervisor:
             if isinstance(ticket, str) and ticket.startswith("SHT1.") and len(ticket) <= 400:
                 with self._lock:
                     self._tickets[world] = ticket
-            peers = self.backend.peers(world)
+            try:
+                peers = self.backend.peers(world)
+            except BackendError as e:
+                if e.code != "not_announced":
+                    raise
+                # sharever.app doesn't have this PC's announce (yet): announce again and ask once more.
+                self.backend.announce(world, role, ident["publicKey"], ident.get("endpoints") or [], d["ports"])
+                peers = self.backend.peers(world)
         except BackendError as e:
+            self._note_backend(world, role, e)
             self._backend_failed(world, e.code)
             if e.code == "rate_limited":
                 return RATE_LIMITED_INTERVAL
@@ -418,6 +427,8 @@ class NetworkSupervisor:
             # Keep netd's current peers: an outage of sharever.app must not cut a running game.
             if world not in self._active and self._push(client, d, []):
                 self._active.add(world)
+            if e.code == "not_announced":
+                return REANNOUNCE_INTERVAL
             if role == "guest" and e.code in GUEST_WAIT_CODES:
                 return GUEST_WAIT_INTERVAL
             return ERROR_INTERVAL
@@ -426,6 +437,8 @@ class NetworkSupervisor:
             self._backend_failed(world, f"backend: {e.__class__.__name__}")
             return ERROR_INTERVAL
         self._backend_failed(world, None)
+        with self._lock:
+            getattr(self, "_noted", {}).pop(world, None)
         if not self._push(client, d, peers):
             return 2.0
         self._active.add(world)
@@ -435,6 +448,28 @@ class NetworkSupervisor:
         connected = any(m.get("state") == "connected" and world in (m.get("worlds") or [world])
                         for m in st.get("members") or [])
         return GUEST_INTERVAL_STABLE if connected else GUEST_INTERVAL_SEARCH
+
+    def _note_backend(self, world: str, role: str, error: BackendError) -> None:
+        """One line in netd.log when sharever.app starts refusing a world: which call, which answer.
+        No world ids, names or addresses, so the log can go into a problem report."""
+        key = (error.code, error.path, error.status)
+        with self._lock:
+            noted = getattr(self, "_noted", None)
+            if noted is None:
+                noted = self._noted = {}
+            if noted.get(world) == key:
+                return
+            noted[world] = key
+            handle = self._log_file
+        if handle is None:
+            return
+        line = (f"[{time.strftime('%H:%M:%S')}] sharever.app answered {error.code}"
+                f"{f' (HTTP {error.status})' if error.status else ''} to {error.path or 'a call'} as {role}\n")
+        try:
+            handle.write(line.encode("utf-8"))
+            handle.flush()
+        except (OSError, ValueError):
+            pass
 
     def _backend_failed(self, world: str, code: str | None) -> None:
         with self._lock:

@@ -238,7 +238,7 @@ class Event(Enum):
     NETWORK_BACKEND = "network_backend"     # sharever.app's answer for a world on Sharever Network changed
 
 # Codes sharever_network.BackendError uses, plus "bad_answer" for a reply Connect couldn't read.
-NETWORK_CODES = ("ok", "unauthorized", "forbidden", "not_running", "world_not_running", "rate_limited",
+NETWORK_CODES = ("ok", "unauthorized", "forbidden", "not_running", "world_not_running", "not_announced", "rate_limited",
                  "invalid_request", "server_error", "network", "backend")
 CREW_ERROR_CODES = ("unauthorized", "forbidden", "rate_limited", "invalid_request", "server_error", "network",
                     "not_supported", "bad_answer", "unknown")

@@ -17,7 +17,7 @@ CREW_ERRORS = {"not_found": "That invite code doesn’t match a crew. Check it a
                "conflict": "You’re already in that crew."}
 REQUEST_ERRORS = {
     "conflict": "That world is busy right now (starting, stopping or saving). Wait a moment and try again.",
-    "fenced": "Another PC hosts this world now. Start it from that PC or on sharever.app.",
+    "fenced": "Another PC hosts this world now. Stop it on that PC first, then start it here.",
     "forbidden": "Only the world’s owner or an admin can start or stop it on its host PC.",
     "not_found": "sharever.app doesn’t know this world any more.",
     "rate_limited": "Too many requests at once. Wait a minute and try again.",
@@ -61,7 +61,7 @@ PARITY_ERRORS = {
 }
 WORLD_ERRORS = {
     "forbidden": "Only the world’s owner can invite friends to it, and only friends can be invited.",
-    "not_found": "sharever.app doesn’t know this world. Start it from the website once, then try again.",
+    "not_found": "sharever.app doesn’t know this world. Check that it still exists on sharever.app, then try again.",
 }
 
 
@@ -86,6 +86,8 @@ class SocialModel(QObject):
         self.next_refresh = 0.0
         self.closed = False
         self._done.connect(self._finish)
+        from . import uninstall
+        uninstall.on_before_removal(self.forget_this_device)
 
     # State -----------------------------------------------------------------------------------------
     @property
@@ -122,6 +124,25 @@ class SocialModel(QObject):
             return ("Friends in Connect need a newer sharever.app. The website is being updated: "
                     "until then, use Friends on sharever.app.")
         return ""
+
+    def forget_this_device(self):
+        """Remove Sharever Connect is about to delete this PC's sign-in: first remove this PC from the
+        account on sharever.app (devices/revoke), so installing Connect again doesn't list it twice.
+        Runs on the removal thread; best effort, never blocks the removal for long."""
+        from .uninstall import DEVICE_FORGOTTEN
+        if not self.available or not self.supported:
+            return None
+        try:
+            reply = self.client.parity("devices/list", {})
+            mine = [item.get("deviceId") for item in (reply or {}).get("devices") or ()
+                    if isinstance(item, dict) and item.get("isThisDevice") is True and item.get("deviceId")]
+            if len(mine) != 1:
+                return None
+            self.client.parity("devices/revoke", {"deviceId": mine[0]})
+            return DEVICE_FORGOTTEN
+        except Exception as error:   # noqa: BLE001 - the website can be removed by hand
+            log.info("This PC stays on the account (%s)", type(error).__name__)
+            return None
 
     def friend_ids(self):
         return {person.user_id for person in self.friends.friends}

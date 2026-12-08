@@ -29,8 +29,9 @@ def open_without_redirects(request, timeout=None):
 
 
 class BackendError(Exception):
-    def __init__(self, code: str, status: int | None = None):
+    def __init__(self, code: str, status: int | None = None, path: str | None = None):
         super().__init__(code)
+        self.path = path  # the sharever.app endpoint that answered, e.g. "network/peers"
         self.code = code  # "unauthorized" | "forbidden" | "rate_limited" | "invalid_request" | "server_error" | "network"
         self.status = status
 
@@ -60,7 +61,7 @@ class HttpBackend:
     def _post(self, path: str, body: dict) -> dict:
         token = self.device_token()
         if not token:
-            raise BackendError("unauthorized")
+            raise BackendError("unauthorized", None, path)
         req = urllib.request.Request(
             self.base + path,
             data=json.dumps(body).encode(),
@@ -78,12 +79,12 @@ class HttpBackend:
                 code = json.loads(e.read() or b"{}").get("error") or code
             except (ValueError, OSError):
                 pass
-            raise BackendError(code, e.code) from None
+            raise BackendError(code, e.code, path) from None
         except (urllib.error.URLError, OSError, TimeoutError):
-            raise BackendError("network") from None
+            raise BackendError("network", None, path) from None
         data = json.loads(raw or b"{}")
         if isinstance(data, dict) and data.get("error"):
-            raise BackendError(str(data["error"]))
+            raise BackendError(str(data["error"]), None, path)
         return data
 
     def announce(self, world_id, role, public_key, endpoints, ports):

@@ -6,24 +6,33 @@ done / now / next, the current detail ("Mod 2 of 5: Checking for updates") and a
 time. It appears the moment Start is pressed and goes away once friends can join.
 """
 
+import json
+import os
+import statistics
 import time
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar
 
-from ..components import Dot, card, hint, label
+from ..components import Dot, card, hinted, label
 
 STEPS = (
-    ("Checking files", "Connect checks the ARK server files. The first time, it downloads them, which takes "
-                       "about 10–15 minutes. After that, this step takes a few seconds."),
-    ("Mods", "Connect downloads only the mods that have a newer version on the Steam Workshop, where ARK mods "
-             "come from. This usually takes a few seconds, longer when a big mod has an update."),
-    ("Applying settings", "Connect applies the world’s settings from sharever.app. This takes a few seconds."),
-    ("Starting server", "ARK loads the map and the save. This usually takes about a minute, longer with big "
-                        "saves or many mods."),
-    ("Waiting for ARK to answer", "Connect waits until the server responds on the network, usually within a "
-                                  "minute of starting. Friends can join as soon as it does."),
-    ("Joinable", "Your friends can join now by pressing Join on this world in Sharever Connect."),
+    ("Getting ready", "Connect asks sharever.app to start the world and checks this PC’s ARK server files. "
+                      "Usually under a minute. When Steam has an update for the server files, it can take "
+                      "5–15 minutes."),
+    ("Downloading mods", "Connect downloads the world’s mods from the Steam Workshop: only mods that are new on "
+                         "this PC or have an update. The first time this can take 5–15 minutes, depending on the "
+                         "mods’ size and Steam’s speed. Later starts usually take under a minute."),
+    ("Applying world settings", "Connect sets up the world with its settings from sharever.app, like the player "
+                                "limit and the password. This takes a few seconds."),
+    ("Loading the world", "ARK loads the map, the mods and the save. The first start of a world can take 5–15 "
+                          "minutes, especially on a laptop. Later starts usually take 1–5 minutes."),
+    ("Opening to friends", "Connect waits until the server answers on Sharever Network, usually 1–2 minutes "
+                           "after loading. Friends can join as soon as it does."),
+    ("Ready to join", "Your friends can join now: they press Join on this world in Sharever Connect."),
 )
+TOTAL_TEXT = "Usually 2–5 minutes. The first start of a world can take 10–20 minutes."
 FILES, MODS, SETTINGS, SERVER, ANSWER, JOINABLE = range(len(STEPS))
 ASKING = "Asking sharever.app to start it…"
 KIND_STEPS = {"world.prepare": FILES, "world.applyConfig": SETTINGS, "world.start": SERVER}
@@ -54,15 +63,67 @@ def current_step(ctx, requested=False):
     preparation = getattr(ctx, "preparation", None)
     if requested and preparation is not None and getattr(preparation, "busy", False):
         return FILES, "Getting the ARK server files ready", None, None
-    if requested and phase == "STOPPED":
+    if requested and phase in ("STOPPED", "CRASHED", "ATTENTION", ""):
         return FILES, ASKING, None, None
     return None
+
+
+class StepHistory:
+    """How long each start step took on this PC, the last few times (kept for estimates only)."""
+
+    KEEP = 5
+
+    def __init__(self, path):
+        self.path = Path(path) if path is not None else None
+
+    def read(self):
+        if self.path is None:
+            return {}
+        try:
+            data = json.loads(self.path.read_bytes()[:64 * 1024])
+            steps = data.get("steps") if isinstance(data, dict) and data.get("version") == 1 else None
+            if isinstance(steps, dict):
+                return {int(key): [v for v in values if type(v) in (int, float) and 0 <= v < 7200]
+                        for key, values in steps.items()
+                        if str(key).isdigit() and int(key) < len(STEPS) and isinstance(values, list)}
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def expected(self, step):
+        """Seconds the step usually takes on this PC (median of its last times), or None before it has any."""
+        values = self.read().get(step)
+        return statistics.median(values) if values else None
+
+    def record(self, step, seconds):
+        if self.path is None or not 0 <= seconds < 7200:
+            return
+        steps = self.read()
+        steps[step] = (steps.get(step, []) + [round(seconds, 1)])[-self.KEEP:]
+        staged = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent, delete=False) as file:
+                staged = Path(file.name)
+                json.dump({"version": 1, "steps": {str(key): value for key, value in steps.items()}}, file)
+            os.replace(staged, self.path)
+            staged = None
+        except OSError:
+            pass   # estimates are informational
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+
+
+def took_text(seconds):
+    return "under a minute" if seconds < 60 else f"about {max(1, round(seconds / 60))} min"
 
 
 class StartSteps:
     """The card itself; ``set(title, state)`` with ``current_step``'s result, or None to hide it."""
 
-    def __init__(self):
+    def __init__(self, history=None):
+        self.history = history if history is not None else StepHistory(None)
         self.widget, layout = card(spacing=8, margins=(18, 14, 18, 14))
         self.widget.setAccessibleName("Start progress")
         top = QHBoxLayout()
@@ -73,22 +134,25 @@ class StartSteps:
         self.elapsed = label("", "small")
         top.addWidget(self.elapsed)
         layout.addLayout(top)
+        self.expect = label(TOTAL_TEXT, "small", wrap=True)
+        layout.addWidget(self.expect)
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
-        self.dots, self.names, self.states = [], [], []
+        self.dots, self.names, self.states, self.hints = [], [], [], []
         for index, (name, tip) in enumerate(STEPS):
             dot = Dot("neutral")
-            name_label = label(name, "body")
+            name_label = hinted(name, tip, "body")   # the "?" right after the step's name, not in a column
             state = label("", "small")
             grid.addWidget(dot, index, 0)
             grid.addWidget(name_label, index, 1)
-            grid.addWidget(hint(tip), index, 2)
-            grid.addWidget(state, index, 3)
+            mark = name_label.mark
+            self.hints.append(mark)
+            grid.addWidget(state, index, 2)
             self.dots.append(dot)
             self.names.append(name_label)
             self.states.append(state)
-        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(2, 1)
         layout.addLayout(grid)
         self.detail = label("", "small", wrap=True)
         layout.addWidget(self.detail)
@@ -98,16 +162,26 @@ class StartSteps:
         layout.addWidget(self.bar)
         self.started = None
         self.step = None
+        self.step_started = None   # when the current step began, if Connect saw it begin
         self.widget.hide()
 
-    def set(self, title, state):
+    def set(self, title, state, now=None):
+        now = time.monotonic() if now is None else now
         if state is None:
-            self.started = self.step = None
+            if self.step == ANSWER and self.step_started is not None:
+                self.history.record(ANSWER, now - self.step_started)   # the server answered: friends can join
+            self.started = self.step = self.step_started = None
             self.widget.hide()
             return
         step, detail, done, total = state
         if self.started is None:
-            self.started = time.monotonic()
+            self.started = now
+            self.step_started = now if step == FILES else None   # joined mid-way: that step's time is unknown
+            self.explain()
+        elif step != self.step:
+            if step > self.step and self.step_started is not None:
+                self.history.record(self.step, now - self.step_started)
+            self.step_started = now
         self.step = step
         self.title.setText(title)
         for index, (dot, state_label) in enumerate(zip(self.dots, self.states)):
@@ -129,6 +203,19 @@ class StartSteps:
             self.bar.setRange(0, 0)   # busy, no known amount
         self.tick()
         self.widget.show()
+
+    def explain(self):
+        """Each "?" and the total, with this PC's own times once it has some."""
+        known = {index: self.history.expected(index) for index in range(len(STEPS) - 1)}
+        for index, ((_, tip), mark) in enumerate(zip(STEPS, self.hints)):
+            seconds = known.get(index)
+            mark.tip_text = tip + (f" On this PC it took {took_text(seconds)} lately." if seconds is not None else "")
+        if all(value is not None for value in known.values()):
+            total = sum(known.values())
+            self.expect.setText(f"Usually takes {took_text(total)} in total on this PC. The first start of a "
+                                "world can take longer.")
+        else:
+            self.expect.setText(TOTAL_TEXT)
 
     def tick(self):
         if self.started is None:

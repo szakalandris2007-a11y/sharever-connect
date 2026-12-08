@@ -442,7 +442,11 @@ class ReplicationTests(unittest.TestCase):
         self.snapshot(b"last", "pre-stop")
         stopped = SimpleNamespace(process_running=False, phase=Phase.STOPPED)
         self.sender.tick(stopped)
+        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "sending")
+        self.sender.seed_tick()                           # from a guest session of the world: its host session ended
+        self.assertEqual(self.transport.sessions, [("open", WORLD_ID)])
         self.assertEqual(len(self.transport.offers), 2)   # no two-minute wait for the last one
+        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "sent")
         self.assertEqual(world_handoff.read_package(self.transport.offers[-1][1]).seq, 2)
         self.sender.tick(stopped)
         self.assertIsNone(self.sender.last_world)
@@ -512,6 +516,7 @@ class ReplicationTests(unittest.TestCase):
         stopped = SimpleNamespace(process_running=False, phase=Phase.STOPPED)
         again.tick(stopped)                               # recover: nothing on disk
         again.tick(stopped)
+        again.seed_tick()
         self.assertEqual(len(self.transport.offers), 1)
         self.assertEqual(world_handoff.read_package(self.transport.offers[-1][1]).seq, 2)
         self.assertEqual(again.latest_save(WORLD_ID, 2)["hostEpoch"], 2)

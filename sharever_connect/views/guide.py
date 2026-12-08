@@ -511,7 +511,7 @@ class SetupGuide(QWidget):
         if done:
             self.title.setText("This PC is linked")
             name = device.account_name if device is not None else None
-            self.text.setText(f"Signed in as {name}." if name else "Worlds you start on sharever.app can run here.")
+            self.text.setText(f"Signed in as {name}." if name else "Worlds you start in Connect run here.")
             self._primary("Next")
         elif state is ConnectionState.WAITING or code:
             self.title.setText("Approve this PC")

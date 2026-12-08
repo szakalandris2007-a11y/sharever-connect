@@ -49,7 +49,7 @@ _REPORT_ERRORS = {
     "conflict": "Sharever didn’t accept this world copy for the host change. Start the host change again on "
                 "sharever.app.",
     "not_found": "This host change is no longer open on sharever.app.",
-    "expired": "This host change expired. Start it again on sharever.app.",
+    "expired": "This host change expired. Start the world again in Connect.",
     "forbidden": "This PC can’t take part in this host change.",
     "invalid_request": "Sharever didn’t accept this world copy for the host change. Try again.",
 }
@@ -122,6 +122,17 @@ class MemoryTransport:
         self.transfers = []
         self.offers = []
         self.fetches = []
+        self.sessions = []     # ("open" | "close", world id): copy sessions of a world's network
+        self.busy_elsewhere = False   # open_world answers False, as while this PC visits another world
+
+    def open_world(self, world_id):
+        if self.busy_elsewhere:
+            return False
+        self.sessions.append(("open", world_id))
+        return True
+
+    def close_world(self, world_id):
+        self.sessions.append(("close", world_id))
 
     def peer(self):
         """Another PC on the same in-memory network."""

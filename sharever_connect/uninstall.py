@@ -557,17 +557,23 @@ def on_before_removal(callback):
     _BEFORE_REMOVAL.append(reference)
 
 
+DEVICE_FORGOTTEN = "device_forgotten"   # a before_removal callback's answer: this PC left the account
+
+
 def before_removal():
-    """Every registered ``on_before_removal`` callback that is still alive, in order."""
+    """Every registered ``on_before_removal`` callback that is still alive, in order. Returns what they
+    answered (DEVICE_FORGOTTEN when sharever.app removed this PC from the account)."""
+    answers = []
     for reference in list(_BEFORE_REMOVAL):
         callback = reference()
         if callback is None:
             _BEFORE_REMOVAL.remove(reference)
             continue
         try:
-            callback()
+            answers.append(callback())
         except Exception:  # noqa: BLE001 - removal goes on; leftovers are reported per step
             pass
+    return answers
 
 
 def __getattr__(name):
@@ -601,11 +607,15 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
                                "Nothing was removed.")
         return results
     done("hosting", True, "No world is running.")
+    forgotten = False
     if before_removal is not None:
         try:
-            before_removal()
+            forgotten = DEVICE_FORGOTTEN in (before_removal() or ())
         except Exception:  # noqa: BLE001 - removal goes on; leftovers are reported per step
             pass
+    # Without it, a later install links this PC again as a second PC of the account.
+    account = ("It was also removed from your Sharever account." if forgotten else
+               f"Also remove the PC at {DEVICES_PAGE}, or it shows twice after you install Connect again.")
 
     root = env.connect_root()
     roots = _owned_roots(env)
@@ -616,10 +626,9 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
     for name in (*DEVICE_FILES, *JOURNAL_FILES):
         deferred += [("file", path) for path in remove_tree(root / "state" / name, roots)]
     if deferred:
-        done("device", None, "This PC’s Sharever sign-in will be deleted right after Connect closes. "
-                             f"Also remove the PC at {DEVICES_PAGE}.")
+        done("device", None, f"This PC’s Sharever sign-in will be deleted right after Connect closes. {account}")
     else:
-        done("device", True, f"This PC’s Sharever sign-in was deleted. Also remove the PC at {DEVICES_PAGE}.")
+        done("device", True, f"This PC’s Sharever sign-in was deleted. {account}")
 
     # 3. Sharever firewall rules: one Windows prompt removes them all.
     rules = []

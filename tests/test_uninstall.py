@@ -227,6 +227,13 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue(env.identity_removed)
         self.assertFalse(self.paths.state.exists())
 
+    def test_the_device_step_says_whether_this_pc_left_the_account(self):
+        from sharever_connect.uninstall import DEVICE_FORGOTTEN
+        results = {r.step: r for r in run(True, env=self.env(), before_removal=lambda: [None, DEVICE_FORGOTTEN])}
+        self.assertIn("removed from your Sharever account", results["device"].detail)
+        results = {r.step: r for r in run(True, env=self.env(), before_removal=lambda: [None])}
+        self.assertIn("shows twice", results["device"].detail)
+
     def test_before_removal_is_skipped_when_a_world_runs_and_its_failure_does_not_stop_removal(self):
         seen = []
         run(True, env=self.env(running=True), before_removal=lambda: seen.append(1))

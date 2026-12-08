@@ -50,7 +50,9 @@ node(product, "Package", InstallerVersion="500", Compressed="yes", Platform="x64
 # included, so an update keeps Connect's sign-in, settings and Sharever Network's key. (With the default
 # schedule the old version was removed first, and its cleanup deleted them: every update meant linking
 # this PC again.)
-node(product, "MajorUpgrade", Schedule="afterInstallExecute",
+# AllowSameVersionUpgrades: a rebuilt installer of the same version replaces the installed one (one entry in
+# Installed apps) instead of being installed next to it.
+node(product, "MajorUpgrade", Schedule="afterInstallExecute", AllowSameVersionUpgrades="yes",
      DowngradeErrorMessage="A newer version of Sharever Connect is already installed.")
 node(product, "MediaTemplate", EmbedCab="yes")
 node(product, "Icon", Id="ConnectIcon", SourceFile=str(icon))

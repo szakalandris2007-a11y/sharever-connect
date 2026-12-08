@@ -49,6 +49,38 @@ class CardTests(unittest.TestCase):
         steps.set("", None)
         self.assertTrue(steps.widget.isHidden())
 
+    def test_learns_how_long_each_step_takes_on_this_pc(self):
+        import shutil, tempfile
+        from pathlib import Path
+        from sharever_connect.views.start_steps import TOTAL_TEXT, StepHistory
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        history = StepHistory(folder / "start-steps.json")
+        steps = StartSteps(history)
+        self.assertEqual(steps.expect.text(), TOTAL_TEXT)
+        steps.set("Starting", (FILES, ASKING, None, None), now=0)
+        steps.set("Starting", (MODS, "", None, None), now=30)
+        steps.set("Starting", (SETTINGS, "", None, None), now=330)
+        steps.set("Starting", (SERVER, "", None, None), now=335)
+        steps.set("Starting", (ANSWER, "", None, None), now=935)
+        steps.set("", None, now=995)
+        self.assertEqual([history.expected(step) for step in (FILES, MODS, SETTINGS, SERVER, ANSWER)],
+                         [30, 300, 5, 600, 60])
+        again = StartSteps(history)
+        again.set("Starting", (FILES, ASKING, None, None), now=0)
+        self.assertIn("about 17 min", again.expect.text())
+        self.assertIn("On this PC it took about 10 min lately.", again.hints[SERVER].tip_text)
+
+    def test_a_start_seen_from_the_middle_doesnt_count_its_first_step(self):
+        from sharever_connect.views.start_steps import StepHistory
+        history = StepHistory(None)
+        recorded = []
+        history.record = lambda step, seconds: recorded.append((step, seconds))
+        steps = StartSteps(history)
+        steps.set("Starting", (SERVER, "", None, None), now=0)
+        steps.set("Starting", (ANSWER, "", None, None), now=100)
+        self.assertEqual(recorded, [])
+
 
 
 class CrewLineTests(unittest.TestCase):
@@ -62,9 +94,10 @@ class CrewLineTests(unittest.TestCase):
         def texts(layout):
             return [layout.itemAt(i).widget() for i in range(layout.count()) if layout.itemAt(i).widget()]
         crew = SimpleNamespace(available=True, status=lambda world_id: "Your copy is from 11:02")
-        first, mark = texts(crew_line(SimpleNamespace(crew=crew), "W"))
-        self.assertEqual(first.text(), "✓ Your copy is from 11:02")
-        self.assertEqual(mark.tip_text, CREW_TIP)
+        first, = texts(crew_line(SimpleNamespace(crew=crew), "W"))
+        self.assertEqual(first.text(), "Your copy is from 11:02")
+        self.assertEqual(first.text_label.text(), "Your copy is from 11:02")
+        self.assertEqual(first.mark.tip_text, CREW_TIP)
         crew.status = lambda world_id: "No copy on this PC yet"
         self.assertEqual(texts(crew_line(SimpleNamespace(crew=crew), "W"))[0].text(), "No copy on this PC yet")
         self.assertIsNone(crew_line(SimpleNamespace(crew=None), "W"))

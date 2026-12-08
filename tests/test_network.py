@@ -181,6 +181,19 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(hosts, {WORLD_ID: ["Ann", "Kim"], FRIEND: ["Bea", "Eve"]})
         self.assertEqual(status.guest.host_name, "Bea")
 
+    def test_waiting_answers_are_quiet(self):
+        """An announce sharever.app hasn't seen yet is no problem; a friend's world that isn't running yet keeps
+        its words for the Join card (notify keeps it out of notices)."""
+        def world(role, code):
+            return summarize({"supervisor": {"state": "running", "worlds": [
+                {"worldId": FRIEND, "role": role, "backendError": code}]}}).worlds[0]
+        self.assertEqual(world("guest", "not_announced").problem, "")
+        self.assertEqual(world("guest", "not_announced").backend_error, "not_announced")
+        self.assertEqual(world("guest", "not_running").problem, PROBLEMS["not_running"])
+        self.assertEqual(world("host", "not_announced").problem, "")
+        self.assertEqual(world("host", "not_running").problem, PROBLEMS["not_running"])
+        self.assertEqual(world("guest", "forbidden").problem, PROBLEMS["forbidden"])   # today's site still says so
+
     def test_problems_are_short_and_never_raw(self):
         cases = (
             ({"state": "error", "error": r"cannot start sharever-netd (C:\x\netd.exe): WinError 2"}, PROBLEMS["start"]),
@@ -289,6 +302,11 @@ class NetworkLinkTests(unittest.TestCase):
         self.assertEqual(self.factory.supervisor.calls[-1], ("stop", FRIEND, False))
         self.link.join(FRIEND, (7777, 7778, 27015), "17777=7777,17778=7778,27016=27015")
         self.assertFalse(self.link.copy_world(WORLD_ID))           # never next to a visit
+        calls = len(self.factory.supervisor.calls)
+        self.assertTrue(self.link.copy_world(FRIEND))              # the visit itself carries the copy
+        self.link.end_copy(FRIEND)
+        self.assertEqual(len(self.factory.supervisor.calls), calls)  # ... and ending it leaves the visit alone
+        self.assertTrue(self.link.guest)
 
     def test_host_and_visit_run_together(self):
         self.link.host(WORLD_ID, 7777, 27015)

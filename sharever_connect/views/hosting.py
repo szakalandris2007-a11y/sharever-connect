@@ -6,7 +6,8 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar, QVBoxLayou
 from ..ark_join import JoinStage
 from ..ark_process import SERVER_PROCESS
 from ..ark_local_protocol import AdminAction, AdminCommand
-from ..components import Activity, Collapsible, Meter, Pill, Stepper, button, card, confirm, label, line_edit
+from ..components import (Activity, Collapsible, Meter, Pill, Stepper, button, card, confirm, label, line_edit,
+                          set_shown)
 from ..pages import header, page
 from ..server_preparation import GIB, windows_supported
 from .common import WORLDS, save_and_stop, save_now
@@ -51,7 +52,7 @@ class PlayersCard(QWidget):
             self.players = []
             self.show_rows()
             self.note.setText("See who’s playing, kick or ban someone, or send everyone a message.")
-        self.setVisible(running)
+        set_shown(self, running)
 
     def run(self, command, done):
         hosting = self.ctx.hosting

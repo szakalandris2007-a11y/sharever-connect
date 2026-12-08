@@ -9,7 +9,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QBitmap, QColor, QCursor, QFont, QFontDatabase, QIcon, QImage, QLinearGradient, QPainter, QPalette, QPen,
-    QPixmap, QRegion,
+    QPixmap, QRegion, QTextLayout, QTextOption,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -160,6 +160,17 @@ def button(text, action, kind="secondary", icon_name=None):
     if action is not None:
         widget.clicked.connect(action)
     return widget
+
+
+def set_shown(widget, visible):
+    """Show or hide ``widget`` without ever showing it on its own: a widget with no parent yet would open as
+    a small, empty window of its own for a moment (a white flash) until a layout takes it. Hidden is safe
+    any time; once it has a parent it shows with it."""
+    if visible and widget.parentWidget() is None:
+        # Not shown now, but not "explicitly hidden" either: it shows with the parent a layout gives it.
+        widget.setAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide, False)
+        return
+    widget.setVisible(visible)
 
 
 def repolish(widget):
@@ -829,6 +840,116 @@ class Hint(QLabel):
 def hint(text):
     """A small "?" that explains ``text`` on hover or click: how long something takes, or what it does."""
     return Hint(text)
+
+
+class HintedText(QWidget):
+    """Words with their "?" right after the last word, at every width.
+
+    A "?" in a layout column of its own drifts to the far edge of a wide window, away from what it explains.
+    Here the words are broken into lines by hand (QTextLayout, the same font) with room kept for the "?" glued
+    to the last word, so when the words wrap the last word and the "?" go to the next line together."""
+
+    GAP = 5
+    JOINER = "⁠"   # word joiner: no line break between the last word and the room kept for the "?"
+
+    def __init__(self, text, tip, role="small"):
+        super().__init__()
+        self.words = ""
+        self.lines = []
+        self.text_label = label("", role)
+        self.text_label.setParent(self)
+        self.mark = hint(tip)
+        self.mark.setParent(self)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setText(text)
+
+    def text(self):
+        return self.words
+
+    def setText(self, text):
+        self.words = text or ""
+        self.text_label.setAccessibleName(self.words)
+        self.place()
+        self.updateGeometry()
+
+    def metrics(self):
+        self.text_label.ensurePolished()
+        return self.text_label.fontMetrics()
+
+    def room(self):
+        return self.GAP + self.mark.width()
+
+    def split(self, width):
+        """The words in lines that fit ``width``; the last one still has room for the "?" after it."""
+        metrics = self.metrics()
+        filler = "0" * (self.room() // max(1, metrics.horizontalAdvance("0")) + 1)
+        whole = self.words + self.JOINER + filler
+        layout = QTextLayout(whole, self.text_label.font())
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        lines = []
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(max(1, width))
+            start = line.textStart()
+            end = min(start + line.textLength(), len(self.words))
+            if start < len(self.words):
+                lines.append(self.words[start:end].rstrip())
+        layout.endLayout()
+        return lines or [""]
+
+    def block_height(self, lines):
+        metrics = self.metrics()
+        margins = self.text_label.contentsMargins()
+        return (metrics.boundingRect(QRect(0, 0, 100000, 100000), int(Qt.AlignmentFlag.AlignLeft),
+                                     "\n".join(lines)).height() + margins.top() + margins.bottom())
+
+    def place(self):
+        width = self.width() if self.width() > 1 else self.sizeHint().width()
+        self.lines = self.split(width)
+        self.text_label.setText("\n".join(self.lines))
+        height = max(self.block_height(self.lines), self.mark.height())
+        self.text_label.setGeometry(0, 0, max(1, width), height)
+        margins = self.text_label.contentsMargins()
+        metrics = self.metrics()
+        line_height = metrics.height()
+        last_top = self.block_height(self.lines) - margins.bottom() - line_height
+        x = margins.left() + metrics.horizontalAdvance(self.lines[-1]) + self.GAP
+        y = last_top + (line_height - self.mark.height()) // 2
+        self.mark.move(min(x, max(0, width - self.mark.width())), max(0, y))
+
+    def end_of_words(self):
+        """Where the last word ends, in this widget's coordinates: for layout tests."""
+        margins = self.text_label.contentsMargins()
+        return margins.left() + self.metrics().horizontalAdvance(self.lines[-1])
+
+    def sizeHint(self):
+        width = self.metrics().horizontalAdvance(self.words) + self.room() + 2
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSizeHint(self):
+        return QSize(min(self.sizeHint().width(), 80), self.mark.height())
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return max(self.block_height(self.split(width)), self.mark.height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.place()
+
+
+def hinted(text, tip, role="small"):
+    """``text`` with a "?" right after its last word that explains ``tip`` on hover or click."""
+    return HintedText(text, tip, role)
 
 
 def css_gradient(rect, degrees):

@@ -345,7 +345,8 @@ class MainWindow(QMainWindow):
             self.account.hide()
             return
         headline, detail, tone = device.summary()
-        connected = device.connection.state is ConnectionState.CONNECTED
+        connected = device.connection.state is ConnectionState.CONNECTED or (
+            getattr(device, "settling", lambda: False)() and getattr(device, "was_connected", False))
         self.account_title.setText((device.account_name or device.device_name) if connected else "This PC")
         hidden = self.presence_usable() and getattr(self.ctx.social.session, "appear_offline", None) is True
         self.account_dot.set_tone("neutral" if hidden else tone)

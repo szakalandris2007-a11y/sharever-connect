@@ -551,6 +551,9 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.notes[0].title, "Your world is ready")
         self.assertEqual(self.notes[0].action, "Join world")
         self.notes.clear()
+        self.observe(starting())   # the server answered slowly for a moment
+        self.observe(LIVE)
+        self.assertEqual(self.notes, [])   # still the same run: said once
         self.observe(replace(LIVE, players=4))
         self.observe(replace(LIVE, players=4))
         self.assertEqual(self.kinds(), ["players"])
@@ -1165,9 +1168,10 @@ class ScreenTests(unittest.TestCase):
         info = next(item for item in view.findChildren(QLabel) if item.text() == line)
         self.assertIn("Structures Plus (731604991)", info.toolTip())
         self.assertIn("Workshop item 123456", info.toolTip())
-        start = self.buttons(view, "Start on website")
-        self.assertEqual(len(start), 1)
-        self.assertEqual(len(self.buttons(view, "Start")), 2)  # only local worlds start here
+        self.assertEqual(self.buttons(view, "Start on website"), [])
+        starts = self.buttons(view, "Start")
+        self.assertEqual(len(starts), 3)
+        self.assertEqual([start.isEnabled() for start in starts].count(False), 1)  # waits for sharever.app
 
     def test_a_world_deleted_on_sharever_stays_as_a_local_copy(self):
         from sharever_connect.views.worlds import DeleteWorldDialog
@@ -1198,6 +1202,21 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(len(back), 1)
         back[0].click()
         self.hosting.restore_deleted.assert_called_once_with(gone)
+
+    def test_a_deleted_world_can_be_deleted_forever_after_a_clear_warning(self):
+        window = self.make(IDLE)
+        gone = World("e" * 32, "TheIsland", "Old Island", "x")
+        view = self.worlds_with(window, deleted_worlds=MagicMock(return_value=[(gone, "2026-12-07T10:00:00Z", 4)]),
+                                restore_deleted=MagicMock(), purge_deleted=MagicMock(return_value=True))
+        forever, = self.buttons(view, "Delete forever")
+        with patch("sharever_connect.views.worlds.confirm", return_value=False) as asked:
+            forever.click()
+        self.hosting.purge_deleted.assert_not_called()
+        self.assertIn("can’t bring it back", asked.call_args.args[2])
+        self.assertTrue(asked.call_args.kwargs["destructive"])
+        with patch("sharever_connect.views.worlds.confirm", return_value=True):
+            forever.click()
+        self.hosting.purge_deleted.assert_called_once_with(gone)
 
     def test_host_page_names_the_server_process_and_shows_its_console(self):
         window = self.make(LIVE)
@@ -1376,11 +1395,14 @@ class ScreenTests(unittest.TestCase):
 
     def test_network_notices_speak_once_per_transition(self):
         window = self.make(with_network(LIVE, network(hosted(ANNA))))
+        clock = [10_000.0]
+        window.ctx.notifier.clock = lambda: clock[0]
+        window.ctx.notifier.started_at = None
         self.observe(with_network(LIVE, network(hosted(ANNA))))
         self.assertEqual(self.notes, [])
         self.observe(with_network(LIVE, network(hosted(ANNA, CARA))), times=3)
         self.assertEqual(self.kinds(), ["crew_joined"])
-        self.assertEqual(self.notes[0].title, "Cara joined your crew")
+        self.assertEqual(self.notes[0].title, "Cara connected to your world")
         self.notes.clear()
         relay = replace(ANNA, path="relay")
         self.observe(with_network(LIVE, network(hosted(relay, CARA))), times=3)
@@ -1389,15 +1411,83 @@ class ScreenTests(unittest.TestCase):
         self.observe(with_network(LIVE, network(hosted(replace(relay, state="reconnecting"), CARA))))
         self.observe(with_network(LIVE, network(hosted(relay, CARA))))
         self.assertEqual(self.notes, [])  # reconnecting is not leaving
-        self.observe(with_network(LIVE, network(hosted(relay))), times=3)
-        self.assertEqual([n.title for n in self.notes], ["Cara left your crew"])
+        self.observe(with_network(LIVE, network(hosted(relay))), times=1)
+        self.assertEqual(self.notes, [])   # one read without Cara isn't enough
+        self.observe(with_network(LIVE, network(hosted(relay))), times=1)
+        self.assertEqual([n.title for n in self.notes], ["Cara left your world"])
         self.notes.clear()
-        self.observe(with_network(LIVE, network(hosted(relay), problem="Sharever Network stopped. Reconnecting, usually within a few seconds…")),
-                     times=3)
+        clock[0] += 1000   # long after the world started
+        broken = with_network(LIVE, network(hosted(relay), problem="Sharever Network stopped. Reconnecting, "
+                                                                   "usually within a few seconds…"))
+        self.observe(broken, times=3)
+        self.assertEqual(self.notes, [])   # a short hiccup isn't announced
+        clock[0] += 60
+        self.observe(broken, times=3)
         self.assertEqual(self.kinds(), ["network_problem"])
         self.assertIn("Reconnecting", self.notes[0].body)
         self.observe(with_network(LIVE, network(hosted(relay))), times=3)
         self.assertEqual(self.kinds(), ["network_problem", "network_ok"])
+
+    def test_network_problems_wait_until_the_world_has_started(self):
+        window = self.make(with_network(starting(), network(hosted(ANNA))))
+        clock = [500.0]
+        window.ctx.notifier.clock = lambda: clock[0]
+        window.ctx.notifier.started_at = None
+        broken = network(hosted(ANNA), problem="Sharever Network is starting.")
+        self.observe(with_network(starting(), broken), times=3)
+        clock[0] += 120
+        self.observe(with_network(starting(), broken), times=3)
+        self.assertNotIn("network_problem", self.kinds())   # still starting: nothing to reach yet
+        self.observe(with_network(LIVE, broken), times=2)
+        clock[0] += 120
+        self.observe(with_network(LIVE, broken), times=2)
+        self.assertNotIn("network_problem", self.kinds())   # within 3 minutes of the start
+        clock[0] += 200
+        self.observe(with_network(LIVE, broken), times=2)
+        self.assertIn("network_problem", self.kinds())
+
+    def test_joining_a_world_its_host_still_starts_isnt_announced_as_a_problem(self):
+        from sharever_connect.network_link import PROBLEMS
+        window = self.make(with_network(IDLE, network()))
+        clock = [500.0]
+        window.ctx.notifier.clock = lambda: clock[0]
+        window.ctx.notifier.started_at = None
+        self.observe(with_network(IDLE, network()), times=1)
+        refused = replace(visited(), problem=PROBLEMS["forbidden"], backend_error="forbidden")
+        self.observe(with_network(IDLE, network(refused)), times=2)
+        clock[0] += 120     # the host's world is still starting: sharever.app refuses guests for a while
+        self.observe(with_network(IDLE, network(refused)), times=2)
+        self.assertNotIn("network_problem", self.kinds())
+        clock[0] += 100     # past three minutes it's worth a look
+        self.observe(with_network(IDLE, network(refused)), times=2)
+        self.assertIn("network_problem", self.kinds())
+
+    def test_a_friends_world_that_isnt_running_yet_never_makes_a_notice(self):
+        from sharever_connect.network_link import PROBLEMS
+        window = self.make(with_network(IDLE, network()))
+        clock = [500.0]
+        window.ctx.notifier.clock = lambda: clock[0]
+        window.ctx.notifier.started_at = None
+        self.observe(with_network(IDLE, network()), times=1)
+        waiting = replace(visited(), problem=PROBLEMS["not_running"], backend_error="not_running")
+        for _ in range(3):
+            clock[0] += 200
+            self.observe(with_network(IDLE, network(waiting, problem=PROBLEMS["not_running"])), times=2)
+        self.assertNotIn("network_problem", self.kinds())
+
+    def test_members_dropping_as_the_world_stops_are_not_announced(self):
+        window = self.make(with_network(LIVE, network(hosted(ANNA, CARA))))
+        self.observe(with_network(LIVE, network(hosted(ANNA, CARA))))
+        window.ctx.notifier.expect_stop()
+        self.observe(with_network(LIVE, network(hosted())), times=3)
+        self.assertNotIn("crew_left", self.kinds())
+
+    def test_members_are_kept_while_the_network_read_fails(self):
+        window = self.make(with_network(LIVE, network(hosted(ANNA, CARA))))
+        self.observe(with_network(LIVE, network(hosted(ANNA, CARA))))
+        self.observe(with_network(LIVE, network(hosted(), problem="Sharever Network stopped.")), times=4)
+        self.observe(with_network(LIVE, network(hosted(ANNA, CARA))), times=2)
+        self.assertNotIn("crew_left", self.kinds())
 
     def test_network_notices_respect_the_switches(self):
         window = self.make(with_network(LIVE, network(hosted(ANNA))))

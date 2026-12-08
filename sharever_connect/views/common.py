@@ -138,7 +138,7 @@ class LinkCard(QWidget):
         name = self.ctx.device.account_name if connected else None
         self.detail.setText(connection.detail if not connected else
                             (f"Signed in as {name}. This PC is linked as {self.ctx.device.device_name}." if name else
-                             f"Linked as {self.ctx.device.device_name}. Worlds you start on the website can run here."))
+                             f"Linked as {self.ctx.device.device_name}. Worlds you start in Connect can run here."))
         self.code.setText(connection.code or "")
         self.code.setVisible(bool(connection.code))
         self.copy.setVisible(bool(connection.code))

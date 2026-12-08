@@ -102,16 +102,25 @@ def size_text(value):
     return f"{value / 1024**2:.0f} MB"
 
 
+LOST_GRACE = 60   # seconds a dropped link to Sharever may take to come back before Connect shows "Reconnecting"
+
+
 class DeviceModel(QObject):
-    """Fans DeviceSession.on_change out to any number of views."""
+    """Fans DeviceSession.on_change out to any number of views.
+
+    A link that drops for a moment (Connect checking it at start, a slow reply while a world starts) and
+    comes back within LOST_GRACE seconds isn't shown as a problem."""
 
     changed = Signal(object)
 
-    def __init__(self, session, record=lambda state: None, parent=None):
+    def __init__(self, session, record=lambda state: None, parent=None, clock=time.monotonic):
         super().__init__(parent)
         self.session = session
         self.record = record
         self.previous = None
+        self.clock = clock
+        self.lost_at = None          # clock time the link dropped, None while it isn't lost
+        self.was_connected = False   # the link worked at least once since Connect started
         session.on_change = self._update
         QTimer.singleShot(0, self, lambda: self._update(session.connection))
 
@@ -130,14 +139,34 @@ class DeviceModel(QObject):
         return name[:40] if isinstance(name, str) and name else None
 
     def _update(self, connection):
-        if connection.state is not self.previous:
-            self.previous = connection.state
-            self.record(connection.state)
+        state = connection.state
+        if state is ConnectionState.LOST:
+            if self.lost_at is None:
+                self.lost_at = self.clock()
+                QTimer.singleShot(LOST_GRACE * 1000 + 250, self, lambda: self.changed.emit(self.session.connection))
+        else:
+            self.lost_at = None
+        if state is ConnectionState.CONNECTED:
+            self.was_connected = True
+        if state is not self.previous:
+            first = self.previous is None
+            self.previous = state
+            if not (first and state is ConnectionState.LOST):   # "checking the link" at start isn't a loss
+                self.record(state)
         self.changed.emit(connection)
+
+    def settling(self):
+        """True while a lost link is still inside its grace period."""
+        return (self.connection.state is ConnectionState.LOST and self.lost_at is not None
+                and self.clock() - self.lost_at < LOST_GRACE)
 
     def summary(self):
         """(headline, detail, tone) for status tiles."""
         state = self.connection.state
+        if self.settling():
+            if not self.was_connected:
+                return "Connecting…", "Checking the connection to Sharever", "neutral"
+            state = ConnectionState.CONNECTED   # a short drop: keep showing the link as it was
         if state is ConnectionState.CONNECTED:
             name = self.account_name
             return ("Connected", f"Signed in as {name} · {self.device_name}" if name

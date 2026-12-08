@@ -930,6 +930,12 @@ class HostingJobs(QObject):
             return False
         return self.submit(lambda: self.engine.restore_deleted(world.install, world.key), action=True)
 
+    def purge_deleted(self, world):
+        """Delete a deleted world's backups from this PC for good, as a hosting job."""
+        if self.active() is not False:
+            return False
+        return self.submit(lambda: self.engine.purge_deleted(world.install, world.key), action=True)
+
     def close(self):
         self.closed = True
         self.timer.stop()

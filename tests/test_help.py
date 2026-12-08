@@ -609,6 +609,8 @@ class HelpPageTests(unittest.TestCase):
 
     def test_get_help_from_diagnostics(self):
         window = self.make(state=ConnectionState.LOST)
+        device = window.ctx.device
+        device.lost_at = device.clock() - 3600   # past the grace period for a short drop
         diagnostics = window.views[DIAGNOSTICS]
         diagnostics.refresh()
         words, code = diagnostics.problem()

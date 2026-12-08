@@ -255,7 +255,7 @@ def summarize(raw):
         worlds.append(WorldNetwork(
             world=world, role=item["role"], members=own, game_traffic=traffic,
             active_game_sessions=_int(session.get("activeGameSessions")) or 0,
-            problem=_world_problem(traffic, item.get("backendError")) if state == "running" else "",
+            problem=_world_problem(traffic, item.get("backendError"), item["role"]) if state == "running" else "",
             members_connected=sum(member.state == "connected" for member in own),
             host_name=host.name if host is not None else None,
             self_path=host.path if host is not None and host.state == "connected" else None,
@@ -324,13 +324,15 @@ def _hosts(member, world, own_role, where, roles):
     return own_role == "guest" or where is None or where == {world}
 
 
-def _world_problem(traffic, backend):
+def _world_problem(traffic, backend, role=None):
     if traffic == "error":
         return PROBLEMS["port"]
     if backend == "unauthorized":
         return PROBLEMS["unauthorized"]
     if backend == "forbidden":
         return PROBLEMS["forbidden"]
+    if backend == "not_announced":
+        return ""   # sharever.app hasn't seen this PC's announce yet: netd announces again at once
     if backend in ("not_running", "world_not_running"):
         return PROBLEMS["not_running"]
     if backend in ("network", "server_error"):
@@ -535,7 +537,10 @@ class NetworkLink:
 
     def copy_world(self, world):
         """Join a world's network only for file copies. One at a time, and never next to a visit: a
-        second guest session would need its own port map."""
+        second guest session would need its own port map. Visiting that same world already gives the copy
+        its way in."""
+        if self.guest_session is not None and self.guest_session[0] == world:
+            return True
         if self.guest_session is not None or self.copy_session not in (None, world):
             return False
         self.copy_session = world

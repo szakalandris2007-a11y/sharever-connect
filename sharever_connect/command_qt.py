@@ -75,7 +75,7 @@ class CommandJobs(QObject):
         if transport is not None and callable(getattr(transport, "set_replica_handler", None)):
             transport.set_replica_handler(self._replica_received)
         self.crew = CrewHosting(hosting.engine, self.replicas,
-                                lambda: self.preparation.root if getattr(self.preparation, "ready", False) else None,
+                                self._server_root,
                                 self._handover_submit, getattr(getattr(window, "ctx", None), "social", None),
                                 transport=transport, spawn=thread_runner(self.handover_done.emit),
                                 folder=folder / "crew")
@@ -98,6 +98,16 @@ class CommandJobs(QObject):
         device.reported_replicas = self.replicas.fingerprints
         device.command_worker_enabled = True
         device.extra_features = self.handovers.features
+
+    def _server_root(self):
+        """The ARK server folder once its files are downloaded and verified (the receipt is there), else None.
+
+        PreparationJobs has no ``ready`` of its own: the views read readiness from this same receipt."""
+        root = getattr(self.preparation, "root", None)
+        try:
+            return root if root is not None and (root / RECEIPT).is_file() else None
+        except OSError:
+            return None
 
     def _replica_received(self, world_id, path, sha256, size):
         """From the transport's thread: keep a crew copy (verified; newest only)."""
@@ -261,6 +271,9 @@ class CommandJobs(QObject):
             except sqlite3.Error:
                 self.worker.fault()
             self.replication.tick(self.hosting.evidence)
+            evidence = self.hosting.evidence
+            run = getattr(self.hosting.engine, "run", None)
+            self.replication.seed_tick(getattr(run, "world", None) if evidence.process_running else None)
         if self.install_prompt is not None:
             prompt, work = self.install_prompt
             if self.worker.closed or work.lease.is_set():
@@ -340,7 +353,7 @@ class CommandJobs(QObject):
         if self.worker.closed or self.worker.work is not work:
             return
         if work.lease.is_set() or self.worker.device.command_identity != work.device:
-            self._finish(work, Outcome("rejected", "The request timed out. Press Start on sharever.app to try "
+            self._finish(work, Outcome("rejected", "The request timed out. Press Start in Connect to try "
                                                    "again."))
         elif answer != QMessageBox.StandardButton.Yes.value:
             self._finish(work, Outcome("rejected", "The ARK server download wasn’t approved on this PC."))

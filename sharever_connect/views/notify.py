@@ -6,6 +6,7 @@ Delivery is the window's choice: an in-app toast while Connect is in front,
 otherwise a Windows notification from the tray icon.
 """
 
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -27,6 +28,14 @@ class Note:
     lifetime: int = 5000
 
 
+START_GRACE = 180     # seconds after a world is up while Sharever Network problems aren't announced
+PROBLEM_GRACE = 45    # a network problem must last this long before it's announced
+GUEST_GRACE = 180     # ... or this long while sharever.app hasn't let this PC into a friend's world yet
+GUEST_WAIT = ("forbidden", "not_running", "world_not_running", "not_announced")   # a friend's world that is still starting
+GUEST_QUIET = ("not_running", "world_not_running", "not_announced")   # ... says so on Join itself, never in a notice
+LEAVE_READS = 2       # a member must be gone in this many reads in a row before "left your world"
+
+
 def players_word(count):
     return f"{count} online"
 
@@ -46,7 +55,13 @@ class Notifier(QObject):
         self.saving = False
         self.preparing = None
         self.saw_stopping = False
-        self.crew = None              # names announced as in your crew, None before the first look
+        self.crew = None              # names connected to the world you host, None before the first look
+        self.missing = {}             # name -> reads in a row it's been gone from the world you host
+        self.announced = None         # world whose "Your world is ready" was said in this run
+        self.started_at = None        # clock time this PC's world first became joinable in this run
+        self.problem_since = None     # clock time the current network problem first showed up
+        self.problem_said = False     # whether that problem was announced
+        self.clock = time.monotonic
         self.paths = {}               # (world, name) -> path, for connected members
         self.network_problem = None
         self.safe = False             # a handed-off world is with its new host: said once until it isn't
@@ -84,6 +99,12 @@ class Notifier(QObject):
         view = self.ctx.view
         if view is None:
             return
+        word, running = view.status()[0], view.evidence.process_running
+        if running is True and word == "Hosting" and self.started_at is None:
+            self.started_at = self.clock()
+        elif running is False:
+            self.started_at = None
+            self.announced = None    # the next run may say it again
         self.check_network(getattr(view.evidence, "network", None))
         self.check_handoff(view.evidence)
         self.check_transfers(view.evidence)
@@ -98,10 +119,15 @@ class Notifier(QObject):
         if running is True and not self.ui.hosted:
             self.ui.set(hosted=True)
         if previous is None:
+            if running is True and word == "Hosting":
+                self.announced = world   # already live when Connect (re)started: nothing new to say
             return
         before, was_running, old_world, old_players = previous
         title = view.world_title() or "Your world"
-        if before == "Starting" and word == "Hosting":
+        if before == "Starting" and word == "Hosting" and self.announced != world:
+            # Once per run: a world that dips back to "Starting" for a moment (its server answers slowly)
+            # and comes back isn't announced again.
+            self.announced = world
             from .state import live_line
             line = live_line(self.ctx)
             text = f"{title} is live. " + ("Friends can join now." if line == "Friends can join." else line)
@@ -132,23 +158,7 @@ class Notifier(QObject):
         if network is None:
             self.crew, self.paths, self.network_problem = None, {}, None
             return
-        host = network.host
-        if host is None:
-            self.crew = None
-        else:
-            here = {member.name for member in host.members}
-            connected = {member.name for member in host.members if member.state == "connected"}
-            if self.crew is None:
-                self.crew = set(connected)
-            else:
-                for name in sorted(connected - self.crew):
-                    self.crew.add(name)
-                    if self.ui.notify_players:
-                        self.emit(Note("crew_joined", f"{name} joined your crew", "", "info", page=HOSTING))
-                for name in sorted(self.crew - here):
-                    self.crew.discard(name)
-                    if self.ui.notify_players:
-                        self.emit(Note("crew_left", f"{name} left your crew", "", "info", page=HOSTING))
+        self.check_members(network)
         paths = {(world.world, member.name): member.path for world in network.worlds
                  for member in world.members if member.state == "connected" and member.path}
         for key, path in paths.items():
@@ -158,13 +168,78 @@ class Notifier(QObject):
         self.paths = paths
         problem = network.problem or next((world.problem for world in network.worlds if world.problem), "")
         before, self.network_problem = self.network_problem, problem
-        if before is None or problem == before:
+        now = self.clock()
+        if not problem:
+            self.problem_since = None
+            if self.problem_said:
+                self.problem_said = False
+                self.emit(Note("network_ok", "Sharever Network is back to normal", "", "success", page=HOSTING))
             return
-        if problem:
-            self.emit(Note("network_problem", "Sharever Network needs attention", problem, "warning",
-                           "View details", lambda: self.ctx.open_view(HOSTING), HOSTING))
-        else:
-            self.emit(Note("network_ok", "Sharever Network is back to normal", "", "success", page=HOSTING))
+        if before is None:
+            return   # already there when Connect started: Hosting shows it, no notice
+        if self.problem_since is None or problem != before:
+            self.problem_since = now
+        troubled = [world for world in network.worlds if world.problem]
+        # The network's own problem repeats its first world's; only one of its own (netd down) is network-wide.
+        wide = bool(network.problem) and all(world.problem != network.problem for world in network.worlds)
+        if not wide and troubled and all(
+                getattr(world, "role", "") == "guest" and getattr(world, "backend_error", None) in GUEST_QUIET
+                for world in troubled):
+            return   # a friend's world that isn't running yet: the Join card shows the wait, no notice
+        joining = (not wide and troubled and all(
+            getattr(world, "role", "") == "guest" and getattr(world, "backend_error", None) in GUEST_WAIT
+            for world in troubled))
+        # Joining a friend's world while its host still starts it: sharever.app refuses this PC for a while.
+        grace = GUEST_GRACE if joining else PROBLEM_GRACE
+        if self.problem_said or self.settling(now) or now - self.problem_since < grace:
+            # A world that's still starting isn't reachable yet, and short hiccups fix themselves: only a
+            # problem that lasts gets a notice.
+            return
+        self.problem_said = True
+        self.emit(Note("network_problem", "Sharever Network needs attention", problem, "warning",
+                       "View details", lambda: self.ctx.open_view(HOSTING), HOSTING))
+
+    def settling(self, now):
+        """True while this PC's world is starting, or for START_GRACE seconds after it became joinable."""
+        view = self.ctx.view
+        word = view.status()[0] if view is not None else ""
+        if word in ("Preparing", "Starting"):
+            return True
+        return self.started_at is not None and now - self.started_at < START_GRACE
+
+    def check_members(self, network):
+        """Friends connecting to and leaving the world this PC hosts, through Sharever Network.
+
+        This is about who is connected right now, not crew membership. A friend counts as gone only after
+        LEAVE_READS reads in a row without them, and nothing is said while the world stops (everyone drops
+        then) or while Sharever Network itself has a problem (its member list can't be trusted then)."""
+        host = network.host
+        view = self.ctx.view
+        word = view.status()[0] if view is not None else ""
+        if host is None or word in ("Saving", "Stopping", "Stopped") or self.stop_expected:
+            self.crew, self.missing = None, {}
+            return
+        if getattr(network, "state", "") in ("error", "restarting") or network.problem or host.problem:
+            return   # keep what we knew; say nothing until the list is trustworthy again
+        here = {member.name for member in host.members}
+        connected = {member.name for member in host.members if member.state == "connected"}
+        if self.crew is None:
+            self.crew, self.missing = set(connected), {}
+            return
+        for name in sorted(connected - self.crew):
+            self.crew.add(name)
+            if self.ui.notify_players:
+                self.emit(Note("crew_joined", f"{name} connected to your world", "", "info", page=HOSTING))
+        for name in sorted(self.crew):
+            if name in here:
+                self.missing.pop(name, None)
+                continue
+            self.missing[name] = self.missing.get(name, 0) + 1
+            if self.missing[name] >= LEAVE_READS:
+                self.crew.discard(name)
+                self.missing.pop(name, None)
+                if self.ui.notify_players:
+                    self.emit(Note("crew_left", f"{name} left your world", "", "info", page=HOSTING))
 
     def check_handoff(self, evidence):
         """Once, when a world handed off from this PC has reached its new host."""

@@ -319,6 +319,21 @@ class ModelTests(QtCase):
         self.assertEqual(self.fake.calls, [])
         self.assertIn("not available", SocialModel(None, session()).gate().replace("aren’t", "not"))
 
+    def test_removing_connect_also_removes_this_pc_from_the_account(self):
+        from sharever_connect.uninstall import DEVICE_FORGOTTEN
+        model = self.make(minor=8)
+        self.fake.answers["devices/list"] = {"devices": [
+            {"deviceId": "11111111-1111-4111-8111-111111111111", "name": "PC", "isThisDevice": False},
+            {"deviceId": "22222222-2222-4222-8222-222222222222", "name": "PC", "isThisDevice": True}]}
+        self.fake.answers["devices/revoke"] = {"ok": True}
+        self.assertEqual(model.forget_this_device(), DEVICE_FORGOTTEN)
+        self.assertEqual(self.fake.calls[-1], ("parity", "devices/revoke",
+                                               {"deviceId": "22222222-2222-4222-8222-222222222222"}))
+        self.fake.answers["devices/revoke"] = SocialError("forbidden")
+        self.assertIsNone(model.forget_this_device())     # the removal goes on; the website can do it
+        self.fake.answers["devices/list"] = {"devices": []}
+        self.assertIsNone(model.forget_this_device())     # never guesses which PC is this one
+
     def test_refresh_is_throttled_and_loads_friends(self):
         model = self.make()
         self.assertTrue(model.refresh())
@@ -455,7 +470,9 @@ class ScreenTests(QtCase):
         self.model.session.site_minor = 5
         view.refresh()
         self.drain()
-        self.assertEqual(len(self.buttons(view, "Start on website")), 1)
+        # Worlds start only in Connect: an older site gets a Start that waits, never a trip to the website.
+        self.assertEqual(self.buttons(view, "Start on website"), [])
+        self.assertEqual(len(self.web_starts(view)), 0)
 
     def test_crew_worlds_start_here_after_a_yes(self):
         from sharever_connect.components import Dialog

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 from sharever_connect.components import Dialog
 from sharever_connect.social import SocialError
 from sharever_connect.views import web_worlds
+from sharever_connect.views.common import WORLDS as WORLDS_PAGE
 from tests.test_social import RUN, WORLD, FakeClient, QtCase, ScreenTests as SocialScreens
 
 
@@ -165,7 +166,7 @@ class StartTests(QtCase):
         crew.copy_for.return_value = {"sha256": "a" * 64}
         calls = []
 
-        def start_here(world_id, callback, continue_from_last=False, need_copy=True):
+        def start_here(world_id, callback, continue_from_last=False, need_copy=True, latest=None):
             calls.append((world_id, continue_from_last, need_copy))
             if not continue_from_last:
                 callback(None, "Your copy isn’t the world’s newest save yet.", "needs_latest_save")
@@ -177,6 +178,7 @@ class StartTests(QtCase):
         card.ctx.crew = crew
         with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
             card.start(card.worlds[0])
+            self.settle(self.model)      # sharever.app lists the world's saves first
         self.assertEqual(calls, [(WORLD, False, False), (WORLD, True, False)])
         self.assertEqual(self.toasts[-1][0], "Starting Web Island on this PC")
 
@@ -187,6 +189,7 @@ class StartTests(QtCase):
         crew.start_here = MagicMock(return_value=False)        # busy: no callback comes
         card.ctx.crew = crew
         card.start(card.worlds[0])
+        self.settle(self.model)
         self.assertEqual(card.starting, set())
         self.assertEqual(self.toasts[-1][0], "Couldn’t start Web Island yet")
 
@@ -283,8 +286,118 @@ class StartTests(QtCase):
 
     def test_starting_and_stopping_worlds_show_no_button(self):
         view, card = self.card({**FRESH, "status": "starting", "hostDeviceId": "pc-2"})
-        self.assertEqual(self.web_starts(view) + self.buttons(view, "Stop"), [])
+        # 0.4.5: Start stays in its place but is off while another PC starts the world, and says why.
+        self.assertEqual(self.buttons(view, "Stop"), [])
+        self.assertEqual([start.isEnabled() for start in self.web_starts(view)], [False])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RowWidthTests(QtCase):
+    """A crew world's row fits the window at the minimum size, at 1280 and at 1920: nothing is cut off."""
+
+    make = SocialScreens.make
+    drain = SocialScreens.drain
+    parity_window = SocialScreens.parity_window
+
+    def row_fits(self, width, height, pulling=False):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QAbstractButton, QLabel
+        stopped = {**FRESH, "name": "Test123", "status": "stopped", "hostDeviceId": "pc-2", "hostName": "Test1",
+                   "role": "member", "crewName": "Test123"}
+        window = self.parity_window()
+        crew = MagicMock(available=True, can_pull=True, starting=None, pulling=None)
+        if pulling:   # Start here while the newest save comes over: its progress shows on the button
+            crew.starting, crew.pulling = WORLD, (WORLD, 0.45)
+            crew.status.return_value = "Newer save on Test1’s PC (3 min ago): getting it… 45%"
+        crew.copy_for.return_value = None
+        crew.status.return_value = "Saved on Test1’s PC · no copy for your crew yet"
+        window.ctx.crew = crew
+        self.fake.__class__ = ClaimingClient
+        self.fake.claim_error = None
+        self.fake.answers = {"worlds/list": {"worlds": [stopped]}}
+        window.resize(width, height)
+        window.show()
+        self.addCleanup(window.hide)
+        view = self.screens.worlds_with(window)
+        view.web.load()
+        self.settle(self.model)
+        self.drain()
+        window.resize(width, height)
+        for _ in range(5):
+            self.app.processEvents()
+        window.ctx.open_view(WORLDS_PAGE)
+        for _ in range(5):
+            self.app.processEvents()
+        if pulling:
+            view.web.starting.add(WORLD)
+            view.web.draw()
+            for _ in range(5):
+                self.app.processEvents()
+        wanted = "Getting save… 45%" if pulling else "Start here"
+        start = [b for b in view.findChildren(QAbstractButton) if b.isVisible() and b.text() == wanted]
+        self.assertEqual(len(start), 1, f"{wanted} is on the row at {width}px")
+        self.assertEqual(window.width(), width)
+        right = window.width()   # the window's own edge: a page wider than its window is cut off there
+        for widget in view.findChildren(QAbstractButton) + view.findChildren(QLabel):
+            if not widget.isVisible() or widget.window() is not window:
+                continue
+            edge = widget.mapTo(window, QPoint(widget.width(), 0)).x()
+            self.assertLessEqual(edge, right, f"{type(widget).__name__} “{widget.text()[:30]}” is cut off "
+                                              f"at {width}px ({edge} > {right})")
+        self.assertLessEqual(view.mapTo(window, QPoint(view.width(), 0)).x(), right)
+        self.hints_follow_words(view, width)
+
+    def hints_follow_words(self, view, width):
+        """Every "?" sits right after the words it explains, never at the far edge of a wide row."""
+        from sharever_connect.components import Hint, HintedText
+        marks = [mark for mark in view.findChildren(Hint) if mark.isVisible()]
+        self.assertTrue(marks, f"no “?” on the page at {width}px")
+        for mark in marks:
+            words = mark.parentWidget()
+            self.assertIsInstance(words, HintedText, f"a “?” at {width}px isn’t glued to its words")
+            gap = mark.x() - words.end_of_words()
+            self.assertTrue(0 <= gap <= 12, f"“?” of “{words.text()[:30]}” is {gap}px from its words at {width}px")
+            last = words.text_label.fontMetrics().height()
+            self.assertLessEqual(abs(mark.geometry().center().y() - (words.text_label.height() - last / 2)), last,
+                                 f"“?” of “{words.text()[:30]}” isn’t on the last line at {width}px")
+
+    def test_at_the_minimum_window_size(self):
+        from sharever_connect.components import TOKENS
+        self.row_fits(*TOKENS["desktop"]["minimumWindow"])
+
+    def test_at_the_minimum_window_size_while_the_save_comes_over(self):
+        from sharever_connect.components import TOKENS
+        self.row_fits(*TOKENS["desktop"]["minimumWindow"], pulling=True)
+
+    def test_at_the_default_window_size(self):
+        from sharever_connect.components import TOKENS
+        self.row_fits(*TOKENS["desktop"]["defaultWindow"])
+
+    def test_at_1280(self):
+        self.row_fits(1280, 800)
+
+    def test_at_1920(self):
+        self.row_fits(1920, 1080)
+
+    def test_at_1080_and_2560(self):
+        self.row_fits(1080, 760)
+        self.row_fits(2560, 1440)
+
+    def test_a_hint_wraps_with_the_last_word(self):
+        from sharever_connect.components import HintedText
+        words = HintedText("Saved on Test1’s PC · no copy for your crew yet", "tip")
+        words.show()
+        self.addCleanup(words.close)
+        whole = words.sizeHint().width()
+        for width in (whole, whole - 10, whole // 2, 90):
+            words.resize(width, words.heightForWidth(width))
+            self.assertEqual(" ".join(words.lines).replace("  ", " "), words.text())
+            gap = words.mark.x() - words.end_of_words()
+            self.assertTrue(0 <= gap <= 12, f"{gap}px at {width}")
+            self.assertLessEqual(words.mark.geometry().right(), width, f"“?” past the edge at {width}")
+        words.resize(whole - 10, words.heightForWidth(whole - 10))
+        self.assertEqual(len(words.lines), 2, "the last word and its “?” go to the next line together")
+        self.assertEqual(words.lines[-1], "yet")

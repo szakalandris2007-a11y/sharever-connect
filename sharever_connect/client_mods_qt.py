@@ -8,6 +8,7 @@ crew player may read); names, sizes and versions come from the Steam Workshop.
 import logging
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,7 @@ REFRESH = 300.0          # seconds between asking sharever.app for a world's mod
 DETAILS_REFRESH = 900.0  # seconds between asking Steam for sizes and versions again
 SLOW, FAST = 5 * 1024**2, 25 * 1024**2   # download speeds (bytes/s) for the time estimate
 GAME, SERVER = "game", "server"          # mods for playing here / for the server of a world this PC hosts
+SPEED_WINDOW = 8.0                        # seconds of download the shown speed is averaged over
 
 
 def size_text(size):
@@ -49,6 +51,15 @@ def count_text(count):
     return f"{count} mod" + ("" if count == 1 else "s")
 
 
+def speed_text(speed):
+    """"6.2 MB/s" for bytes per second, "" while unknown."""
+    if not speed:
+        return ""
+    if speed >= 1024**2:
+        return f"{speed / 1024**2:.1f} MB/s"
+    return f"{max(1, round(speed / 1024))} KB/s"
+
+
 @dataclass
 class Job:
     world_id: str
@@ -60,12 +71,43 @@ class Job:
     finished: int = 0           # bytes of the mods already installed
     kind: str = "game"          # GAME or SERVER
     cancel: threading.Event = field(default_factory=threading.Event)
+    samples: deque = field(default_factory=deque)   # (clock time, bytes of the whole job) for the speed
+    shown: float = 0.0          # the highest fraction shown so far: progress never goes back
+
+    def next_mod(self, index, title):
+        """Mod ``index`` begins (its bytes count from 0 again)."""
+        self.index, self.title, self.done = index, title, 0
+
+    def advance(self, done, limit=None, now=None):
+        """Steam's tool has written ``done`` bytes of this mod. Its folder shrinks for a moment when it unpacks or
+        moves files, so a smaller number never takes progress back."""
+        if limit:
+            done = min(done, limit)
+        self.done = max(self.done, done)
+        now = time.monotonic() if now is None else now
+        self.samples.append((now, self.finished + self.done))
+        while len(self.samples) > 2 and now - self.samples[0][0] > SPEED_WINDOW:
+            self.samples.popleft()
+
+    def complete(self, size):
+        """The current mod is in place: its whole size counts as done."""
+        self.finished += size or 0
+        self.done = 0
+
+    @property
+    def speed(self):
+        """Bytes per second over the last few seconds, or None before there's enough to tell."""
+        if len(self.samples) < 2:
+            return None
+        (first, start), (last, end) = self.samples[0], self.samples[-1]
+        return (end - start) / (last - first) if last - first >= 2 and end >= start else None
 
     @property
     def fraction(self):
         if not self.total:
             return None
-        return max(0.0, min(1.0, (self.finished + self.done) / self.total))
+        self.shown = max(self.shown, max(0.0, min(1.0, (self.finished + self.done) / self.total)))
+        return self.shown
 
 
 @dataclass(frozen=True)
@@ -102,9 +144,10 @@ class WorldMods:
         """One short line: "Mods ready ✓", "2 mods missing · 1.2 GB", "Downloading mods… 40%"."""
         if self.job is not None:
             fraction = self.job.fraction
-            step = f"mod {self.job.index + 1} of {len(self.job.numbers)}"
-            return (f"Downloading mods… {int(fraction * 100)}% · {step}" if fraction is not None
-                    else f"Downloading mods… {step}")
+            parts = ([f"{int(fraction * 100)}%"] if fraction is not None else []) + [
+                f"mod {self.job.index + 1} of {len(self.job.numbers)}"]
+            speed = speed_text(self.job.speed)
+            return "Downloading mods… " + " · ".join(parts + ([speed] if speed else []))
         if self.ready:
             return "Mods ready ✓"
         parts = []
@@ -363,14 +406,12 @@ class ClientModsModel(QObject):
             problem = None
             for index, number in enumerate(numbers):
                 info = self.details.get(number)
-                job.index, job.title, job.done = index, info.title if info else "", 0
+                job.next_mod(index, info.title if info else "")
                 self._done.emit(lambda _: self.changed.emit(), None)
                 start = engine.downloaded_bytes()
 
                 def progress():
-                    job.done = max(0, engine.downloaded_bytes() - start)
-                    if info is not None and info.size:
-                        job.done = min(job.done, info.size)
+                    job.advance(max(0, engine.downloaded_bytes() - start), info.size if info is not None else None)
                     self._done.emit(lambda _: self.changed.emit(), None)
 
                 try:
@@ -380,8 +421,7 @@ class ClientModsModel(QObject):
                 except PrepareError as error:
                     problem = str(error)
                     break
-                job.finished += info.size if info is not None and info.size else 0
-                job.done = 0
+                job.complete(info.size if info is not None else 0)
             return problem
 
         self._run(self.slow, work, lambda problem: self._finished(job, problem))
