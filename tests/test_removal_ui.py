@@ -3,6 +3,8 @@
 import threading
 import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -90,6 +92,57 @@ class ConfirmTests(Base):
         self.assertTrue(any("14" in each and "GB" in each for each in kept), kept)
         self.assertEqual(dialog.confirm_button.text(), "Remove")
         self.assertEqual(dialog.confirm_button.property("kind"), "danger")
+
+    def test_the_only_copy_of_a_save_is_never_deleted_and_can_go_to_the_crew_first(self):
+        # 0.4.8: TEST2's newest save was on the laptop alone when Connect was removed there.
+        sent = []
+        job = FakeJob()
+        dialog = RemoveDialog(None, job, at_risk=[{"worldId": "w1", "name": "TEST2", "crew": True},
+                                                  {"worldId": "w2", "name": "Solo", "crew": False}],
+                              send=lambda worlds: sent.append(worlds) or len(worlds))
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.delete_saves.isEnabled())
+        self.assertFalse(dialog.delete_saves.isChecked())
+        self.assertTrue(dialog.keep_worlds)
+        self.assertIn("Only this PC has the newest save of TEST2, Solo", dialog.only_here.text())
+        self.assertFalse(dialog.only_here.isHidden())
+        self.assertFalse(dialog.send_button.isHidden())
+        dialog.send_button.click()
+        self.assertEqual(sent, [[{"worldId": "w1", "name": "TEST2", "crew": True}]])
+        self.assertFalse(dialog.send_button.isEnabled())
+        self.assertIn("wait until Worlds says your crew has them", dialog.only_here.text())
+
+    def test_without_an_only_copy_the_choice_stays_open(self):
+        dialog, _ = self.dialog()
+        self.assertTrue(dialog.delete_saves.isEnabled())
+        self.assertTrue(dialog.only_here.isHidden())
+        self.assertTrue(dialog.send_button.isHidden())
+
+    def test_only_here_lists_worlds_no_crew_pc_has_confirmed(self):
+        import uuid
+        from types import SimpleNamespace
+        from sharever_connect.views.removal import only_here, send_to_crew
+
+        with TemporaryDirectory() as folder:
+            def world(title, save=True):
+                directory = Path(folder) / title
+                directory.mkdir()
+                if save:
+                    (directory / "TheIsland.ark").write_bytes(b"x")
+                return SimpleNamespace(title=title, has_verified_save=False, directory=directory)
+
+            ids = {name: uuid.uuid4() for name in ("Shared", "Mine", "Fresh", "Solo")}
+            states = {str(ids["Shared"]): "confirmed", str(ids["Mine"]): "sent"}
+            sender = SimpleNamespace(latest={str(ids["Shared"]): {}, str(ids["Mine"]): {}},
+                                     copy_state=lambda world_id: (states.get(world_id), ""),
+                                     send_now=lambda world_id: True)
+            ctx = SimpleNamespace(hosting=SimpleNamespace(engine=SimpleNamespace(worlds={
+                ids["Shared"].hex: world("Shared"), ids["Mine"].hex: world("Mine"),
+                ids["Fresh"].hex: world("Fresh", save=False), ids["Solo"].hex: world("Solo")})),
+                crew=SimpleNamespace(sender=sender))
+            found = only_here(ctx)
+            self.assertEqual({item["name"]: item["crew"] for item in found}, {"Mine": True, "Solo": False})
+            self.assertEqual(send_to_crew(ctx, found), 1)
 
     def test_delete_saves_moves_worlds_to_the_removed_list(self):
         dialog, _ = self.dialog()

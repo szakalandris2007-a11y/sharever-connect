@@ -2,6 +2,7 @@
 
 import hashlib
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -306,6 +307,47 @@ class CommandJournal:
             return self.database.execute(
                 f"UPDATE commands SET stage='finished', outcome='failed', detail=?, finished_at=? "
                 f"WHERE stage='uncertain' AND kind IN ({marks})", (detail, now, *kinds)).rowcount
+
+    def recover_interrupted(self):
+        """At launch: a request still "executing" was cut off when Connect last closed (a restart, an update, a
+        crash). Its outcome is unknown, so it becomes uncertain, to be settled from what this PC sees now.
+        Only one Connect runs at a time (runtime lock), so nothing else is executing. Returns how many."""
+        with self._transaction():
+            # Never begun (cut off between its arrival and its start): it didn't run, and sharever.app hears so.
+            self.database.execute(
+                "UPDATE commands SET stage='finished', outcome='rejected', detail='not_executed', finished_at=? "
+                "WHERE stage='received'", (time.time(),))
+            # Results not yet confirmed by sharever.app get a fresh try at every launch (a quit mid-send used up
+            # their attempts before, and they were then never sent).
+            self.database.execute("UPDATE commands SET attempts=0 WHERE stage='finished' AND acknowledged=0")
+            return self.database.execute("UPDATE commands SET stage='uncertain' WHERE stage='executing'").rowcount
+
+    def settle_unstarted(self, device, detail, now):
+        """A web start whose outcome is unknown, while no world runs or starts on this PC: it didn't take
+        effect. It is reported as not run ("rejected", late if need be): sharever.app then lifts its lock on
+        the world and leaves it ready, so any crew PC can start it again ("failed" would mark the world as
+        broken). A stop is never guessed. Returns how many were settled."""
+        with self._transaction():
+            return self.database.execute(
+                "UPDATE commands SET stage='finished', outcome='rejected', detail=?, finished_at=? "
+                "WHERE device=? AND kind='world.start' AND stage='uncertain' AND acknowledged=0",
+                (detail, now, device)).rowcount
+
+    def settle_idle(self, device, details, now):
+        """Every other request whose outcome is unknown, while no world runs or starts on this PC (0.4.8):
+        a stop did its job (nothing runs; the final save travels on its own), anything else (a save, a
+        backup, settings, an admin command) is reported as failed so it can be asked again. ``details``:
+        {"world.stop": text, "other": text}. Returns how many were settled."""
+        with self._transaction():
+            stopped = self.database.execute(
+                "UPDATE commands SET stage='finished', outcome='succeeded', detail=?, finished_at=? "
+                "WHERE device=? AND kind='world.stop' AND stage='uncertain' AND acknowledged=0",
+                (details["world.stop"], now, device)).rowcount
+            other = self.database.execute(
+                "UPDATE commands SET stage='finished', outcome='failed', detail=?, finished_at=? "
+                "WHERE device=? AND kind NOT IN ('world.start','world.stop') AND stage='uncertain' "
+                "AND acknowledged=0", (details["other"], now, device)).rowcount
+            return stopped + other
 
     def settle_started(self, device, world, epoch, detail, now):
         """A web start whose outcome Connect couldn't confirm in time, for a world now running and

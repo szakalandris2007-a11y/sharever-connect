@@ -1,0 +1,24 @@
+[Unit]
+Description=Sharever Relay (encrypted packet relay and STUN for Sharever Network)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The relay only serves members with a sharever.app ticket. The key stays root-only on disk; systemd hands
+# a copy to the service (DynamicUser can't read /etc/sharever-relay itself).
+LoadCredential=auth.key:/etc/sharever-relay/auth.key
+ExecStart=/usr/local/bin/sharever-netd relay --listen :3478 --auth-key-file ${CREDENTIALS_DIRECTORY}/auth.key
+DynamicUser=yes
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

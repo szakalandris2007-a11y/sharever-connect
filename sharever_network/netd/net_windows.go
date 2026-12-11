@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/tun"
@@ -71,7 +72,7 @@ func configureAdapter(dev tun.Device, self netip.Addr, overlay netip.Prefix, met
 	}
 	for _, r := range rules {
 		args := append([]string{"advfirewall", "firewall", "add", "rule"}, r...)
-		if out, err := exec.Command("netsh", args...).CombinedOutput(); err != nil {
+		if out, err := hidden(exec.Command("netsh", args...)).CombinedOutput(); err != nil {
 			fmt.Printf("Warning: firewall rule failed: %s\n", strings.TrimSpace(string(out)))
 		}
 	}
@@ -79,5 +80,12 @@ func configureAdapter(dev tun.Device, self netip.Addr, overlay netip.Prefix, met
 }
 
 func removeFirewall() {
-	_ = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+firewallRule).Run()
+	_ = hidden(exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+firewallRule)).Run()
+}
+
+// hidden runs a console tool without a console window: netd has no console of its own, so Windows would
+// otherwise open a new one that flashes on the desktop.
+func hidden(cmd *exec.Cmd) *exec.Cmd {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	return cmd
 }

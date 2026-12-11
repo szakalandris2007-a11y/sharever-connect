@@ -112,6 +112,23 @@ func TestTransferSnapshotBetweenMembers(t *testing.T) {
 	if _, err := os.Stat(dest2 + ".part"); !os.IsNotExist(err) {
 		t.Error("corrupt .part should be removed")
 	}
+	if _, err := os.Stat(dest2); !os.IsNotExist(err) {
+		t.Error("a file that failed its check must never be moved into place")
+	}
+
+	// The next try starts again from byte 0 and arrives intact (Connect retries once after a mismatch).
+	b.mu.Lock()
+	delete(b.fetches, sha2)
+	b.mu.Unlock()
+	if err := b.Fetch(world, "dev-a", sha2, size, dest2); err != nil {
+		t.Fatal(err)
+	}
+	if tr := waitTransfer(t, b, sha2, "done"); tr.State != "done" {
+		t.Fatalf("the clean retry ended %s: %s", tr.State, tr.Error)
+	}
+	if got, _ := os.ReadFile(dest2); !bytes.Equal(got, data) {
+		t.Fatal("the clean retry differs")
+	}
 }
 
 func TestTransferRefusesUnknownAndOutsiders(t *testing.T) {

@@ -19,3 +19,15 @@ else:
         SYSTEM_NOTIFICATIONS.append((title, body))
 
     QSystemTrayIcon.showMessage = _recorded
+
+# Start on this PC asks first when free memory is low (a modal dialog). The test PC's own memory never
+# decides a test: the check reads only memory a test hands it.
+from sharever_connect import ark_hosting as _ark_hosting  # noqa: E402
+
+_memory_precheck = _ark_hosting.memory_precheck
+_ark_hosting.memory_precheck = lambda memory=None: _memory_precheck(memory) if memory is not None else None
+
+# Tests never read this PC's real ARK install for the map check: no client found means "Can't check".
+from sharever_connect import map_access as _map_access  # noqa: E402
+
+_map_access.find_client = lambda: (None, None)

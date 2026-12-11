@@ -11,7 +11,7 @@ from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation,
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
 
-from ..components import Activity, button, card, divider, icon, label, line_edit, reduces_motion, reveal as open_section
+from ..components import Activity, button, card, divider, icon, label, line_edit, reduces_motion, reveal as open_section, show_if
 from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
 from ..pages import header, page
@@ -35,7 +35,7 @@ INCLUDE_TIP = ("Off by default. When on, your question also includes the app ver
 THINKING = "Thinking…"
 UNLINKED = "Link this PC to ask Sharever Help."
 HELPFUL = "Was this helpful?"
-THANKS = "Thanks for telling us."
+THANKS = "Thanks for telling me."
 DEBOUNCE_MS = 300
 REVEAL_MARGIN = 24   # space kept around a card scrolled into view
 SCROLL_MS = 150
@@ -52,7 +52,7 @@ IN_APP = (
      "Settings: see your version and get the newest Connect.", SETTINGS),
     (("start", "stop", "save", "run", "host", "launch", "world"), "Start, stop or save a world",
      "Worlds: Start, Stop or Join any world, yours or your crew’s.", WORLDS),
-    (("crew", "start here", "copy", "copies", "continue", "handover", "host pc offline"), "Continue your crew’s world here",
+    (("crew", "start here", "copy", "copies", "save copies", "continue", "handover", "host pc offline"), "Continue your crew’s world here",
      "Worlds: Start here continues a crew world from the latest save.", WORLDS),
     (("backup", "backups", "restore", "rollback", "lost"), "Restore a backup",
      "Worlds → More → Backups: put an earlier save back.", WORLDS),
@@ -220,7 +220,7 @@ class NoticeCard(QWidget):
         self.text = label(error.message, "body", wrap=True)
         layout.addWidget(self.text)
         self.relink = button("Link this PC again", relink, "secondary", "Link")
-        self.relink.setVisible(error.relink)
+        show_if(self.relink, error.relink)
         layout.addWidget(self.relink, 0, Qt.AlignmentFlag.AlignLeft)
 
 
@@ -362,6 +362,7 @@ class HelpView(QWidget):
         while self.results.count():
             item = self.results.takeAt(0)
             if item.widget():
+                item.widget().hide()   # gone at once, not after the next paint
                 item.widget().deleteLater()
         if hidden:
             self.results_card.hide()

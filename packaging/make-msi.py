@@ -55,6 +55,13 @@ node(product, "Package", InstallerVersion="500", Compressed="yes", Platform="x64
 node(product, "MajorUpgrade", Schedule="afterInstallExecute", AllowSameVersionUpgrades="yes",
      DowngradeErrorMessage="A newer version of Sharever Connect is already installed.")
 node(product, "MediaTemplate", EmbedCab="yes")
+# Sharever Network's engine runs apart from Connect's window. An update started from Connect stops it with
+# Connect; a manual install while Connect runs stops it here, before its file is replaced (no "files in
+# use", no old engine left running). Connect starts the new one, and replaces an older one it still finds.
+util = "http://schemas.microsoft.com/wix/UtilExtension"
+ET.register_namespace("util", util)
+ET.SubElement(product, f"{{{util}}}CloseApplication", Id="StopShareverNetwork", Target="sharever-netd.exe",
+              CloseMessage="no", RebootPrompt="no", TerminateProcess="0", Description="Sharever Network")
 node(product, "Icon", Id="ConnectIcon", SourceFile=str(icon))
 node(product, "Property", Id="ARPPRODUCTICON", Value="ConnectIcon")
 node(product, "Property", Id="ARPURLINFOABOUT", Value="https://sharever.app")
@@ -150,12 +157,22 @@ CLEANUP = (("SC_STATE", "StateFolder", r"[LocalAppDataFolder]Sharever\Connect\st
            ("SC_LOGS", "LogsFolder", r"[LocalAppDataFolder]Sharever\Connect\logs"),
            ("SC_RUNTIME", "RuntimeFolder", r"[LocalAppDataFolder]Sharever\Connect\runtime"),
            ("SC_NETWORK", "NetworkFolder", r"[AppDataFolder]Sharever\Network"))
+STATE_REMOVED = ("device-v2.dpapi", "commands-v2.sqlite3*", "claims.json", "start-steps.json",
+                 "startup-times.json", "preferences.json", "*.tmp")
 INSTALLER_KEY = r"Software\Sharever\ConnectInstaller"
 cleanup = component(install, "cleanup")
 for prop, name, value in CLEANUP:
     node(cleanup, "RegistryValue", Root="HKCU", Key=INSTALLER_KEY, Name=name, Type="string", Value=value)
     found = node(product, "Property", Id=prop, Secure="yes")
     node(found, "RegistrySearch", Id=stable_id("S_", name), Root="HKCU", Key=INSTALLER_KEY, Name=name, Type="raw")
+    if prop == "SC_STATE":
+        # Not the whole state folder: what Connect knows about the worlds on this PC (which folder is
+        # which world, the saves it packed as host, the crew copies) stays with the kept saves, so a
+        # Connect installed again finds them (0.4.8: a reinstall lost TEST2's only save record). The
+        # sign-in, the command journal and per-run state go. uninstall.SAVE_KNOWLEDGE lists what stays.
+        for pattern in STATE_REMOVED:
+            node(cleanup, "RemoveFile", Id=stable_id("F_", pattern), Property=prop, Name=pattern, On="uninstall")
+        continue
     ET.SubElement(cleanup, f"{{{UTIL}}}RemoveFolderEx", {"Id": stable_id("X_", name), "On": "uninstall",
                                                         "Property": prop})
 for key in (r"Software\Classes\AppUserModelId\Sharever.Connect",

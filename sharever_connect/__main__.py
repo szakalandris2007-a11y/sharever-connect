@@ -8,13 +8,15 @@ from PySide6.QtWidgets import QApplication
 from . import SITE_ORIGIN, app_identity
 from .assistant import AssistantClient
 from .command_qt import CommandJobs
-from .components import ASSETS, apply_theme, dialog
+from .components import ASSETS, StrayWindowGuard, apply_theme, dialog
 from .device_qt import DeviceQt
 from .device_session import DeviceSession
 from .device_store import CredentialStore
+from . import event_log
 from .hosting_panel import HostingJobs
 from .local import Diagnostics, Event, Paths, PreferencesStore
 from .network_link import crew_source, default_factory as network_factory
+STRICT_HOSTS_MINOR = 12   # contract 2.12: sharever.app names mayHost on every network peer
 from .platform import InstanceNotResponding, InstanceUnavailable, SingleInstance
 from .preparation_panel import PreparationJobs
 from .social import SocialClient
@@ -90,16 +92,26 @@ def main():
     app.setWindowIcon(QIcon(str(ASSETS / "sharever.ico")))
     app.setQuitOnLastWindowClosed(False)
     apply_theme(app)
+    guard = StrayWindowGuard(app)   # no part of a page ever flashes as a window of its own (0.4.8)
+    app.installEventFilter(guard)
 
     paths = Paths.for_user()
     instance = open_instance(paths)
     if not isinstance(instance, SingleInstance):
         return instance
+    # A dark splash at once, while the pages are built (0.4.8): no white window, nothing jumping in view.
+    from .launch import Reveal, Splash
+
+    splash = Splash()
+    splash.show_centered()
+    app.processEvents()
 
     try:
         diagnostics = Diagnostics(paths.logs / "connect.jsonl")
+        event_log.install(paths.logs)   # the structured log support can read (events.jsonl)
     except OSError:
         instance.close()
+        splash.close()
         dialog(None, "Couldn’t open Sharever Connect",
                "Check that Connect can write to your Windows user folder.", warning=True)
         return 1
@@ -111,14 +123,16 @@ def main():
     hosting = HostingJobs(paths, preparation, app, diagnostics=diagnostics, preferences=preferences.load,
                           managed_authorized=lambda: device.has_current_authorization,
                           network=network_factory(device.network_token,
-                                                  lambda: device.account_display_name or device.device_name),
+                                                  lambda: device.account_display_name or device.device_name,
+                                                  lambda: (device.site_minor or 0) >= STRICT_HOSTS_MINOR,
+                                                  transfer_root=paths.state / "handover"),
                           network_firewall=network_firewall(), crew=crew_source(device.network_token),
                           display_name=lambda: device.account_display_name or device.device_name,
                           assistant=AssistantClient(device.network_token), unauthorized=device.check_now)
     hosting.link_wait = True   # friends' worlds load once the device session confirms the link
     hosting.changed.connect(preparation.availability_changed.emit)
     social = SocialModel(SocialClient(SITE_ORIGIN, device.network_token), device, app,
-                         unauthorized=device.check_now)
+                         unauthorized=device.check_now, attempts=paths.state / "claims.json")
     commands = None
     try:
         window = MainWindow(preferences, diagnostics,
@@ -126,10 +140,87 @@ def main():
         commands = CommandJobs(paths.state / "commands-v2.sqlite3", device, hosting, preparation, window,
                                transport=handover_transport(hosting))
         preparation.can_prepare = lambda: hosting.active() is False and not commands.reserving_host()
+        hosting.start_stopper = commands.stop_start
         instance.activate.connect(window.restore_window)
         diagnostics.record(Event.STARTED)
-        window.show()
         device.start()
+        # The window shows once it has laid out, painted and heard back about this PC's link (or after
+        # 1.5 s), then fades in over the splash.
+        reveal = Reveal(window, splash, settled=lambda: device.connection.state.name != "LOST"
+                        and not device.parity_pending())
+        reveal.start()
+        # No sleep while a world starts or runs here (the screen may still turn off), and a calm note after
+        # a resume instead of a start that waits on silently (0.4.8).
+        from .keep_awake import KeepAwake, LidControl, LidWhileHosting, modern_standby, on_battery, wants_awake, watch
+
+        awake = KeepAwake()
+        standby = modern_standby()   # Modern Standby: the screen must stay on too, or Windows suspends the work
+        ui = window.ui
+        lid = LidWhileHosting(LidControl(), lambda: ui.lid_restore,
+                              lambda values: ui.set(lid_restore=tuple(values) if values else None))
+        lid.release()   # Connect closed while it held the lid action: the plan's own comes back
+        hosted = {"now": False}
+
+        def keep_lid():
+            if ui.lid_while_hosting == "yes" and hosted["now"]:
+                if not lid.hold():
+                    window.toasts.show("Closing the lid may still stop your world", "Windows didn’t let Connect "
+                                       "change what the lid does. Keep the lid open while you host.", "warning")
+
+        def hosting_began():
+            if on_battery() is True:
+                window.toasts.show("Hosting on battery", "Plug in the charger so your world keeps running for "
+                                   "your friends.", "info")
+            if ui.lid_while_hosting == "ask" and lid.needs_tip():
+                ui.set(lid_while_hosting="no")   # a one-time tip: Settings can change it later
+
+                def agree():
+                    ui.set(lid_while_hosting="yes")
+                    keep_lid()
+
+                window.toasts.show("Closing the lid stops your world",
+                                   "This laptop sleeps when its lid closes. Connect can keep it running with the lid "
+                                   "closed while you host, and puts your setting back when hosting ends.", "info",
+                                   ("Keep running when the lid is closed", agree))
+            keep_lid()
+
+        def working():
+            """The server or mod download, or a save on its way to or from the crew."""
+            crew = getattr(commands, "crew", None)
+            sender = getattr(commands, "replication", None)
+            seeds = getattr(sender, "seeds", None) or {}
+            return bool(getattr(preparation, "busy", False) or getattr(crew, "starting", None) is not None
+                        or getattr(crew, "pulling", None) is not None or getattr(sender, "busy", False)
+                        or any(getattr(seed, "state", "") == "sending" for seed in seeds.values()))
+
+        def keep_awake():
+            on = wants_awake(hosting.evidence, commands.reserving_host(), working())
+            awake.update(on, screen=standby)
+            hosting.awake = (on, standby)   # for Diagnostics: "Keeping this PC awake: yes (…)"
+            now = getattr(hosting.evidence, "process_running", None) is True
+            if now != hosted["now"]:
+                hosted["now"] = now
+                if now:
+                    hosting_began()
+                else:
+                    lid.release()
+
+        def resumed(seconds):
+            device.check_now()
+            if preparation.resume_after_wake():
+                window.toasts.show("Continuing the server download", "It stopped while this PC was asleep. "
+                                   "Steam continues where it left off.", "info")
+            keep_awake()
+            minutes = max(1, round(seconds / 60))
+            window.toasts.show("This PC was asleep", f"For about {minutes} min. Connect reconnected to "
+                               "sharever.app and is checking your world.", "info")
+
+        hosting.changed.connect(keep_awake)
+        preparation.availability_changed.connect(keep_awake)
+        awake_timer = watch(app, resumed)
+        awake_timer.timeout.connect(keep_awake)
+        app.aboutToQuit.connect(awake.release)
+        app.aboutToQuit.connect(lid.release)
         return app.exec()
     finally:
         if commands is not None:

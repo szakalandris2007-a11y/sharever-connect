@@ -6,7 +6,7 @@ Please do not open a public issue for security problems. Use GitHub's private vu
 reporting instead: open the repository's **Security** tab and choose **Report a vulnerability**.
 
 Include what you found, how to reproduce it, and which version you used (Connect shows it in
-**Settings**; the installer file name carries it too). We will confirm receipt, keep you updated, and
+**Settings**; the installer file name carries it too). I will confirm receipt, keep you updated, and
 credit you in the release notes unless you prefer otherwise.
 
 ## Supported versions
@@ -20,8 +20,7 @@ In scope:
 - the Windows app (`sharever_connect/`), its installer and its device authorization;
 - the network engine `sharever-netd` and its relay ticket handling (`sharever_network/`).
 
-The Sharever website and its APIs are a separate service. Report issues with them the same way; we
-will route them.
+The Sharever website and its APIs are a separate service. Report issues with them the same way; Iwill route them.
 
 ## Design notes for reviewers
 

@@ -20,6 +20,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 log = logging.getLogger("sharever_connect.network")
 
@@ -86,6 +87,7 @@ class WorldNetwork:
     self_ping_ms: int | None = None   # guest only: ping to the host
     local_ports: tuple = ()       # guest only: (local, remote) port pairs netd actually mirrors on this PC
     backend_error: str | None = None  # sharever.app's short error code for this world, None when fine
+    copy: bool = False            # joined only to copy a save (role "guest" in netd): never a visit
 
     def local_port(self, remote):
         """The port on this PC that mirrors the friend's ``remote`` port (the same one when not moved)."""
@@ -130,7 +132,9 @@ class NetworkStatus:
 
     @property
     def guest(self):
-        return next((item for item in self.worlds if item.role == "guest"), None)
+        """The friend's world this PC visits: never a session joined only to copy a save (final9: a save
+        offer showed on Home as "Visiting a friend's world", and Leave world did nothing)."""
+        return next((item for item in self.worlds if item.role == "guest" and not item.copy), None)
 
 
 OFF = NetworkStatus()
@@ -361,16 +365,24 @@ def _problem(state, sup, worlds):
     return ""
 
 
-def default_factory(token, name=lambda: None):
-    """Build the real supervisor: netd from the install folder, sharever.app as the backend."""
+def default_factory(token, name=lambda: None, strict_hosts=lambda: False, transfer_root=None):
+    """Build the real supervisor: netd from the install folder, sharever.app as the backend.
+    ``strict_hosts``: True once sharever.app speaks contract 2.12 (mayHost on every peer)."""
 
     def build(on_change):
         from sharever_network import HttpBackend, NetworkSupervisor
 
         from . import SITE_ORIGIN
 
-        return NetworkSupervisor(HttpBackend(SITE_ORIGIN, token), name=name() or None, on_change=on_change,
-                                 reserved_ports=RESERVED_PORTS)
+        if transfer_root is not None:   # netd offers and saves files only inside Connect's handover folder
+            Path(transfer_root).mkdir(parents=True, exist_ok=True)
+        try:
+            return NetworkSupervisor(HttpBackend(SITE_ORIGIN, token), name=name() or None, on_change=on_change,
+                                     reserved_ports=RESERVED_PORTS, strict_hosts=strict_hosts,
+                                     transfer_root=transfer_root)
+        except TypeError:   # an older Sharever Network package
+            return NetworkSupervisor(HttpBackend(SITE_ORIGIN, token), name=name() or None, on_change=on_change,
+                                     reserved_ports=RESERVED_PORTS)
 
     return build
 
@@ -393,6 +405,11 @@ def crew_source(token):
     return read
 
 
+LINGER = 5 * 60   # seconds a world joined only for a copy stays joined after it
+HOLD_TURN = 60    # seconds each held save gets in Sharever Network when there are more of them than free slots
+READY_WAIT = 45   # seconds Sharever Network gets to start and join a world before a copy gives up
+
+
 class HandoverTransport:
     """Host handover file transfer through Sharever Network (handover.py's Transport).
 
@@ -408,8 +425,59 @@ class HandoverTransport:
     def available(cls, supervisor_class):
         return all(callable(getattr(supervisor_class, name, None)) for name in cls.METHODS)
 
-    def offer_file(self, world_id, path):
+    def offer_file(self, world_id, path, to=None):
+        """Offer ``path`` to the world's PCs that may host it, or only to the device ids in ``to``."""
+        if to:
+            return self.link._supervisor().offer_file(world_id, str(path), to=list(to))
         return self.link._supervisor().offer_file(world_id, str(path))
+
+    def wait_ready(self, world_id, timeout=READY_WAIT, cancelled=lambda: False, sleep=time.sleep,
+                   now=time.monotonic):
+        """Wait until Sharever Network runs and has joined ``world_id``'s network, after open_world.
+
+        "ready", "cancelled" or "timeout". A copy asked for before that failed at once, and Connect said
+        the other PC "isn't online" (0.4.8, laptop and PC: every 2 minutes, 5–20 ms after netd started)."""
+        started = now()
+        while True:
+            if cancelled():
+                return "cancelled"
+            supervisor = self.link.supervisor
+            ready = getattr(supervisor, "ready", None)
+            try:
+                if supervisor is not None and (not callable(ready) or ready(world_id)):
+                    return "ready"
+            except Exception:   # noqa: BLE001 - not ready yet
+                pass
+            if now() - started >= timeout:
+                return "timeout"
+            sleep(0.5)
+
+    def probe(self, world_id, sha256, request=False):
+        """The device id of a PC that sends ``sha256`` to this PC right now, or "" (nothing moves).
+        ``request``: also ask the PCs that have it to send it here (Start pressed on this PC)."""
+        supervisor = self.link.supervisor
+        probe = getattr(supervisor, "probe", None)
+        return str(probe(world_id, sha256, request) or "") if callable(probe) else ""
+
+    def requests(self):
+        """Requests from crew PCs for a save this PC doesn't send them yet: [{sha256, deviceId, worlds}]."""
+        status = self.status() or {}
+        return [item for item in status.get("requests") or [] if isinstance(item, dict)
+                and isinstance(item.get("sha256"), str) and isinstance(item.get("deviceId"), str)]
+
+    def members(self, world_id):
+        """The world's other PCs Sharever Network knows now: [{deviceId, name, connected, mayHost}]."""
+        status = self.status() or {}
+        seen = {str(p.get("deviceId")): p.get("mayHost") for p in (self.peers_seen(world_id) or [])
+                if isinstance(p, dict)}
+        out = []
+        for item in status.get("members") or []:
+            if not isinstance(item, dict) or world_id not in (item.get("worlds") or []) or not item.get("deviceId"):
+                continue
+            device = str(item["deviceId"])
+            out.append({"deviceId": device, "name": str(item.get("name") or "")[:40],
+                        "connected": item.get("state") == "connected", "mayHost": seen.get(device)})
+        return out
 
     def fetch_file(self, world_id, from_device_id, sha256, size, dest_dir):
         """Content-addressed: any member offering this SHA-256 may serve it (``from_device_id`` None)."""
@@ -418,13 +486,27 @@ class HandoverTransport:
             remember(world_id, from_device_id or "*", sha256, size, dest_dir)
         return self.link._supervisor().fetch_file(world_id, from_device_id or "*", sha256, size, str(dest_dir))
 
-    def open_world(self, world_id):
+    def open_world(self, world_id, held=False):
         """Join ``world_id``'s network only to copy files (crew hosting pulls the latest save). False
-        when it can't now (Connect visits another world)."""
-        return self.link.copy_world(world_id)
+        when it can't now (Connect visits another world). ``held``: only so a request for a stopped world's
+        save can reach this PC; such a session yields to everything else (K1, 0.4.9)."""
+        return self.link.copy_world(world_id, held=held)
+
+    def joined(self, world_id):
+        """True while Sharever Network carries ``world_id`` for this PC now."""
+        return world_id in self.link.applied
+
+    def visiting(self):
+        return self.link.guest_session is not None
 
     def close_world(self, world_id):
-        self.link.end_copy(world_id)
+        """Leave the world's network after LINGER seconds, not at once: a copy tried again soon finds Sharever
+        Network running and joined (0.4.8: netd stopped and started again every 2 minutes)."""
+        later = getattr(self.link, "end_copy_later", None)
+        if callable(later):
+            later(world_id, LINGER)
+        else:
+            self.link.end_copy(world_id)
 
     def cancel_transfer(self, sha256):
         supervisor = self.link.supervisor
@@ -433,7 +515,24 @@ class HandoverTransport:
 
     def status(self):
         supervisor = self.link.supervisor
-        return supervisor.status() if supervisor is not None else {}
+        if supervisor is None:
+            return {}
+        cached = getattr(supervisor, "status_cached", None)
+        if callable(cached) and threading.current_thread() is threading.main_thread():
+            return cached()   # 0.4.9: the UI thread never waits for netd (rows asked it many times a second)
+        return supervisor.status()
+
+    def peers_seen(self, world_id):
+        """The world's other PCs sharever.app listed lately ({deviceId, mayHost}), or None when unknown."""
+        supervisor = self.link.supervisor
+        seen = getattr(supervisor, "peers_seen", None)
+        try:
+            return seen(world_id) if callable(seen) else None
+        except Exception:   # noqa: BLE001
+            return None
+
+
+MAX_SESSIONS = 4   # Sharever Network's own limit (netd engine.go maxSessions): host, visit and copies together
 
 
 class NetworkLink:
@@ -449,7 +548,12 @@ class NetworkLink:
         self.supervisor = None
         self.host_session = None    # (world, ports) while a local world is Live
         self.guest_session = None   # (world, ports, port_map) while visiting a friend's world
-        self.copy_session = None    # world joined only to copy a crew save (no game ports)
+        # Worlds joined only to copy crew saves (no game ports), in the order they were opened. Several at
+        # once: a stopped world's save waiting for its crew used to hold the only copy session for hours,
+        # and every other world's copy then "waited for a visit" that wasn't there (0.4.8: Test3 and test5).
+        self.copy_sessions = []
+        self.held = set()           # copy sessions only for a held save: they yield to all else, in turns
+        self.turn = None            # the HOLD_TURN slot the held sessions were last chosen in
         self.applied = {}           # world -> (role, ports, port_map) the supervisor was given
         self.status = OFF
         self.failed = False
@@ -460,6 +564,7 @@ class NetworkLink:
         self.copy_states = {}       # (sha256, direction) -> netd's last state, to count each failure once
         self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-network-status")
         self.unstable_since = {}    # member -> when netd began calling its link unstable (reader thread)
+        self.lingering = {}         # world -> threading.Timer: copy sessions left joined for LINGER seconds
 
     # Copies -----------------------------------------------------------------------------------
     def remember_fetch(self, world_id, from_device_id, sha256, size, dest_dir):
@@ -524,8 +629,13 @@ class NetworkLink:
         self._apply()
 
     def leave(self):
+        """Leave the friend's world. Returns True when there was a visit to leave."""
+        had = self.guest_session is not None
         self.guest_session = None
         self._apply()
+        if self.status is not None and self.status.worlds:
+            self._publish(self._mark_copies(self.status))   # the card goes at once, not at the next read
+        return had
 
     @property
     def guest(self):
@@ -535,28 +645,127 @@ class NetworkLink:
     def guest_world(self):
         return self.guest_session[0] if self.guest_session is not None else None
 
-    def copy_world(self, world):
-        """Join a world's network only for file copies. One at a time, and never next to a visit: a
-        second guest session would need its own port map. Visiting that same world already gives the copy
-        its way in."""
+    def copy_world(self, world, held=False):
+        """Join a world's network only for file copies, never next to a visit (a second guest session would
+        need its own port map; visiting that same world already gives the copy its way in).
+
+        ``held``: only so that a request for a stopped world's held save can reach this PC. Such sessions
+        never take a slot from hosting, a visit or a real copy: they share what is left, in turns of
+        HOLD_TURN seconds when there are more of them. Returns whether the world is joined (or joining) now."""
         if self.guest_session is not None and self.guest_session[0] == world:
             return True
-        if self.guest_session is not None or self.copy_session not in (None, world):
-            return False
-        self.copy_session = world
+        with self.lock:
+            if world in self.copy_sessions:
+                timer = self.lingering.pop(world, None)
+                if timer is not None:
+                    timer.cancel()   # used again: it stays
+                if not held:
+                    self.held.discard(world)   # a real copy now: it keeps its place
+            elif self.guest_session is not None:
+                return False   # a visit's port map stays alone with it
+            else:
+                taken = 1 if self.host_session is not None and self.host_session[0] != world else 0
+                active = [w for w in self.copy_sessions if w not in self.held]
+                if not held and taken + len(active) >= MAX_SESSIONS and self.lingering:
+                    oldest = next((w for w in active if w in self.lingering), None)
+                    if oldest is not None:   # a session only kept joined just in case makes room
+                        self.lingering.pop(oldest).cancel()
+                        self.copy_sessions.remove(oldest)
+                        active.remove(oldest)
+                if not held and taken + len(active) >= MAX_SESSIONS:
+                    return False
+                self.copy_sessions.append(world)
+                if held:
+                    self.held.add(world)
         self._apply()
-        return True
+        return world in self._wanted()
+
+    def tick(self):
+        """Give the next held saves their turn when there are more of them than free slots."""
+        if self.closed or not self.held:
+            return
+        turn = int(time.monotonic() // HOLD_TURN)
+        if turn != self.turn and len(self.held) > self._free_for_held():
+            self._apply()
+
+    def _free_for_held(self):
+        taken = (self.host_session is not None) + sum(1 for w in self.copy_sessions if w not in self.held)
+        return max(0, MAX_SESSIONS - taken)
+
+    @property
+    def copy_session(self):
+        """The oldest world joined only for copies, or None (kept for callers that know one)."""
+        return self.copy_sessions[0] if self.copy_sessions else None
+
+    def visiting(self):
+        """True while this PC visits a friend's world (copies of other worlds wait until it leaves)."""
+        return self.guest_session is not None
+
+    def restart(self):
+        """Reset Connect state: Sharever Network stops and starts again with the sessions wanted now."""
+        log.info("Sharever Network restarts (reset)")
+        for timer in list(self.lingering.values()):
+            timer.cancel()
+        self.lingering.clear()
+        if self.supervisor is not None:
+            try:
+                self.supervisor.stop(wait=True)
+            except Exception:   # noqa: BLE001
+                log.warning("Sharever Network didn't stop cleanly for the reset")
+        self.applied = {}
+        self.failed = False
+        self._apply()
+
+    def end_copy_later(self, world, delay):
+        """Leave ``world``'s copy session after ``delay`` seconds unless it is used again meanwhile."""
+        timer = self.lingering.pop(world, None)
+        if timer is not None:
+            timer.cancel()
+        if world not in self.copy_sessions or self.closed:
+            self.end_copy(world)
+            return
+        timer = threading.Timer(delay, lambda: self._linger_over(world, timer))
+        timer.daemon = True
+        self.lingering[world] = timer
+        timer.start()
+
+    def _linger_over(self, world, timer):
+        with self.lock:
+            if self.lingering.get(world) is not timer:
+                return
+            self.lingering.pop(world, None)
+        self.end_copy(world)
 
     def end_copy(self, world):
-        if self.copy_session == world:
-            self.copy_session = None
+        timer = self.lingering.pop(world, None)
+        if timer is not None:
+            timer.cancel()
+        with self.lock:
+            present = world in self.copy_sessions
+            if present:
+                self.copy_sessions.remove(world)
+            self.held.discard(world)
+        if present:
             self._apply()
 
     def _wanted(self):
         """world -> (role, ports, port_map). Hosting and visiting run side by side."""
         wanted = {}
-        if self.copy_session is not None and self.guest_session is None:
-            wanted[self.copy_session] = ("guest", (), None)
+        if self.guest_session is None:
+            sessions = list(self.copy_sessions)
+            for world in sessions:
+                if world not in self.held:
+                    wanted[world] = ("guest", (), None)
+            held = [w for w in sessions if w in self.held]
+            room = self._free_for_held()
+            if held and room:
+                turn = int(time.monotonic() // HOLD_TURN)
+                self.turn = turn
+                if len(held) > room:   # more held saves than slots: each gets its turn
+                    start = (turn * room) % len(held)
+                    held = (held[start:] + held[:start])[:room]
+                for world in held:
+                    wanted[world] = ("guest", (), None)
         if self.host_session is not None:
             world, ports = self.host_session
             wanted[world] = ("host", ports, None)
@@ -594,7 +803,8 @@ class NetworkLink:
                 self.applied = {}
             worlds = tuple(WorldNetwork(world=world, role=role, problem=PROBLEMS["start"])
                            for world, (role, _ports, _map) in wanted.items())
-            self._publish(NetworkStatus(state="error", worlds=worlds, problem=PROBLEMS["start"]) if wanted else OFF)
+            self._publish(self._mark_copies(NetworkStatus(state="error", worlds=worlds, problem=PROBLEMS["start"]))
+                          if wanted else OFF)
             return
         if not wanted:
             self._publish(OFF)
@@ -682,10 +892,18 @@ class NetworkLink:
         else:
             # A world that was just left may still show for a moment.
             status = replace(status, worlds=tuple(world for world in status.worlds if world.world in applied))
+        status = self._mark_copies(status)
         if status.transfers:
             status = replace(status, transfers=self._settle_transfers(status.transfers))
         status, self.unstable_since = steady_warnings(status, self.unstable_since, time.monotonic())
         self._publish(status)
+
+    def _mark_copies(self, status):
+        """A guest session is a visit only while this PC really visits that world (guest_session)."""
+        visit = self.guest_session[0] if self.guest_session is not None else None
+        return replace(status, worlds=tuple(
+            replace(world, copy=True) if world.role == "guest" and world.world != visit else world
+            for world in status.worlds))
 
     def _publish(self, status):
         with self.lock:

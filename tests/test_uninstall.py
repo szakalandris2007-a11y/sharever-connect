@@ -291,6 +291,28 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue((self.inside / "server/ShooterGame/Saved/SavedArks/TheIsland.ark").exists())
         self.assertEqual(sorted(path.name for path in self.paths.root.iterdir()), ["hosting"])
 
+    def test_keeping_worlds_keeps_what_connect_knows_about_them(self):
+        # 0.4.8: a reinstall on the laptop lost TEST2's only save record. The world list and the save
+        # packages stay with the kept saves; the sign-in and per-run state still go.
+        write(self.paths.state / "ark-local-worlds.json", b"{}")
+        write(self.paths.state / "world-access.dpapi", b"sealed")
+        package = write(self.paths.state / "handover/replicas-out/w/w-e1-s1.sharever-world", b"save")
+        run(True, env=self.env())
+        self.assertTrue(package.exists())
+        self.assertTrue((self.paths.state / "ark-local-worlds.json").exists())
+        self.assertTrue((self.paths.state / "world-access.dpapi").exists())
+        for gone in ("device-v2.dpapi", "commands-v2.sqlite3", "preferences.json"):
+            self.assertFalse((self.paths.state / gone).exists(), gone)
+        self.assertFalse(self.paths.logs.exists())
+        labels = {item.label for item in plan(True, env=self.env())}
+        self.assertIn("Connect settings and logs", labels)
+
+    def test_deleting_worlds_also_deletes_what_connect_knew_about_them(self):
+        write(self.paths.state / "ark-local-worlds.json", b"{}")
+        write(self.paths.state / "handover/replicas-out/w/w-e1-s1.sharever-world", b"save")
+        run(False, env=self.env())
+        self.assertFalse(self.paths.root.exists())
+
     def test_plan_is_fast_and_lists_everything_even_when_time_runs_out(self):
         for index in range(300):
             write(self.inside / f"server/ShooterGame/Content/file{index}.bin", b"0123456789")

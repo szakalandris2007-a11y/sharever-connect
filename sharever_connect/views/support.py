@@ -22,7 +22,7 @@ SOURCE_URL = "https://github.com/szakalandris2007-a11y/sharever-connect"
 
 OPTIONS = (
     ("patreon", "Patreon", "Chip in every month", "Open Patreon"),
-    ("coffee", "Buy Me a Coffee", "Buy us a coffee, once or now and then", "Open Buy Me a Coffee"),
+    ("coffee", "Buy Me a Coffee", "Buy me a coffee, once or now and then", "Open Buy Me a Coffee"),
     ("github", "GitHub Sponsors", "Sponsor on GitHub, monthly or once", "Open GitHub Sponsors"),
 )
 

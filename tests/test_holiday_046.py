@@ -4,7 +4,7 @@ import unittest
 from datetime import date
 from types import SimpleNamespace
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from sharever_connect.local import valid_preference
 from sharever_connect.views.holiday import CHRISTMAS, NEW_YEAR, TEASER, HolidayCard, season
@@ -45,8 +45,10 @@ class CardTests(unittest.TestCase):
         state.set = lambda **changes: [setattr(state, key, value) for key, value in changes.items()]
         opened = []
         ctx = SimpleNamespace(ui=state, open_web=opened.append)
+        holder = QWidget()                 # in a window, as on Home: a parentless card never shows by itself
         card = HolidayCard(ctx, today=lambda: day)
-        self.addCleanup(card.deleteLater)
+        QVBoxLayout(holder).addWidget(card)
+        self.addCleanup(holder.deleteLater)
         return card, state, opened
 
     def test_shows_links_and_closes_for_the_season(self):

@@ -51,7 +51,12 @@ _V26 = {
     "worlds/claimHost": (
         {"type": "object", "additionalProperties": False, "required": ["worldId", "idempotencyKey"],
          "properties": {"worldId": _WORLD_ID, "idempotencyKey": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"},
-                        "continueFromLastSave": {"type": "boolean"}}},
+                        "continueFromLastSave": {"type": "boolean"},
+                        # 2.12: the save this PC verified in place, so the site needn't wait for a heartbeat
+                        "holds": {"type": "object", "additionalProperties": False, "required": ["sha256", "sizeBytes"],
+                                  "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                                                 "sizeBytes": {"type": "integer", "minimum": 1,
+                                                               "maximum": 68719476736}}}}},
         {"type": "object", "required": ["ok", "hostEpoch"],
          "properties": {"ok": {"const": True}, "hostEpoch": {"type": "integer", "minimum": 1, "maximum": 2**53 - 1},
                         "playRunId": _WORLD_ID}}),
@@ -78,14 +83,25 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f​-‏‪-‮⁦-⁩]")
 class SocialError(Exception):
     """A failed social call: ``code`` (the site's error word, "network" or "bad_answer") and the HTTP status."""
 
-    def __init__(self, code, status=None, latest=None, reason=None):
+    def __init__(self, code, status=None, latest=None, reason=None, waiting_for=None, answer=None):
         super().__init__(code)
         self.code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else "server_error"
         self.status = status if type(status) is int else None
         # needs_latest_save (2.7): the world's latest save {"sha256", "sizeBytes", "hostEpoch", "savedAt"}
         self.latest = latest if _LATEST.is_valid(latest) else None
         # conflict (2.9, additive): "busy" while another start or stop runs, "active" while it runs elsewhere
-        self.reason = reason if reason in ("busy", "active") else None
+        # final_save_pending (2.12): the host that stopped is still sending its final save
+        # stuck (2.13): a start that never finished holds the world (TEST2)
+        self.reason = reason if reason in ("busy", "active", "final_save_pending", "stuck") else None
+        name = waiting_for.get("name") if isinstance(waiting_for, dict) else None
+        self.waiting_for = plain(name, 40) if isinstance(name, str) and name.strip() else None
+        # stuck (2.13): whose PC holds the world, whether it may be cleared, and why
+        # (detail "final_save_unconfirmed": that PC's final save never reached sharever.app)
+        answer = answer if isinstance(answer, dict) else {}
+        device = answer.get("deviceName")
+        self.device_name = plain(device, 40) if isinstance(device, str) and device.strip() else None
+        self.clearable = answer.get("clearable") is True
+        self.detail = answer.get("detail") if answer.get("detail") in ("final_save_unconfirmed",) else None
 
 
 MESSAGES = {
@@ -279,13 +295,17 @@ class SocialClient:
                 code = doc.get("error") if isinstance(doc, dict) else None
             except (ValueError, OSError):
                 doc, code = None, None
+            log.info("%s %s %s", path, error.code, code if isinstance(code, str) and len(code) <= 40 else "error")
             if error.code in (401, 429):   # whatever the reason given (revoked, unknown device, rate limit)
                 code = "unauthorized" if error.code == 401 else "rate_limited"
             raise SocialError(code or {403: "forbidden", 404: "not_found", 409: "conflict"}.get(
                 error.code, "server_error"), error.code, doc.get("latest") if isinstance(doc, dict) else None,
-                doc.get("reason") if isinstance(doc, dict) else None) from None
+                doc.get("reason") if isinstance(doc, dict) else None,
+                doc.get("waitingFor") if isinstance(doc, dict) else None,
+                answer=doc if isinstance(doc, dict) else None) from None
         except (urllib.error.URLError, OSError, TimeoutError, ValueError):
             raise SocialError("network") from None
+        log.info("%s %s ok", path, status)
         try:
             if len(raw) > MAX_REPLY:
                 raise ValueError
@@ -293,7 +313,8 @@ class SocialClient:
         except ValueError:
             raise SocialError("bad_answer", status) from None
         if isinstance(doc, dict) and doc.get("error"):
-            raise SocialError(str(doc["error"]), status, doc.get("latest"), doc.get("reason"))
+            raise SocialError(str(doc["error"]), status, doc.get("latest"), doc.get("reason"), doc.get("waitingFor"),
+                              answer=doc)
         schema = _SCHEMAS[ENDPOINTS.get(path, path)]   # 2.6 paths keep their reply schema under the path
         if not schema.is_valid(doc):
             doc = drop_unreadable(schema.schema, doc)
@@ -355,13 +376,16 @@ class SocialClient:
         doc = self._post("presence/set", {"hostOptOut": bool(value)})
         return doc["hostOptOut"] if type(doc.get("hostOptOut")) is bool else bool(value)
 
-    def claim_host(self, world_id, key, continue_from_last=False):
-        """Make this PC the host of a crew world (2.7). Returns the new host epoch."""
+    def claim_host(self, world_id, key, continue_from_last=False, holds=None):
+        """Make this PC the host of a crew world (2.7). Returns the new host epoch. ``holds`` (2.12):
+        {"sha256", "sizeBytes"} of the save this PC verified in place."""
         if not isinstance(world_id, str) or not _UUID.fullmatch(world_id):
             raise SocialError("invalid_request")
         body = {"worldId": world_id.lower(), "idempotencyKey": key}
         if continue_from_last:
             body["continueFromLastSave"] = True
+        if holds:
+            body["holds"] = {"sha256": str(holds["sha256"]).lower(), "sizeBytes": holds["sizeBytes"]}
         return self._post("worlds/claimHost", body)["hostEpoch"]
 
     def parity(self, path, body=None):

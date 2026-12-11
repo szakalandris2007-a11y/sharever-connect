@@ -1,5 +1,6 @@
 """In-app updates: the signed manifest, the verified download, the install hand-off and the MSI rules."""
 
+import base64
 import hashlib
 import json
 import os
@@ -120,21 +121,50 @@ class ManifestTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
-    def test_the_install_waits_for_connect_and_reopens_it(self):
+    def test_the_install_waits_for_connect_checks_the_file_again_and_reopens_it(self):
         with tempfile.TemporaryDirectory() as folder:
             msi = Path(folder) / "Sharever-Connect-Setup-x64-9.0.0.msi"
             msi.write_bytes(b"x")
+            sha = hashlib.sha256(b"x").hexdigest()
             with patch.object(updates.subprocess, "Popen") as popen:
-                self.assertTrue(install_after_exit(msi, pid=4242))
+                self.assertTrue(install_after_exit(msi, sha, pid=4242))
             command = popen.call_args.args[0]
             self.assertIn("-EncodedCommand", command)
-            self.assertIn(f'msiexec.exe" /i "{msi}" /passive /norestart SC_RELAUNCH=1', command)
-            self.assertLess(command.index("EncodedCommand"), command.index("msiexec"))
+            script = base64.b64decode(command[command.index("-EncodedCommand") + 1]).decode("utf-16-le")
+            self.assertIn("Wait-Process -Id 4242", script)
+            self.assertIn(f"[System.IO.File]::Open('{msi}', 'Open', 'Read', 'Read')", script)
+            self.assertIn(f"if ($hash -ne '{sha}') {{ exit 3 }}", script)
+            self.assertIn("'/i', '\"" + str(msi) + "\"', '/passive', '/norestart', 'SC_RELAUNCH=1'", script)
+            self.assertLess(script.index("ComputeHash"), script.index("Start-Process"))
+            self.assertLess(script.index("Start-Process"), script.index("Dispose"))   # held while it installs
             with patch.object(updates.subprocess, "Popen") as popen:
-                self.assertFalse(install_after_exit(Path(folder) / "a&b.msi"))
-                self.assertFalse(install_after_exit(Path(folder) / "missing.msi"))
+                self.assertFalse(install_after_exit(Path(folder) / "a&b.msi", sha))
+                self.assertFalse(install_after_exit(Path(folder) / "it's.msi", sha))
+                self.assertFalse(install_after_exit(Path(folder) / "missing.msi", sha))
+                self.assertFalse(install_after_exit(msi, "not a hash"))
             popen.assert_not_called()
 
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_a_file_changed_after_the_download_never_reaches_the_installer(self):
+        system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+        powershell = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        with tempfile.TemporaryDirectory() as folder:
+            msi = Path(folder) / "update.msi"
+            msi.write_bytes(b"changed after the download")
+            marker = Path(folder) / "ran.txt"
+            # The "installer" here writes a marker: it must run only for the right file.
+            fake = Path(folder) / "fake.cmd"
+            fake.write_text(f'@echo ran > "{marker}"\r\n', encoding="ascii")
+            gone = subprocess.Popen([str(system / "cmd.exe"), "/c", "exit"])
+            gone.wait()   # a Connect that has already closed
+            for sha, code, ran in ((hashlib.sha256(b"what was published").hexdigest(), 3, False),
+                                   (hashlib.sha256(b"changed after the download").hexdigest(), 0, True)):
+                marker.unlink(missing_ok=True)
+                script = updates.install_script(msi, sha, gone.pid, fake)
+                result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                        capture_output=True, timeout=120)
+                self.assertEqual(result.returncode, code, result.stderr[-400:])
+                self.assertEqual(marker.exists(), ran)
 
 class ModelTests(unittest.TestCase):
     def setUp(self):
@@ -245,6 +275,16 @@ class InstallerTests(unittest.TestCase):
             custom = product.find("w:InstallExecuteSequence/w:Custom", ns)
             self.assertEqual((custom.get("Action"), custom.get("After")), ("LaunchConnect", "InstallFinalize"))
             self.assertEqual(custom.text, 'SC_RELAUNCH = "1" AND NOT REMOVE')
+            # Uninstall keeps what Connect knows about the kept saves; the sign-in goes (0.4.8, TEST2).
+            removed = {item.get("Name") for item in product.iter(f"{{{ns['w']}}}RemoveFile")
+                       if item.get("Property") == "SC_STATE"}
+            self.assertIn("device-v2.dpapi", removed)
+            self.assertIn("commands-v2.sqlite3*", removed)
+            self.assertFalse(any(name in removed for name in ("ark-local-worlds.json", "handover",
+                                                              "world-access.dpapi")))
+            util = "{http://schemas.microsoft.com/wix/UtilExtension}RemoveFolderEx"
+            self.assertNotIn("SC_STATE", {item.get("Property") for item in product.iter(util)})
+            self.assertIn("SC_LOGS", {item.get("Property") for item in product.iter(util)})
 
 
 if __name__ == "__main__":

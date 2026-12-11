@@ -141,7 +141,7 @@ func TestEngineHostsAndVisitsAtOnce(t *testing.T) {
 		t.Fatalf("after leaving bence: %+v, %d members", st.Sessions, len(st.Members))
 	}
 	// The mirror ports are free again.
-	l, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 47801})
+	l, err := net.ListenUDP("udp4", &net.UDPAddr{IP: mirrorIP, Port: 47801})
 	if err != nil {
 		t.Fatalf("mirror port not released: %v", err)
 	}

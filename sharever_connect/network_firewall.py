@@ -20,7 +20,7 @@ import os
 import subprocess
 from threading import Event
 
-from .preparation_io import PrepareError, run_setup, system_tool
+from .preparation_io import PrepareError, run_setup, SCRIPT_LIMIT, system_tool
 
 RULE = "Sharever Network"
 
@@ -86,7 +86,8 @@ def ensure_rule(executable, *, check=status, elevate=None):
         script = apply_script(executable)
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]
-        outcome = (elevate or (lambda program, args: run_setup(program, args, Event(), show=0)))(
+        outcome = (elevate or (lambda program, args: run_setup(program, args, Event(), show=0,
+                                                                  limit=SCRIPT_LIMIT, stop_on_limit=True)))(
             _powershell(), arguments)
         return outcome == 0 and check(executable) == 0
     except (OSError, subprocess.SubprocessError, PrepareError):

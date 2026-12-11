@@ -351,9 +351,11 @@ class ServerMods:
             raise PrepareError(SERVER_RUNNING)
 
     def install(self, number, cancel, report, progress=None):
-        from .server_preparation import install_lock
+        from .server_preparation import install_lock, lock_policy, start_waiting
 
         self.guard()
+        if start_waiting(self.root):
+            raise PrepareCancelled   # a start needs the server folder now: it downloads these mods itself
 
         def activity():
             self.guard()
@@ -361,8 +363,9 @@ class ServerMods:
                 progress()
 
         self.workshop.on_activity = activity
+        yields = cancel if hasattr(cancel, "set") else None
         try:
-            with install_lock(self.root):
+            with lock_policy("the server mod download", yields=yields), install_lock(self.root):
                 self.workshop.state.mkdir(exist_ok=True)
                 try:
                     return self.workshop.acquire(number, cancel, report)

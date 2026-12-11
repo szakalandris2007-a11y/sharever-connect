@@ -1,5 +1,114 @@
 # Changelog
 
+## 0.4.9
+
+Save copies that never get stuck, and a screen that tells the truth.
+
+### Fixed
+- **Many stopped worlds no longer block Sharever Network.** A PC holding the last save of several stopped worlds
+  could not host a fifth world or receive a copy. Held saves now share what is free and never take a place from
+  hosting, a visit or a copy.
+- **Send save to… arrives by itself.** The receiving PC now looks for a save sent to it every round, however old the
+  save is.
+- **No "Visiting a friend's world" card without a visit.** A save copy in the background is no longer shown as a
+  visit, and Leave always works.
+- **A PC that seems offline is still tried.** Start asks the PC with the newest save before saying it isn't online.
+- **An older or hung Sharever Network is replaced** when Connect starts it.
+
+### Clearer
+- After Save and stop, a save no crew PC took yet says "Saved on this PC. Other PCs get it when they press Start."
+  instead of an error.
+- Start stays on while Connect waits for the newest save.
+- Refresh and Run checks again show that they are working and when they finished.
+- Diagnostics starts with one line ("All checks look good.") and names each world.
+- Reset says exactly what it did, and a copy that is only stopping is not called ended.
+- Every error message carries a code.
+
+### Safer
+- A self-check every 30 seconds clears anything stuck: a stalled copy, a busy flag left on, a Start button left on
+  "Starting…".
+
+## 0.4.8
+
+Taking over a crew world without surprises, and every screen tidied at every window size.
+
+### New
+- **Get ready to host** (More on a crew world): Connect gets the latest save, checks it, puts it in place and checks
+  the server files, the mods, the server password and this PC, step by step on a card. The row then says
+  "Ready to host ✓ · save from 22:14", and Start only has to start the server.
+- **Faster takeovers.** Mods checked in the last 30 minutes are not asked from Steam again, and a fresh check carries
+  over when sharever.app moves the world to this PC.
+- **The crew's copy is fresher.** A running world is saved every 10 minutes (was 15) and each save goes to the crew
+  soon after.
+
+### Safer
+- **One host per world, even offline.** A start that loses touch with sharever.app for more than 3 minutes stops
+  safely (the last save isn't touched) instead of running on. Saving, stopping and downloads still finish offline.
+- **Updates are checked when they install.** The downloaded installer is locked and checked again right before
+  Windows Installer runs it, and update signatures use the maintained `cryptography` library.
+- Sharever Network only offers and saves files inside Connect's own save-copy folder, and never through a link.
+- Sharever Relay refuses to start without its sharever.app key.
+- **Save diagnostics** (Help & more → Diagnostics): a zip of Connect's and Sharever Network's logs for support,
+  with personal data, passwords and keys removed. Connect's own log lines are now kept, one structured line each.
+
+### Fixed
+- A start no longer uses an older save than the crew's newest: the save in place is proven right before the first
+  start, a former host's last save is kept as a fork before another PC's save replaces it, and Start pressed during
+  a background save fetch waits for it.
+- One PC starts a world at a time: the host is claimed only after a heartbeat, with the save held, and Connect waits
+  for the last host's final save. A start that did not finish says where it stopped.
+- Quitting while the crew lacks this PC's last save asks first. Save copies are kept in a folder only this Windows
+  user can open. Unknown error words from sharever.app are shown as they are and logged.
+- The device credential is no longer replaced just because Connect was updated.
+- **A world never says "stopped" with an older save.** Connect waits until the save the world stopped with is
+  packed, however long that takes, and remembers it across a restart, an update or a crash. With crew copies
+  off, that save is still packed and reported, so the crew can't silently continue from an older one.
+  sharever.app 2.12 hears which save is the final one.
+- Quitting asks to stay open only when a crew PC could take the last save; when none is online it says so.
+  An update waits for a last save that is still being packed or on its way to an online crew.
+
+### Sharever Network (netd 0.4.8)
+- **A save copy goes only to PCs that may host the world.** A friend who only plays on it can no longer download
+  the save. With sharever.app 2.12, a PC it says nothing about gets no save either.
+- **No posing as a crew PC.** When two PCs end up with the same network address, the one that may not host
+  is left out, and a save goes only to an address where every PC may host.
+- **Up to 64 GB per file,** the same limit Connect uses for a save package (was 8 GB).
+- **The network key and the local API token are encrypted** for your Windows user (DPAPI). Files from an older
+  version are protected on the first start, with the same key, so your network address doesn't change.
+
+### Better
+- **Every screen fits** at 820, 1080, 1280, 1920 and 2560 px wide and at 125 % and 150 % scaling: a long status
+  moves under the world's name in a narrow window, titles wrap instead of being cut, dialogs are sized to what
+  they show, and every "?" stays right after its words.
+- **Names instead of numbers.** The start card names mods ("Mod 2 of 5 · Structures Plus (S+)") and counts them on
+  its bar; a bar that cannot count is hidden instead of spinning.
+- **Failed starts are clearer.** The card names the mod that failed, says the save is safe, and drops the usual
+  time. Try again is always the main button, Close never is. "Now" reads "In progress".
+- **Save copies speak plainly:** "Checked: identical to the original", "Today 02:01".
+- **Server password** says what it is: an extra lock on a world only invited people can reach, with the player
+  limit shown.
+- **Settings rows** are as tall as their words, every card lines up, and the last group is "Help and about". In a
+  very wide window the pages stay a readable width.
+- **Plainer words.** "Starting on Christopher’s PC" in the status, with the step on its own line; "Last start didn’t
+  finish on Laptop (preparing files and mods)"; "Waiting for Gaming PC to finish saving…"; Home says how long a
+  world usually takes to start and that the first start takes longer while mods download.
+- About this world keeps short facts on one line.
+
+## 0.4.7
+
+Save copies, easier to find and easier to read.
+
+### Better
+- **The save line opens Save copies.** A crew world's line, such as "Saved on Test1’s PC · no copy for your crew
+  yet ›", now opens the panel itself: a chevron after the words, underlined with a pointing hand on hover. The
+  separate Handover button is gone, and **More → Save copies…** opens it as well.
+- **Clearer names.** The panel is called **Save copies**. On the host it says "Sending the save to your crew", with
+  **Send copy now**; on a crew PC it says "Getting the latest save from Test1’s PC", with **Get latest save**.
+  Diagnostics, notifications and the "?" use the same words. When the crew has no copy yet, the panel explains why.
+- **Roomier world rows.** The words get the room there is, the status, Details, More and Start always sit 24 px
+  away from them, centred on the row, and Start is the same width on every row so the rows line up. Checked at
+  820, 1080, 1280, 1920 and 2560 px.
+
 ## 0.4.6
 
 The save handover you can see and trust, and one PC starting a world at a time.
@@ -132,7 +241,7 @@ Tighter Sharever Network and trustworthy update notes.
 
 ## 0.4.0
 
-Safer, clearer and calmer: the release we'd launch with.
+Safer, clearer and calmer: the release I'd launch with.
 
 ### New
 - A world running on a friend's PC has **Join** right in its row on Worlds. Owners and admins stop it from **More**.

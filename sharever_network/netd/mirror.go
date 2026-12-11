@@ -335,7 +335,7 @@ func startMirror(tnet *netstack.Net, host netip.Addr, ports []PortMap, tag strin
 	}
 	var out []*forwarder
 	for _, p := range ports {
-		l, err := net.ListenUDP("udp4", &net.UDPAddr{Port: int(p.Local)})
+		l, err := net.ListenUDP("udp4", &net.UDPAddr{IP: mirrorIP, Port: int(p.Local)})
 		if err != nil {
 			closeAll(out)
 			return nil, fmt.Errorf("UDP port %d is already used on this PC (is your own ARK server running? map it, e.g. --ports 17777=7777,17778=7778,27016=27015): %w", p.Local, err)
@@ -368,3 +368,7 @@ func ownAddresses() map[netip.Addr]bool {
 	}
 	return out
 }
+
+// mirrorIP is the address the mirrored game ports listen on: every interface in netd (nil), loopback in
+// tests, so a test run never makes Windows ask to allow the test binary through the firewall.
+var mirrorIP net.IP

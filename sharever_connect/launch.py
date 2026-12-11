@@ -1,0 +1,146 @@
+"""A calm launch (0.4.8): a dark splash at once, the main window fades in only once it has painted and its
+first state has settled, and Windows draws dark title bars. No white frames, no layout jumping in view."""
+
+import time
+
+from PySide6.QtCore import QElapsedTimer, QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QWidget
+
+from .components import ASSETS, COLORS, dark_title_bar, reduces_motion
+
+SETTLE_MIN_MS = 350     # the window is laid out and painted at least this long before it shows
+SETTLE_MAX_MS = 1500    # never wait longer than this for the first state
+FADE_MS = 180
+
+
+class Splash(QWidget):
+    """A small dark card with the Sharever mark, painted in full by itself (nothing white can show)."""
+
+    SIZE = (360, 200)
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setFixedSize(*self.SIZE)
+        self.setWindowTitle("Sharever Connect")
+        self.mark = QSvgRenderer(str(ASSETS / "sharever-mark.svg"))
+        self.clock = QElapsedTimer()
+        self.clock.start()
+        self.timer = QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self.update)
+        self.fade = None
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not reduces_motion():
+            self.timer.start()
+
+    def fade_out(self):
+        """Fades away while the main window fades in, then closes."""
+        self.timer.stop()
+        self.fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self.fade.setDuration(FADE_MS)
+        self.fade.setStartValue(1.0)
+        self.fade.setEndValue(0.0)
+        self.fade.finished.connect(self.close)
+        self.fade.start()
+
+    def show_centered(self):
+        screen = self.screen().availableGeometry() if self.screen() else None
+        if screen is not None:
+            self.move(screen.center().x() - self.width() // 2, screen.center().y() - self.height() // 2)
+        self.show()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(box, 14, 14)
+        painter.fillPath(path, QColor(COLORS["surface"]))
+        painter.setPen(QPen(QColor(COLORS["border"]), 1))
+        painter.drawPath(path)
+        if self.mark.isValid():
+            self.mark.render(painter, QRectF(self.width() / 2 - 26, 44, 52, 52))
+        painter.setPen(QColor(COLORS["text"]))
+        title = QFont(self.font())
+        title.setPixelSize(17)
+        title.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(title)
+        painter.drawText(QRectF(0, 110, self.width(), 26), Qt.AlignmentFlag.AlignCenter, "Sharever Connect")
+        painter.setPen(QColor(COLORS["muted"]))
+        small = QFont(self.font())
+        small.setPixelSize(12)
+        painter.setFont(small)
+        painter.drawText(QRectF(0, 140, self.width(), 20), Qt.AlignmentFlag.AlignCenter, "Starting…")
+        # A thin track with a soft accent glow sweeping along it (still, in the middle, with reduced motion).
+        track = QRectF(self.width() / 2 - 70, 170, 140, 3)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(COLORS["elevated"]))
+        painter.drawRoundedRect(track, 1.5, 1.5)
+        phase = (self.clock.elapsed() % 1300) / 1300 if self.timer.isActive() else 0.5
+        centre = track.left() - 40 + phase * (track.width() + 80)
+        glow = QLinearGradient(centre - 40, 0, centre + 40, 0)
+        accent = QColor(COLORS["accent"])
+        clear = QColor(accent)
+        clear.setAlpha(0)
+        glow.setColorAt(0, clear)
+        glow.setColorAt(0.5, accent)
+        glow.setColorAt(1, clear)
+        painter.setBrush(glow)
+        painter.drawRoundedRect(track, 1.5, 1.5)
+
+
+class Reveal:
+    """Shows ``window`` invisible (opacity 0) so it lays out and paints off view, then fades it in once
+    ``settled()`` says its first state is there (or SETTLE_MAX_MS passed), and closes the splash."""
+
+    def __init__(self, window, splash=None, settled=lambda: True, clock=time.monotonic):
+        self.window, self.splash, self.settled, self.clock = window, splash, settled, clock
+        self.started = None
+        self.done = False
+        self.timer = QTimer(window)
+        self.timer.setInterval(50)
+        self.timer.timeout.connect(self.check)
+        self.animation = None
+
+    def start(self):
+        dark_title_bar(self.window)
+        self.window.setWindowOpacity(0.0)
+        self.window.show()
+        self.started = self.clock()
+        self.timer.start()
+
+    def check(self):
+        waited = (self.clock() - self.started) * 1000
+        if waited < SETTLE_MIN_MS:
+            return
+        try:
+            ready = bool(self.settled())
+        except Exception:   # noqa: BLE001 - a state probe must never keep the window hidden
+            ready = True
+        if ready or waited >= SETTLE_MAX_MS:
+            self.finish()
+
+    def finish(self):
+        if self.done:
+            return
+        self.done = True
+        self.timer.stop()
+        self.animation = QPropertyAnimation(self.window, b"windowOpacity", self.window)
+        self.animation.setDuration(FADE_MS)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.animation.finished.connect(lambda: self.window.setWindowOpacity(1.0))
+        self.animation.start()
+        if self.splash is not None:
+            self.splash.fade_out()   # a crossfade: the splash fades as the window fades in
+            self.splash = None
+        self.window.raise_()
+        self.window.activateWindow()

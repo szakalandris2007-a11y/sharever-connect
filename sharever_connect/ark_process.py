@@ -118,6 +118,87 @@ def server_console(process, slot, show):
     return bool(found)
 
 
+PROCESS_POWER_THROTTLING = 4             # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
+THROTTLE_EXECUTION_SPEED = 0x1           # EcoQoS / "Efficiency mode"
+THROTTLE_IGNORE_TIMER_RESOLUTION = 0x4
+PROCESS_SET_INFORMATION = 0x0200
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+class _ThrottlingState(ctypes.Structure):
+    _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+
+def unthrottle(pid, *, set_information=None, priority=None):
+    """Keep Windows from slowing the ARK server down. A server started without a window counts as
+    background work: on a laptop (on battery, screen off) Windows 11 may run it in efficiency mode
+    (EcoQoS) with coarse timers, so a world load that takes minutes takes hours. This opts the process
+    out of execution-speed and timer throttling and keeps its priority at least Normal.
+    Returns (throttling opted out, priority ensured)."""
+    opted = raised = False
+    if type(pid) is not int or pid <= 0 or (os.name != "nt" and set_information is None):
+        return opted, raised
+    try:
+        if set_information is None:
+            kernel32 = ctypes.WinDLL("kernel32")   # its own prototypes: never change the shared windll ones
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.SetProcessInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                       wintypes.DWORD)
+            handle = kernel32.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return opted, raised
+            try:
+                state = _ThrottlingState(1, THROTTLE_EXECUTION_SPEED | THROTTLE_IGNORE_TIMER_RESOLUTION, 0)
+                opted = bool(kernel32.SetProcessInformation(wintypes.HANDLE(handle), PROCESS_POWER_THROTTLING,
+                                                            ctypes.byref(state), ctypes.sizeof(state)))
+            finally:
+                kernel32.CloseHandle(wintypes.HANDLE(handle))
+        else:
+            opted = bool(set_information(pid, THROTTLE_EXECUTION_SPEED | THROTTLE_IGNORE_TIMER_RESOLUTION, 0))
+    except (OSError, AttributeError, ValueError):
+        opted = False
+    try:
+        process = priority or psutil.Process(pid)
+        low = {getattr(psutil, name, None) for name in ("IDLE_PRIORITY_CLASS", "BELOW_NORMAL_PRIORITY_CLASS")}
+        if process.nice() in low:
+            process.nice(psutil.NORMAL_PRIORITY_CLASS)
+        raised = True
+    except (psutil.Error, OSError, AttributeError, ValueError):
+        raised = False
+    return opted, raised
+
+
+def process_windows(pid):
+    """Titles of the top-level windows a process shows, other than its console: a dialog ARK or Windows
+    opened (a missing runtime, a crash report) that would hold a start forever. [] when none."""
+    if os.name != "nt":
+        return []
+    user32 = ctypes.windll.user32
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    titles = []
+
+    @callback
+    def inspect(window, _):
+        window = wintypes.HWND(window)
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value != pid:
+            return True
+        kind = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(window, kind, len(kind))
+        if kind.value == "ConsoleWindowClass":
+            return True
+        title = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(window, title, len(title))
+        if title.value.strip() and user32.IsWindowVisible(window):
+            titles.append(title.value.strip()[:120])
+        return True
+
+    user32.EnumWindows(inspect, 0)
+    return titles
+
+
 def hide_server_console(process, slot):
     return server_console(process, slot, False)
 

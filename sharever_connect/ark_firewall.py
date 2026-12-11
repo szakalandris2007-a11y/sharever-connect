@@ -26,7 +26,7 @@ import os
 import subprocess
 from threading import Event
 
-from .preparation_io import PrepareError, run_setup, system_tool
+from .preparation_io import PrepareError, run_setup, SCRIPT_LIMIT, system_tool
 
 PREFIX = "Sharever Connect ARK "
 LEGACY_PREFIX = "Sharever Connect Local ARK "
@@ -143,7 +143,8 @@ def ensure_rules(executable, ports):
             script = apply_script(executable, ports)
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
             outcome = run_setup(_powershell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                                "-EncodedCommand", encoded], Event(), show=0)
+                                                "-EncodedCommand", encoded], Event(), show=0,
+                                limit=SCRIPT_LIMIT, stop_on_limit=True)
             if outcome == 0 and protected(executable, ports):
                 return
     except (OSError, subprocess.SubprocessError, PrepareError):

@@ -53,11 +53,13 @@ class H(BaseHTTPRequestHandler):
                                                         "worlds": [], "quality": {"pingMs": 30, "rating": "good"}})
                 m["worlds"].append(w)
         ss = [{"worldId": s["worldId"], "role": s["role"], "gameTraffic": "on"} for s in sessions.values()]
-        return {"version": "fake", "name": a.name, "members": list(members.values()),
+        return {"version": "fake", "api": int(os.environ.get("FAKE_NETD_API", "3")), "name": a.name, "members": list(members.values()),
                 "sessions": ss, "session": ss[-1] if ss else None}
     def do_GET(self):
         if self.path == "/v1/status" and self.authed():
             return self.send(200, self.status())
+        if self.path == "/v1/identity" and (home / "hang").exists():
+            time.sleep(30); return   # FAKE hang: alive, but the API never answers
         if self.path == "/v1/identity" and self.authed():
             return self.send(200, {"name": a.name, "publicKey": "K" * 43 + "=", "address": "10.77.1.2",
                                    "port": a.port, "endpoints": [f"192.168.1.10:{a.port}"]})
@@ -85,7 +87,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True})
 
 host, port = a.api.rsplit(":", 1)
-srv = ThreadingHTTPServer((host, int(port)), H)
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = False   # like netd: a second one can't take the API port (Windows would allow it)
+    allow_reuse_port = False
+
+
+try:
+    srv = Server((host, int(port)), H)
+except OSError as e:
+    print(f"Error: local API {a.api} is in use (is Sharever Network already running?): {e}", flush=True)
+    sys.exit(1)
 crash = float(os.environ.get("FAKE_NETD_CRASH_AFTER", "0"))
 if crash and not (home / "crashed").exists():
     def boom():

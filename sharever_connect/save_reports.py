@@ -21,7 +21,7 @@ from pathlib import Path
 
 log = logging.getLogger("sharever_connect.save_reports")
 
-RUNNING_GAP = 15 * 60          # a running world's save is reported at most this often
+RUNNING_GAP = 10 * 60          # a running world's save is reported at most this often
 BACKOFF = (10, 30, 60, 120, 300, 600)
 KEEP = 200                     # reported fingerprints remembered (newest)
 
@@ -40,6 +40,7 @@ class SaveReports:
         self.sending = False
         self.problem = ""        # the last refusal, plain words, "" when fine
         self.log = None          # handover_log.HandoverLog: "sharever.app knows the newest save"
+        self.waiting = []        # (world id, callback(ok)) for flush(): told once the world's reports went out
         self._load()
 
     # Queue ---------------------------------------------------------------------------------------
@@ -76,6 +77,49 @@ class SaveReports:
         self._changed()
         return True
 
+    def flush(self, world_id, callback):
+        """Send ``world_id``'s queued reports now, then ``callback(True)`` once none is left, or
+        ``callback(False)`` when one couldn't go out (it stays queued and goes out later). Right away when
+        nothing is queued for it. Start uses this before it asks sharever.app again."""
+        world_id = str(world_id).lower()
+        if not self.pending(world_id):
+            callback(True)
+            return
+        self.waiting.append((world_id, callback))
+        self.next_try = 0.0
+        self.tick()
+
+    def _tell(self, failed_world=None):
+        """Answer flush() callers: those whose world has nothing queued anymore, and ``failed_world``'s."""
+        keep = []
+        for world_id, callback in self.waiting:
+            if not self.pending(world_id):
+                ok = True
+            elif world_id == failed_world:
+                ok = False
+            else:
+                keep.append((world_id, callback))
+                continue
+            try:
+                callback(ok)
+            except Exception:   # noqa: BLE001
+                log.exception("A save report waiter failed")
+        self.waiting = keep
+
+    def epoch_now(self, world_id, epoch):
+        """sharever.app says ``world_id`` is at host epoch ``epoch``: reports for an older epoch are dropped,
+        it would answer conflict to every one of them."""
+        world_id = str(world_id).lower()
+        try:
+            epoch = int(epoch)
+        except (TypeError, ValueError):
+            return
+        stale = [item for item in self.queue if item["worldId"] == world_id and item["hostEpoch"] < epoch]
+        if stale:
+            self.queue = [item for item in self.queue if item not in stale]
+            self._changed()
+            self._tell()
+
     def reported(self, sha256):
         """True once sharever.app took a report of this save from this PC (either role)."""
         return sha256 in self.sources or sha256 in self.copies
@@ -107,16 +151,23 @@ class SaveReports:
             if not error and snapshot:
                 self._done(item, snapshot)
                 return
-            if error in ("conflict", "forbidden", "not_found", "invalid_request"):
+            if error in ("conflict", "forbidden", "not_found", "invalid_request", "protocol_error", "bad_answer"):
                 # sharever.app won't ever take this one: another PC hosts the world now, or the save is old.
                 log.info("A save report was refused (%s)", error)
                 self.problem = {"conflict": "sharever.app has a newer host or save of this world.",
                                 "forbidden": "This PC can’t report saves of this world anymore.",
                                 "not_found": "sharever.app doesn’t know the save this copy came from.",
                                 }.get(error, "sharever.app couldn’t read the report.")
+                if error == "protocol_error":   # Connect's own check refused it: trying again never helps
+                    log.warning("A save report didn’t fit the contract and was dropped")
                 self._drop(item)
                 return
+            log.info("A save report didn’t go through (%s); Connect tries again", error or "no snapshot id")
+            if item in self.queue:   # to the back: one report that keeps failing never holds up the others
+                self.queue.remove(item)
+                self.queue.append(item)
             self._retry(error or "network", getattr(reply, "retry_after", 0) or 0)
+            self._tell(item["worldId"])
 
         try:
             sent = report(dict(item), answered)
@@ -126,6 +177,7 @@ class SaveReports:
         if not sent:
             self.sending = False
             self.next_try = self.now() + 5
+            self._tell(item["worldId"])
             return False
         return True
 
@@ -147,6 +199,7 @@ class SaveReports:
         if item in self.queue:
             self.queue.remove(item)
         self._changed()
+        self._tell()
 
     def _retry(self, error, after=0):
         self.failures += 1

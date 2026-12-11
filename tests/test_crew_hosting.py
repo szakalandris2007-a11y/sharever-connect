@@ -16,6 +16,8 @@ from sharever_connect.replication import ReplicaStore
 from tests.test_handover import KEY, WORLD_ID, write_saves
 
 NO_PEER = offline_text(None)
+from sharever_connect.crew_hosting import connecting_text  # noqa: E402
+NOT_REACHED = connecting_text(None)   # final8: not known to be offline, so never "isn't online"
 
 
 class FakeSocial:
@@ -26,8 +28,9 @@ class FakeSocial:
         self.engine, self.calls, self.answer = engine, [], (5, None, None)
         self.answers = []   # answers in turn; then ``answer``
 
-    def claim_host(self, world_id, continue_from_last, callback):
+    def claim_host(self, world_id, continue_from_last, callback, **extra):
         # What sharever.app sees: the copy must already be this PC's save when it is asked.
+        self.holds = extra.get("holds")
         self.calls.append((world_id, continue_from_last, KEY in self.engine.worlds))
         callback(*(self.answers.pop(0) if self.answers else self.answer))
         return True
@@ -177,8 +180,11 @@ class StartHereTests(unittest.TestCase):
         self.pulling_crew(MemoryTransport())
         got = []
         self.crew.fetch_latest(WORLD_ID, latest, lambda error, code: got.append((error, code)))
-        self.assertEqual(got, [(NO_PEER, "no_peer")])
+        self.assertEqual(got, [(NOT_REACHED, "no_peer")])
         self.assertIsNone(self.crew.pulling)
+        self.crew.remember(WORLD_ID, latest, None, online=False)   # sharever.app: its heartbeat is stale
+        self.crew.fetch_latest(WORLD_ID, latest, lambda error, code: got.append((error, code)))
+        self.assertEqual(got[-1], (NO_PEER, "no_peer"))
 
     def test_a_save_newer_than_the_one_fetched_says_so(self):
         package, latest = self.newer_save()
@@ -195,7 +201,7 @@ class StartHereTests(unittest.TestCase):
         self.social.answers = [(None, "not newest", "needs_latest_save", latest)]
         self.pulling_crew(MemoryTransport())                       # nobody offers it
         self.crew.start_here(WORLD_ID, self.done)
-        self.assertEqual(self.answers, [(None, NO_PEER, "needs_latest_save")])
+        self.assertEqual(self.answers, [(None, NOT_REACHED, "needs_latest_save")])
         self.assertEqual(len(self.social.calls), 1)
         self.assertIsNone(self.crew.starting)
 

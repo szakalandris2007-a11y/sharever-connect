@@ -93,6 +93,8 @@ class DeviceSession:
         self._report_not_before = 0
         self._state_not_before = 0       # report_now: the web world's state goes out at most this often
         self._state_again = False
+        self._beat_seq = 0          # heartbeats sent so far
+        self._beat_waiters = []     # (seq when asked, callback): heartbeat_then
         self._generation = 0
         self._start_not_before = 0
         self._rotate_not_before = 0
@@ -171,6 +173,27 @@ class DeviceSession:
         self._schedule(max(0, self._state_not_before - self.now()), self._heartbeat)
         self._state_not_before = self.now() + REPORT_GAP
         return True
+
+    def heartbeat_then(self, callback):
+        """Send a heartbeat now (what this PC holds goes with it), then ``callback(ok)`` once a heartbeat that
+        left after this call was answered: a claim must never reach sharever.app before the copy it rests
+        on (0.4.8). False, with ``callback(False)`` at once, when there is no link to send it on."""
+        if not self.report_now():
+            callback(False)
+            return False
+        self._beat_waiters.append((self._beat_seq, callback))
+        return True
+
+    def _release_beats(self, seq, ok):
+        ready = [item for item in self._beat_waiters if item[0] < seq]
+        if not ready:
+            return
+        self._beat_waiters = [item for item in self._beat_waiters if item[0] >= seq]
+        for _, callback in ready:
+            try:
+                callback(ok)
+            except Exception:   # noqa: BLE001  one waiter never stops the session
+                pass
 
     def start(self):
         try:
@@ -455,10 +478,25 @@ class DeviceSession:
                 replicas = {}
             if replicas:
                 reported["replicas"] = replicas
+        self._beat_seq += 1
+        seq = self._beat_seq
+
+        def done(reply):
+            try:
+                self._heartbeat_done(reply)
+            finally:
+                self._release_beats(seq, not reply.error)
+
         self._send("heartbeat", {
             "contract": MAJOR, "agentVersion": self.agent_version,
             "reported": reported,
-        }, self._heartbeat_done, authenticated=True)
+        }, done, authenticated=True)
+
+    def parity_pending(self):
+        """True while sharever.app takes the 2.8 screens but no heartbeat has offered them yet."""
+        return (self.command_worker_enabled and not self.app_parity and not self.parity_refused
+                and not self.crew_refused and not self.requests_refused
+                and (self.site_minor or 0) >= PARITY_MINOR)
 
     def _heartbeat_done(self, reply):
         if reply.error in ("unauthorized", "forbidden", "expired"):
@@ -529,9 +567,17 @@ class DeviceSession:
         self._verified_until = self.now() + interval + AUTHORIZATION_GRACE
         self._publish(ConnectionState.CONNECTED, "This PC is linked to your Sharever account.")
         self._set_account(account_display_name(data))
-        rotation_due = seconds_left < 14 * 86400 or self._credential.agent_version != self.agent_version
+        # Only before the credential runs out (0.4.8): sharever.app revokes the old token at once, so a rotation
+        # whose answer is lost costs the link and, after a re-link, the device id. An update never rotates.
+        rotation_due = seconds_left < 14 * 86400
         if rotation_due and self.now() >= self._rotate_not_before:
             self._rotate()
+        elif self.parity_pending():
+            # The first answer named a site that takes more than this heartbeat offered: offer it now, not
+            # after the interval, so the Worlds list shows at once instead of a stand-in first (0.4.8).
+            self._heartbeat_not_before = 0
+            self._schedule(1, self._heartbeat)
+            self.on_heartbeat(data)
         else:
             self._schedule(min(interval, seconds_left), self._heartbeat)
             if self._state_again:      # the world changed while this heartbeat was on its way

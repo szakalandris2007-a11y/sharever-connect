@@ -56,7 +56,7 @@ class FakeSite:
                           **{key: item[key] for key in ("sha256", "sizeBytes", "hostEpoch")}})
         return {"snapshots": items}
 
-    def claim_host(self, world_id, continue_from_last, callback):
+    def claim_host(self, world_id, continue_from_last, callback, **_):
         _, store = self.crew_pc
         self.copies = store.fingerprints()          # the claiming PC's heartbeat
         here = self.copies.get(world_id)
@@ -120,14 +120,14 @@ class TwoPcHandoverTest(unittest.TestCase):
 
     def test_save_send_pull_verify_claim_and_start(self):
         playing = SimpleNamespace(process_running=True, phase=Phase.PLAYING)
-        # 1. During play every save goes to the crew (at most one copy per two minutes).
+        # 1. During play nothing is copied in the background (final8): saves stay on the host.
         self.save(b"play-1", "automatic")
         self.sender.tick(playing)
         self.save(b"play-2", "automatic")
         self.clock[0] += 121
         self.sender.tick(playing)
-        self.assertEqual(len(self.network.offers), 2)
-        self.assertIn("Your crew gets a copy after every save", self.host_crew.status(WORLD_ID))
+        self.assertEqual(len(self.network.offers), 0)
+        self.assertIn("your crew gets the save at Save and stop", self.host_crew.status(WORLD_ID))
 
         # 2. Save and stop: the final save is packed after the run ended and offered from a guest session.
         self.host_engine.run = None
@@ -136,16 +136,17 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.sender.tick(stopped)
         self.sender.seed_tick()
         self.assertEqual(self.network.sessions, [("open", WORLD_ID)])
-        self.assertEqual(len(self.network.offers), 3)
-        self.assertIn("sending the copy to your crew", self.host_crew.status(WORLD_ID))
+        self.assertEqual(len(self.network.offers), 1)   # the one send at Save and stop, to every crew PC
+        # Offered, nobody fetching yet: it says it waits for a crew PC, never "sending…" for hours (Test3).
+        self.assertIn("offered, waiting for a crew PC to take it", self.host_crew.status(WORLD_ID))
         self.heartbeat()
         latest = newest_save(self.site.snapshots())
         self.assertEqual(latest["sha256"], self.site.latest["sha256"])
 
         # 3. The PC knows a newer save is on the laptop.
         self.pc_crew.remember(WORLD_ID, latest, "Laptop")
-        self.assertIn("Newer save on Laptop’s PC", self.pc_crew.status(WORLD_ID))
-        self.assertIn("getting it…", self.pc_crew.status(WORLD_ID))
+        self.assertIn("Newer save on Laptop", self.pc_crew.status(WORLD_ID))
+        self.assertIn("not here yet", self.pc_crew.status(WORLD_ID))   # nothing pulls in the background
 
         # 4. One click on the PC: pull, verify, bring in, claim. sharever.app is asked once and agrees.
         self.assertTrue(self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer),
@@ -160,13 +161,13 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.assertIsNone(self.pc_crew.starting)
         self.assertIn("Latest save on this PC ✓", self.pc_crew.status(WORLD_ID))
 
-        # 5. The laptop sees the PC's copy on sharever.app and stops offering it.
+        # 5. The laptop sees the PC's copy on sharever.app: the offer narrows to PCs that ask with Start.
         reply = self.site.snapshots()
         self.assertIn(latest["sha256"], crew_copies(reply))
         self.sender.confirmed(WORLD_ID, latest["sha256"])
-        self.assertEqual(self.network.sessions[-1], ("close", WORLD_ID))
-        self.assertEqual(self.sender.seeds, {})
-        self.assertIn("copy sent to your crew ✓", self.host_crew.status(WORLD_ID))
+        self.sender.seed_tick()
+        self.assertEqual(self.network.shared["to"][WORLD_ID], [])
+        self.assertIn("crew has a copy ✓", self.host_crew.status(WORLD_ID))
 
         # 6. The laptop is fenced: it never sends that world again.
         self.host_engine.mark_superseded({WORLD_ID: 2})
@@ -174,7 +175,8 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.save(b"stale", "automatic")
         self.sender.tick(stopped)
         self.sender.seed_tick()
-        self.assertEqual(len(self.network.offers), 3)
+        self.assertEqual(self.sender.seeds, {})          # dropped: another PC hosts it now
+        self.assertEqual(len(self.network.offers), 2)
 
     def stop_with_final_save(self):
         self.save(b"play", "automatic")
@@ -189,11 +191,62 @@ class TwoPcHandoverTest(unittest.TestCase):
     def test_host_offline_with_the_newest_save_says_so(self):
         latest = self.stop_with_final_save()      # packed, but the laptop went offline before offering it
         self.network.files.clear()
-        self.pc_crew.remember(WORLD_ID, latest, "Laptop")
+        self.pc_crew.remember(WORLD_ID, latest, "Laptop", online=False)   # sharever.app: its heartbeat is stale
         self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
-        self.assertEqual(self.answers, [(None, offline_text("Laptop"), "needs_latest_save")])
+        self.assertEqual(self.answers, [(None, offline_text("Laptop"), "host_offline")])
+        self.assertEqual(self.pc_transport.fetches, [])   # it asked, nobody sent it: nothing starts halfway
         self.assertEqual(self.site.claims, [])     # nothing is claimed without the newest save
         self.assertIn("not here yet", self.pc_crew.status(WORLD_ID))
+
+    def test_online_host_that_doesnt_send_is_never_called_offline(self):
+        """0.4.8: the laptop said "isn't online" while the PC was online. Only a stale heartbeat says that."""
+        from sharever_connect.crew_hosting import ask_send_text, connecting_text
+        latest = self.stop_with_final_save()
+        self.network.files.clear()                # nothing offered
+        self.pc_crew.remember(WORLD_ID, latest, "Laptop", online=True)
+        self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
+        self.assertEqual(self.answers[-1][1], ask_send_text("Laptop"))
+        self.assertNotIn("isn’t online", self.answers[-1][1])
+        self.pc_crew.remember(WORLD_ID, latest, "Laptop", online=None)   # not known yet
+        self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
+        self.assertEqual(self.answers[-1][1], connecting_text("Laptop"))
+        self.pc_transport.not_ready = True      # Sharever Network didn't join in time: never "isn't online"
+        self.pc_crew.remember(WORLD_ID, latest, "Laptop", online=True)
+        self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
+        self.assertEqual(self.answers[-1][1], connecting_text("Laptop"))
+        self.assertEqual(self.site.claims, [])
+
+    def test_start_asks_the_pc_with_the_save_and_it_sends_it(self):
+        """Fetch on Start: the held save goes to the PC that asks, and only to it."""
+        latest = self.stop_with_final_save()
+        self.sender.seed_tick()
+        self.clock[0] += 11 * 60                 # the one send at Save and stop is over: held for requests
+        self.sender.seed_tick()
+        self.sender.seed_tick()
+        self.assertEqual(self.network.shared["to"][WORLD_ID], [])
+        self.pc_crew.remember(WORLD_ID, latest, "Laptop", online=True)
+
+        sender = self.sender
+
+        class Answering:
+            """The PC's transport; the laptop answers a request between two probes, as it does live."""
+
+            def __init__(self, inner):
+                self.inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+            def probe(self, world_id, sha256, request=False):
+                found = self.inner.probe(world_id, sha256, request)
+                if not found:
+                    sender.seed_tick()           # the laptop sees the request and offers it to this PC
+                return found
+
+        self.pc_crew.transport = Answering(self.pc_transport)
+        self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
+        self.assertEqual(self.answers, [(3, None, None)])
+        self.assertEqual(self.network.shared["to"][WORLD_ID], ["peer"])   # to this PC only
 
     def test_an_interrupted_copy_says_where_it_stopped_and_resumes_on_the_next_try(self):
         latest = self.stop_with_final_save()
@@ -231,31 +284,35 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
         error, code = self.answers[-1][1:]
         self.assertEqual(code, "interrupted")
-        self.assertRegex(error, r"^The copy from Laptop’s PC stopped at (49|50)%\. Press Start again")
+        self.assertRegex(error, r"^The copy from Laptop stopped at (49|50)%\. Press Start again")
         self.assertEqual(self.site.claims, [])
         self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
         self.assertEqual(self.answers[-1], (3, None, None))   # Try again: it arrives and the world starts here
 
-    def test_a_pc_visiting_another_world_sends_the_copy_once_it_leaves(self):
+    def test_a_pc_visiting_another_world_holds_the_save_once_it_leaves(self):
+        from sharever_connect.replication import NOT_SENT
         self.network.busy_elsewhere = True
         self.stop_with_final_save()
         self.sender.seed_tick()
-        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "waiting")
-        self.assertIn("leave the world you’re visiting", self.host_crew.status(WORLD_ID))
+        self.assertEqual(self.sender.copy_state(WORLD_ID), ("held", ""))   # calm: nothing failed (F1, 0.4.9)
+        self.assertNotIn("Not sent to your crew", self.host_crew.status(WORLD_ID))
+        self.assertNotIn("T10", NOT_SENT)
         self.network.busy_elsewhere = False
         self.sender.seed_tick()
-        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "waiting")   # waits a minute before the next try
-        self.clock[0] += 61
-        self.sender.seed_tick()
-        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "sent")
+        self.assertEqual(len(self.network.offers), 0)     # nothing on a timer…
+        self.clock[0] += 121
+        self.sender.seed_tick()                           # …but it rejoins quietly, to answer a Start
+        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "held")
+        self.assertEqual(self.network.shared["to"][WORLD_ID], [])
 
-    def test_after_a_restart_the_last_save_is_offered_again_until_the_crew_has_it(self):
+    def test_after_a_restart_the_last_save_is_held_for_the_crew(self):
         latest = self.stop_with_final_save()
         again = ReplicaSender(self.host_engine, self.network, self.root / "laptop" / "out", run_now,
                               now=lambda: self.clock[0], clock=lambda: 5555.0)
         again.tick(SimpleNamespace(process_running=False, phase=Phase.STOPPED))   # reads the package back
         again.seed_tick()
-        self.assertEqual(again.copy_state(WORLD_ID)[0], "sent")
+        self.assertEqual(again.copy_state(WORLD_ID)[0], "held")    # after a restart it isn't pushed again
+        self.assertEqual(self.network.shared["to"][WORLD_ID], [])
         self.assertEqual(self.network.offers[-1][0], WORLD_ID)
         again.confirmed(WORLD_ID, latest["sha256"])
         self.assertEqual(again.copy_state(WORLD_ID)[0], "confirmed")
@@ -315,7 +372,7 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.assertFalse(self.pc_crew.copied(WORLD_ID, latest))  # only once
 
         self.sender.confirmed(WORLD_ID, latest["sha256"])
-        self.assertIn("copy sent to your crew ✓", self.host_crew.status(WORLD_ID))
+        self.assertIn("crew has a copy ✓", self.host_crew.status(WORLD_ID))
 
     def test_save_line_when_nothing_was_saved_anywhere(self):
         self.pc_crew.remember(WORLD_ID, None, "Laptop", saved=False)
@@ -329,7 +386,7 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.assertTrue(ever_saved({"snapshots": [{"snapshotId": "1", "createdAt": "x"}]}, {"status": "not_started"}))
         self.assertFalse(ever_saved({"snapshots": []}, {"status": "not_started"}))
         self.pc_crew.remember(WORLD_ID, None, "Laptop", saved=True)
-        self.assertEqual(self.pc_crew.status(WORLD_ID), "Saved on Laptop’s PC · no copy for your crew yet")
+        self.assertEqual(self.pc_crew.status(WORLD_ID), "Saved on Laptop · no copy for your crew yet")
 
 
 if __name__ == "__main__":

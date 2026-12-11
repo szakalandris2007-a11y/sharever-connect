@@ -10,10 +10,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import logging
 import zipfile
 from ctypes import wintypes
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+log = logging.getLogger("sharever_connect.preparation")
 
 
 class PrepareError(Exception):
@@ -152,8 +155,14 @@ class _ShellExecuteInfo(ctypes.Structure):
     ]
 
 
-def run_setup(program, arguments, cancel, *, show=1):
-    """Run a verified Microsoft setup with normal UAC and let Windows finish it."""
+SETUP_LIMIT = 30 * 60   # a Microsoft setup (VC++, DirectX) never holds Connect longer than this
+SCRIPT_LIMIT = 120      # an elevated firewall script
+
+
+def run_setup(program, arguments, cancel, *, show=1, limit=SETUP_LIMIT, stop_on_limit=False):
+    """Run a verified Microsoft setup with normal UAC and let Windows finish it, at most ``limit`` seconds.
+    Past it Connect stops waiting with a plain error (code P01): an installer is left to finish on its own
+    (never killed mid-change); a short script (``stop_on_limit``) is stopped."""
     check_cancel(cancel)
     shell = ctypes.WinDLL("shell32", use_last_error=True)
     launch = _ShellExecuteInfo(cbSize=ctypes.sizeof(_ShellExecuteInfo), fMask=0x40 | 0x100,
@@ -167,8 +176,19 @@ def run_setup(program, arguments, cancel, *, show=1):
     try:
         # A system setup might already be applying changes. A cancellation takes
         # effect at the next safe boundary instead of killing Windows Installer.
-        if kernel.WaitForSingleObject(process, 0xFFFFFFFF) != 0:
-            raise PrepareError("Windows couldn’t report whether Microsoft setup worked. Try again.")
+        deadline = time.monotonic() + limit
+        while True:
+            result = kernel.WaitForSingleObject(process, 500)
+            if result == 0:
+                break
+            if result != 0x102:   # WAIT_TIMEOUT
+                raise PrepareError("Windows couldn’t report whether Microsoft setup worked. Try again.")
+            if time.monotonic() > deadline:
+                if stop_on_limit:
+                    kernel.TerminateProcess(process, 1)
+                log.warning("%s didn't finish in %s s (code P01)", Path(str(program)).name, limit)
+                raise PrepareError(f"{Path(str(program)).name} didn’t finish in {limit // 60} minutes. Restart "
+                                   "the PC if it keeps happening, then try again. (code P01)")
         outcome = wintypes.DWORD()
         if not kernel.GetExitCodeProcess(process, ctypes.byref(outcome)):
             raise PrepareError("Windows couldn’t report whether Microsoft setup worked. Try again.")

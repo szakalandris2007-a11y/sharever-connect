@@ -253,7 +253,7 @@ class Notifier(QObject):
         self.safe = safe
 
     def check_handover(self):
-        """A crew world's save handover finished or stopped, on the host or on this crew PC. Steps that were
+        """A crew world's save copy (Save copies) finished or stopped, on the host or on this crew PC. Steps that were
         already there when Connect started aren't announced again."""
         log = getattr(getattr(self.ctx, "crew", None), "log", None)
         if log is None:
@@ -278,7 +278,7 @@ class Notifier(QObject):
                                "Received and verified. You can start the world here.", "success", page=WORLDS))
             elif last["step"] == "failed" and self.handover_failed.get(world_id) != last["detail"]:
                 self.handover_failed[world_id] = last["detail"]
-                self.emit(Note("handover_failed", f"The save handover of {name} stopped", last["detail"], "warning",
+                self.emit(Note("handover_failed", f"Copying the save of {name} stopped", last["detail"], "warning",
                                page=WORLDS))
         self.handovers = seen
 

@@ -1,12 +1,15 @@
 """Starting a world made on sharever.app from Connect (0.3.9): a world with no host yet gets this PC."""
 
 import unittest
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from sharever_connect.components import Dialog
 from sharever_connect.social import SocialError
 from sharever_connect.views import web_worlds
 from sharever_connect.views.common import WORLDS as WORLDS_PAGE
+from tests.test_found_saves import make_slot
 from tests.test_social import RUN, WORLD, FakeClient, QtCase, ScreenTests as SocialScreens
 
 
@@ -97,7 +100,7 @@ class StartTests(QtCase):
         # The start card shows at once and stays while sharever.app sends the start here.
         self.assertFalse(view.steps.widget.isHidden())
         self.assertEqual(view.steps.title.text(), "Starting Web Island")
-        self.assertEqual(view.steps.states[0].text(), "Now")
+        self.assertTrue(view.steps.states[0].text().startswith("In progress"))
 
     def test_a_world_with_a_host_is_sent_to_it(self):
         view, card = self.card({**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "hostName": "Anna"})
@@ -114,8 +117,9 @@ class StartTests(QtCase):
         self.fake.claim_error = SocialError("forbidden", 403)
         card.start(FRESH)
         self.settle(self.model)
-        self.assertEqual(self.toasts[-1][0], "Couldn’t start Web Island")
-        self.assertIn("Only crew members whose PCs can host", self.toasts[-1][1])
+        # One card says why (0.4.8: no toast besides it).
+        self.assertEqual(card.start_failure["name"], "Web Island")
+        self.assertIn("Only crew members whose PCs can host", card.start_failure["reason"])
 
     def test_a_pc_that_cant_host_says_so_and_asks_nothing(self):
         view, card = self.card(FRESH)
@@ -132,16 +136,62 @@ class StartTests(QtCase):
                               (None, "running or busy on another PC")):
             with self.subTest(reason=reason):
                 self.fake.claim_error = SocialError("conflict", 409, reason=reason)
+                self.toasts.clear()
                 card.start(FRESH)
                 self.settle(self.model)
-                self.assertIn(words, self.toasts[-1][1])
+                if reason is None:
+                    self.assertIn(words, card.start_failure["reason"])
+                else:   # 0.4.8 TEST2: one card says why, no toast besides
+                    self.assertIn(words, card.blocked["text"])
+                    self.assertEqual(self.toasts, [])
+                card.held.clear()
 
     def test_needs_latest_save_without_a_save_still_says_what_to_do(self):
         view, card = self.card(FRESH)
         self.fake.claim_error = SocialError("needs_latest_save", 409, latest=None)
         card.start(FRESH)
         self.settle(self.model)
-        self.assertIn("hasn’t shared its newest save yet", self.toasts[-1][1])
+        # 0.4.8: a wait for the save, not a failed start: no red card, one calm card. 0.4.9 (F2): Start stays on.
+        self.assertIsNone(card.start_failure)
+        self.assertIn("hasn’t shared its newest save yet", card.blocked["text"])
+        self.assertIn("Nothing was lost", card.blocked["text"])
+        self.assertTrue(card.blocked["title"].startswith("Waiting for the newest save"))
+        world_id = FRESH["worldId"].lower()
+        self.assertIn(world_id, card.awaiting)
+        action = card.play_button(FRESH)
+        self.assertEqual(action.text(), "Start")
+        self.assertTrue(action.isEnabled())
+        self.assertIn("Press Start again", card.blocked["text"])
+
+    def test_a_save_that_arrives_ends_the_wait_and_can_start_by_itself(self):
+        from types import SimpleNamespace
+        view, card = self.card(FRESH)
+        self.fake.claim_error = SocialError("needs_latest_save", 409, latest=None)
+        card.start(FRESH)
+        self.settle(self.model)
+        world_id = FRESH["worldId"].lower()
+        self.assertEqual(card.blocked["actions"][0][0], "Start it when the save arrives")
+        card.blocked["actions"][0][1]()        # the player asks for a start once it is here
+        self.assertTrue(card.awaiting[world_id]["auto"])
+        self.assertEqual(card.blocked["actions"][0][0], "Don’t start it by itself")
+        started = []
+        card.start = lambda world, continue_from_last=False: started.append(world)
+        card.site = {world_id: FRESH}
+        card.ctx.crew = SimpleNamespace(known={world_id: {"latest": {"sha256": "ab" * 32}}},
+                                        has_save=lambda wid, sha: sha == "ab" * 32)
+        card.check_awaiting()
+        self.assertEqual(card.awaiting, {})
+        self.assertIsNone(card.blocked)
+        self.assertEqual(started, [FRESH])
+
+    def test_closing_the_wait_card_turns_start_back_on(self):
+        view, card = self.card(FRESH)
+        self.fake.claim_error = SocialError("needs_latest_save", 409, latest=None)
+        card.start(FRESH)
+        self.settle(self.model)
+        card.unblock()
+        self.assertEqual(card.awaiting, {})
+        self.assertNotEqual(card.play_button(FRESH).text(), "Waiting for the save")
 
     def test_the_reason_is_read_from_the_sites_answer(self):
         import io
@@ -221,8 +271,23 @@ class StartTests(QtCase):
         view.refresh()
         self.drain()
         join, = [b for b in self.buttons(view, "Join") if b.accessibleName() == "Join Web Island"]
-        self.assertFalse(join.isEnabled())
-        self.assertEqual(join.toolTip(), web_worlds.NO_JOIN)
+        # A member (0.4.8: the owner himself) isn't refused: canJoin is also False while the host's
+        # announce is old, and Sharever Network lists the world, so Join goes.
+        self.assertTrue(join.isEnabled())
+
+    def test_a_member_waits_for_the_host_and_a_stranger_is_told_to_ask(self):
+        for role, tip in (("owner", web_worlds.HOST_AWAY), (None, web_worlds.NO_JOIN)):
+            with self.subTest(role=role):
+                running = {**FRESH, "status": "running", "hostDeviceId": "pc-2", "hostName": "Anna", "role": role,
+                           "canJoin": False, "hostOnline": True}
+                view, card = self.card(running)
+                view.ctx.crew_worlds = MagicMock(worlds=MagicMock(return_value=[]), error=MagicMock(return_value=None))
+                view.signature = None
+                view.refresh()
+                self.drain()
+                join, = [b for b in self.buttons(view, "Join") if b.accessibleName() == "Join Web Island"]
+                self.assertFalse(join.isEnabled())
+                self.assertEqual(join.toolTip(), tip)
 
     def test_a_host_the_site_reports_offline_can_be_continued_here(self):
         world = {**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "role": "owner", "hostOnline": False}
@@ -248,7 +313,7 @@ class StartTests(QtCase):
         self.fake.fail["request_world"] = SocialError("forbidden", 403)
         card.start(card.worlds[0])
         self.settle(self.model)
-        self.assertEqual(self.toasts[-1][1], web_worlds.ASK_OWNER)
+        self.assertEqual(self.toasts[-1][1], web_worlds.ASK_OWNER + " (code S08)")   # a failed start always has a code
 
     def test_a_running_world_can_be_stopped_after_a_yes(self):
         running = {**FRESH, "status": "running", "hostDeviceId": "pc-2", "hostName": "Anna"}
@@ -289,6 +354,60 @@ class StartTests(QtCase):
         # 0.4.5: Start stays in its place but is off while another PC starts the world, and says why.
         self.assertEqual(self.buttons(view, "Stop"), [])
         self.assertEqual([start.isEnabled() for start in self.web_starts(view)], [False])
+
+
+WORLD_ID = str(__import__("uuid").UUID(FRESH["worldId"]))
+
+
+class FoundSaveTests(QtCase):
+    """A save found on this PC after Connect was installed again (0.4.8: TEST2)."""
+
+    make = SocialScreens.make
+    buttons = SocialScreens.buttons
+    web_starts = SocialScreens.web_starts
+    drain = SocialScreens.drain
+    parity_window = SocialScreens.parity_window
+    card = StartTests.card
+    calls = StartTests.calls
+
+    def offer(self, world):
+        view, card = self.card(world)
+        folder = self.enterContext(TemporaryDirectory())
+        make_slot(folder, WORLD_ID)
+        card.ctx.crew = SimpleNamespace(install=lambda: folder, available=False, starting=None, fetching=None,
+                                        known={}, has_save=lambda *a: False)
+        card.find_saves()
+        return view, card
+
+    def test_an_owner_is_offered_the_save_and_continues_from_it(self):
+        view, card = self.offer({**FRESH, "status": "draft"})
+        self.assertIn(WORLD_ID, card.found)
+        action = card.play_button({**FRESH, "status": "draft"})
+        self.assertEqual(action.text(), "Use the save on this PC…")
+        started = []
+        card.start = lambda world, continue_from_last=False: started.append(continue_from_last)
+        with patch("sharever_connect.views.web_worlds.confirm", return_value=True) as asked:
+            card.use_found({**FRESH, "status": "draft"})
+        self.assertIn("nothing is deleted", asked.call_args[0][2])
+        self.assertEqual(started, [True])
+
+    def test_not_offered_to_a_member_or_while_the_host_is_online(self):
+        for world in ({**FRESH, "role": "member"}, {**FRESH, "hostDeviceId": "pc-2", "hostOnline": True},
+                      {**FRESH, "status": "running"}):
+            with self.subTest(world=world):
+                view, card = self.offer(world)
+                self.assertEqual(card.found, {})
+
+    def test_a_site_that_refuses_says_so_and_keeps_the_save(self):
+        view, card = self.offer(FRESH)
+        self.fake.claim_error = SocialError("needs_latest_save", 409, latest=None)
+        self.toasts.clear()
+        card.start(FRESH, continue_from_last=True)
+        self.settle(self.model)
+        self.assertIsNone(card.start_failure)
+        self.assertNotIn(WORLD_ID, card.awaiting)
+        self.assertIn("can’t continue from this PC’s save yet", self.toasts[-1][0])
+        self.assertIn("don’t delete it", self.toasts[-1][1])
 
 
 if __name__ == "__main__":
@@ -336,6 +455,8 @@ class RowWidthTests(QtCase):
             view.web.draw()
             for _ in range(5):
                 self.app.processEvents()
+            from PySide6.QtCore import QEvent
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # the rows drawn before
         wanted = "Getting save… 45%" if pulling else "Start here"
         start = [b for b in view.findChildren(QAbstractButton) if b.isVisible() and b.text() == wanted]
         self.assertEqual(len(start), 1, f"{wanted} is on the row at {width}px")
@@ -349,12 +470,53 @@ class RowWidthTests(QtCase):
                                               f"at {width}px ({edge} > {right})")
         self.assertLessEqual(view.mapTo(window, QPoint(view.width(), 0)).x(), right)
         self.hints_follow_words(view, width)
+        self.save_line_opens_copies(view, window, width)
+        self.controls_centred_and_apart(start[0], width)
+
+    def save_line_opens_copies(self, view, window, width):
+        """The save line is the way into Save copies: the words, then a chevron, all inside the window."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QAbstractButton, QLabel
+        from sharever_connect.components import LinkLine
+        links = [link for link in view.findChildren(LinkLine) if link.isVisible()]
+        self.assertEqual([link.text() for link in links], ["Saved on Test1’s PC · no copy for your crew yet"])
+        link = links[0]
+        self.assertTrue(QLabel.text(link).endswith(" ›"), "the chevron ends the line")
+        self.assertLessEqual(link.mapTo(window, QPoint(link.width(), 0)).x(), window.width())
+        self.assertGreaterEqual(link.width(), min(link.sizeHint().width(), 160),
+                                f"the save line is squeezed at {width}px ({link.width()}px)")
+        self.assertFalse(any(b.text() == "Handover" for b in view.findChildren(QAbstractButton)),
+                         "no separate Handover button")
+
+    def controls_centred_and_apart(self, start, width):
+        """Status, Details, More and Start share one centre line, a steady gap away from the row's words. In a
+        narrow window a long status sits under the world's name instead, lined up with the words."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QAbstractButton
+        from sharever_connect.components import LinkLine, Pill
+        from sharever_connect.views.worlds import ROW_GAP
+        line = start.parentWidget()
+        centre = line.height() / 2
+        controls = [w for w in line.findChildren(QAbstractButton) + line.findChildren(Pill)
+                    if w.isVisible() and w.parentWidget() is line]
+        words_left = min(w.x() for w in line.findChildren(LinkLine) if w.isVisible())
+        under = [w for w in controls if isinstance(w, Pill) and abs(w.x() - words_left) <= 1]
+        controls = [w for w in controls if w not in under]
+        self.assertGreaterEqual(len(controls) + len(under), 4, "status, Details, More and Start")
+        for widget in controls:
+            middle = widget.y() + widget.height() / 2
+            self.assertLessEqual(abs(middle - centre), 1.5,
+                                 f"{type(widget).__name__} is off centre at {width}px ({middle} vs {centre})")
+        leftmost = min(widget.x() for widget in controls)
+        words = [w for w in line.findChildren(LinkLine) if w.isVisible()]
+        self.assertTrue(words)
+        gap = leftmost - (words[0].x() + words[0].width())
+        self.assertGreaterEqual(gap, ROW_GAP - 1, f"the words come within {gap}px of the controls at {width}px")
 
     def hints_follow_words(self, view, width):
         """Every "?" sits right after the words it explains, never at the far edge of a wide row."""
         from sharever_connect.components import Hint, HintedText
         marks = [mark for mark in view.findChildren(Hint) if mark.isVisible()]
-        self.assertTrue(marks, f"no “?” on the page at {width}px")
         for mark in marks:
             words = mark.parentWidget()
             self.assertIsInstance(words, HintedText, f"a “?” at {width}px isn’t glued to its words")

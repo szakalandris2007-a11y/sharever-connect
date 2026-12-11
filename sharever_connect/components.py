@@ -1,5 +1,6 @@
 """Sharever theme, fonts and reusable, keyboard-accessible native widgets."""
 
+import sys
 import json
 from pathlib import Path
 
@@ -139,6 +140,37 @@ def load_fonts():
         if font_id >= 0:
             families.update(QFontDatabase.applicationFontFamilies(font_id))
     return families
+
+
+def show_if(widget, on):
+    """setVisible for a widget that may not have a parent yet: showing a parentless widget opens it as its own
+    (white) window for a moment at launch (0.4.8), so it is only shown once it sits in a window."""
+    if not on:
+        widget.hide()
+    elif widget.parent() is not None:
+        widget.show()
+    else:
+        # not hidden on purpose any more: the layout it joins shows it with its window
+        widget.setAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide, False)
+
+
+class StrayWindowGuard(QObject):
+    """A part of a page that is shown before it sits in a window would open as a window of its own for a
+    moment: a small white flash on the desktop, at launch and on every refresh that rebuilds rows (0.4.8).
+    Installed on the application, it keeps any such untitled plain window off the screen until it gets its
+    parent. Real windows (the main window, dialogs, the splash, menus, tips) have a title or a window type."""
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QEvent.Type.Show:
+            if (obj.isWidgetType() and obj.isWindow() and obj.parent() is None and not obj.windowTitle()
+                    and obj.windowType() == Qt.WindowType.Window and not isinstance(obj, QDialog)):
+                obj.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        elif kind == QEvent.Type.ParentChange:
+            if (obj.isWidgetType() and obj.parent() is not None
+                    and obj.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)):
+                obj.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
+        return False
 
 
 def label(text, role="body", wrap=False):
@@ -662,11 +694,13 @@ class SettingRow(QWidget):
         words.setSpacing(2)
         self.title = label(title, "row-title", wrap=True)
         self.detail = label(detail, "small", wrap=True)
-        self.detail.setVisible(bool(detail))
+        show_if(self.detail, bool(detail))
         for text in (self.title, self.detail):
             policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             policy.setHeightForWidth(True)
             text.setSizePolicy(policy)
+            # Any spare height goes under the words, never between a title and its help.
+            text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         words.addWidget(self.title)
         words.addWidget(self.detail)
         layout.addLayout(words, 1)
@@ -691,6 +725,17 @@ class SettingRow(QWidget):
         super().resizeEvent(event)
         self.fit_words()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The labels' style (font size) applies when they are first shown: a height worked out before that
+        # used the larger default font, which left some rows a line taller than their words.
+        QTimer.singleShot(0, self, self.fit_words)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.fit_words()
+
     def fit_words(self):
         # At resize time the labels still have their old width: work out the new one from the row.
         layout = self.layout()
@@ -699,10 +744,13 @@ class SettingRow(QWidget):
         width = self.width() - margins.left() - margins.right() - (controls + layout.spacing() if controls else 0)
         changed = False
         for text in (self.title, self.detail):
-            needed = text.heightForWidth(width) if width > 0 and text.text() else 0
-            if needed > 0 and needed != text.minimumHeight():
-                text.setMinimumHeight(needed)
-                changed = True
+            if not (width > 0 and text.text()):
+                continue
+            kept = text.minimumHeight()
+            text.setMinimumHeight(0)   # heightForWidth never answers less than the minimum: a row only grew
+            needed = text.heightForWidth(width)
+            text.setMinimumHeight(needed if needed > 0 else kept)
+            changed |= text.minimumHeight() != kept
         if changed:
             self.updateGeometry()
 
@@ -725,11 +773,16 @@ def group(title, rows):
     return box
 
 
+SETTINGS_INSET = 4   # a settings card's side margin around its rows: words start 20 px in, like the account card
+
+
 def fold(title, rows, expanded=False):
     """A settings group that opens and closes: a Collapsible card holding divided rows."""
     body = QWidget()
     layout = QVBoxLayout(body)
     layout.setSpacing(0)
+    # Rows' words line up with every other Settings card (SETTINGS_INSET + the row's own 16 px).
+    layout.setContentsMargins(SETTINGS_INSET, 0, SETTINGS_INSET, 4)
     for index, item in enumerate(rows):
         if index and not item.property("subrow"):
             layout.addWidget(divider())
@@ -881,11 +934,13 @@ class HintedText(QWidget):
     def room(self):
         return self.GAP + self.mark.width()
 
+    def filler(self):
+        """Stand-in characters as wide as the room kept for the "?" (a little wider)."""
+        return "0" * (self.room() // max(1, self.metrics().horizontalAdvance("0")) + 1)
+
     def split(self, width):
         """The words in lines that fit ``width``; the last one still has room for the "?" after it."""
-        metrics = self.metrics()
-        filler = "0" * (self.room() // max(1, metrics.horizontalAdvance("0")) + 1)
-        whole = self.words + self.JOINER + filler
+        whole = self.words + self.JOINER + self.filler()
         layout = QTextLayout(whole, self.text_label.font())
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
@@ -930,7 +985,8 @@ class HintedText(QWidget):
         return margins.left() + self.metrics().horizontalAdvance(self.lines[-1])
 
     def sizeHint(self):
-        width = self.metrics().horizontalAdvance(self.words) + self.room() + 2
+        # Exactly what split() needs for one line, so the words never wrap at their own size.
+        width = self.metrics().horizontalAdvance(self.words + self.JOINER + self.filler()) + 2
         return QSize(width, self.heightForWidth(width))
 
     def minimumSizeHint(self):
@@ -950,6 +1006,72 @@ class HintedText(QWidget):
 def hinted(text, tip, role="small"):
     """``text`` with a "?" right after its last word that explains ``tip`` on hover or click."""
     return HintedText(text, tip, role)
+
+
+class LinkLine(QLabel):
+    """A quiet line of words that opens something: a chevron after the last word, underlined with a pointing
+    hand on hover. Like every button it takes no keyboard focus, so a click never leaves it looking
+    selected. Wraps in a narrow window; the chevron stays with the last word."""
+
+    CHEVRON = " ›"   # no-break space: the chevron never starts a line on its own
+    clicked = Signal()
+
+    def __init__(self, text, tip="", role="small"):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setProperty("role", role)
+        self.setProperty("link", True)
+        self.setWordWrap(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setToolTip(tip)
+        self.setAccessibleDescription(tip)
+        self.words = ""
+        self.setText(text)
+
+    def setText(self, text):
+        self.words = text or ""
+        super().setText(self.words + self.CHEVRON)
+        self.setAccessibleName(self.words)
+
+    def text(self):
+        return self.words
+
+    def sizeHint(self):
+        """The whole line on one row when there's room (a wrapping QLabel would ask for a narrow block)."""
+        self.ensurePolished()
+        margins = self.contentsMargins()
+        width = self.fontMetrics().horizontalAdvance(super().text()) + margins.left() + margins.right() + 2
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSizeHint(self):
+        return QSize(min(self.sizeHint().width(), 80), self.fontMetrics().height())
+
+    def set_hovered(self, hovered):
+        font = self.font()
+        font.setUnderline(hovered)
+        self.setFont(font)
+
+    def enterEvent(self, event):
+        self.set_hovered(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.set_hovered(False)
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+            return
+        super().mouseReleaseEvent(event)
+
+
+def link_line(text, action, tip="", role="small"):
+    """A line of words that opens something when clicked (LinkLine)."""
+    widget = LinkLine(text, tip, role)
+    widget.clicked.connect(action)
+    return widget
 
 
 def css_gradient(rect, degrees):
@@ -1329,6 +1451,77 @@ class ToastHost(QObject):
         return False
 
 
+def dark_title_bar(widget):
+    """Ask Windows (10 1809+/11) for a dark title bar on a top-level window; harmless elsewhere."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        hwnd = int(widget.winId())
+        value = ctypes.c_int(1)
+        for attribute in (20, 19):   # DWMWA_USE_IMMERSIVE_DARK_MODE, and its pre-20H1 number
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value),
+                                                          ctypes.sizeof(value)) == 0:
+                return True
+    except (AttributeError, OSError, ValueError):
+        pass
+    return False
+
+
+class Skeleton(QWidget):
+    """Placeholder rows while a list loads (0.4.8): the same height as the real rows, so nothing jumps when
+    the data arrives. A soft shimmer moves over them unless motion is reduced."""
+
+    ROW = 74
+
+    def __init__(self, rows=3, name="Loading", parent=None):
+        super().__init__(parent)
+        self.rows = rows
+        self.setFixedHeight(rows * self.ROW)
+        self.setAccessibleName(name)
+        self.clock = QElapsedTimer()
+        self.timer = QTimer(self)
+        self.timer.setInterval(33)
+        self.timer.timeout.connect(self.update)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.clock.start()
+        if not reduces_motion():
+            self.timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.timer.stop()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        base = QColor(COLORS["elevated"])
+        light = QColor(COLORS["border"])
+        width = self.width()
+        phase = (self.clock.elapsed() % 1400) / 1400 if self.timer.isActive() else -1
+        for row in range(self.rows):
+            top = row * self.ROW
+            bars = ((20, top + 15, 44, 44, 10), (78, top + 20, min(220, width * 0.3), 13, 6),
+                    (78, top + 42, min(150, width * 0.2), 11, 5), (width - 140, top + 21, 120, 32, 8))
+            for x, y, w, h, radius in bars:
+                if x < 0 or w <= 0:
+                    continue
+                rect = QRectF(x, y, w, h)
+                if phase >= 0:
+                    gradient = QLinearGradient(width * (phase * 1.6 - 0.3), 0, width * (phase * 1.6 - 0.1), 0)
+                    gradient.setColorAt(0, base)
+                    gradient.setColorAt(0.5, light)
+                    gradient.setColorAt(1, base)
+                    painter.setBrush(gradient)
+                else:
+                    painter.setBrush(base)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawRoundedRect(rect, radius, radius)
+
+
 class Dialog(QDialog):
     """Styled modal with a title, explanation, custom body and an action row."""
 
@@ -1343,12 +1536,12 @@ class Dialog(QDialog):
         self.heading = heading = label(title, "dialog-title", wrap=True)
         layout.addWidget(heading)
         self.detail = label(detail, "muted", wrap=True)
-        self.detail.setVisible(bool(detail))
+        show_if(self.detail, bool(detail))
         layout.addWidget(self.detail)
         self.body = QVBoxLayout()
         self.body.setSpacing(10)
         layout.addLayout(self.body)
-        actions = QHBoxLayout()
+        self.actions = actions = QHBoxLayout()
         actions.addStretch()
         self.cancel_button = None
         if cancel:
@@ -1364,6 +1557,24 @@ class Dialog(QDialog):
             set_dark_caption(self)
         except Exception:
             pass
+
+    MAX_WIDTH = 560
+
+    def showEvent(self, event):
+        dark_title_bar(self)   # no white title bar over a dark dialog
+        super().showEvent(event)
+        self.fit()
+
+    def fit(self):
+        """As wide as the words need up to MAX_WIDTH, exactly as tall as the content at that width (no empty
+        band under the buttons), and never taller than 90% of the screen."""
+        screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        layout = self.layout()
+        width = max(self.minimumWidth(), min(max(self.width(), layout.sizeHint().width()), self.MAX_WIDTH,
+                                             int(screen.width() * 0.9)))
+        height = layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else layout.totalSizeHint().height()
+        height = max(height, layout.totalMinimumSize().height())
+        self.resize(width, min(height, int(screen.height() * 0.9)))
 
 
 def confirm(parent, title, detail, action, *, destructive=False):
@@ -1436,6 +1647,9 @@ def sync_hover(window):
 
 
 def apply_theme(app):
+    """Once per app: a second call would restyle every widget alive (60 s in the test suite, K4 0.4.9)."""
+    if app.property("sharever.themed"):
+        return
     c = COLORS
     if not any(isinstance(child, HoverGuard) for child in app.children()):
         app.installEventFilter(HoverGuard(app))
@@ -1471,6 +1685,7 @@ def apply_theme(app):
       QLabel[role="muted"] {{ color: {c['secondary']}; font-size: 14px; }}
       QLabel[role="small"] {{ color: {c['subtle']}; font-size: 12px; }}
       QLabel[role="caption"] {{ color: {c['subtle']}; font-size: 12px; }}
+      QLabel[link="true"]:hover {{ color: {c['text']}; }}
       QLabel[role="group"] {{ color: {c['secondary']}; font-size: 12px; font-weight: 500; }}
       QLabel[role="mono"] {{ font-family: "{mono}"; font-size: 12px; color: {c['text']}; }}
       QLabel[role="code"] {{ font-family: "{mono}"; font-size: 34px; font-weight: 500; letter-spacing: 4px; }}
@@ -1480,6 +1695,8 @@ def apply_theme(app):
       QLabel[role="tag"] {{ color: {c['accentHighlight']}; font-size: 12px; font-weight: 600;
         background: {c['hover']}; border: 1px solid {c['border']}; border-radius: 10px; }}
       QLabel[role="error"] {{ color: {c['error']}; }}
+      QLabel[role="success-small"] {{ color: {c['success']}; font-size: 12px; }}
+      QLabel[role="warning-small"] {{ color: {c['warning']}; font-size: 12px; }}
       QLabel[role="pill"] {{ font-size: 12px; font-weight: 500; }}
       QLabel[role="pill"][tone="success"] {{ color: {c['success']}; }}
       QLabel[role="pill"][tone="warning"] {{ color: {c['warning']}; }}
@@ -1560,7 +1777,6 @@ def apply_theme(app):
       QPushButton[kind="nav"]:checked {{ color: {c['text']}; background: {c['elevated']}; font-weight: 500;
         border-left: 2px solid {c['accent']}; border-top-left-radius: 2px; border-bottom-left-radius: 2px; }}
       QPushButton[compact="true"] {{ text-align: center; padding-left: 3px; padding-right: 3px; }}
-      QDialog QPushButton:focus {{ border: 1px solid {c['accentHighlight']}; }}
       QLineEdit {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 9px;
         padding: 9px 12px; font-size: 14px; color: {c['text']}; }}
       QLineEdit:focus {{ border: 1px solid {c['accentHighlight']}; }}
@@ -1595,3 +1811,4 @@ def apply_theme(app):
       QMenu::item:disabled {{ color: {c['secondary']}; }}
       QMenu::separator {{ height: 1px; background: {c['border']}; margin: 4px 6px; }}
     """)
+    app.setProperty("sharever.themed", True)

@@ -6,9 +6,11 @@ import hashlib
 import json
 import os
 import re
+import logging
 import shutil
 import stat
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -22,8 +24,12 @@ from .steam_vdf import parse_vdf
 
 BRANCH = "public"
 PUBLIC_DEPOT = "376031"
+log = logging.getLogger("sharever_connect.server_preparation")
 GIB = 1024**3
-MIN_FREE = 40 * GIB
+# ARK SE's server: about 21 GiB installed, about 9 GiB downloaded (Steam build 2026-12, measured), and room
+# for saves and updates. 40 GiB refused drives that fit it (0.4.9 laptop).
+SERVER_GIB, DOWNLOAD_GIB, ROOM_GIB = 22, 10, 4
+MIN_FREE = (SERVER_GIB + DOWNLOAD_GIB + ROOM_GIB) * GIB
 BOOTSTRAP_URL = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip"
 VALVE = {"Valve", "Valve Corp.", "Valve Corporation"}
 RECEIPT = "verified-build.json"
@@ -93,10 +99,105 @@ def _check_tree(root, cancel):
                                    "folder.")
 
 
-def _require_space(path, minimum):
+def _drive(path):
+    anchor = Path(path).anchor
+    return anchor.rstrip("\\/") or str(path)
+
+
+def _gb(size):
+    return f"{size / GIB:.1f}" if size < 10 * GIB else f"{size / GIB:.0f}"
+
+
+def need_text(needed, server=None, download=None):
+    """"about 36 GB (server 22 GB + download 10 GB + 4 GB room for saves and updates)"."""
+    server = SERVER_GIB * GIB if server is None else server
+    download = max(0, (DOWNLOAD_GIB * GIB if download is None else download))
+    room = max(0, needed - server - download)
+    whole = lambda size: f"{max(1, round(size / GIB))}"   # noqa: E731  an estimate: whole GB
+    parts = f"server {whole(server)} GB" + (f" + download {whole(download)} GB" if download else "")
+    return f"about {whole(needed)} GB ({parts} + {whole(room)} GB room for saves and updates)"
+
+
+def space_text(path, needed, free, server=None, download=None):
+    """Why a drive was refused, with the numbers (0.4.8/0.4.9 laptop: it only said it wasn't good)."""
+    return (f"Not enough free space on {_drive(path)} — the ARK server needs {need_text(needed, server, download)}; "
+            f"{_drive(path)} has {_gb(free)} GB free. Choose another drive on Home (Get this PC ready), or free up "
+            "space. (code P01)")
+
+
+def _require_space(path, minimum, server=None, download=None):
     free = shutil.disk_usage(path).free
     if free < minimum:
-        raise PrepareError(f"About {minimum / GIB:.0f} GB must be free here. Free up space or choose another drive.")
+        log.warning("Not enough free space on %s: needs %s GB, %s GB free (code P01)", _drive(path), _gb(minimum),
+                    _gb(free))
+        raise PrepareError(space_text(path, minimum, free, server, download))
+
+
+# SteamCMD's own words and app states, as plain reasons (0.4.8: "Steam couldn’t install the ARK server
+# (code 8)" told the player nothing). The state codes are the ones SteamCMD prints as "state is 0x…".
+_STEAM_REASONS = (
+    ("space", re.compile(r"disk space|not enough space|disk full|0x202\b", re.I)),
+    ("locked", re.compile(r"disk write failure|access (?:is )?denied|file (?:is )?locked|"
+                          r"failed to write|\bin use\b", re.I)),
+    ("steam", re.compile(r"service unavailable|steam servers|no subscription|license|rate limit|"
+                         r"invalid platform|missing configuration", re.I)),
+    ("network", re.compile(r"no connection|timed? ?out|timeout|connection|network|0x402\b|0x602\b|"
+                           r"download failed|failed to download|content servers", re.I)),
+)
+STEAM_REASON_TEXT = {
+    "space": "There isn’t enough free space on the drive.",
+    "locked": ("Windows didn’t let Steam write the files: another program (often an antivirus or an open ARK "
+               "server) is using them. Close ARK servers that still run, then try again."),
+    "steam": "Steam’s servers didn’t accept the download right now. This is usually on Steam’s side: try again in a few minutes.",
+    "network": "The download from Steam stopped: the internet connection dropped or Steam didn’t answer. Check your connection, then try again.",
+}
+
+
+STEAM_RETRIES = (15, 30, 60, 120)   # seconds before each new try after Steam's connection dropped
+RETRY_TEXT = "Steam connection dropped — usually the PC went to sleep or Wi‑Fi dropped. Trying again…"
+
+
+def with_retries(attempt, cancel, report, *, waits=STEAM_RETRIES, sleep=time.sleep):
+    """Run ``attempt()``; when it fails because Steam's connection dropped (PrepareError.kind "network"
+    or "steam"), wait and run it again. SteamCMD continues a download where it stopped, so a retry
+    doesn't start over. Other failures, and the last one, are raised as they are."""
+    tries = len(waits) + 1
+    for number in range(1, tries + 1):
+        try:
+            return attempt()
+        except PrepareError as error:
+            if getattr(error, "kind", None) not in ("network", "steam") or number == tries:
+                raise
+            wait = waits[number - 1]
+            log.warning("Steam download try %d failed (%s); trying again in %d s", number, error.kind, wait)
+            for left in range(wait, 0, -1):
+                check_cancel(cancel)
+                report(Progress(RETRY_TEXT, detail=f"Try {number + 1} of {tries} in {left} s"))
+                sleep(1)
+            check_cancel(cancel)
+
+
+def steam_reason(lines, path=None, needed=None):
+    """("space" | "locked" | "steam" | "network" | None, plain text) for a SteamCMD run that failed.
+
+    Low free space on the drive counts as the reason whatever Steam printed, with the numbers."""
+    if path is not None and needed:
+        try:
+            free = shutil.disk_usage(path).free
+        except OSError:
+            free = None
+        if free is not None and free < needed:
+            return "space", space_text(path, needed, free)
+    text = "\n".join(line for line in lines if line)
+    for kind, pattern in _STEAM_REASONS:
+        if pattern.search(text):
+            if kind == "space" and path is not None:
+                try:
+                    return kind, space_text(path, needed or 0, shutil.disk_usage(path).free)
+                except OSError:
+                    pass
+            return kind, STEAM_REASON_TEXT[kind]
+    return None, ""
 
 
 def open_managed_root(root, protected):
@@ -130,24 +231,110 @@ def open_managed_root(root, protected):
     return root
 
 
+BUSY = "This server folder is already being prepared."
+LOCK_WAIT = 10 * 60   # seconds a start waits for the server folder before it says what holds it
+
+
+@dataclass
+class LockPolicy:
+    """How ``install_lock`` behaves on this thread (lock_policy). ``what`` names the step for whoever waits;
+    ``yields`` (an Event) is set when a start waits for the folder, so a background job can stop."""
+
+    what: str = "another step"
+    wait: bool = False
+    cancel: object = None
+    report: object = None
+    timeout: float = LOCK_WAIT
+    yields: object = None
+
+
+_POLICY = threading.local()
+_HOLDERS = {}          # folder key -> LockPolicy of the step holding it (in this process)
+_WAITING = {}          # folder key -> number of starts waiting for it
+_HOLDERS_LOCK = threading.Lock()
+
+
+def _key(root):
+    return os.path.normcase(os.path.abspath(str(root)))
+
+
+def current_policy():
+    return getattr(_POLICY, "policy", None)
+
+
+@contextmanager
+def lock_policy(what, *, wait=False, cancel=None, report=None, timeout=LOCK_WAIT, yields=None):
+    """Within this block, ``install_lock`` on this thread names the step (``what``) and, with ``wait``, waits
+    for a busy server folder instead of refusing: it says what it waits for (``report``), asks a background
+    holder to step aside, checks ``cancel`` and gives up after ``timeout`` seconds with that holder's name."""
+    previous = current_policy()
+    _POLICY.policy = LockPolicy(what, wait, cancel, report, timeout, yields)
+    try:
+        yield _POLICY.policy
+    finally:
+        _POLICY.policy = previous
+
+
+def start_waiting(root):
+    """True while a start waits for this server folder: background downloads leave it alone then."""
+    with _HOLDERS_LOCK:
+        return _WAITING.get(_key(root), 0) > 0
+
+
 @contextmanager
 def install_lock(root):
     import msvcrt
 
     path = root / ".prepare.lock"
     _check_path(path)
+    policy = current_policy()
+    key = _key(root)
     with path.open("a+b") as lock:
         if lock.tell() == 0:
             lock.write(b"\0")
             lock.flush()
-        lock.seek(0)
+        started = time.monotonic()
+        counted = False
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError as error:
-            raise PrepareError("This server folder is already being prepared.") from error
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if policy is None or not policy.wait:
+                        raise PrepareError(BUSY) from error
+                    with _HOLDERS_LOCK:
+                        if not counted:
+                            _WAITING[key] = _WAITING.get(key, 0) + 1
+                            counted = True
+                        holder = _HOLDERS.get(key)
+                    what = holder.what if holder is not None else "another step"
+                    if holder is not None and holder.yields is not None:
+                        holder.yields.set()   # a background job steps aside for the start
+                    if callable(policy.report):
+                        policy.report(f"Waiting for {what} to finish…")
+                    if callable(policy.cancel):
+                        policy.cancel()
+                    if time.monotonic() - started > policy.timeout:
+                        raise PrepareError(f"Connect waited for {what} on this PC, but it is still running. Try "
+                                           "again once it has finished.") from error
+                    time.sleep(0.25)
+        finally:
+            if counted:
+                with _HOLDERS_LOCK:
+                    _WAITING[key] = max(0, _WAITING.get(key, 1) - 1)
+        with _HOLDERS_LOCK:
+            previous = _HOLDERS.get(key)
+            _HOLDERS[key] = policy or LockPolicy()
         try:
             yield
         finally:
+            with _HOLDERS_LOCK:
+                if previous is None:
+                    _HOLDERS.pop(key, None)
+                else:
+                    _HOLDERS[key] = previous
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
@@ -277,20 +464,31 @@ def verified_executable(server, build):
     return executable
 
 
-def _download_server(tool, server, cancel, report):
+def _download_server(tool, server, cancel, report, needed=None):
     last_progress = 0.0
     last_manifest_check = 0.0
     previous_manifest = None
     steam_error = None
+    said = []   # SteamCMD's error and state lines, for a plain reason when it fails
+    # Files from an earlier try (a download that stopped near the end): Steam checks them first and then
+    # fetches only what's missing. Say so instead of a download that seems to start over (0.4.8).
+    resumed = has_partial_download(server)
+    fetching = "Downloading the rest of the ARK server" if resumed else "Downloading the ARK server"
+    if resumed:
+        report(Progress(CHECKING_EXISTING))
 
     def changed(line):
         nonlocal last_progress, steam_error
+        if line.startswith("ERROR!") or "state is 0x" in line or "Error!" in line or "failure" in line.lower():
+            said.append(line[:200])
+            del said[:-20]
         if line.startswith("ERROR!"):
             error = re.search(r"\(([^()]{1,80})\)\s*$", line)
             steam_error = error[1] if error else "Steam rejected the request"
         if match := _DOWNLOAD_PROGRESS.search(line):
-            stage = {"download": "Downloading the ARK server", "preallocat": "Reserving storage",
-                     "staging": "Installing the server files"}.get(match[1].lower(), "Validating server files")
+            stage = {"download": fetching, "preallocat": "Reserving storage",
+                     "staging": "Installing the server files"}.get(
+                match[1].lower(), CHECKING_EXISTING if resumed else "Validating server files")
             now = time.monotonic()
             if now - last_progress >= 0.25:
                 last_progress = now
@@ -303,6 +501,8 @@ def _download_server(tool, server, cancel, report):
             return False
         last_manifest_check = now
         current = manifest_progress(read_manifest(server / "steamapps", ASE_SERVER))
+        if current is not None and resumed and current.stage == "Downloading the ARK server":
+            current = Progress(fetching, current.done, current.total)
         if current is None or current == previous_manifest:
             return False
         previous_manifest = current
@@ -317,8 +517,30 @@ def _download_server(tool, server, cancel, report):
                     cancel, changed, activity=activity)
     if code or steam_error:
         detail = f" ({steam_error}, code {code})" if steam_error else f" (code {code})"
-        raise PrepareError(f"Steam couldn’t install the ARK server{detail}. Check your free space and internet "
-                           "connection, then try again.")
+        kind, reason = steam_reason(said, server, needed)
+        if kind is not None:
+            log.warning("ARK server download failed: %s%s", kind, detail)
+            error = PrepareError(f"Steam couldn’t install the ARK server. {reason} (Steam said{detail}.)")
+        else:
+            error = PrepareError(f"Steam couldn’t install the ARK server{detail}. Check your free space and "
+                                 "internet connection, then try again.")
+            kind = "network" if code and not said else None   # SteamCMD ended without a word: a dropped link
+        error.kind = kind
+        raise error
+
+
+CHECKING_EXISTING = "Checking files already downloaded"
+
+
+def has_partial_download(server):
+    """True when an earlier try left ARK server files here for Steam to check and continue."""
+    steamapps = Path(server) / "steamapps"
+    try:
+        return ((steamapps / "downloading" / ASE_SERVER).is_dir()
+                or (steamapps / f"appmanifest_{ASE_SERVER}.acf").is_file()
+                or (Path(server) / "ShooterGame").is_dir())
+    except OSError:
+        return False
 
 
 def manifest_progress(state):
@@ -421,7 +643,53 @@ def edit_server_settings(server, values, *, settings_version=None):
             temporary_path.unlink(missing_ok=True)
 
 
-def prepare_server(root, *, protected=(), allow_steam_family_sharing=False, cancel, report):
+def seed_source(inventory):
+    """An ARK SE dedicated server already on this PC (public branch, outside Connect's folder) whose files a
+    first preparation copies instead of downloading them all again, or None."""
+    for item in getattr(inventory, "installations", ()):
+        if (item.kind == "existing server" and item.app_id == ASE_SERVER and item.branch == BRANCH
+                and (item.root / "steamapps" / f"appmanifest_{ASE_SERVER}.acf").is_file()):
+            return item.root
+    return None
+
+
+def _copy_seed(seed, server, cancel, report):
+    """Copy an existing server install into an empty managed server folder (read only on ``seed``). SteamCMD
+    then checks every file and downloads only what differs (code P10)."""
+    files = []
+    for folder, folders, names in os.walk(seed, followlinks=False):
+        folders[:] = [name for name in folders if _plain((Path(folder) / name).lstat())]
+        for name in names:
+            path = Path(folder) / name
+            info = path.lstat()
+            if _plain(info):
+                files.append((path, info.st_size))
+    total = sum(size for _, size in files)
+    log.info("Copying the server files from an install already on this PC: %d files, %s GB (code P10)", len(files),
+             _gb(total))
+    done = 0
+    try:
+        for path, size in files:
+            check_cancel(cancel)
+            target = server / path.relative_to(seed)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+            done += size
+            report(Progress("Copying the server files already on this PC", done, total, detail=str(seed)))
+    except BaseException:
+        # Never a half copy: the managed folder was empty before, so it is emptied again (the source is
+        # only ever read). The next try starts over, or downloads.
+        log.warning("Copying the server files stopped; the partial copy was removed (code P11)")
+        for entry in list(server.iterdir()):
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+        raise
+    return total
+
+
+def prepare_server(root, *, protected=(), allow_steam_family_sharing=False, cancel, report, seed=None):
     if not windows_supported():
         raise PrepareError("Hosting needs Windows 10 or 11, 64-bit.")
     check_cancel(cancel)
@@ -433,12 +701,12 @@ def prepare_server(root, *, protected=(), allow_steam_family_sharing=False, canc
 
             if uses_executable(root / "server" / APPS[ASE_SERVER][1]):
                 raise PrepareError("Stop the server before preparing its files.")
-            return _prepare(root, allow_steam_family_sharing, cancel, report)
+            return _prepare(root, allow_steam_family_sharing, cancel, report, seed)
     except OSError as error:
         raise PrepareError("Connect could not use this folder or finish an official download. Check permissions and free space, then retry.") from error
 
 
-def _prepare(root, allow_steam_family_sharing, cancel, report):
+def _prepare(root, allow_steam_family_sharing, cancel, report, seed=None):
     report(Progress("Checking the server folder"))
     _check_tree(root, cancel)
     (root / RECEIPT).unlink(missing_ok=True)
@@ -448,6 +716,11 @@ def _prepare(root, allow_steam_family_sharing, cancel, report):
     if prior and manifest_branch(prior) != BRANCH:
         raise PrepareError("This folder has a different (beta) version of the ARK server. Choose a new empty "
                            "folder.")
+    if not prior and seed is not None and Path(seed).is_dir() and not any(server.iterdir()):
+        size = sum(entry.stat().st_size for entry in Path(seed).rglob("*") if entry.is_file())
+        _require_space(root, size + ROOM_GIB * GIB, server=size, download=0)
+        _copy_seed(Path(seed), server, cancel, report)
+        prior = read_manifest(server / "steamapps", ASE_SERVER)
     _require_space(root, 2 * GIB if prior else MIN_FREE)
     _bootstrap(root, cancel, report)
     with steam_tool_path(root) as tool_root:
@@ -457,10 +730,14 @@ def _prepare(root, allow_steam_family_sharing, cancel, report):
         # A current installation only needs validation headroom; partial copies
         # remain in place and SteamCMD reuses them on the next attempt.
         current = _installed_matches(prior, build)
-        required = 8 * GIB if current else max(MIN_FREE, build.installed_bytes + build.download_bytes + 5 * GIB)
-        _require_space(root, required)
+        required = 8 * GIB if current else (
+            max(MIN_FREE, build.installed_bytes + build.download_bytes + ROOM_GIB * GIB) if not prior else
+            build.download_bytes + ROOM_GIB * GIB)   # a copied or partial install: at most the download
+        _require_space(root, required, server=0 if current or prior else build.installed_bytes,
+                       download=build.download_bytes if not current else 0)
         report(Progress("Preparing the ARK server", detail=f"Steam build {build.build} · public"))
-        _download_server(tool, tool_root / "server", cancel, report)
+        with_retries(lambda: _download_server(tool, tool_root / "server", cancel, report, needed=required),
+                     cancel, report)
         report(Progress("Checking the downloaded files", detail=f"Steam build {build.build} · public"))
         executable = verified_executable(server, build)
     # UAC can use a separate logon token and cannot rely on SteamCMD's drive alias.

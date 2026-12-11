@@ -1,6 +1,7 @@
 """Local discovery and explicit hosting preparation on the Worlds page."""
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -16,7 +17,11 @@ from .components import Toggle, button, dialog, label
 from .game_discovery import discover
 from .pages import surface
 from .preparation_io import PrepareError
-from .server_preparation import GIB, MIN_FREE, Progress, prepare_server, windows_supported
+from .server_preparation import GIB, MIN_FREE, Progress, prepare_server, seed_source, windows_supported
+
+
+log = logging.getLogger("sharever_connect.preparation")
+CLOSE_WAIT = 20   # seconds
 
 
 class PreparationJobs(QObject):
@@ -35,6 +40,7 @@ class PreparationJobs(QObject):
         self.allow_steam_family_sharing = True
         self.inventory = None
         self.busy = False
+        self.dropped = False   # the last download stopped because Steam's connection dropped: resume after a wake
         self.can_prepare = lambda: True
         self.closed = False
         self.generation = 0
@@ -88,6 +94,14 @@ class PreparationJobs(QObject):
 
         self.worker.submit(find)
 
+    def resume_after_wake(self):
+        """The PC woke up: a download that stopped because Steam's connection dropped goes on by itself."""
+        if self.dropped and not self.busy:
+            self.dropped = False
+            self.start()
+            return self.busy
+        return False
+
     def start(self):
         if self.closed or self.busy or self.inventory is None or not self.can_prepare():
             return
@@ -104,22 +118,31 @@ class PreparationJobs(QObject):
         def run():
             try:
                 result = prepare_server(root, protected=protected, allow_steam_family_sharing=allow_steam_family_sharing,
-                                        cancel=self.cancel, report=self.updated.emit)
+                                        cancel=self.cancel, report=self.updated.emit, seed=seed_source(inventory))
             except PrepareError as error:
+                self.dropped = getattr(error, "kind", None) in ("network", "steam")
                 self.finished.emit(None, str(error))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 self.finished.emit(None, "The server files couldn’t be downloaded. Check your free space, or pick "
                                          "another drive in Settings → Files on this PC → Server storage → Change…, "
                                          "then try again.")
             else:
+                self.dropped = False
                 self.finished.emit(result, "")
 
-        self.worker.submit(run)
+        self.running = self.worker.submit(run)
 
     def close(self):
         self.closed = True
         self.cancel.set()
-        self.worker.shutdown(wait=True, cancel_futures=True)
+        # Downloads stop at the cancel within seconds; a Microsoft setup is left to finish on its own. Closing
+        # never waits longer than CLOSE_WAIT for either (the window used to freeze while one ran).
+        self.worker.shutdown(wait=False, cancel_futures=True)
+        running = getattr(self, "running", None)
+        if running is not None:
+            from concurrent.futures import wait as wait_for
+            if wait_for([running], timeout=CLOSE_WAIT).not_done:
+                log.warning("Closing while a preparation step still runs (code P02)")
 
 
 def preparation_panel(jobs, parent):

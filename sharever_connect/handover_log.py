@@ -1,4 +1,4 @@
-"""The save handover of each crew world, step by step, for the "Save handover" panel and notifications.
+"""The save handover of each crew world, step by step, for the "Save copies" panel and notifications.
 
 On the PC that hosts the world:  Saved on host → Packaged (size) → Offered to your crew → Sent in full
 → Your crew has it ✓.  On a crew PC:  Getting it from X's PC (45%, speed, time left) → Received →
@@ -18,7 +18,7 @@ from pathlib import Path
 
 log = logging.getLogger("sharever_connect.handover_log")
 
-KEEP_STEPS = 16       # steps kept per world (the newest)
+KEEP_STEPS = 40       # steps kept per world (the newest); each send starts anew (begin)
 KEEP_WORLDS = 50
 STEP_WORDS = {
     "saved": "Saved on the host PC",
@@ -29,12 +29,15 @@ STEP_WORDS = {
     "confirmed": "Your crew has it ✓",
     "receiving": "Getting it from the host",
     "received": "Received",
-    "verified": "Verified ✓ (SHA-256 and size match)",
+    "verified": "Checked ✓: identical to the original",
     "ready": "Ready to host on this PC",
     "retry": "Trying again",
+    "held": "Kept on this PC",
     "failed": "Stopped",
 }
 DONE_STEPS = ("confirmed", "ready")
+UNDER_WAY = ("receiving", "retry")   # crew-side steps that only go on while Connect runs
+CLOSED_MIDWAY = "Connect was closed before it finished. It starts again the next time it’s needed."
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,8 @@ class HandoverLog:
         self.live = {}        # world id -> Live, while a copy is on its way
         self._seen = {}       # world id -> (monotonic time, bytes) of the last progress look
         self._lock = threading.Lock()
+        self.started = clock()
+        self.titles = {}   # names of worlds whose steps a reset cleared   # steps older than this are from before Connect (re)started: history only
         self._load()
 
     # Writing --------------------------------------------------------------------------------------
@@ -115,6 +120,32 @@ class HandoverLog:
         if added:
             self._changed()
         return added
+
+    def begin(self, world_id, side, sha256=None):
+        """A new send or receive of ``world_id`` starts: its steps start from an empty list, so a step of an
+        earlier try is never shown as part of this one."""
+        world_id = str(world_id).lower()
+        with self._lock:
+            entry = self.worlds.get(world_id) or {}
+            self.worlds = {**{k: v for k, v in self.worlds.items() if k != world_id},
+                           world_id: {"sha256": sha256 or entry.get("sha256"), "side": side,
+                                      "title": entry.get("title"), "steps": []}}
+            self.live = {k: v for k, v in self.live.items() if k != world_id}
+            self._save()
+        self._changed()
+
+    def forget(self, world_id):
+        """Reset status: this world's steps and live progress go; nothing else."""
+        world_id = str(world_id).lower()
+        with self._lock:
+            title = (self.worlds.get(world_id) or {}).get("title")
+            if title:
+                self.titles[world_id] = title   # its name stays known for Diagnostics
+            self.worlds = {k: v for k, v in self.worlds.items() if k != world_id}
+            self.live = {k: v for k, v in self.live.items() if k != world_id}
+            self._seen.pop(world_id, None)
+            self._save()
+        self._changed()
 
     def _note(self, world_id, step, detail, side, sha256, title, at):
         entry = self.worlds.get(world_id)
@@ -133,6 +164,8 @@ class HandoverLog:
         if steps and steps[-1]["step"] == step and steps[-1]["detail"] == detail:
             return False    # the same step again: nothing new
         steps.append({"step": step, "at": float(at if at is not None else self.clock()), "detail": str(detail)})
+        log.info("Save copy step (%s): %s%s%s", side or entry.get("side") or "?", step, f": {detail}" if detail else "",
+                 f" · save {str(entry.get('sha256'))[:12]}" if entry.get("sha256") else "")
         del steps[:-KEEP_STEPS]
         self.worlds = {**{k: v for k, v in self.worlds.items() if k != world_id}, world_id: entry}
         while len(self.worlds) > KEEP_WORLDS:
@@ -164,6 +197,12 @@ class HandoverLog:
         self._seen.pop(world_id, None)
 
     # Reading --------------------------------------------------------------------------------------
+    def earlier(self, world_id):
+        """True when the world's last step is from before this run of Connect: it shows what happened then,
+        never what is happening now (final8: a failure from the night before read as current after an update)."""
+        last = self.last(world_id)
+        return last is not None and last["at"] < self.started
+
     def steps(self, world_id):
         return list((self.worlds.get(str(world_id).lower()) or {}).get("steps") or [])
 
@@ -175,7 +214,8 @@ class HandoverLog:
         return (self.worlds.get(str(world_id).lower()) or {}).get("side")
 
     def title(self, world_id):
-        return (self.worlds.get(str(world_id).lower()) or {}).get("title")
+        world_id = str(world_id).lower()
+        return (self.worlds.get(world_id) or {}).get("title") or getattr(self, "titles", {}).get(world_id)
 
     # Disk -----------------------------------------------------------------------------------------
     def _changed(self):
@@ -199,6 +239,10 @@ class HandoverLog:
             steps = [{"step": s["step"], "at": float(s["at"]), "detail": str(s.get("detail") or "")}
                      for s in entry["steps"] if isinstance(s, dict) and s.get("step") in STEP_WORDS
                      and isinstance(s.get("at"), (int, float))][-KEEP_STEPS:]
+            if steps and steps[-1]["step"] in UNDER_WAY:
+                # It was under way when Connect last closed, and nothing continues it now: it stopped
+                # (0.4.8: before, the panel showed it as still going, for good).
+                steps.append({"step": "failed", "at": steps[-1]["at"], "detail": CLOSED_MIDWAY})
             self.worlds[str(world_id).lower()] = {
                 "sha256": entry.get("sha256") if isinstance(entry.get("sha256"), str) else None,
                 "side": entry.get("side") if entry.get("side") in ("host", "crew") else None,

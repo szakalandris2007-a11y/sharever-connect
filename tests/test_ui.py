@@ -153,10 +153,24 @@ class ScreenTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         apply_theme(cls.app)
 
+    def tearDown(self):
+        # Widgets a test dropped are collected here, between tests, not by a garbage collection that
+        # happens to run inside Qt's event loop while one of them is getting an event: about one full run
+        # in four ended in an access violation that way (0.4.9).
+        import gc
+        gc.collect()
+        super().tearDown()
+
     def make(self, evidence, ready=True, state=ConnectionState.CONNECTED, account=None, folder=None, worlds=WORLD_LIST,
              social=None):
         folder = folder or Path(self.enterContext(TemporaryDirectory()))
         self.folder = folder
+        # These screens are checked with Windows' animations on. A CI runner has them off (Windows then asks
+        # for less motion, and moving bars stand still), so the PC's own setting never decides a test here.
+        from unittest.mock import patch
+        self.enterContext(patch("sharever_connect.platform.system_reduces_motion", return_value=False))
+        # Nor does this PC's free memory: Start asks first when it is low (memory_precheck, tested on its own).
+        self.enterContext(patch("sharever_connect.ark_hosting.memory_precheck", return_value=None))
         paths = Paths(folder)
         paths.create()
         self.log = Diagnostics(paths.logs / "connect.jsonl")
@@ -165,6 +179,7 @@ class ScreenTests(unittest.TestCase):
         self.prep = Preparation(folder / "hosting", ready)
         window = MainWindow(PreferencesStore(paths.state / "p.json"), self.log, device_session=Session(state, account),
                             preparation=self.prep, hosting=self.hosting, social=social)
+        self.addCleanup(self.dispose, window)   # runs last: after it is hidden
         self.addCleanup(window.tray.hide)
         self.addCleanup(window.hide)
         window.show()
@@ -172,6 +187,17 @@ class ScreenTests(unittest.TestCase):
         self.notes = []
         window.ctx.notifier.noted.connect(self.notes.append)
         return window
+
+    def dispose(self, window):
+        """Delete the window, not only hide it: a full run made hundreds of windows whose timers kept firing
+        into models and folders other tests had closed, and about one run in four ended in an access
+        violation (0.4.9)."""
+        from PySide6.QtCore import QEvent, QTimer
+        for timer in window.findChildren(QTimer):
+            timer.stop()
+        window.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        self.app.processEvents()
 
     def kinds(self):
         return [note.kind for note in self.notes]
@@ -271,7 +297,7 @@ class ScreenTests(unittest.TestCase):
         with patch("sharever_connect.window.install_after_exit", return_value=True) as install, \
                 patch.object(window, "finish_exit") as finish:
             self.offer_update(window, "ready")              # the download finished and checked out
-        install.assert_called_once_with(self.folder / "x.msi")
+        install.assert_called_once_with(self.folder / "x.msi", "a" * 64)
         finish.assert_called_once()
         self.assertFalse(window.update_requested)
 
@@ -457,7 +483,7 @@ class ScreenTests(unittest.TestCase):
         self.log.record(Event.DEVICE_CONNECTED)
         self.log.sink.flush()
         events = diagnostics_view.recent_events(Path(self.log.sink.baseFilename))
-        self.assertEqual(events[0][1], "This PC connected to Sharever")
+        self.assertTrue(events[0][1].startswith("This PC connected to Sharever"))   # repeats collapse to ×N
         view = window.views[4]
         view.refresh()
         self.assertIn("This PC connected to Sharever", view.events.text())
@@ -465,6 +491,28 @@ class ScreenTests(unittest.TestCase):
         report = QApplication.clipboard().text()
         self.assertIn("Sharever Connect", report)
         self.assertNotIn(str(self.prep.root), report)
+
+    def test_a_start_under_way_never_shows_the_review_note_or_attention(self):
+        from sharever_connect.command_worker import NEEDS_REVIEW
+        window = self.make(starting())
+        self.hosting.web_notice = NEEDS_REVIEW          # the last web command's end is unknown yet
+        window.open_view(HOSTING)
+        self.app.processEvents()
+        hosting = window.views[HOSTING]
+        hosting.refresh()
+        self.assertNotIn("couldn’t confirm", hosting.message.text())
+        self.assertIn("Loading", hosting.message.text())
+
+    def test_with_windows_animations_off_the_bar_stands_still(self):
+        from unittest.mock import patch
+        window = self.make(starting())
+        with patch("sharever_connect.platform.system_reduces_motion", return_value=True):
+            window.open_view(HOSTING)
+            self.app.processEvents()
+        hosting = window.views[HOSTING]
+        self.assertTrue(hosting.activity.isVisible())
+        self.assertFalse(hosting.activity.timer.isActive())   # reduced motion: no animation timer
+        self.assertIn("Usually ready in 1–2 min", hosting.eta.text())
 
     def test_starting_world_shows_eta_and_moving_bar(self):
         window = self.make(starting())
@@ -517,7 +565,8 @@ class ScreenTests(unittest.TestCase):
         with patch("sharever_connect.views.state._hardware", (16 * 2**30, 8)):
             home.first_start = None
             home.refresh()
-        self.assertEqual(home.hint.text(), "First start usually takes 1–3 min on this PC")
+        self.assertEqual(home.hint.text(), "A world usually starts in 1–3 min on this PC. The first start of a "
+                                           "world takes longer while its mods download.")
 
     def test_download_shows_speed_or_a_moving_bar(self):
         window = self.make(IDLE, ready=False)
@@ -1162,8 +1211,8 @@ class ScreenTests(unittest.TestCase):
                                 deleted_worlds=MagicMock(return_value=[]))
         texts = [item.text() for item in view.findChildren(QLabel)]
         self.assertIn("Crew Ragnarok", texts)
-        line = next(text for text in texts if "From sharever.app" in text)
-        self.assertIn("Not started yet", line)
+        line = next(text for text in texts if "Not started yet" in text)
+        self.assertNotIn("From sharever.app", line)   # two short lines (0.4.8 feedback): that is in Details
         self.assertIn("2 mods", line)
         info = next(item for item in view.findChildren(QLabel) if item.text() == line)
         self.assertIn("Structures Plus (731604991)", info.toolTip())
@@ -1218,26 +1267,45 @@ class ScreenTests(unittest.TestCase):
             forever.click()
         self.hosting.purge_deleted.assert_called_once_with(gone)
 
-    def test_host_page_names_the_server_process_and_shows_its_console(self):
+    def test_host_page_names_the_server_process_and_opens_its_log(self):
         window = self.make(LIVE)
-        self.hosting.console_visible = False
-        self.hosting.show_console = MagicMock(return_value=True)
+        self.hosting.server_log = MagicMock(return_value="LogInit: ServerAdminPassword=••••\nLoading map")
         page = window.views[HOSTING]
         page.refresh()
         self.assertIn("ShooterGameServer.exe", page.process_name.text())
-        self.assertEqual(page.console.text(), "Show server console")
-        with patch("sharever_connect.views.hosting.confirm", return_value=False) as asked:
+        self.assertEqual(page.console.text(), "Open server log")
+        with patch("sharever_connect.views.hosting.ServerLogDialog.exec", return_value=0):
             page.console.click()
-        self.assertIn("closing that window stops the server", asked.call_args.args[2])
-        self.hosting.show_console.assert_not_called()
-        with patch("sharever_connect.views.hosting.confirm", return_value=True):
-            page.console.click()
-        self.hosting.show_console.assert_called_once_with(True)
-        self.hosting.console_visible = True
+        self.hosting.server_log.assert_called()
+
+    def test_a_loading_world_offers_stop_starting_instead_of_save_and_stop(self):
+        from dataclasses import replace as changed
+
+        window = self.make(changed(LIVE, phase=Phase.RUNNING, players=0, query_verified=False, join_target=None))
+        self.hosting.stop_starting = MagicMock()
+        page = window.views[HOSTING]
         page.refresh()
-        self.assertEqual(page.console.text(), "Hide server console")
-        page.console.click()
-        self.hosting.show_console.assert_called_with(False)
+        self.assertTrue(page.stop_start.isVisibleTo(page))
+        self.assertFalse(page.stop.isVisibleTo(page))
+        with patch("sharever_connect.views.hosting.confirm", return_value=True) as asked:
+            page.stop_start.click()
+        self.assertIn("last save stays exactly as it is", asked.call_args.args[2])
+        self.hosting.stop_starting.assert_called_once_with()
+
+    def test_the_server_log_dialog_shows_the_log_and_any_reason_it_cant(self):
+        from sharever_connect.views.hosting import ServerLogDialog
+
+        hosting = MagicMock()
+        hosting.server_log.return_value = "Loading map"
+        dialog = ServerLogDialog(None, hosting)
+        self.assertEqual(dialog.text.toPlainText(), "Loading map")
+        from sharever_connect.preparation_io import PrepareError
+
+        hosting.server_log.side_effect = PrepareError("No world is running here.")
+        dialog.reload()
+        self.assertEqual(dialog.text.toPlainText(), "No world is running here.")
+        dialog.timer.stop()
+        dialog.deleteLater()
 
     def test_checkboxes_are_clearly_visible(self):
         sheet = self.app.styleSheet()

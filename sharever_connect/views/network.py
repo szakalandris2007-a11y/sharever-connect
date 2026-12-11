@@ -12,7 +12,7 @@ import time
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..components import (Activity, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
+from ..components import (Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
                           set_shown)
 from ..local import Event
 from .common import map_badge
@@ -157,7 +157,7 @@ def set_path(pill, path):
     elif path == "relay":
         pill.set("Relay", "neutral")
         pill.setToolTip(RELAY_TIP)
-    pill.setVisible(path in ("direct", "relay"))
+    show_if(pill, path in ("direct", "relay"))
 
 
 def can_leave(hosting):
@@ -211,21 +211,21 @@ class FirewallDialog(Dialog):
             self.set_state("asking")
         else:
             self.note.setText(FIREWALL_UNASKED)
-        self.note.setVisible(bool(self.note.text()))
+        show_if(self.note, bool(self.note.text()))
 
     def set_state(self, state):
         self.state = state
         asking = state == "asking"
         declined = state == "declined"
-        self.waiting.setVisible(asking)
-        self.activity.setVisible(asking)
-        self.declined.setVisible(declined)
-        self.confirm_button.setVisible(not declined)
+        show_if(self.waiting, asking)
+        show_if(self.activity, asking)
+        show_if(self.declined, declined)
+        show_if(self.confirm_button, not declined)
         self.confirm_button.setEnabled(not asking)
         self.retry.setEnabled(not asking)
         if self.cancel_button is not None:
             self.cancel_button.setText("Close" if declined else "Not now")
-        self.note.setVisible(bool(self.note.text()))
+        show_if(self.note, bool(self.note.text()))
 
 
 class FirewallPrompt(QObject):
@@ -330,27 +330,25 @@ class FirewallRow(QWidget):
 
 # Crew ----------------------------------------------------------------------------------------
 class MemberRow(QWidget):
+    """One crew member. Built once and then updated in place (0.4.8): pings change every few seconds, and a
+    rebuilt row flickered."""
+
     def __init__(self, member):
         super().__init__()
-        self.member = member
         layout = QHBoxLayout(self)
         layout.setContentsMargins(18, 10, 18, 10)
         layout.setSpacing(12)
-        word, tone = MEMBER_STATES.get(member.state, MEMBER_STATES["searching"])
-        self.dot = Dot(tone, 8)
-        self.dot.setAccessibleName(word)
+        self.dot = Dot("neutral", 8)
         layout.addWidget(self.dot)
         words = QVBoxLayout()
         words.setSpacing(1)
-        self.name = label(member.name, "row-title")
-        self.state = label(word, "small")
+        self.name = label("", "row-title")
+        self.state = label("", "small")
         title = QHBoxLayout()
         title.setSpacing(8)
         title.addWidget(self.name)
         self.host = Pill("Host", "neutral")
-        self.host.setToolTip(f"{member.name} hosts this world")
         self.host.setAccessibleName("Host")
-        self.host.setVisible(member.is_host)
         title.addWidget(self.host)
         title.addStretch()
         words.addLayout(title)
@@ -358,24 +356,41 @@ class MemberRow(QWidget):
         layout.addLayout(words, 1)
         self.warning = QLabel()
         self.warning.setPixmap(icon("Alert", "warning", 16).pixmap(16, 16))
+        layout.addWidget(self.warning)
+        self.loss = label("", "small")
+        layout.addWidget(self.loss)
+        self.ping = label("", "mono")
+        self.ping.setAccessibleName("Ping")
+        layout.addWidget(self.ping)
+        self.path = Pill("", "neutral")
+        layout.addWidget(self.path)
+        self.member = None
+        self.set_member(member)
+
+    def set_member(self, member):
+        if member == self.member:
+            return
+        self.member = member
+        word, tone = MEMBER_STATES.get(member.state, MEMBER_STATES["searching"])
+        self.dot.set_tone(tone)
+        self.dot.setAccessibleName(word)
+        self.name.setText(member.name)
+        self.state.setText(word)
+        self.host.setToolTip(f"{member.name} hosts this world")
+        show_if(self.host, member.is_host)
         detail = warnings_text(member)
         self.warning.setToolTip(detail)
         self.warning.setAccessibleName(f"Warning: {detail}" if detail else "")
-        self.warning.setVisible(bool(detail))
-        layout.addWidget(self.warning)
-        self.loss = label(loss_text(member.loss_percent), "small")
-        self.loss.setVisible(bool(self.loss.text()))
-        layout.addWidget(self.loss)
-        self.ping = label(ping_text(member.ping_ms), "mono")
-        self.ping.setAccessibleName("Ping")
-        self.ping.setVisible(bool(self.ping.text()))
-        layout.addWidget(self.ping)
-        self.path = Pill("", "neutral")
+        show_if(self.warning, bool(detail))
+        self.loss.setText(loss_text(member.loss_percent))
+        show_if(self.loss, bool(self.loss.text()))
+        self.ping.setText(ping_text(member.ping_ms))
+        show_if(self.ping, bool(self.ping.text()))
         set_path(self.path, member.path)
-        layout.addWidget(self.path)
         self.setToolTip(detail)
         self.setAccessibleName(" · ".join(part for part in (
-            member.name, "Host" if member.is_host else "", word, self.path.text.text() if self.path.isVisibleTo(self) else "",
+            member.name, "Host" if member.is_host else "", word,
+            self.path.text.text() if member.path in ("direct", "relay") else "",
             self.ping.text(), self.loss.text(), detail) if part))
 
 
@@ -422,14 +437,22 @@ class CrewCard(QWidget):
         self.summary.setText(f"{connected} connected")
         problem = world.problem or network.problem
         self.problem.setText(problem)
-        self.problem_box.setVisible(bool(problem))
-        self.empty.setVisible(not world.members)
+        show_if(self.problem_box, bool(problem))
+        show_if(self.empty, not world.members)
         if world.members == self.shown:
             return
+        same_people = ([line.member.name for line in self.members] == [m.name for m in world.members]
+                       and len(self.members) == len(world.members))
         self.shown = world.members
+        if same_people:
+            # Only pings, paths or states changed: update the rows where they are, nothing is rebuilt.
+            for line, member in zip(self.members, world.members):
+                line.set_member(member)
+            return
         while self.rows.count():
             item = self.rows.takeAt(0)
             if item.widget():
+                item.widget().hide()   # gone at once, not after the next paint
                 item.widget().deleteLater()
         self.members = []
         for member in world.members:
@@ -538,13 +561,13 @@ class VisitCard(QWidget):
             self.pill.set("Joining…", "warning")
             stage = self.ctx.hosting.join_stage
             self.meta.setText(stage.text(pending) if stage is not None else "Connecting to your friend’s PC…")
-            self.path.setVisible(False)
-            self.ping.setVisible(False)
-            self.problem.setVisible(False)
+            show_if(self.path, False)
+            show_if(self.ping, False)
+            show_if(self.problem, False)
             self.leave.setText("Cancel")
             self.leave.setEnabled(True)
             self.leave.setToolTip("Stop joining this world")
-            self.technical.setVisible(False)
+            show_if(self.technical, False)
             return
         if visit is None:
             return
@@ -564,18 +587,18 @@ class VisitCard(QWidget):
         path, ping = visit_link(visit)
         set_path(self.path, path)
         self.ping.setText(ping_text(ping))
-        self.ping.setVisible(bool(self.ping.text()))
+        show_if(self.ping, bool(self.ping.text()))
         problem = "" if settling else visit.problem
         if problem and visit.backend_error in SETTLING_CODES:
             problem += STUCK_HINT.format(host=host or "the host")
         self.problem.setText(problem)
-        self.problem.setVisible(bool(problem))
+        show_if(self.problem, bool(problem))
         leavable = can_leave(self.ctx.hosting)
         self.leave.setEnabled(leavable)
         self.leave.setToolTip("Leave this world. Your own world keeps running." if leavable else "Coming soon")
         lines = port_lines(visit, getattr(self.ctx.hosting, "join_target", None))
         self.ports.setText("\n".join(lines))
-        self.technical.setVisible(bool(lines))
+        show_if(self.technical, bool(lines))
 
 
 # Crew worlds ---------------------------------------------------------------------------------
@@ -601,11 +624,21 @@ def join_friend(ctx, world):
     join = getattr(hosting, "request_join_friend", None)
     if appearing_offline(ctx):
         return False
-    if target is None or not callable(join) or getattr(hosting, "joining", False):
+    network = getattr(hosting, "network", None)
+    here = str(getattr(network, "guest_world", None) or "").lower() == str(world.world_id).lower()
+    if target is None or not callable(join) or (getattr(hosting, "joining", False) and not here):
         return False
     from .mods import check_before_join
     if not check_before_join(ctx, world.world_id, world.name, ctx.window):
         return False
+    from ..map_access import MISSING, check_map
+    state, words = check_map(world.map, world.name)
+    if state == MISSING:
+        from ..components import Dialog
+        box = Dialog(ctx.window, "This PC’s ARK doesn’t have this map", words, confirm="Join anyway",
+                     cancel="Close")
+        if box.exec() != Dialog.DialogCode.Accepted:
+            return False
     started = bool(join(target))
     if started and hasattr(hosting, "changed"):
         hosting.changed.emit()
@@ -674,14 +707,15 @@ class CrewWorldsCard(QWidget):
         joining = bool(getattr(hosting, "joining", False))
         note = crew_error_text(model.error()) if model is not None else ""
         self.error.setText(note)
-        self.error.setVisible(bool(note))
-        self.empty.setVisible(not worlds)
-        self.empty_text.setVisible(not note)
+        show_if(self.error, bool(note))
+        show_if(self.empty, not worlds)
+        show_if(self.empty_text, not note)
         if tuple(worlds) != self.shown:
             self.shown = tuple(worlds)
             while self.rows.count():
                 item = self.rows.takeAt(0)
                 if item.widget():
+                    item.widget().hide()   # gone at once, not after the next paint
                     item.widget().deleteLater()
             self.joins = {}
             self.mods = {}
@@ -708,6 +742,10 @@ class CrewWorldsCard(QWidget):
         elif ctx is not None and appearing_offline(ctx):
             join.setEnabled(False)
             join.setToolTip(OFFLINE_JOIN)
+        elif ctx is not None and getattr(getattr(ctx, "hosting", None), "ark_client_open", False) is True:
+            from .web_worlds import ARK_OPEN
+            join.setEnabled(False)
+            join.setToolTip(ARK_OPEN)
         else:
             join.setEnabled(not joining)
             join.setToolTip("Finish joining the other world first" if joining else
@@ -822,14 +860,14 @@ class HandoffRow(QWidget):
         title, detail, tone = handoff_words(handoff)
         self.title.setText(title)
         self.detail.setText(detail)
-        self.detail.setVisible(bool(detail))
+        show_if(self.detail, bool(detail))
         self.dot.set_tone(tone)
         moving = handoff.stage == "handing_off" or (handoff.stage == "failed" and handoff.retrying)
-        self.activity.setVisible(moving and (not self.compact or handoff.retrying))
-        self.meter.setVisible(handoff.stage == "progress")
+        show_if(self.activity, moving and (not self.compact or handoff.retrying))
+        show_if(self.meter, handoff.stage == "progress")
         self.meter.set_value(handoff.done)
-        self.open.setVisible(handoff.stage == "ready" and handoff.role != "source")
-        self.retry.setVisible(handoff.stage == "failed")
+        show_if(self.open, handoff.stage == "ready" and handoff.role != "source")
+        show_if(self.retry, handoff.stage == "failed")
         self.retry.setEnabled(not handoff.retrying)
         self.retry.setToolTip("Connect is already trying again" if handoff.retrying else "Try the host change again now")
         self.setAccessibleName(" · ".join(part for part in (title, detail) if part))
@@ -863,7 +901,7 @@ class HandoffCard(QWidget):
         self.transfers = TransferList(ctx, compact=compact, worlds=self.handoff_worlds)
         layout.addWidget(self.transfers)
         self.replica = label("", "small")
-        self.replica.setVisible(False)
+        show_if(self.replica, False)
         layout.addWidget(self.replica)
 
     def handoff_worlds(self):
@@ -885,7 +923,7 @@ class HandoffCard(QWidget):
         set_shown(self, bool(handoffs) or safe)
         if not handoffs and not safe:
             return
-        self.transfers.setVisible(bool(handoffs))
+        show_if(self.transfers, bool(handoffs))
         if handoffs:
             self.transfers.refresh()
         while len(self.rows) < len(handoffs):
@@ -896,19 +934,19 @@ class HandoffCard(QWidget):
             self.rows.append(row)
         for index, row in enumerate(self.rows):
             shown = index < len(handoffs)
-            row.setVisible(shown)
+            show_if(row, shown)
             if index > 0:
                 line = self.list.itemAt(2 * index - 1).widget()
                 if line is not None:
-                    line.setVisible(shown)
+                    show_if(line, shown)
             if shown:
                 row.show_handoff(handoffs[index])
-        self.safe.setVisible(safe)
-        self.eyebrow.setVisible(safe or any(item.stage == "ready" for item in handoffs))
+        show_if(self.safe, safe)
+        show_if(self.eyebrow, safe or any(item.stage == "ready" for item in handoffs))
         sent, count = model.replica() if model is not None else (None, 0)
         text = replica_text(sent, count) if not self.compact else ""
         self.replica.setText(text)
-        self.replica.setVisible(bool(text))
+        show_if(self.replica, bool(text))
 
 
 # World copies --------------------------------------------------------------------------------
@@ -958,10 +996,10 @@ class TransferRow(QWidget):
         self.meter.set_value(item["bytes"] / item["size"] if item["size"] > 0 else None)
         self.meter.setAccessibleName(f"{self.title.text()} progress")
         self.detail.setText(transfer_detail(item))
-        self.detail.setVisible(bool(self.detail.text()))
+        show_if(self.detail, bool(self.detail.text()))
         failed = item["state"] == "failed"
         self.error.setText(item["error"] if failed else "")
-        self.error.setVisible(bool(self.error.text()))
+        show_if(self.error, bool(self.error.text()))
         self.setToolTip(transfer_tip(item))
         self.setAccessibleName(" · ".join(part for part in (
             self.title.text(), word, self.detail.text(), self.error.text()) if part))
@@ -984,7 +1022,7 @@ class TransferList(QWidget):
         self.list.setSpacing(8 if compact else 12)
         layout.addLayout(self.list)
         self.note = label(RELAY_COPY_NOTE, "small", wrap=True)
-        self.note.setVisible(False)
+        show_if(self.note, False)
         layout.addWidget(self.note)
         self.rows = {}            # (transfer, direction) -> TransferRow
         self.hide_timer = QTimer(self)
@@ -1014,7 +1052,7 @@ class TransferList(QWidget):
         else:
             for key, item in zip(keys, items):
                 self.rows[key].show_item(item)
-        self.note.setVisible(bool(items) and model is not None and model.relay(items))
+        show_if(self.note, bool(items) and model is not None and model.relay(items))
         set_shown(self, bool(items))
         wait = model.next_hide() if model is not None else None
         if wait is None:

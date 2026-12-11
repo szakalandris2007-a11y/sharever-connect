@@ -31,6 +31,8 @@ from typing import Callable, Sequence
 from .backend import Backend, BackendError
 from .client import DEFAULT_API, NetdClient, NetdError, network_home, read_token
 
+STATUS_FRESH = 0.5   # seconds the UI thread reuses netd's last /v1/status answer
+
 log = logging.getLogger("sharever_network")
 
 HOST_INTERVAL = 10.0       # a host must notice newly joining friends quickly
@@ -42,6 +44,8 @@ GUEST_WAIT_INTERVAL = 5.0  # a guest the site doesn't let in yet asks again soon
 GUEST_WAIT_CODES = ("forbidden", "not_running", "world_not_running", "not_announced")
 REANNOUNCE_INTERVAL = 1.0  # sharever.app missed this PC's announce: announce again almost at once
 READY_TIMEOUT = 15.0
+HUNG_AFTER = 8             # unanswered identity calls in a row (~16 s) before netd counts as hung
+REQUIRED_API = 3           # netd's "api" in /v1/status (targeted offers, probe, requests): an older one is replaced
 MAX_BACKOFF = 30.0
 STABLE_RESET = 300.0       # running this long resets the restart backoff
 BASE_UDP_PORT = 51888
@@ -146,8 +150,11 @@ class NetworkSupervisor:
         extra_args: Sequence[str] = (),
         reserved_ports: Sequence[int] = (),    # game ports this PC hosts on, e.g. (7777, 7778, 27015)
         on_change: Callable[[], None] | None = None,
+        strict_hosts: Callable[[], bool] | None = None,   # sharever.app names mayHost on every peer (2.12)
+        transfer_root: Path | str | None = None,  # the only folder netd offers files from or saves them into
     ):
         self.backend = backend
+        self.strict_hosts = strict_hosts
         self.name = name
         self.command = list(command) if command else [str(exe or default_exe())]
         self.home = Path(home) if home else None
@@ -155,12 +162,20 @@ class NetworkSupervisor:
         self.relay = relay
         self.base_port = base_port
         self.extra_args = list(extra_args)
+        if transfer_root is not None:
+            root = Path(transfer_root).resolve()
+            try:
+                root.mkdir(parents=True, exist_ok=True)   # netd refuses nothing for a missing root, but logs it
+            except OSError as e:
+                log.warning("couldn't create the transfer folder %s: %s", root, e)
+            self.extra_args += ["--transfer-root", str(root)]
         self.reserved_ports = sorted({int(p) for p in reserved_ports if 0 < int(p) < 65536})
         self.on_change = on_change
 
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._desired: dict[str, dict] = {}       # world id -> session wish, oldest first
+        self._peers_seen: dict[str, tuple] = {}   # world id -> (monotonic time, [{deviceId, mayHost}]) last listed
         self._active: set[str] = set()            # worlds netd currently carries
         self._next: dict[str, float] = {}         # world id -> next cycle time
         self._backend_errors: dict[str, str] = {}
@@ -182,6 +197,9 @@ class NetworkSupervisor:
         self._next_start = 0.0
         self._last_identity: dict | None = None
         self._last_status: dict | None = None
+        self._stale_tried = False
+        self._silent = 0                  # identity calls in a row that netd didn't answer
+        self.recoveries: list[str] = []   # what the supervisor set right, newest last (Diagnostics)
 
         self.state = "stopped"     # stopped | starting | running | restarting | error
         self.error: str | None = None
@@ -247,14 +265,36 @@ class NetworkSupervisor:
             raise NetdError("Sharever Network is not running; start() the world first")
         return client
 
-    def offer_file(self, world_id: str, path: str | os.PathLike) -> dict:
+    def ready(self, world_id: str) -> bool:
+        """True once netd runs and has joined ``world_id``'s network: only then can a file be offered or
+        fetched (0.4.8: copies asked for right after start() failed at once, read as "not online")."""
+        with self._lock:
+            client = self._client
+            wanted = world_id in self._desired
+        if client is None or self.state != "running" or not wanted:
+            return False
+        try:
+            raw = client.status()
+        except Exception:  # noqa: BLE001 - not ready yet
+            return False
+        sessions = raw.get("sessions") if isinstance(raw, dict) else None
+        return any(isinstance(item, dict) and item.get("worldId") == world_id for item in sessions or [])
+
+    def probe(self, world_id: str, sha256: str, request: bool = False) -> str:
+        """Device id of a member that offers ``sha256`` to this PC right now, or ""."""
+        with self._lock:
+            if world_id not in self._desired:
+                raise ValueError("start() this world first")
+        return self._require_client().probe(world_id, str(sha256).lower(), request)
+
+    def offer_file(self, world_id: str, path: str | os.PathLike, to: Sequence[str] | None = None) -> dict:
         """Source of a handover: make a snapshot file available to this world's members.
         Returns {"sha256", "size"}; the sha256 is what goes into snapshots/report and
         what the target passes to fetch_file. Blocks while the file is hashed."""
         with self._lock:
             if world_id not in self._desired:
                 raise ValueError("start() this world first")
-        return self._require_client().offer_file(world_id, str(Path(path).resolve()))
+        return self._require_client().offer_file(world_id, str(Path(path).resolve()), list(to) if to else None)
 
     def fetch_file(self, world_id: str, from_device_id: str | None, sha256: str, size: int,
                    dest_dir: str | os.PathLike) -> Path:
@@ -294,7 +334,16 @@ class NetworkSupervisor:
                 })
         return out
 
-    def status(self) -> dict:
+    def peers_seen(self, world_id: str, within: float = 180.0) -> list[dict] | None:
+        """The world's other PCs as sharever.app last listed them (announced, so online), or None when not
+        listed within ``within`` seconds. Each: {deviceId, mayHost (True/False/None)}."""
+        with self._lock:
+            seen = self._peers_seen.get(world_id)
+        if seen is None or time.monotonic() - seen[0] > within:
+            return None
+        return [dict(p) for p in seen[1]]
+
+    def status(self, cached: bool = False) -> dict:
         """/v1/status of netd plus a "supervisor" block. Safe to call from the UI thread."""
         with self._lock:
             client = self._client
@@ -313,17 +362,47 @@ class NetworkSupervisor:
             }
         st = None
         if client and self.state in ("running", "starting"):
-            try:
-                st = client.status()
-                with self._lock:
-                    self._last_status = st
-            except NetdError:
-                st = None
+            if cached:
+                # The UI thread never waits for netd (0.4.9: during a download each row asked netd itself,
+                # many times a second, and the app stuttered until it finished). It gets the last answer,
+                # at most STATUS_FRESH old; a fresh one is read on a thread of its own.
+                st = self._status_now(client)
+            else:
+                try:
+                    st = client.status()
+                    with self._lock:
+                        self._last_status, self._status_at = st, time.monotonic()
+                except NetdError:
+                    st = None
         if st is None:
             st = {"members": [], "session": None, "sessions": []}
         st = dict(st)
         st["supervisor"] = sup
         return st
+
+    def status_cached(self) -> dict:
+        """status() that never waits for netd: for the UI thread."""
+        return self.status(cached=True)
+
+    def _status_now(self, client) -> dict | None:
+        with self._lock:
+            last, at, reading = self._last_status, getattr(self, "_status_at", 0.0), getattr(self, "_reading", False)
+            stale = time.monotonic() - at >= STATUS_FRESH
+            if stale and not reading:
+                self._reading = True
+        if stale and not reading:
+            def read() -> None:
+                try:
+                    fresh = client.status()
+                    with self._lock:
+                        self._last_status, self._status_at = fresh, time.monotonic()
+                except NetdError:
+                    pass
+                finally:
+                    with self._lock:
+                        self._reading = False
+            threading.Thread(target=read, name="netd-status", daemon=True).start()
+        return last
 
     # ---------------------------------------------------------------- worker
 
@@ -397,7 +476,11 @@ class NetworkSupervisor:
             ident = client.identity()
         except NetdError as e:
             self._set(error=f"netd: {e}")
+            self._silent += 1
+            if self._silent >= HUNG_AFTER:
+                self._replace_hung()
             return 2.0
+        self._silent = 0
         self._last_identity = ident
         world, role = d["worldId"], d["role"]
         try:
@@ -491,12 +574,23 @@ class NetworkSupervisor:
         if ticket:
             session["relayTicket"] = ticket
         try:
+            strict = bool(self.strict_hosts()) if self.strict_hosts is not None else False
+        except Exception:  # never break the session over it: the old rule stays
+            strict = False
+        if strict:
+            # Contract 2.12: every peer carries mayHost, so netd refuses saves to a peer without it.
+            session["strictHosts"] = True
+        with self._lock:
+            self._peers_seen[d["worldId"]] = (time.monotonic(), [
+                {"deviceId": str(p.get("deviceId", ""))[:64], "mayHost": p.get("mayHost")}
+                for p in peers if isinstance(p, dict)][:16])
+        try:
             st = client.put_session(session)
         except NetdError as e:
             self._set(error=f"netd: {e}")
             return False
         with self._lock:
-            self._last_status = st
+            self._last_status, self._status_at = st, time.monotonic()
         errors = [s.get("error") for s in (st or {}).get("sessions") or [] if s.get("error")]
         self._set(state="running", error="; ".join(errors) or None)
         return True
@@ -585,7 +679,7 @@ class NetworkSupervisor:
                                     stderr=subprocess.STDOUT, env=env, creationflags=flags,
                                     preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None)
         except OSError as e:
-            self._fail(f"cannot start sharever-netd ({args[0]}): {e}")
+            self._fail(f"cannot start sharever-netd ({Path(args[0]).name}): {e} (code N01)")
             return False
         _bind_to_job(proc)
         self._proc, self._started_at = proc, time.monotonic()
@@ -600,22 +694,32 @@ class NetworkSupervisor:
                     return False
                 if "local API" in tail and self._try_adopt(home):
                     return True
-                self._fail(f"sharever-netd stopped at start: {tail.strip().splitlines()[-1] if tail.strip() else proc.returncode}")
+                if "local API" in tail and not self._stale_tried and self._stop_stale():
+                    self._stale_tried = True   # once per start: the port is free now, start the current one
+                    return False
+                last = tail.strip().splitlines()[-1] if tail.strip() else "no output"
+                self._fail(f"sharever-netd stopped at start (exit code {proc.returncode}): {last[:200]} (code N01)")
                 return False
             token = read_token(home)
             if token:
                 client = NetdClient(self.api, token)
                 try:
-                    client.status()
+                    level = int((client.status() or {}).get("api") or 0)
+                    if level < REQUIRED_API or proc.poll() is not None:
+                        # The answer came from an older netd that still holds the API port, not from the one
+                        # just started (that one exits with "local API … in use"): wait for it to say so.
+                        time.sleep(0.1)
+                        continue
                     with self._lock:
                         self._client = client
+                    self._stale_tried = False
                     self._set(state="starting", error=None)
                     return True
                 except NetdError:
                     pass
             time.sleep(0.1)
         self._kill_process()
-        self._fail("sharever-netd did not become ready")
+        self._fail(f"sharever-netd did not become ready in {READY_TIMEOUT:.0f} s (code N05)")
         return False
 
     def _try_adopt(self, home: Path) -> bool:
@@ -626,13 +730,46 @@ class NetworkSupervisor:
         client = NetdClient(self.api, token)
         try:
             client.identity()
-        except NetdError:
+            level = int((client.status() or {}).get("api") or 0)
+        except (NetdError, TypeError, ValueError):
             return False
-        log.info("using the sharever-netd that is already running")
+        if level < REQUIRED_API:
+            # An older netd (e.g. left running across an update) lacks what this Connect asks of it: copies
+            # would fail with errors that read like "the other PC isn't online". Replace it.
+            log.warning("an older sharever-netd is running (api %s, need %s); replacing it", level, REQUIRED_API)
+            return False
+        log.info("using the sharever-netd that is already running (api %s)", level)
         with self._lock:
             self._client, self._adopted = client, True
         self._set(state="starting", error=None)
         return True
+
+    def _replace_hung(self) -> None:
+        """netd runs but stopped answering its API: stop it, and the run loop starts a fresh one."""
+        log.warning("sharever-netd stopped answering; restarting it")
+        self._silent = 0
+        if self._adopted:
+            self._adopted, self._client = False, None
+            self._stop_stale()
+        else:
+            self._kill_process()
+        with self._lock:
+            self._active.clear()
+        self.recoveries = (self.recoveries + ["Sharever Network stopped answering and was restarted (code N04)"])[-5:]
+
+    def _stop_stale(self) -> bool:
+        keep = self._proc.pid if self._proc else None
+        try:
+            stopped = stop_stale_netd(self.api, Path(self.command[0]).name if self.command else "sharever-netd.exe",
+                                      keep)
+        except Exception:   # noqa: BLE001
+            log.exception("couldn't look for a stale sharever-netd")
+            return False
+        if stopped:
+            self._next_start = 0.0
+            self.recoveries = (self.recoveries + [f"Replaced an older Sharever Network that was still running "
+                                                  f"(code N02)"])[-5:]
+        return bool(stopped)
 
     def _fail(self, message: str) -> None:
         log.warning(message)
@@ -676,7 +813,76 @@ def _peer(p: dict) -> dict:
     ports = [int(x) for x in (p.get("ports") or []) if isinstance(x, int) and 1 <= x <= 65535][:8]
     if ports:
         out["ports"] = ports
+    if isinstance(p.get("mayHost"), bool):   # who may host the world: netd serves saves only to them
+        out["mayHost"] = p["mayHost"]
     return out
+
+
+def _listener_pid(port: int) -> int | None:
+    """The process that listens on 127.0.0.1:``port`` (TCP), or None. Windows only."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    iphlp = ctypes.WinDLL("iphlpapi")
+    size = wintypes.DWORD(0)
+    iphlp.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 3, 0)   # AF_INET, TCP_TABLE_OWNER_PID_LISTENER
+    buf = ctypes.create_string_buffer(size.value + 4096)
+    size = wintypes.DWORD(len(buf))
+    if iphlp.GetExtendedTcpTable(buf, ctypes.byref(size), False, 2, 3, 0) != 0:
+        return None
+    count = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD))[0]
+    rows = ctypes.cast(ctypes.addressof(buf) + 4, ctypes.POINTER(wintypes.DWORD * 6))
+    for i in range(count):
+        state, _addr, local_port, _raddr, _rport, pid = rows[i]
+        if ((local_port & 0xFF) << 8 | (local_port >> 8) & 0xFF) == port:
+            return int(pid)
+    return None
+
+
+def _image_name(pid: int) -> str:
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        name = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(name))
+        if not k32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+            return ""
+        return Path(name.value).name
+    finally:
+        k32.CloseHandle(handle)
+
+
+def stop_stale_netd(api: str, exe_name: str, keep: int | None = None) -> int:
+    """Stop the sharever-netd that holds this PC's local API (``api``, host:port) while Connect doesn't
+    drive it: left from an older version or an earlier run, e.g. across an update. Only that one process,
+    and only when its program is ``exe_name``. netd keeps no data of its own: game traffic and copies resume
+    once the current one runs. Returns how many were stopped (0 or 1). Windows only."""
+    if os.name != "nt":
+        return 0
+    import ctypes
+    try:
+        pid = _listener_pid(int(api.rsplit(":", 1)[1]))
+    except (ValueError, IndexError, OSError):
+        return 0
+    if not pid or pid in (keep, os.getpid()) or _image_name(pid).lower() != exe_name.lower():
+        return 0
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = k32.OpenProcess(0x0001 | 0x00100000, False, pid)   # PROCESS_TERMINATE | SYNCHRONIZE
+    if not handle:
+        return 0   # another Windows user's: not ours to stop
+    try:
+        if not k32.TerminateProcess(handle, 1):
+            return 0
+        k32.WaitForSingleObject(handle, 3000)
+    finally:
+        k32.CloseHandle(handle)
+    log.warning("stopped a stale sharever-netd (pid %s) that held the local API", pid)
+    return 1
 
 
 def _tail(path: Path, start: int) -> str:

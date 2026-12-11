@@ -432,9 +432,15 @@ class HostingTests(unittest.TestCase):
               patch.object(self.host, "_safe_firewall", return_value=True),
               patch.object(self.host, "_query", return_value=None),
               patch("sharever_connect.ark_hosting.hide_server_console"),
-              patch("sharever_connect.ark_hosting.time.time", return_value=500)):
+              patch("sharever_connect.ark_hosting.time.time", return_value=500),
+              # The first-start estimate depends on this PC's hardware (GitHub's runner expects a slower
+              # start): pin it, so 500 s is past "longer than usual" everywhere.
+              patch.object(self.host, "_expected_start", return_value=SimpleNamespace(high=100))):
             self.host.observe()
-        self.assertEqual(self.host.evidence.phase, Phase.ATTENTION)
+        # 0.4.9: a slow load is a start under way (no red "Needs attention"), with the slow-load note.
+        from sharever_connect.ark_hosting import SLOW_LOAD
+        self.assertEqual(self.host.evidence.phase, Phase.RUNNING)
+        self.assertTrue(self.host.evidence.message.startswith(SLOW_LOAD))
         self.assertTrue(self.host.evidence.process_running)
         self.assertIsNone(self.host.evidence.local_port)
 

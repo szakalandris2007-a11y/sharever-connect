@@ -7,7 +7,7 @@ from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..components import COLORS, SettingRow, Toggle, button, card, dialog, fold, hint, icon
+from ..components import COLORS, SETTINGS_INSET, SettingRow, Toggle, button, card, dialog, fold, hint, icon
 from ..device_protocol import AGENT_VERSION
 from ..pages import header, page
 from .common import LinkCard
@@ -150,7 +150,7 @@ class SettingsView(QWidget):
         self.controls = {}
 
         # Always in view: this version, and updates.
-        version, version_layout = card(spacing=0, margins=(0, 2, 0, 2))
+        version, version_layout = card(spacing=0, margins=(SETTINGS_INSET, 2, SETTINGS_INSET, 2))
         self.version_row = SettingRow(f"Sharever Connect {AGENT_VERSION}", "Free and community-driven · Windows")
         self.update_button = button("Update now", self.start_update, "primary")
         self.update_button.setAccessibleName("Update Sharever Connect")
@@ -205,6 +205,9 @@ class SettingsView(QWidget):
                 hosting_rows.append(self._crew_host_row())
             if ctx.ui is not None and ctx.hosting is not None:
                 hosting_rows.append(self._auto_stop_row(ctx.ui))
+                hosting_rows.append(self._server_window_row(ctx.ui))
+                if self._has_lid():
+                    hosting_rows.append(self._lid_row(ctx.ui))
                 hosting_rows.append(self._shutdown_row(ctx.ui))   # a sub-row: no divider above it
             self.sharing = Toggle("Steam Family Sharing")
             self.sharing.setChecked(prep.jobs.allow_steam_family_sharing)
@@ -217,7 +220,7 @@ class SettingsView(QWidget):
             layout.addWidget(fold("Hosting", hosting_rows))
 
             self.storage = SettingRow("Server storage", "", button("Change…", lambda: prep.choose_storage(self.window())))
-            self.storage.add(hint("The ARK server files take up about 40 GB. Moving them to another folder "
+            self.storage.add(hint("The ARK server files take up about 36 GB. Moving them to another folder "
                                   "copies everything once, which takes about 5–15 minutes on an SSD."))
             self.game = SettingRow("ARK installation", "")
             self.game.add(button("Scan again", prep.scan, "ghost"))
@@ -239,7 +242,7 @@ class SettingsView(QWidget):
                                button("Open", lambda: ctx.open_web("/releases"), "ghost", "External")))
         self.open_source = open_source_rows(self.open_url)
         more.extend(self.open_source)
-        layout.addWidget(fold("More", more))
+        layout.addWidget(fold("Help and about", more))
 
         remove = QWidget()
         remove_layout = QHBoxLayout(remove)
@@ -283,6 +286,36 @@ class SettingsView(QWidget):
         row_widget.add(self.auto_stop)
         row_widget.add(hint(AUTO_STOP_TIP))
         row_widget.title.setBuddy(self.auto_stop)
+        return row_widget
+
+    def _server_window_row(self, ui):
+        self.server_window = Toggle("Show the ARK server window while hosting")
+        self.server_window.setChecked(bool(getattr(ui, "server_window", False)))
+        self.server_window.toggled.connect(lambda value: ui.set(server_window=value))
+        row_widget = SettingRow("Show the ARK server window while hosting",
+                                "Off by default. When on, ARK's server window opens on this PC (it doesn't take "
+                                "the focus) instead of staying hidden. Turn it on if worlds get stuck loading on this PC. Applies "
+                                "from the next Start.", self.server_window)
+        row_widget.title.setBuddy(self.server_window)
+        return row_widget
+
+    @staticmethod
+    def _has_lid():
+        try:
+            from ..keep_awake import LidControl
+            return LidControl().present()
+        except Exception:   # noqa: BLE001
+            return False
+
+    def _lid_row(self, ui):
+        self.lid = Toggle("Keep running when the lid is closed while hosting")
+        self.lid.setChecked(getattr(ui, "lid_while_hosting", "ask") == "yes")
+        self.lid.toggled.connect(lambda value: ui.set(lid_while_hosting="yes" if value else "no"))
+        row_widget = SettingRow("Keep running when the lid is closed while hosting",
+                                "While a world runs here, closing the lid doesn’t put this laptop to sleep, so "
+                                "your friends can keep playing. Your own lid setting comes back when hosting ends.",
+                                self.lid)
+        row_widget.title.setBuddy(self.lid)
         return row_widget
 
     def _crew_host_row(self):
@@ -400,7 +433,7 @@ class SettingsView(QWidget):
         hosting = self.ctx.hosting
         window = self.ctx.window
         remove_connect(self.window(), hosting.active if hosting is not None else (lambda: False),
-                       window.finish_exit)
+                       window.finish_exit, ctx=self.ctx)
 
     def refresh(self):
         prep = self.ctx.preparation

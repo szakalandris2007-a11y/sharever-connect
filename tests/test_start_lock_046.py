@@ -111,7 +111,8 @@ class ListTests(unittest.TestCase):
         self.web.load()
         self.replies.append([listed()])    # the 2.10 list, loaded again after the refusal, still says stopped
         self.web.start(self.web.worlds[0])
-        self.assertEqual(self.toasts[0][0], "Anna is starting Crew Island right now")
+        self.assertEqual(self.web.blocked["title"], "Anna’s PC is starting Crew Island")   # one card, no toast
+        self.assertEqual(self.toasts, [])
         world = self.web.worlds[0]
         self.assertEqual(world["status"], "starting")
         self.assertFalse(self.web.play_button(world).isEnabled())

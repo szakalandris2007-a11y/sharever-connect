@@ -195,6 +195,44 @@ class LaunchTests(unittest.TestCase):
                          ("True", "False", "True"))
         self.assertNotIn("ShowFloatingDamageText", values)                     # not chosen: the INI's own
 
+    def test_the_server_window_setting_decides_how_ark_is_launched(self):
+        import subprocess
+        for shown, mode in ((False, subprocess.SW_HIDE), (True, ark_hosting.SW_SHOWNOACTIVATE)):
+            with self.subTest(shown=shown):
+                temporary = self.enterContext(tempfile.TemporaryDirectory())
+                host = ArkHosting(Path(temporary) / "host.json", lambda _: None, protection=Mirror())
+                host.window_shown = lambda: shown          # read at each launch, not when Connect started
+                world = World(KEY, "TheIsland", "Island", temporary)
+                launched = {}
+
+                class Stop(Exception):
+                    pass
+
+                def popen(arguments, **kwargs):
+                    launched.update(kwargs)
+                    raise Stop
+
+                with patch.multiple(ark_hosting, take_ports=MagicMock(return_value=(MagicMock(), 21000, 22100, 24100)),
+                                    check_disk=MagicMock(), save_stamp=MagicMock(return_value=()),
+                                    own_world_directory=MagicMock(), edit_server_settings=MagicMock()), \
+                        patch.object(ark_hosting.firewall, "ensure_rules"), \
+                        patch.object(ark_hosting.subprocess, "Popen", side_effect=popen), \
+                        self.assertRaises(Stop):
+                    host._launch(world, Path(temporary) / "server.exe")
+                info = launched["startupinfo"]
+                self.assertEqual(info.wShowWindow, mode)
+                self.assertTrue(info.dwFlags & subprocess.STARTF_USESHOWWINDOW)
+                self.assertTrue(launched["creationflags"] & subprocess.CREATE_NEW_CONSOLE)
+                self.assertFalse(launched["creationflags"] & subprocess.CREATE_NO_WINDOW)
+                if shown:   # the window prints ARK's log: its console keeps its own output
+                    for stream in ("stdin", "stdout", "stderr"):
+                        self.assertIsNone(launched.get(stream))
+                    self.assertFalse(info.dwFlags & subprocess.STARTF_USESTDHANDLES)
+                else:
+                    for stream in ("stdin", "stdout", "stderr"):
+                        self.assertEqual(launched[stream], subprocess.DEVNULL)
+        self.assertEqual(ark_hosting.launch_report([], False, False, shown=True)["window"], "shown")
+
 
 class HeartbeatTests(unittest.TestCase):
     def test_the_heartbeat_says_only_whether_there_is_a_password(self):

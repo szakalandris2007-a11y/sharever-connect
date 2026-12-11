@@ -3,6 +3,8 @@
 import base64
 import hashlib
 import json
+import logging
+import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -22,7 +24,7 @@ MAJOR = _CONTRACT["contract"]
 # checked-in v2.2 export. Connect offers them only to a server that answers with contractMinor >= 3.
 MINOR = max(_CONTRACT["contractMinor"], 3)
 ADMIN_MINOR = 3
-AGENT_VERSION = "0.4.6"
+AGENT_VERSION = "0.4.9"
 COMMAND_ENDPOINTS = ("commands/claim", "commands/progress", "commands/result", "commands/reconcile")
 ENDPOINTS = ("pair/start", "pair/redeem", "heartbeat", "credential/rotate", "worlds/report", "snapshots/report",
              "worlds/players", *COMMAND_ENDPOINTS)
@@ -90,6 +92,8 @@ SAVE_FINGERPRINT = {
                    "savedAt": {"type": "string", "maxLength": 40}},
 }
 _REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["latestSave"] = SAVE_FINGERPRINT
+# Contract 2.12: true only on the save a world stopped with, sent with that latestSave by the PC that hosted it.
+_REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["finalSave"] = {"type": "boolean"}
 _REPORTED["properties"]["replicas"] = {
     "type": "object", "maxProperties": 50, "propertyNames": _REPORTED["properties"]["worlds"]["propertyNames"],
     "additionalProperties": SAVE_FINGERPRINT}
@@ -268,7 +272,18 @@ def _credential_reason(raw):
     return reason if reason in ("revoked", "expired") else None
 
 
+_log = logging.getLogger("sharever_connect.device_protocol")
+_WORD = re.compile(r"[a-z_]{1,40}")
+
+
 def decode_reply(endpoint, status, headers, raw, now):
+    """The checked reply. Every call leaves one log line: endpoint, HTTP status and error code (never a body)."""
+    reply = _decode_reply(endpoint, status, headers, raw, now)
+    _log.info("%s %s %s", endpoint, status, reply.error or "ok")
+    return reply
+
+
+def _decode_reply(endpoint, status, headers, raw, now):
     if len(raw) > CLAIM_RESPONSE_LIMIT:
         return Reply(status, error="protocol_error")
     server_date = http_date(headers.get("date"))
@@ -300,6 +315,10 @@ def decode_reply(endpoint, status, headers, raw, now):
                                           or (status, error) == (413, "invalid_request")):
                 return Reply(status, error=error, retry_after=retry_after, server_date=server_date,
                              reason=_credential_reason(raw))
+            if isinstance(error, str) and _WORD.fullmatch(error) and error not in _CONTRACT["errors"] and 400 <= status < 500:
+                # A newer site's error word (0.4.8): keep it, so the caller says "couldn't" instead of
+                # treating the whole contract as broken.
+                return Reply(status, error=error, retry_after=retry_after, server_date=server_date)
     except (ValueError, ProtocolError, RecursionError):
         pass
     return Reply(status, error="protocol_error")

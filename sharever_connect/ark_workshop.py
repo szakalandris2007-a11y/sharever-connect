@@ -15,7 +15,8 @@ from .ark_studio_config import MOD_ID
 from .ark_worlds import read_record, write_record
 from .game_discovery import ASE_CLIENT, safe_component
 from .preparation_io import PrepareError, check_cancel, run_tool
-from .server_preparation import Progress, _bootstrap, _check_path, _plain, _require_space, steam_tool_path
+from .server_preparation import (Progress, _bootstrap, _check_path, _plain, _require_space, steam_reason,
+                                 steam_tool_path, with_retries)
 from .steam_vdf import read_vdf
 
 GIB = 1024**3
@@ -223,6 +224,7 @@ class Workshop:
         self.intent = state / "mod-pending.json"
         self.verified = {}   # mod id -> (stat signature, receipt): no full re-hash while nothing changed
         self.on_activity = None   # called about every 2 seconds while Steam downloads (progress for the UI)
+        self.sleep = time.sleep   # between tries after Steam's connection dropped (tests make it instant)
 
     def _receipt(self, number):
         return self.state / f"mod-{number}.json"
@@ -285,9 +287,14 @@ class Workshop:
         completed = False
         last_space_check = 0.0
 
+        said = []   # SteamCMD's error lines, for a plain reason when it fails
+
         def watch(line):
             nonlocal completed
             completed |= bool(re.match(rf"Success\. Downloaded item {number}(?:\b|\s)", line, re.I))
+            if line.startswith("ERROR!") or "state is 0x" in line or "failure" in line.lower():
+                said.append(line[:200])
+                del said[:-20]
 
         def verify_space():
             nonlocal last_space_check
@@ -299,16 +306,29 @@ class Workshop:
                     self.on_activity()
             return False
 
-        with steam_tool_path(self.install) as root:
-            code = run_tool(root / "steamcmd/steamcmd.exe", [
-                "+@ShutdownOnFailedCommand", "1", "+@NoPromptForPassword", "1", "+login", "anonymous",
-                "+workshop_download_item", ASE_CLIENT, number, *(() if prior else ("validate",)), "+quit",
-            ], cancel, watch, timeout=3600, silent_timeout=600, activity=verify_space)
-        download = self.downloaded(number)
-        if code or not completed or download is None:
-            raise PrepareError(f"Steam couldn’t download mod {number}. Check that it’s still public on the Steam "
-                               "Workshop, then try again.")
-        source, version = download
+        def attempt():
+            nonlocal completed
+            completed = False
+            said.clear()
+            with steam_tool_path(self.install) as root:
+                code = run_tool(root / "steamcmd/steamcmd.exe", [
+                    "+@ShutdownOnFailedCommand", "1", "+@NoPromptForPassword", "1", "+login", "anonymous",
+                    "+workshop_download_item", ASE_CLIENT, number, *(() if prior else ("validate",)), "+quit",
+                ], cancel, watch, timeout=3600, silent_timeout=600, activity=verify_space)
+            download = self.downloaded(number)
+            if code or not completed or download is None:
+                kind, reason = steam_reason(said, self.install, 512 * 1024**2) if code or said else (None, "")
+                if kind is not None:
+                    error = PrepareError(f"Steam couldn’t download mod {number}. {reason}")
+                else:
+                    error = PrepareError(f"Steam couldn’t download mod {number}. Check that it’s still public on "
+                                         "the Steam Workshop, then try again.")
+                error.kind = kind
+                raise error
+            return download
+
+        # A dropped Steam connection (sleep, Wi-Fi) is tried again: SteamCMD continues where it stopped.
+        source, version = with_retries(attempt, cancel, report, sleep=self.sleep)
         if prior and prior["version"] == version:
             report(Progress("Up to date", detail=number))
             return prior

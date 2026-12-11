@@ -250,6 +250,68 @@ class SupervisorTests(unittest.TestCase):
         finally:
             s.close()
 
+    def _old_netd(self, api, level):
+        import os, subprocess
+        env = dict(os.environ, SHAREVER_NETWORK_HOME=str(self.tmp), FAKE_NETD_API=str(level))
+        proc = subprocess.Popen([sys.executable, FAKE, "serve", "--api", api, "--port", "51999"], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        host, port = api.rsplit(":", 1)
+
+        def listening():
+            with socket.socket() as probe:
+                return probe.connect_ex((host, int(port))) == 0
+
+        wait_for(listening)
+        return proc
+
+    @unittest.skipUnless(sys.platform == "win32", "stopping a stale netd is Windows-only")
+    def test_an_older_netd_left_running_across_an_update_is_replaced(self):
+        """final8 laptop: an older Sharever Network kept the local API; Connect must not use it."""
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(self.tmp, b)
+        old = self._old_netd(s.api, level=2)
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running", timeout=30)
+            assert old.wait(10) is not None                       # the old one is gone
+            starts = calls(self.tmp, "start")
+            assert len({c["pid"] for c in starts}) >= 2           # the old one, then the current one(s)
+            assert {c["pid"] for c in calls(self.tmp, "put")} <= {starts[-1]["pid"]}   # only the new one serves
+            assert s.status()["api"] == 3
+            assert any("code N02" in r for r in s.recoveries)
+        finally:
+            s.close()
+
+    def test_a_current_netd_left_running_is_used(self):
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(self.tmp, b)
+        old = self._old_netd(s.api, level=3)
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running", timeout=30)
+            assert old.poll() is None                            # adopted, not stopped
+            assert s.recoveries == []
+        finally:
+            s.close()
+            old.kill()
+
+    def test_a_netd_that_stops_answering_is_restarted(self):
+        mock.patch.object(sup_mod, "HUNG_AFTER", 2).start()
+        self.addCleanup(mock.patch.stopall)
+        b = FakeBackend(peers=[GUEST_PEER])
+        s = make(self.tmp, b)
+        try:
+            s.start(WORLD, "host", ports=[7777])
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running")
+            (self.tmp / "hang").write_text("1")                   # alive, but its API never answers
+            wait_for(lambda: any("code N04" in r for r in s.recoveries), timeout=60)
+            (self.tmp / "hang").unlink()
+            wait_for(lambda: len({c["pid"] for c in calls(self.tmp, "start")}) == 2, timeout=30)
+            wait_for(lambda: s.status()["supervisor"]["state"] == "running", timeout=30)
+        finally:
+            s.close()
+
     def test_busy_udp_port_moves_to_next(self):
         tmp_path = self.tmp
         setenv("FAKE_NETD_UDP_FREE_FROM", "51890")

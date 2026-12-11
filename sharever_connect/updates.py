@@ -28,7 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import ed25519
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from .device_protocol import AGENT_VERSION
 
 UPDATE_URL = "https://sharever.app/connect-update.json"
@@ -45,6 +47,15 @@ _CMD_UNSAFE = set('"%&^|<>!\r\n')
 
 class UpdateError(ValueError):
     pass
+
+
+def verify(public, message, signature):
+    """Ed25519 by the maintained ``cryptography`` library (security program v2.0, P0-6): True when it holds."""
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes(public)).verify(bytes(signature), bytes(message))
+        return True
+    except (InvalidSignature, ValueError, TypeError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -112,11 +123,11 @@ def parse_manifest(data, public=PUBLIC_KEY):
             or not isinstance(signature, str) or not HEX128.fullmatch(signature)
             or not isinstance(notes, str) or len(notes) > 2000 or CONTROL.search(notes)):
         raise UpdateError("The update information isn't valid.")
-    if not ed25519.verify(public, signed_text(version, size, sha256, url), bytes.fromhex(signature)):
+    if not verify(public, signed_text(version, size, sha256, url), bytes.fromhex(signature)):
         raise UpdateError("The update isn't signed by Sharever.")
     notes_signature = doc.get("notesSignature")
     if not (isinstance(notes_signature, str) and HEX128.fullmatch(notes_signature)
-            and ed25519.verify(public, notes_text(version, notes, doc.get("sections")), bytes.fromhex(notes_signature))):
+            and verify(public, notes_text(version, notes, doc.get("sections")), bytes.fromhex(notes_signature))):
         return Update(version, url, size, sha256)   # unsigned or changed notes are never shown
     from .views.feed import FeedError, parse_sections
     try:
@@ -141,21 +152,39 @@ def file_matches(path, update):
         return False
 
 
-def install_after_exit(msi, pid=None):
-    """Start the install of ``msi`` once this Connect (``pid``) has exited. Returns False if it can't."""
+def install_after_exit(msi, sha256, pid=None):
+    """Start the install of ``msi`` once this Connect (``pid``) has exited. Returns False if it can't.
+
+    The file is checked again at the moment it is installed, not only after the download (security program
+    v2.0, P0-6): PowerShell opens it so nobody may change or delete it, hashes that open file, and runs
+    Windows Installer while still holding it. A file swapped after the download never installs."""
     msi = Path(msi)
-    if _CMD_UNSAFE & set(str(msi)) or not msi.is_file():
+    sha256 = str(sha256 or "").lower()
+    if _CMD_UNSAFE & set(str(msi)) or "'" in str(msi) or not HEX64.fullmatch(sha256) or not msi.is_file():
         return False
     pid = os.getpid() if pid is None else pid
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     powershell = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    wait = f"Wait-Process -Id {int(pid)} -Timeout 300 -ErrorAction SilentlyContinue"
-    encoded = base64.b64encode(wait.encode("utf-16-le")).decode("ascii")
-    commands = [f'"{powershell}" -NoProfile -NonInteractive -EncodedCommand {encoded}',
-                "ping -n 3 127.0.0.1 >nul",   # a moment more for Sharever Network to close
-                f'"{system / "msiexec.exe"}" /i "{msi}" /passive /norestart SC_RELAUNCH=1']
-    subprocess.Popen(f'"{system / "cmd.exe"}" /d /c "{" & ".join(commands)}"',
+    encoded = base64.b64encode(install_script(msi, sha256, pid, system / "msiexec.exe").encode("utf-16-le"))
+    subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                      "-EncodedCommand", encoded.decode("ascii")],
                      cwd=str(system), close_fds=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
     return True
+
+
+def install_script(msi, sha256, pid, msiexec):
+    """The PowerShell that waits for Connect, then checks and installs ``msi`` in one go (install_after_exit)."""
+    return "\n".join([
+        f"Wait-Process -Id {int(pid)} -Timeout 300 -ErrorAction SilentlyContinue",
+        "Start-Sleep -Seconds 2",   # a moment more for Sharever Network to close
+        f"$file = [System.IO.File]::Open('{msi}', 'Open', 'Read', 'Read')",
+        "try {",
+        "  $hash = -join ([System.Security.Cryptography.SHA256]::Create().ComputeHash($file) | "
+        "ForEach-Object { $_.ToString('x2') })",
+        f"  if ($hash -ne '{sha256}') {{ exit 3 }}",
+        f"  Start-Process -FilePath '{msiexec}' -ArgumentList '/i', '\"{msi}\"', '/passive', '/norestart', "
+        "'SC_RELAUNCH=1' -Wait",
+        "} finally { $file.Dispose() }",
+    ])

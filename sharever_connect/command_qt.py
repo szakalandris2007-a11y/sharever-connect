@@ -1,5 +1,7 @@
 """Qt bridge for web commands using the same worker as local hosting."""
 
+import logging
+from pathlib import Path
 import sqlite3
 import threading
 import time
@@ -8,13 +10,19 @@ import uuid
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QMessageBox
 
-from .command_execution import INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
+from .command_execution import ALREADY_STOPPED, INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
 from .command_journal import CommandJournal
 from .ark_hosting import Phase
 from .command_worker import NEEDS_REVIEW, CommandWorker
+from .event_log import correlation
 from .social import PRESENCE_MINOR as PASSWORD_MINOR
+FINAL_SAVE_MINOR = 12   # contract 2.12: worlds[id].finalSave lifts the wait for a stopped world's final save
 
 STARTED = "The world is running and ready to join."
+UNSTARTED = "Connect closed before the world finished starting. Nothing was lost: start it again."
+UNSTARTED_CRASHED = "The server closed before the world finished starting. Your saves are safe: start it again."
+SETTLE_AFTER = 45
+PROMPT_LIMIT = 10 * 60   # seconds the "Download the ARK server files?" question waits for an answer      # seconds after launch before an unconfirmed start is judged (the server is found by then)
 # What the heartbeat says about the web world running on this PC, by hosting phase.
 PROCESS = {Phase.STARTING: "starting", Phase.RUNNING: "starting", Phase.READY: "running", Phase.PLAYING: "running",
            Phase.SAVING: "running", Phase.STOPPING: "stopping", Phase.CRASHED: "crashed"}
@@ -24,11 +32,21 @@ STOPPED_REPORT_SECONDS = 600
 from . import uninstall
 from .handover import HandoverWorker, thread_runner
 from .crew_hosting import CrewHosting
-from .replication import ReplicaSender, ReplicaStore
+from .replication import ReplicaSender, ReplicaStore, reported_replicas
 from .save_reports import SaveReports
 from .handover_log import HandoverLog
 from .preparation_io import PrepareError
 from .server_preparation import GIB, MIN_FREE, RECEIPT, windows_supported
+
+log = logging.getLogger("sharever_connect.commands")
+
+
+def start_failure(kind, outcome):
+    """{"step", "reason", "at"} when a step of a start (prepare, apply, start) didn't succeed, else None."""
+    from .views.start_steps import KIND_STEPS
+    if kind not in KIND_STEPS or outcome.state == "succeeded":
+        return None
+    return {"step": KIND_STEPS[kind], "reason": outcome.detail or "", "at": time.time()}
 
 
 class CommandJobs(QObject):
@@ -56,7 +74,9 @@ class CommandJobs(QObject):
             if not windows_supported():
                 return
             self.journal = CommandJournal(path)
+            self.journal.recover_interrupted()   # cut off at the last close: settled below or once idle
             self.journal.settle_interrupted(SAFE_TO_FAIL, INTERRUPTED, time.time())
+            self.opened_at, self.unstarted_checked = time.monotonic(), 0.0
             self.hosting.engine.mark_superseded(self.journal.superseded())
             self.hosting.engine.mark_web_deleted(self.journal.deleted())
         except (OSError, sqlite3.Error, PrepareError):
@@ -67,6 +87,9 @@ class CommandJobs(QObject):
             return
         self.worker = CommandWorker(self.journal, device, self.dispatch, self.available, self.warning)
         folder = path.parent / "handover"
+        # Save copies carry the server password: this folder is for this Windows user only (L14, 0.4.8).
+        from .private_folder import make_private
+        make_private(folder)
         self.replicas = ReplicaStore(folder / "replicas")
         self.handovers = HandoverWorker(self.journal, device, hosting.engine, transport, folder,
                                         lambda: self.preparation.root, self._handover_submit,
@@ -82,18 +105,38 @@ class CommandJobs(QObject):
                                 transport=transport, spawn=thread_runner(self.handover_done.emit),
                                 folder=folder / "crew")
         self.crew.sender = self.replication
+        # Half-written save copies a crash or a cut transfer left behind (0.4.9): gone after a day.
+        import threading
+        from .save_storage import sweep_orphans
+        backups = getattr(getattr(self, "preparation", None), "root", None)
+        threading.Thread(target=sweep_orphans, args=([folder, Path(backups) / "studio" / "backups"
+                                                      if backups else None],),
+                         name="sharever-sweep", daemon=True).start()
+        self.crew.jobs = self   # the by-hand tools and resets reach the command worker and the network from here
         # sharever.app lists a world's saves only from these reports: crew PCs learn of a new save this way, and
         # the host learns that its crew has it (save_reports).
         self.reports = SaveReports(device, folder / "save-reports.json", on_change=self._handover_changed)
         self.replication.reports = self.reports
         self.crew.reports = self.reports
-        # Every step of each save handover, for the Save handover panel and its notifications. A pull thread
+        # Every step of each save handover, for the Save copies panel and its notifications. A pull thread
         # writes to it too: the UI hears of it on the next tick (_handover_changed only marks it).
         self.handover_log = HandoverLog(folder / "handover-log.json", on_change=self._handover_changed)
         self._handover_dirty = False
         self.replication.log = self.crew.log = self.reports.log = self.handover_log
         if getattr(window, "ctx", None) is not None:
             window.ctx.crew = self.crew
+        # Nothing stays stuck: a self-check every 30 s (and at the first tick) sets right what it finds.
+        from .watchdog import Watchdog, busy_check, crew_check, network_check, visit_check
+        self.watchdog = Watchdog()
+        self.watchdog.add("network", network_check(lambda: getattr(transport, "link", None)))
+        self.watchdog.add("copies", crew_check(lambda: self.crew))
+        self.watchdog.add("visit", visit_check(lambda: getattr(transport, "link", None),
+                                               lambda: getattr(getattr(hosting, "evidence", None), "network", None)))
+        self.watchdog.add("busy", busy_check(lambda: self.replication, lambda: self.reports,
+                                             lambda: next((getattr(v, "web", None) for v in getattr(window, "views", ())
+                                                           if getattr(v, "web", None) is not None), None)))
+        if getattr(window, "ctx", None) is not None:
+            window.ctx.watchdog = self.watchdog
         hosting.handover_retry = self.handovers.retry
         hosting.handover_safe = self.handovers.safe_to_shutdown
         self.finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
@@ -107,7 +150,7 @@ class CommandJobs(QObject):
         self.timer.start()
         device.on_heartbeat = self.heartbeat
         device.reported_worlds = self.reported_worlds
-        device.reported_replicas = self.replicas.fingerprints
+        device.reported_replicas = lambda: reported_replicas(self.replicas, self.replication)
         device.command_worker_enabled = True
         device.extra_features = self.handovers.features
 
@@ -139,8 +182,10 @@ class CommandJobs(QObject):
 
         def run():
             try:
-                result, error = work(), None
+                with correlation(uuid.uuid4().hex):   # one id for the lines of this handover step
+                    result, error = work(), None
             except Exception as failure:  # reported on the UI thread, never raised there
+                log.warning("A handover step failed (%s)", type(failure).__name__)
                 result, error = None, failure
             self.handover_done.emit(done, result, error)
 
@@ -191,6 +236,29 @@ class CommandJobs(QObject):
         except sqlite3.Error:
             self.worker.fault()
 
+    def _settle_unstarted(self):
+        """An unconfirmed web start while nothing runs or starts here: it failed. Telling sharever.app lifts
+        its lock on the world (TEST2, 0.4.8): before, a start cut off by a restart blocked it for good."""
+        now = time.monotonic()
+        if now - getattr(self, "opened_at", now) < SETTLE_AFTER or now - self.unstarted_checked < 30:
+            return
+        evidence, device = getattr(self.hosting, "evidence", None), self.worker.device.command_identity
+        # Nothing runs here: stopped, or the server closed on its own (crashed, needs attention).
+        if (device is None or self.worker.work is not None or getattr(self.hosting, "busy", True)
+                or evidence is None or evidence.process_running is not False
+                or evidence.phase not in (Phase.STOPPED, Phase.CRASHED, Phase.ATTENTION)):
+            return
+        self.unstarted_checked = now
+        try:
+            settled = self.journal.settle_unstarted(device, UNSTARTED if evidence.phase is Phase.STOPPED
+                                                    else UNSTARTED_CRASHED, time.time())
+            settled += self.journal.settle_idle(device, {"world.stop": ALREADY_STOPPED, "other": INTERRUPTED},
+                                                time.time())
+            if settled:
+                self.worker.pending = max(1, self.worker.pending)
+        except sqlite3.Error:
+            self.worker.fault()
+
     def _report_changes(self):
         """A web world that starts, stops or crashes here reaches sharever.app within seconds."""
         if self.worker.closed:
@@ -225,7 +293,11 @@ class CommandJobs(QObject):
             if (now - stopped < STOPPED_REPORT_SECONDS and world not in worlds and world.lower() not in self.fences
                     and not self.hosting.engine.web_deleted(world)):
                 crashed = evidence is not None and evidence.phase is Phase.CRASHED
-                worlds[world] = {"process": "crashed" if crashed else "stopped", "appliedRevision": revision}
+                # "stopped" goes out only together with the final save (0.4.8): until it is packed the
+                # site hears "stopping", so no crew PC continues from the save before it.
+                holding = not crashed and self._holding(world)
+                worlds[world] = {"process": "crashed" if crashed else "stopping" if holding else "stopped",
+                                 "appliedRevision": revision}
         if self.fence_identity == self.worker.device.command_identity is not None:
             # Every other web world this PC hosts is stopped: sharever.app squares a world it still
             # shows as running with that (contract 2.6), e.g. after Connect or Windows restarted.
@@ -238,6 +310,11 @@ class CommandJobs(QObject):
                     continue
                 if (getattr(world, "managed_epoch", None) is None or world_id in worlds or world_id == running
                         or world_id in self.fences or self.hosting.engine.web_deleted(world_id) or len(worlds) >= 32):
+                    continue
+                if self._holding(world_id):
+                    # Stopped here before its final save was packed (Connect closed in between): "stopping"
+                    # until it is, never "stopped" with the save before it.
+                    worlds[world_id] = {"process": "stopping"}
                     continue
                 worlds[world_id] = {"process": "stopped"}
                 self._latest_save(worlds[world_id], world_id, world.managed_epoch)
@@ -259,9 +336,28 @@ class CommandJobs(QObject):
                     continue
                 entry = worlds.get(world_id)
                 if (entry is not None and "latestSave" not in entry and world_id not in self.fences
-                        and getattr(world, "managed_epoch", None)):
+                        and getattr(world, "managed_epoch", None) and entry.get("process") != "stopping"):
                     self._latest_save(entry, world_id, world.managed_epoch)
+                minor = self.worker.device.site_minor
+                if (entry is not None and entry.get("process") == "stopped" and "latestSave" in entry
+                        and type(minor) is int and minor >= FINAL_SAVE_MINOR
+                        and entry["latestSave"].get("hostEpoch") == getattr(world, "managed_epoch", None)
+                        and self.replication.final_ready(world_id, world.managed_epoch)):
+                    # Contract 2.12: this is the save the world stopped with, from the PC that hosted it at
+                    # the current epoch. Only this lifts sharever.app's wait for the final save.
+                    entry["finalSave"] = True
         return worlds
+
+    def _holding(self, world_id):
+        """True while the world stopped here but its final save isn't packed yet (replication.final_pending).
+        Only for a site that keeps crew copies (2.7): without them no crew PC could continue it anyway."""
+        if getattr(self.worker.device, "crew_replicas", False) is not True:
+            return False
+        try:
+            return bool(self.replication.final_pending(world_id))
+        except Exception:   # noqa: BLE001  never stop the heartbeat
+            logging.getLogger("sharever_connect.replication").exception("The final save couldn’t be checked")
+            return True
 
     def _latest_save(self, entry, world_id, epoch):
         """Add this PC's newest save of the world it hosts at ``epoch`` (contract 2.7, crewReplicas)."""
@@ -273,12 +369,16 @@ class CommandJobs(QObject):
 
     def tick(self):
         self.worker.tick()
+        if not self.worker.closed:
+            self.watchdog.tick()
         self._report_changes()
         evidence = getattr(self.hosting, "evidence", None)
         if evidence is not None and evidence.phase in (Phase.READY, Phase.PLAYING) and not self.worker.closed:
             self._settle_started()
             if self.hosting.web_notice == NEEDS_REVIEW:
                 self.warning("")  # the world came up after all, and sharever.app gets the late result
+        elif not self.worker.closed:
+            self._settle_unstarted()
         self.ticks += 1
         if self.ticks % 4 == 0 and not self.worker.closed:
             try:
@@ -290,15 +390,15 @@ class CommandJobs(QObject):
             run = getattr(self.hosting.engine, "run", None)
             self.replication.seed_tick(getattr(run, "world", None) if evidence.process_running else None)
             self.reports.tick()
+            link = getattr(getattr(self.replication, "transport", None), "link", None)
+            if link is not None and callable(getattr(link, "tick", None)):
+                link.tick()   # held saves take turns when there are more than free slots
         if self._handover_dirty or (self.handover_log.live and self.ticks % 2 == 0):
             self._handover_dirty = False
             changed = getattr(self.hosting, "changed", None)
             if changed is not None:
                 changed.emit()
-        if self.install_prompt is not None:
-            prompt, work = self.install_prompt
-            if self.worker.closed or work.lease.is_set():
-                prompt.reject()
+        self._expire_prompt()
         work = self.worker.work
         progress = work.lease.snapshot() if work and not self.worker.closed else None
         kind = work.claim.kind if work and not self.worker.closed else None
@@ -320,6 +420,16 @@ class CommandJobs(QObject):
         if self.hosting.submit(verify, action=True):
             self.next_fence_attempt = time.monotonic() + 10
 
+    def _expire_prompt(self):
+        """Unanswered for PROMPT_LIMIT, the download question closes and the request ends ("not approved in
+        time") instead of holding the world's start for good while it waits (0.4.8)."""
+        if self.install_prompt is None:
+            return
+        prompt, work = self.install_prompt
+        if (self.worker.closed or work.lease.is_set()
+                or time.monotonic() - getattr(self, "prompt_opened", time.monotonic()) > PROMPT_LIMIT):
+            prompt.reject()
+
     def warning(self, message):
         self.hosting.web_notice = message
         self.hosting.changed.emit()
@@ -329,6 +439,10 @@ class CommandJobs(QObject):
             return
         self.hosting.web_progress = None
         self.hosting.web_kind = None
+        failure = start_failure(work.claim.kind, outcome)
+        if failure is not None:
+            failure["worldId"] = getattr(work.claim.scope, "world_id", None)
+            self.hosting.start_failure = failure   # the start card shows where it stopped (views.worlds)
         self.warning(outcome.detail)
         self.worker.complete(work, outcome)
         if work.claim.kind == "world.prepare" and outcome.state == "succeeded":
@@ -340,6 +454,14 @@ class CommandJobs(QObject):
 
     def reserving_host(self):
         return self.worker is not None and self.worker.work is not None
+
+    def stop_start(self):
+        """Stop starting: end the web start under way here (preparing or loading). True when there was one."""
+        work = self.worker.work if self.worker is not None else None
+        if work is None or work.claim.kind not in ("world.prepare", "world.start"):
+            return False
+        work.lease.stop_by_user()
+        return True
 
     def dispatch(self, work):
         if not self.available():
@@ -362,6 +484,7 @@ class CommandJobs(QObject):
             )
             prompt.setDefaultButton(QMessageBox.StandardButton.No)
             self.install_prompt = (prompt, work)
+            self.prompt_opened = time.monotonic()
             prompt.finished.connect(lambda answer: self._installation_answer(work, root, manual, answer))
             prompt.open()
             return True
@@ -377,7 +500,10 @@ class CommandJobs(QObject):
             self._finish(work, Outcome("rejected", "The request timed out. Press Start in Connect to try "
                                                    "again."))
         elif answer != QMessageBox.StandardButton.Yes.value:
-            self._finish(work, Outcome("rejected", "The ARK server download wasn’t approved on this PC."))
+            late = time.monotonic() - getattr(self, "prompt_opened", time.monotonic()) > PROMPT_LIMIT
+            self._finish(work, Outcome("rejected", "Nobody approved the ARK server download on this PC in time. "
+                                                   "Press Start again when you’re at it." if late else
+                                       "The ARK server download wasn’t approved on this PC."))
         elif not self._execute(work, root, manual, allow_install=True):
             self._finish(work, Outcome("rejected", "Connect is busy with another server task. Try again in a "
                                                    "moment."))
@@ -391,8 +517,13 @@ class CommandJobs(QObject):
 
         def run():
             try:
-                outcome = execution.perform(work.claim, work.payload, work.lease, allow_install=allow_install)
+                with correlation(work.claim.command_id, world=getattr(work.claim.scope, "world_id", None),
+                                 device=work.device):
+                    log.info("%s started", work.claim.kind)
+                    outcome = execution.perform(work.claim, work.payload, work.lease, allow_install=allow_install)
+                    log.info("%s ended: %s", work.claim.kind, outcome.state or "uncertain")
             except Exception:
+                log.exception("%s couldn’t finish", work.claim.kind)
                 outcome = Outcome(None, "Connect couldn’t confirm whether that worked. Check the world’s status on "
                                         "sharever.app.")
             self.finished.emit(work, outcome)

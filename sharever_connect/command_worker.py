@@ -18,6 +18,13 @@ _TRANSIENT = {"connection_lost", "rate_limited", "protocol_error"}
 PROGRESS_EVERY = 30      # seconds between lease renewals while a command runs
 PROGRESS_AT_LEAST = 120  # never longer than this without telling sharever.app, even after a refusal
 LOCAL_GRACE = 60         # begun work keeps a local lease this far ahead while Sharever can't be reached
+# Work that needs this PC to be the world's host right now (security program v2.0, P0-1). Saving, stopping,
+# downloads and settings are safe to finish offline; a start isn't: sharever.app may hand the world to
+# another PC meanwhile, and two hosts of one world must never run. Offline for longer than OFFLINE_AUTHORITY,
+# a start stops safely (the last save is untouched) instead of renewing its own lease forever.
+AUTHORITY_KINDS = ("world.start",)
+OFFLINE_AUTHORITY = 180
+TICK_GAP = 30            # seconds between two ticks that mean the PC was asleep: it gets a fresh window
 
 
 @dataclass
@@ -29,6 +36,7 @@ class Work:
     deadline: float
     begun: bool = False
     next_lease: float = 0
+    confirmed: float = 0     # when sharever.app last renewed this work's lease (monotonic)
 
     def message(self):
         return {"contract": 2, "commandId": self.claim.command_id, "claimToken": self.claim.token}
@@ -51,6 +59,7 @@ class CommandWorker:
         self.not_before = {}
         self.reports = {}
         self.closed = False
+        self.last_tick = None
 
     def close(self):
         self.closed = True
@@ -124,6 +133,10 @@ class CommandWorker:
     def _tick(self):
         current = self.device.command_identity
         work = self.work
+        now = self.now()
+        if work is not None and self.last_tick is not None and now - self.last_tick > TICK_GAP:
+            work.confirmed = max(work.confirmed, now)   # woke from sleep: time to reconnect before judging
+        self.last_tick = now
         if work and not work.begun and (current != work.device or self.now() >= work.deadline
                                         or self.journal.blocker(work.device, work.claim.scope)):
             work.lease.cancel()
@@ -132,9 +145,13 @@ class CommandWorker:
         elif work and work.begun:
             if self.journal.blocker(work.device, work.claim.scope):
                 work.lease.cancel()  # the world moved to a newer host or revision: stop here
+            elif work.claim.kind in AUTHORITY_KINDS and self.now() - work.confirmed > OFFLINE_AUTHORITY:
+                if not getattr(work.lease, "authority_lost", False):
+                    work.lease.authority_lost = True   # Execution stops the start safely (command_execution)
+                    work.lease.cancel()
             elif self.now() >= work.deadline - LOCAL_GRACE / 2:
-                # Begun work is never cut off by a missed renewal or a lost link: stopping a download or a
-                # start halfway helps nobody. It finishes, and its result is reported (late if need be).
+                # Begun work that is safe to finish isn't cut off by a missed renewal or a lost link: stopping
+                # a download or a save halfway helps nobody. It finishes, and its result is reported late.
                 work.deadline = self.now() + LOCAL_GRACE
                 work.lease.renew(work.deadline)
         if current is None or current != self.identity or self.clock is None or self.inflight:
@@ -197,7 +214,7 @@ class CommandWorker:
             return
         lease = Lease(self.now)
         lease.renew(deadline)
-        self.work = Work(self.identity, claim, payload, lease, deadline)
+        self.work = Work(self.identity, claim, payload, lease, deadline, confirmed=self.now())
 
     def _progress(self, work, reply):
         if self.work is not work:
@@ -226,6 +243,7 @@ class CommandWorker:
             return
         if work.lease.is_set() or self.device.command_identity != work.device:
             return
+        work.confirmed = self.now()
         work.deadline = self._deadline(expiry, reply)
         work.lease.renew(work.deadline)
         work.next_lease = self.now() + min(PROGRESS_EVERY, max(2, (work.deadline - self.now()) / 3))

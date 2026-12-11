@@ -339,12 +339,29 @@ func shareWorld(a, b *relayMember, now time.Time) bool {
 	return false
 }
 
+// relayAuthMode refuses an open relay unless asked for by name: a production relay without its key would
+// forward anybody's traffic (security program v2.0, P0-2).
+func relayAuthMode(keyFile string, insecureOpen bool) error {
+	switch {
+	case keyFile != "" && insecureOpen:
+		return errors.New("--auth-key-file and --insecure-open exclude each other")
+	case keyFile == "" && !insecureOpen:
+		return errors.New("--auth-key-file is required (use --insecure-open only for local development)")
+	}
+	return nil
+}
+
 func cmdRelay(args []string) int {
 	fs := flag.NewFlagSet("relay", flag.ExitOnError)
 	listen := fs.String("listen", ":3478", "UDP address to serve relay and STUN on")
 	rate := fs.Float64("rate-mbit", 20, "per-member forwarding limit in Mbit/s")
-	keyFile := fs.String("auth-key-file", "", "shared sharever.app key (hex); when set, only members with a valid ticket may use the relay")
+	keyFile := fs.String("auth-key-file", "", "shared sharever.app key (hex): only members with a valid ticket may use the relay (required)")
+	insecure := fs.Bool("insecure-open", false, "development only: run without tickets, so anyone may use the relay")
 	_ = fs.Parse(args)
+	if err := relayAuthMode(*keyFile, *insecure); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		return 2
+	}
 	var authKey []byte
 	if *keyFile != "" {
 		k, err := loadRelayKey(*keyFile)

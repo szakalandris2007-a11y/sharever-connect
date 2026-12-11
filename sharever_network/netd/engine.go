@@ -52,6 +52,9 @@ type EngineConfig struct {
 	Reserved []uint16
 	// Tests only: accept 127.0.0.1 endpoints so two engines can meet on one machine.
 	AllowLoopback bool
+	// TransferRoot: the only folder files may be offered from or downloaded into (Connect's handover
+	// folder). Empty: any absolute path (tests, older Connect). Links and junctions below it are refused.
+	TransferRoot string
 }
 
 // PeerSpec is one member as sharever.app reports it (connect_network_peers).
@@ -62,6 +65,10 @@ type PeerSpec struct {
 	PublicKey   string   `json:"publicKey"`
 	Endpoints   []string `json:"endpoints"`
 	Ports       []uint16 `json:"ports,omitempty"`
+	// MayHost is sharever.app's word on whether this PC may host the world (crew that can host). Offered
+	// saves go only to PCs with MayHost true. nil: refused when the session is StrictHosts (sharever.app
+	// speaks 2.12, which always says); otherwise (an older sharever.app) the old rule, any member of the world.
+	MayHost *bool `json:"mayHost,omitempty"`
 }
 
 // SessionSpec is what Connect pushes with PUT /v1/session.
@@ -76,11 +83,16 @@ type SessionSpec struct {
 	Peers   []PeerSpec `json:"peers"`
 	// Relay ticket from sharever.app's network/announce answer (SHT1.…); needed when the relay requires tickets.
 	RelayTicket string `json:"relayTicket,omitempty"`
+	// StrictHosts: sharever.app names mayHost on every peer (contract 2.12), so a peer without it may not
+	// fetch an offered save. Connect sets it from the site's contract minor.
+	StrictHosts bool `json:"strictHosts,omitempty"`
 }
 
 type member struct {
 	spec      PeerSpec // as listed by the first session that has this member
 	worlds    []string
+	mayHost   map[string]*bool // by world id: PeerSpec.MayHost as that world's session lists it
+	strict    map[string]bool  // by world id: that world's session is StrictHosts
 	key       Key
 	addr      netip.Addr
 	endpoints []string
@@ -120,7 +132,9 @@ type Engine struct {
 	members  map[Key]*member
 	fwds     map[string]*fwdState // by world id
 	offers   map[string]*offer    // by sha256
+	requests map[string]saveRequest // "sha device" -> a member asked for a file this PC doesn't offer it
 	fetches  map[string]*fetchJob // by sha256
+	idleTest time.Duration        // tests only: replaces fetchIdleLimit
 	localEPs []string
 	started  time.Time
 	probes   map[[8]byte]sentProbe
@@ -139,7 +153,7 @@ func NewEngine(cfg EngineConfig, priv Key, name string) (*Engine, error) {
 	}
 	e := &Engine{cfg: cfg, priv: priv, pub: priv.Public(), name: name,
 		members: map[Key]*member{}, sessions: map[string]*SessionSpec{}, fwds: map[string]*fwdState{},
-		offers: map[string]*offer{}, fetches: map[string]*fetchJob{}, probes: map[[8]byte]sentProbe{},
+		offers: map[string]*offer{}, requests: map[string]saveRequest{}, fetches: map[string]*fetchJob{}, probes: map[[8]byte]sentProbe{},
 		stop: make(chan struct{}), started: time.Now()}
 	e.self = OverlayAddress(e.pub)
 
@@ -148,7 +162,7 @@ func NewEngine(cfg EngineConfig, priv Key, name string) (*Engine, error) {
 		return nil, fmt.Errorf("start network: %w", err)
 	}
 	e.tnet = tnet
-	e.bind = NewRelayBind(conn.NewDefaultBind(), cfg.Relay, e.pub)
+	e.bind = NewRelayBind(newInnerBind(), cfg.Relay, e.pub)
 	allow := func(k Key) bool {
 		if cfg.ForceRelay {
 			return false
@@ -382,9 +396,11 @@ func (e *Engine) ClearSession(worldID string) {
 // reconcileLocked makes WireGuard peers and game forwarders match all sessions.
 func (e *Engine) reconcileLocked() error {
 	type want struct {
-		spec   PeerSpec
-		worlds []string
-		eps    []string
+		spec    PeerSpec
+		worlds  []string
+		eps     []string
+		mayHost map[string]*bool
+		strict  map[string]bool
 	}
 	wanted := map[Key]*want{}
 	for _, w := range e.order {
@@ -398,10 +414,12 @@ func (e *Engine) reconcileLocked() error {
 			}
 			cur := wanted[k]
 			if cur == nil {
-				cur = &want{spec: p}
+				cur = &want{spec: p, mayHost: map[string]*bool{}, strict: map[string]bool{}}
 				wanted[k] = cur
 			}
 			cur.worlds = append(cur.worlds, w)
+			cur.mayHost[w] = p.MayHost
+			cur.strict[w] = e.sessions[w].StrictHosts
 			for _, ep := range p.Endpoints {
 				if !slices.Contains(cur.eps, ep) {
 					cur.eps = append(cur.eps, ep)
@@ -411,6 +429,25 @@ func (e *Engine) reconcileLocked() error {
 	}
 	if len(wanted) > maxPeers {
 		return fmt.Errorf("%w: at most %d friends in total", errSession, maxPeers)
+	}
+	// Network addresses come from a 16-bit hash of the key, so two keys can share one. The tunnel routes an
+	// address to one peer only, and saves are served by address: on a collision every peer that may not
+	// host a world (or that collides with this PC) is left out, so it can never pose as one that may.
+	byAddr := map[netip.Addr][]Key{}
+	for k := range wanted {
+		byAddr[OverlayAddress(k)] = append(byAddr[OverlayAddress(k)], k)
+	}
+	for addr, keys := range byAddr {
+		if len(keys) < 2 && addr != e.self {
+			continue
+		}
+		for _, k := range keys {
+			w := wanted[k]
+			if addr == e.self || !mayHostAll(w.worlds, w.mayHost, w.strict) {
+				delete(wanted, k)
+				e.cfg.Logf("%s left out: its network address collides with another member", peerLabel(k))
+			}
+		}
 	}
 	var cfg strings.Builder
 	for k := range e.members {
@@ -439,7 +476,7 @@ func (e *Engine) reconcileLocked() error {
 				m.next, m.tried = 0, time.Now()
 			}
 		}
-		m.spec, m.endpoints, m.worlds = spec, eps, w.worlds
+		m.spec, m.endpoints, m.worlds, m.mayHost, m.strict = spec, eps, w.worlds, w.mayHost, w.strict
 		if m.next >= len(eps) {
 			m.next = 0
 		}
@@ -767,7 +804,7 @@ type SessionStatus struct {
 
 func (e *Engine) Status() Status {
 	id := e.Identity()
-	st := Status{Version: version, Mode: "mirror", Adapter: adapterName, Name: e.name,
+	st := Status{Version: version, API: apiLevel, Mode: "mirror", Adapter: adapterName, Name: e.name,
 		Address: e.self.String(), Network: Overlay.String(), Members: []MemberStatus{}, Sessions: []SessionStatus{},
 		PublicKey: id.PublicKey, Endpoints: id.Endpoints, RelayRegistered: id.RelayUp, RelayRejected: id.RelayNo,
 		UptimeSec: int64(time.Since(e.started).Seconds())}
@@ -822,6 +859,7 @@ func (e *Engine) Status() Status {
 	}
 	sort.Slice(st.Members, func(i, j int) bool { return st.Members[i].Address < st.Members[j].Address })
 	st.Transfers = e.transferStatus()
+	st.Requests = e.requestStatus()
 	sort.Slice(st.Transfers, func(i, j int) bool {
 		return st.Transfers[i].SHA256+st.Transfers[i].Direction < st.Transfers[j].SHA256+st.Transfers[j].Direction
 	})
@@ -902,3 +940,7 @@ func autoPortMap(remote []uint16, avoid map[uint16]bool) []PortMap {
 	}
 	return out
 }
+
+// newInnerBind makes the engine's UDP socket: on every interface in netd, on loopback in tests (no
+// firewall prompt for the test binary).
+var newInnerBind = conn.NewDefaultBind

@@ -5,6 +5,8 @@ Standard library only. All calls go to 127.0.0.1 and never through a proxy.
 
 from __future__ import annotations
 
+import base64
+import ctypes
 import json
 import os
 import urllib.error
@@ -35,11 +37,55 @@ def network_home() -> Path:
     return Path.home() / ".config" / "Sharever" / "Network"
 
 
+class _Blob(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_uint32), ("data", ctypes.c_void_p)]
+
+
+class TokenDPAPI:
+    """Windows DPAPI (current user, never a prompt) with netd's label for api-token (netd/secrets.go)."""
+
+    entropy = b"Sharever Network netd api-token v1"
+
+    def protect(self, data: bytes) -> bytes:
+        return self._call(data, decrypt=False)
+
+    def unprotect(self, data: bytes) -> bytes:
+        return self._call(data, decrypt=True)
+
+    def _call(self, data: bytes, *, decrypt: bool) -> bytes:
+        if os.name != "nt":
+            raise OSError("DPAPI is Windows-only")
+        source, salt = ctypes.create_string_buffer(data, len(data)), ctypes.create_string_buffer(self.entropy)
+        incoming = _Blob(len(data), ctypes.addressof(source))
+        entropy = _Blob(len(self.entropy), ctypes.addressof(salt))
+        result = _Blob()
+        crypt32 = ctypes.windll.crypt32
+        call = crypt32.CryptUnprotectData if decrypt else crypt32.CryptProtectData
+        try:
+            if not call(ctypes.byref(incoming), None, ctypes.byref(entropy), None, None, 1, ctypes.byref(result)):
+                raise OSError("DPAPI refused")
+            return ctypes.string_at(result.data, result.length)
+        finally:
+            ctypes.memset(source, 0, len(source))
+            if result.data:
+                ctypes.memset(result.data, 0, result.length)
+                ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(result.data))
+
+
+DPAPI_PREFIX = "dpapi:"
+
+
 def read_token(home: Path | None = None) -> str | None:
+    """netd's API token: "dpapi:<base64>" (DPAPI, this Windows user) or, from an older netd, in the clear."""
     try:
         token = ((home or network_home()) / "api-token").read_text(encoding="ascii").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
+    if token.startswith(DPAPI_PREFIX):
+        try:
+            token = TokenDPAPI().unprotect(base64.b64decode(token[len(DPAPI_PREFIX):], validate=True)).decode("ascii")
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
     return token if len(token) >= 32 else None
 
 
@@ -94,9 +140,19 @@ class NetdClient:
         from urllib.parse import quote
         self._call("DELETE", "/v1/session" + (f"?worldId={quote(world_id, safe='')}" if world_id else ""))
 
-    def offer_file(self, world_id: str, path: str) -> dict:
-        """-> {"sha256", "size"}; hashing a large file takes a moment."""
-        return self._call("POST", "/v1/transfers/offer", {"worldId": world_id, "path": path}, timeout=120.0)
+    def offer_file(self, world_id: str, path: str, to: list[str] | None = None) -> dict:
+        """-> {"sha256", "size"}; hashing a large file takes a moment. ``to``: only these device ids may fetch it."""
+        body = {"worldId": world_id, "path": path}
+        if to:
+            body["to"] = [str(device) for device in to][:16]
+        return self._call("POST", "/v1/transfers/offer", body, timeout=120.0)
+
+    def probe(self, world_id: str, sha256: str, request: bool = False) -> str:
+        """The device id of a member that offers ``sha256`` to this PC now, or "" (none moves any of it).
+        ``request``: also ask the members that have it to send it (Start pressed here)."""
+        reply = self._call("POST", "/v1/transfers/probe", {"worldId": world_id, "sha256": sha256,
+                                                           "request": bool(request)}, timeout=40.0)
+        return str((reply or {}).get("from") or "") if isinstance(reply, dict) else ""
 
     def fetch_file(self, world_id: str, from_peer: str, sha256: str, size: int, dest_path: str) -> dict:
         return self._call("POST", "/v1/transfers/fetch", {

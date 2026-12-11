@@ -297,11 +297,19 @@ class NetworkLinkTests(unittest.TestCase):
         self.link.host(WORLD_ID, 7777, 27015)
         self.assertTrue(self.link.copy_world(FRIEND))
         self.assertEqual(self.factory.supervisor.calls[-1], ("start", FRIEND, "guest", [], None))
-        self.assertFalse(self.link.copy_world("another"))          # one at a time
+        # Several crews' copies at once (0.4.8: a stopped world's offer held the only slot for hours).
+        self.assertTrue(self.link.copy_world("another"))
+        self.assertEqual(self.factory.supervisor.calls[-1], ("start", "another", "guest", [], None))
+        self.assertTrue(self.link.copy_world("third"))
+        self.assertFalse(self.link.copy_world("fourth"))           # host + 3 copies: Sharever Network's limit
+        self.assertFalse(self.link.visiting())
+        self.link.end_copy("third")
+        self.link.end_copy("another")
         self.link.end_copy(FRIEND)
         self.assertEqual(self.factory.supervisor.calls[-1], ("stop", FRIEND, False))
         self.link.join(FRIEND, (7777, 7778, 27015), "17777=7777,17778=7778,27016=27015")
         self.assertFalse(self.link.copy_world(WORLD_ID))           # never next to a visit
+        self.assertTrue(self.link.visiting())
         calls = len(self.factory.supervisor.calls)
         self.assertTrue(self.link.copy_world(FRIEND))              # the visit itself carries the copy
         self.link.end_copy(FRIEND)

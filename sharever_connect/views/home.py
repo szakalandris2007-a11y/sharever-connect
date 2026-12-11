@@ -34,6 +34,9 @@ class HomeView(QWidget):
         outer.addWidget(widget)
         _, self.summary, actions = header(layout, "Home", " ")
 
+        from .welcome import WelcomeCard
+        self.welcome = WelcomeCard(ctx)
+        layout.addWidget(self.welcome)
         from .holiday import HolidayCard
         self.holiday = HolidayCard(ctx)
         layout.addWidget(self.holiday)
@@ -95,7 +98,7 @@ class HomeView(QWidget):
             tiles.setColumnStretch(column, 1)
         self.this_pc = Collapsible("This PC", tiles_body)
         layout.addWidget(self.this_pc)
-        layout.addStretch()
+        layout.addStretch(1)   # spare height goes below the cards, never into them (a wide, tall window)
 
         for source in (ctx.hosting, ctx.preparation):
             if source is not None:
@@ -284,7 +287,7 @@ class HomeView(QWidget):
             elif prep.ready:
                 self.files.set("Ready to host", "ARK server checked and good to go", "success")
             else:
-                self.files.set("Not downloaded", "Only needed to host worlds (about 40 GB)", "neutral")
+                self.files.set("Not downloaded", "Only needed to host worlds (about 36 GB)", "neutral")
         else:
             self.game.set("Not available", "", "neutral")
             self.files.set("Not available", "", "neutral")

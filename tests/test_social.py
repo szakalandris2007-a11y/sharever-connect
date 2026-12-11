@@ -290,6 +290,14 @@ class QtCase(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         apply_theme(cls.app)
 
+    def tearDown(self):
+        # Widgets a test dropped are collected here, between tests, not by a garbage collection that
+        # happens to run inside Qt's event loop while one of them is getting an event: about one full run
+        # in four ended in an access violation that way (0.4.9).
+        import gc
+        gc.collect()
+        super().tearDown()
+
     def settle(self, model, timeout=5):
         deadline = time.monotonic() + timeout
         while (model.busy or model.loading) and time.monotonic() < deadline:
@@ -400,7 +408,7 @@ class ModelTests(QtCase):
         self.fake.fail["request_world"] = SocialError("fenced", 409)
         model.request_world(WORLD, "stop", lambda result, error: answers.append((result, error)))
         self.settle(model)
-        self.assertIn("Another PC hosts this world", answers[-1][1])
+        self.assertIn("start that didn’t finish", answers[-1][1])
         model.set_appear_offline(True, lambda result, error: answers.append((result, error)))
         self.settle(model)
         self.assertEqual(answers[-1], (True, None))
@@ -450,7 +458,7 @@ class ScreenTests(QtCase):
         self.assertEqual([control.text() for control in window.nav.values() if not control.isHidden()],
                          ["Home", "Worlds", "Settings"])
         self.assertEqual([action.text() for action in window.more_menu.actions() if action.text()],
-                         ["Help", "Diagnostics", "Support Sharever", "Open sharever.app"])
+                         ["Help", "Diagnostics", "Report a problem", "Support Sharever", "Open sharever.app"])
 
     def test_a_web_world_starts_from_connect_on_a_2_6_site(self):
         window = self.make(minor=6)
@@ -576,7 +584,7 @@ class ScreenTests(QtCase):
         page = window.views[SETTINGS]
         self.assertFalse(hasattr(page, "account_card"))
         self.assertEqual([fold.header.text() for fold in page.findChildren(Collapsible)][:5],
-                         ["General", "Hosting", "Files on this PC", "ARK mods", "More"])
+                         ["General", "Hosting", "Files on this PC", "ARK mods", "Help and about"])
         for folded in page.findChildren(Collapsible):
             folded.header.setChecked(True)
         opened = []

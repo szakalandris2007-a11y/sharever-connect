@@ -13,22 +13,29 @@ and step, so every other PC shows "Starting on Anna’s PC · Preparing files an
 site says it only when a Start is refused (conflict, reason busy): Worlds then shows the same for HOLD_BUSY.
 """
 
+import logging
 import time
+import uuid
 
 from PySide6.QtCore import QObject, Signal
 
 from ..components import button, confirm
+from ..crew_hosting import PUSH_WINDOW
+from ..words import pc_words
 from .state import OFFLINE_HOST, OFFLINE_JOIN, appearing_offline
 from .common import HOSTING as HOSTING_PAGE   # where "Get this PC ready" downloads the server files
 
 LIST_GAP = 10          # seconds between automatic reloads of the list while Worlds is on screen
 BUSY_GAP = 5           # ... while a world starts or stops somewhere
+LOAD_DEADLINE = 60     # a list read with no answer this long is given up, so the list never stops loading
 FOCUS_GAP = 3          # a reload when the window comes back, unless the list is this fresh
 STATUS_TONES = {"running": "success", "starting": "warning", "preparing": "warning", "stopping": "warning",
+                "stuck": "warning",
                 "error": "error", "needs_attention": "error", "host_offline": "error"}
 STATUS_WORDS = {"not_started": "Not started yet", "preparing": "Preparing", "starting": "Starting",
                 "running": "Running", "stopping": "Stopping", "stopped": "Stopped", "error": "Needs attention",
-                "needs_attention": "Needs attention", "host_offline": "Host PC offline"}
+                "needs_attention": "Needs attention", "host_offline": "Host PC offline",
+                "stuck": "Stuck"}
 EDITORS = ("owner", "admin")
 STEP_WORDS = {"claim": "Getting ready", "prepare": "Preparing files and mods", "applyconfig": "Applying settings",
               "start": "Starting the server"}
@@ -51,6 +58,25 @@ def effective(world, me=None):
     if isinstance(status, str) and status and status != world.get("status"):
         out["siteStatus"], out["status"] = world.get("status"), status
     on = world.get("startingOn")
+    if out.get("status") == "stuck":
+        # 2.13: a start that never finished holds the world; startingOn names the PC that holds it.
+        holder = on.get("name") if isinstance(on, dict) and isinstance(on.get("name"), str) else None
+        lock = dict(world.get("startLock")) if isinstance(world.get("startLock"), dict) else {}
+        lock.setdefault("reason", "unfinished_start")
+        if not lock.get("reason") or lock.get("reason") == "starting":
+            lock["reason"] = "unfinished_start"
+        if holder and not lock.get("deviceName"):
+            lock["deviceName"] = holder
+        out["startLock"] = lock
+        return out
+    if (out.get("status") in ("error", "needs_attention") and not world.get("startLock")
+            and not isinstance(on, dict) and not world.get("hostIsThisDevice")):
+        # A start that failed earlier, with nothing running or held now (0.4.9: test5 stayed a red "Needs
+        # attention" on every PC after the laptop's start failed). Calm and true: stopped, why, and what to do.
+        # The site's own status stays in siteStatus; the row returns to the site's words once it changes.
+        out["siteStatus"], out["status"] = out["status"], "stopped"
+        why = last_start_failure_text(world) or "The last start didn’t finish"
+        out["statusNote"] = f"{why}. Nothing is running now; press Start to try again."
     if out.get("status") in STARTING and isinstance(on, dict):
         device, name = on.get("deviceId"), on.get("name")
         out["startingName"] = name if isinstance(name, str) and name else None
@@ -75,15 +101,77 @@ def status_text(world):
     if status in STARTING:
         step = step_text(world.get("step"))
         host = world.get("startingName") or host
-        where = "on this PC" if starts_here(world) else f"on {host}’s PC" if host else ""
+        where = "on this PC" if starts_here(world) else f"on {pc_words(host)}" if host else ""
         return " · ".join(part for part in (f"Starting {where}".strip(), step) if part)
     if status in ("running", "stopping"):
         verb = "Running" if status == "running" else "Stopping"
         if world.get("hostIsThisDevice"):
             return f"{verb} on this PC"
         if host:
-            return f"{verb} on {host}’s PC"
+            return f"{verb} on {pc_words(host)}"
     return word
+
+
+def short_name(name, limit=16):
+    name = " ".join(str(name or "").split())
+    return name if len(name) <= limit else name[:limit - 1].rstrip() + "…"
+
+
+def pill_text(world):
+    """The status pill's words: who and what, short enough for the narrowest window ("Starting on Anna’s PC").
+    The step of a start goes on its own line under the name (``step_line``)."""
+    status = world.get("status") or ""
+    if status in STARTING or status in ("running", "stopping"):
+        host = world.get("startingName") if status in STARTING else None
+        host = host or world.get("hostName")
+        verb = {"running": "Running", "stopping": "Stopping"}.get(status, "Starting")
+        if starts_here(world) and (status in STARTING or world.get("hostIsThisDevice")):
+            return f"{verb} on this PC"
+        if host:
+            return f"{verb} on {pc_words(short_name(host))}"
+        return verb
+    return status_text(world)
+
+
+def step_line(world):
+    """What a start under way is doing ("Preparing files and mods…"), for the row; "" otherwise."""
+    if world.get("status") not in STARTING:
+        return ""
+    step = step_text(world.get("step"))
+    return f"{step}…" if step else ""
+
+
+log = logging.getLogger("sharever_connect.worlds")
+
+# A start that stops says why with a code, also in events.jsonl (never a bare "didn't finish").
+START_CODES = {"busy": "S01", "not_ready": "S02", "no_copy": "S03", "cancelled": "S04", "copy": "S05",
+               "interrupted": "S06", "needs_latest_save": "S07", "host_offline": "R20", "forbidden": "S08",
+               "starting_elsewhere": "S10", "running_elsewhere": "S11", "fenced": "S12"}
+
+
+def coded(error, code):
+    """``error`` with "(code …)" at the end unless it has one; a missing reason gets a plain one."""
+    text = str(error or "").strip() or "Connect couldn’t finish this start."
+    if "(code " in text:
+        return text
+    return f"{text} (code {START_CODES.get(code, 'S09')})"
+
+
+FAILED_STEPS = {}   # error code -> start step it stopped at (start_steps.FILES = 0: getting ready, the save)
+
+
+def last_start_failure_text(world):
+    """2.12 lastStartFailure: "Last start didn’t finish on Laptop (preparing files and mods)", or "" (Start
+    stays on)."""
+    failure = world.get("lastStartFailure")
+    if not isinstance(failure, dict) or world.get("status") in RUNNING:
+        return ""
+    name, step = failure.get("name"), failure.get("step")
+    if not isinstance(name, str) or not name.strip() or not isinstance(step, str) or not step.strip():
+        return ""
+    name = " ".join(name.split())[:40]   # the PC's own name, as the crew named it ("Laptop", "Gaming PC")
+    words = step_text(step).lower() or " ".join(step.replace("_", " ").split())[:40]
+    return f"Last start didn’t finish on {name} ({words})"
 
 
 def elsewhere_text(world):
@@ -93,7 +181,7 @@ def elsewhere_text(world):
     if world.get("status") in STARTING:
         return starting_text(world)
     host = world.get("hostName")
-    where = f"{host}’s PC" if host else "another PC"
+    where = pc_words(host)
     if world.get("status") == "stopping":
         return f"It’s stopping on {where}. You can start it here once it has stopped and saved."
     return f"It’s running on {where}. Only one PC can host a world at a time: stop it there first to start it here."
@@ -138,7 +226,12 @@ def host_blocked_reason(ctx):
 ASK_OWNER = "Only the world’s owner or an admin can start it on its host PC. Ask the owner or host to start it."
 
 
+# 0.4.9: while ARK runs, a second Join could clash with it; Join comes back by itself when ARK closes.
+ARK_OPEN_HERE = "ARK is already open. You’re in this world."
+ARK_OPEN = "ARK is already open. Close ARK, then press Join."
 NO_JOIN = "sharever.app doesn’t let you join this world. Ask its owner to add you."
+HOST_AWAY = ("The host PC isn’t reachable through Sharever Network yet. Join turns on by itself as soon as it is, "
+             "usually within a minute of the world starting.")
 
 
 def joinable(ctx, world_id):
@@ -168,6 +261,62 @@ def can_continue(ctx):
 
 
 ASK_HOST = "Viewers can’t host this world. Ask the owner to start it."
+EFFECTIVE_MINOR = 11    # from contract 2.11 sharever.app's list says when a world is starting, and on whose PC
+
+
+def role_text(world, host_opt_out=False):
+    """Who you are in a world, in plain words: a crew member who may host it isn't "a player".
+    ``host_opt_out``: this player keeps crew worlds off their PCs (Settings)."""
+    role = world.get("role") or ""
+    if role in EDITORS or role == "viewer":
+        return role.capitalize()
+    if world.get("crewName"):
+        if host_opt_out is True:
+            return "Crew member · doesn’t host (your setting)"
+        return "Crew member · can host" if world.get("canHost") is not False else "Crew member"
+    return role.capitalize() or "Member"
+
+
+def lock_holder(world, lock=None):
+    """Whose PC holds a world's start lock, as words ("Laptop’s PC", or "another PC")."""
+    name = (lock or {}).get("deviceName") if isinstance(lock, dict) else None
+    name = name if isinstance(name, str) and name.strip() else (world.get("startingName") or world.get("hostName"))
+    return pc_words(short_name(name)) if name else "another PC"
+
+
+def stuck_text(world, lock=None):
+    """Why a world can't start while a start that never finished holds it (TEST2, 0.4.8)."""
+    if (lock or {}).get("detail") == "final_save_unconfirmed":
+        where = lock_holder(world, lock)
+        return (f"The newest save from {where} may be missing: its last save never reached sharever.app. "
+                f"Clear and start here continues from the save on this PC. Or open Connect on {where} "
+                "first, so its last save comes along.")
+    if world.get("hostIsThisDevice") and not (lock or {}).get("deviceName"):
+        # This PC's own start never finished (Connect closed mid-start): Connect reports it within a minute.
+        return ("A start on this PC didn’t finish when Connect last closed, and sharever.app still waits for it. "
+                "Connect tells sharever.app within a minute, then you can start it again. Nothing was lost.")
+    where = lock_holder(world, lock)
+    text = (f"A start on {where} didn’t finish, and sharever.app still keeps the world for that PC. Open "
+            f"Connect on {where}: Connect 0.4.8 or newer clears this by itself within a minute. Nothing was lost.")
+    if world.get("role") in EDITORS:
+        text += " If that PC is gone for good, recover the world on sharever.app."
+    return text
+
+
+def start_lock(world):
+    """sharever.app's start lock on a world ({"reason", "deviceName", "clearable"}), or None (contract 2.13)."""
+    lock = world.get("startLock")
+    return lock if isinstance(lock, dict) and lock.get("reason") else None
+
+
+def recently_saved(latest, within, now=None):
+    """True when ``latest`` (worlds/snapshots' newest save) was saved less than ``within`` seconds ago."""
+    from datetime import datetime
+    try:
+        when = datetime.fromisoformat(str((latest or {}).get("savedAt")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return 0 <= (now if now is not None else time.time()) - when <= within + 120
 
 
 def newest_save(reply):
@@ -211,6 +360,9 @@ def start_plan(ctx, world):
     status = world.get("status") or ""
     if status in RUNNING:
         return None, ""
+    lock = start_lock(world)
+    if lock is not None and lock.get("reason") != "starting":
+        return "stuck", stuck_text(world, lock)
     hosted = world.get("hostIsThisDevice") or (world.get("hostDeviceId") and status != "host_offline"
                                                 and world.get("hostOnline") is not False)   # 2.10
     if not can_host(world):
@@ -242,10 +394,157 @@ class WebWorlds(QObject):
         self.loading = False
         self.starting = set()       # world ids with a start (or stop) on its way
         self.fetching = set()       # world ids whose latest save Connect is getting ("Get latest save")
+        self.start_failure = None   # {"world", "name", "step", "reason", "at"}: the last start here that stopped
         self.started_here = None    # (name, monotonic time, phase then) of the last start this PC hosts: Worlds
                                     # shows its steps from the click on
         self.held = {}              # world id -> (who starts it, monotonic deadline): a 2.10 site refused a Start
                                     # because another PC is starting it (HOLD_BUSY)
+        self.blocked = None         # {"worldId", "title", "text", "actions"}: why the last Start couldn't go ahead,
+                                    # shown on one card (never with a progress card or a toast besides)
+        self.awaiting = {}          # world id -> {"name", "auto"}: Start waits for the newest save, which is on a
+                                    # crew PC that isn't online; Start stays on (pressing it asks that PC again)
+        self.found = {}             # world id -> a save of it found on this PC that sharever.app doesn't know
+                                    # this PC holds (found_saves.scan): offered as "Use the save on this PC…"
+
+    def site_minor(self):
+        minor = getattr(getattr(self.ctx, "device", None), "site_minor", 0)
+        return minor if type(minor) is int else 0
+
+    def block(self, world, title, text, actions=()):
+        """One card that says why a Start can't go ahead and what to do; it replaces any earlier one."""
+        self.blocked = {"worldId": str(world.get("worldId") or "").lower(), "title": title, "text": text,
+                        "actions": tuple(actions)}
+
+    def unblock(self):
+        if self.blocked is not None:
+            self.awaiting.pop(self.blocked.get("worldId"), None)
+        self.blocked = None
+        self.draw()
+
+    def await_save(self, world, name, reason):
+        """The newest save is on a crew PC that isn't online: nothing failed, nothing started. One calm card
+        says where the save is and what to do: press Start again once that PC is online (Start stays on, F2
+        0.4.9), or have it start as soon as a save sent to this PC is in (0.4.8 showed a red "Starting TEST2
+        didn't finish" at Getting ready)."""
+        world_id = str(world.get("worldId") or "").lower()
+        entry = self.awaiting.setdefault(world_id, {"name": name, "auto": False})
+
+        def toggle(w=world):
+            item = self.awaiting.get(world_id)
+            if item is not None:
+                item["auto"] = not item["auto"]
+                self.await_save(w, name, reason)
+                self.draw()
+
+        first = (("Don’t start it by itself", toggle, "secondary") if entry["auto"] else
+                 ("Start it when the save arrives", toggle, "secondary"))
+        then = (f"{name} starts here as soon as the save is in (for example after Send save to… on that PC)."
+                if entry["auto"] else "Press Start again once that PC is online with Sharever Connect.")
+        self.block(world, f"Waiting for the newest save of {name}",
+                   f"{reason} {then} Nothing was lost.",
+                   (first, ("Open on sharever.app", lambda w=world: self.open_world(w), "secondary")))
+
+    def find_saves(self):
+        """Saves of listed worlds that sit on this PC while sharever.app lists no PC holding them here (after
+        Connect was installed again, 0.4.8 TEST2). Only owners and admins may continue a world from one."""
+        from .. import found_saves
+
+        crew = getattr(self.ctx, "crew", None)
+        install = getattr(crew, "install", None)
+        try:
+            root = install() if callable(install) else None
+        except Exception:   # noqa: BLE001  no server files: nothing to find
+            root = None
+        engine = getattr(getattr(self.ctx, "hosting", None), "engine", None)
+        known = tuple((getattr(engine, "worlds", None) or {}).keys())
+        try:
+            scanned = found_saves.scan(root, known)
+        except Exception:   # noqa: BLE001  never in the way of the list
+            scanned = {}
+        self.found = {}
+        for world_id, item in scanned.items():
+            world = self.site.get(world_id)
+            if (world is None or world.get("status") in RUNNING or world.get("role") not in EDITORS
+                    or world.get("hostIsThisDevice")
+                    or (world.get("hostDeviceId") and world.get("hostOnline") is not False)):
+                continue
+            self.found[world_id] = item
+
+    def use_found(self, world):
+        from .. import found_saves
+
+        world_id = str(world.get("worldId") or "").lower()
+        item = self.found.get(world_id)
+        if item is None:
+            return
+        name = world.get("name") or "this world"
+        if confirm(self.window(), f"Continue {name} from the save on this PC?",
+                   f"Connect found a save of {name} on this PC ({found_saves.describe(item)}). sharever.app doesn’t "
+                   "list a PC that holds its newest save, so this PC can continue the world from this one and "
+                   "become its host. The save is used as it is: nothing is deleted.",
+                   "Continue from this save"):
+            self.start(world, continue_from_last=True)
+
+    def check_awaiting(self):
+        """After each list: a save that arrived ends the wait (and starts the world when asked to); a world
+        that runs or is gone ends it too."""
+        crew = getattr(self.ctx, "crew", None)
+        for world_id, entry in list(self.awaiting.items()):
+            world = self.site.get(world_id)
+            if world is None or world.get("status") in RUNNING:
+                self.awaiting.pop(world_id, None)
+                if (self.blocked or {}).get("worldId") == world_id:
+                    self.blocked = None
+                continue
+            latest = ((getattr(crew, "known", None) or {}).get(world_id) or {}).get("latest")
+            has_save = getattr(crew, "has_save", None)
+            if not latest or not callable(has_save) or not has_save(world_id, latest.get("sha256")):
+                continue
+            self.awaiting.pop(world_id, None)
+            if (self.blocked or {}).get("worldId") == world_id:
+                self.blocked = None
+            name = entry.get("name") or world.get("name") or "the world"
+            if entry.get("auto"):
+                self.start(world)
+            else:
+                self.ctx.toast(f"The newest save of {name} is here", "You can start it on this PC now.", "success",
+                               ("Start", lambda w=world: self.start(w)))
+
+    def block_stuck(self, world, name, lock=None):
+        """The start lock of a start that never finished (TEST2): what holds it and how it clears."""
+        lock = lock or start_lock(world)
+
+        def retry(w=world):
+            self.unblock()
+            self.start(w)
+
+        def recover(w=world):
+            self.unblock()
+            self.clear_and_start(w)
+
+        first = (("Clear and start here…", recover, "primary") if (lock or {}).get("clearable") is True
+                 else ("Try again", retry, "primary"))
+        self.block(world, f"{name} is stuck on an unfinished start", stuck_text(world, lock),
+                   (first, ("Open on sharever.app", lambda w=world: self.open_world(w), "secondary")))
+
+    def open_world(self, world):
+        opener = getattr(self.ctx, "open_web", None)
+        if callable(opener):
+            opener(f"/app/worlds/{world.get('worldId')}")
+
+    def clear_and_start(self, world):
+        """A start lock sharever.app says may be cleared (its holder is gone or stopped): after a yes, this PC
+        claims the world with continue, which clears the lock (contract 2.13)."""
+        name = world.get("name") or "the world"
+        lock = start_lock(world) or {}
+        where = lock_holder(world, lock)
+        text = (f"The newest save from {where} may be missing. This continues from the save on this PC; "
+                f"anything played on {where} after that is lost." if lock.get("detail") == "final_save_unconfirmed"
+                else f"The start on {where} never finished, and that PC isn’t running the world. This PC starts "
+                "it from the newest save sharever.app knows. If that PC played on after its last save reached "
+                "sharever.app, that part is lost.")
+        if confirm(self.window(), f"Clear the lock and start {name} here?", text, "Clear and start here"):
+            self.start({**world, "startLock": None, "hostDeviceId": None}, continue_from_last=True)
 
     def me(self):
         """This PC's device id, as sharever.app knows it (None before it's linked)."""
@@ -261,6 +560,10 @@ class WebWorlds(QObject):
         for world in worlds:
             world = effective(world, me)
             key = str(world.get("worldId") or "").lower()
+            if world.get("status") in STARTING and "startingHere" not in world and world.get("hostIsThisDevice"):
+                # A site without startingOn: "this PC hosts it" names the last host, not who starts it now.
+                # It starts here only when this PC asked, or its server is coming up (0.4.8).
+                world = {**world, "startingHere": self.starting_here(world)}
             held = self.held.get(key)
             if held is not None and (now >= held[1] or world.get("status") in RUNNING):
                 self.held.pop(key, None)
@@ -270,6 +573,17 @@ class WebWorlds(QObject):
                          "startingName": held[0], "startingHere": False}
             out.append(world)
         return out
+
+    def starting_here(self, world):
+        if self.started_here is not None and self.started_here[0] == (world.get("name") or "this world"):
+            return True
+        evidence = getattr(getattr(self.ctx, "hosting", None), "evidence", None)
+        try:
+            key = uuid.UUID(str(world.get("worldId"))).hex
+        except ValueError:
+            key = None
+        running = bool(getattr(evidence, "process_running", False)) and getattr(evidence, "world", None) == key
+        return running or world.get("worldId") in self.starting
 
     def hold(self, world, name=None):
         """A Start was refused because another PC is starting the world: show it as starting there."""
@@ -294,14 +608,22 @@ class WebWorlds(QObject):
         if gap is None:
             changing = any(world.get("status") in ("starting", "preparing", "stopping") for world in self.worlds)
             gap = BUSY_GAP if changing or self.starting else LIST_GAP
-        if load and self.available and not self.loading and time.monotonic() - self.loaded_at >= gap:
+        stuck = self.loading and time.monotonic() - getattr(self, "loading_since", 0.0) > LOAD_DEADLINE
+        if load and self.available and (not self.loading or stuck) and time.monotonic() - self.loaded_at >= gap:
             self.load()
 
     def load(self):
+        if self.loading and time.monotonic() - getattr(self, "loading_since", 0.0) > LOAD_DEADLINE:
+            log.warning("worlds/list had no answer in %s s; reading it again", LOAD_DEADLINE)
+            self.loading = False   # a lost answer must not stop the list (and who is online) for good
         if not self.available or self.loading:
             return False
+        token = object()
+        self.load_token = token
 
         def done(reply, error, code):
+            if getattr(self, "load_token", None) is not token:
+                return   # a read given up on: a newer one is on its way
             self.loading = False
             if error:
                 self.error = error
@@ -311,9 +633,12 @@ class WebWorlds(QObject):
                 site = [world for world in (reply.get("worlds") or []) if isinstance(world, dict)]
                 self.site = {str(world.get("worldId") or "").lower(): world for world in site}
                 self.worlds = self.shown(site)
+                self.check_awaiting()
+                self.find_saves()
             self.changed.emit()
 
         self.loading = True
+        self.loading_since = time.monotonic()
         if not self.social.call("worlds/list", {}, done, "load your worlds"):
             self.loading = False
             return False
@@ -350,11 +675,17 @@ class WebWorlds(QObject):
                 action = button("Start", lambda checked=False: None, "primary", "Play")
                 action.setEnabled(False)
                 action.setToolTip(elsewhere_text(world))
+        elif str(world_id or "").lower() in self.found and world_id not in self.starting:
+            action = button("Use the save on this PC…", lambda checked=False, w=world: self.use_found(w),
+                            "primary", "Play")
+            action.setToolTip(f"Connect found a save of {name} on this PC. Continue the world from it here.")
         else:
             mode, reason = start_plan(self.ctx, world)
-            action = button("Starting…" if waiting else "Start here" if mode == "here" and world.get("hostDeviceId")
+            clearable = mode == "stuck" and (start_lock(world) or {}).get("clearable") is True
+            action = button("Starting…" if waiting else "Clear and start here…" if clearable else
+                            "Start here" if mode == "here" and world.get("hostDeviceId")
                             else "Start", lambda checked=False, w=world: self.start(w), "primary", "Play")
-            action.setEnabled(not waiting and mode != "ask")
+            action.setEnabled(not waiting and (mode not in ("ask", "stuck") or clearable))
             action.setToolTip(reason or ("This PC becomes the host and starts the world. Your crew can join as "
                                          "soon as it’s running." if mode == "here" else
                                          f"sharever.app starts {name} on its host PC."))
@@ -369,12 +700,27 @@ class WebWorlds(QObject):
         crew = joinable(self.ctx, world.get("worldId"))
         hosting = getattr(self.ctx, "hosting", None)
         joining = bool(getattr(hosting, "joining", False))
+        network = getattr(hosting, "network", None)
+        visiting = str(getattr(network, "guest_world", None) or "").lower()
+        here = bool(visiting) and visiting == str(world.get("worldId") or "").lower()
+        if joining and here:
+            joining = False   # already in this world: Join runs the same steps again in its session (0.4.9)
+        ark_open = getattr(hosting, "ark_client_open", False) is True
         action = button("Join", lambda checked=False, c=crew: c is not None and join_friend(self.ctx, c),
                         "primary", "Play")
         offline = appearing_offline(self.ctx)
-        refused = world.get("canJoin") is False        # 2.10: sharever.app says this player can't join it
-        action.setEnabled(crew is not None and not joining and not offline and not refused)
-        action.setToolTip(OFFLINE_JOIN if offline else NO_JOIN if refused else "Opens ARK and joins this world "
+        # 2.10: canJoin is False also while the host PC hasn't reached Sharever Network yet (its announce is
+        # older than 2 minutes). Only a player with no role in the world is refused; the owner, admins and crew
+        # wait for the host (0.4.8: the owner was told to "ask its owner to add you").
+        member = bool(world.get("role"))
+        refused = world.get("canJoin") is False and not member
+        host_away = world.get("canJoin") is False and member and crew is None
+        action.setEnabled(crew is not None and not joining and not offline and not refused and not ark_open)
+        action.setToolTip(OFFLINE_JOIN if offline else NO_JOIN if refused else
+                          (ARK_OPEN_HERE if here else ARK_OPEN) if ark_open else HOST_AWAY if host_away else
+                          "You’re in another world through Sharever Network. Leave it first, then join this one."
+                          if joining and crew is not None else
+                          "Opens ARK and joins this world "
                                                                                "through Sharever Network, Connect’s "
                                                                                "private link between "
                                                                                "you and your friends. The first "
@@ -382,7 +728,23 @@ class WebWorlds(QObject):
                           "minutes while ARK loads." if crew is not None else
                           "Connect can’t reach this world yet. It will try again automatically in a few seconds.")
         action.setAccessibleName(f"Join {name}")
+        if not action.isEnabled():
+            action.setProperty("why", action.toolTip())
+        self._note_join(world, "J01 joinable" if action.isEnabled() else
+                        "J02 offline" if offline else "J03 refused by sharever.app" if refused else
+                        "J08 ARK is open on this PC" if ark_open else
+                        "J04 another join under way" if joining else
+                        "J05 host not reachable through Sharever Network yet (canJoin false)" if host_away else
+                        "J06 no ports from Sharever Network yet")
         return action
+
+    def _note_join(self, world, state):
+        """Why Join is (not) on, logged once per change (0.4.9: a disabled Join left no trace)."""
+        notes = self.__dict__.setdefault("_join_notes", {})
+        world_id = str(world.get("worldId") or "")
+        if notes.get(world_id) != state:
+            notes[world_id] = state
+            log.info("Join for %s: %s", world_id[:8], state)
 
     def can_stop(self, world):
         """Stop is for editors, or for the PC that runs the world."""
@@ -396,13 +758,56 @@ class WebWorlds(QObject):
         mode, reason = start_plan(self.ctx, world)
         if mode is None:
             return
+        if mode == "stuck":
+            if (start_lock(world) or {}).get("clearable") is True:
+                self.clear_and_start(world)
+            else:
+                self.block_stuck(world, name)
+                self.draw()
+            return
+        self.blocked = None
         if reason:
             self.ctx.toast(f"{name} can’t start on this PC yet" if mode == "here" else f"Couldn’t start {name}",
                            reason, "warning")
             return
+        if mode == "here" and not continue_from_last:
+            from ..ark_hosting import memory_gib, memory_precheck
+            check = memory_precheck()
+            known = memory_gib()
+            if known is not None:
+                log.info("Start %s here: %.1f GB of %.0f GB memory free", world_id, known[1], known[0])
+            if check is not None and not confirm(self.window(), check[0], check[1], "Start anyway"):
+                log.info("Start %s here: not started, little free memory (the player chose to wait)", world_id)
+                return
+            # The player on this PC plays too: say so when this PC's ARK lacks the map (0.4.9). Hosting
+            # itself never needs the DLC, so Start stays possible.
+            from ..map_access import MISSING, check_map
+            state, words = check_map(world.get("mapId") or "", world.get("name") or "This world")
+            if state == MISSING and not confirm(
+                    self.window(), "This PC’s ARK doesn’t have this map",
+                    words.replace("so you can’t join", "so you can’t play it on this PC") +
+                    " The server starts anyway; friends who have the map can join.", "Start anyway"):
+                log.info("Start %s here: not started, the map isn't on this PC (the player chose to wait)", world_id)
+                return
 
         def finish(error, code=None):
+            if error:
+                log.warning("Start %s (%s): %s – %s", world_id, mode, code or "error", error)
+            else:
+                log.info("Start %s (%s): sharever.app accepted it", world_id, mode)
             self.starting.discard(world_id)
+            if not error and (mode == "here" or world.get("hostIsThisDevice")):
+                # sharever.app accepted the start: only now the start card shows its steps (never before).
+                hosting = getattr(self.ctx, "hosting", None)
+                phase = getattr(getattr(getattr(hosting, "evidence", None), "phase", None), "name", "")
+                self.started_here = (name, time.monotonic(), phase)
+            if error and mode == "here" and code not in ("starting_elsewhere", "running_elsewhere", "not_ready",
+                                                         "fenced", "stuck_clearable", "stuck_unconfirmed",
+                                                         "needs_latest_save", "busy"):
+                # The start card says where it stopped and why, with Try again (never "Asking…" for minutes).
+                self.started_here = None
+                self.start_failure = {"world": world, "name": name, "step": FAILED_STEPS.get(code, 0),
+                                      "reason": coded(error, code), "at": time.time(), "code": code}
             if code == "forbidden" and mode == "request":
                 if has_copy(self.ctx, world_id) and not host_blocked_reason(self.ctx) and confirm(
                         self.window(), f"Start {name} here?", "Only the owner or an admin can start it on its "
@@ -418,23 +823,56 @@ class WebWorlds(QObject):
                            "Continue from my copy"):
                     self.start(world, continue_from_last=True)
                     return
-            if code == "starting_elsewhere":
+            if code == "needs_latest_save" and continue_from_last and str(world_id).lower() in self.found:
+                self.ctx.toast(f"{name} can’t continue from this PC’s save yet",
+                               "sharever.app doesn’t accept a save found on this PC yet. It stays safe here: "
+                               "don’t delete it.", "warning")
+                self.loaded_at = 0.0
+                self.load()
+                return
+            if code == "needs_latest_save" and error:
+                # The newest save is on a crew PC that isn't online: a wait, not a failed start (no red card).
+                self.started_here = None
+                self.await_save(world, name, error)
+                self.loaded_at = 0.0
+                self.load()
+                return
+            listed = effective(self.site.get(str(world_id).lower(), world), self.me())
+            if code in ("stuck_clearable", "stuck_unconfirmed"):
+                lock = {**(start_lock(listed) or {"reason": "unfinished_start"}), "clearable": True}
+                if code == "stuck_unconfirmed":
+                    lock["detail"] = "final_save_unconfirmed"
+                listed = {**listed, "startLock": lock}
+                self.block_stuck(listed, name, lock)
+            elif code == "fenced" or (code == "starting_elsewhere" and self.site_minor() >= EFFECTIVE_MINOR
+                                    and listed.get("status") not in RUNNING):
+                # sharever.app says nothing starts the world, yet refuses it: a start that never finished
+                # holds it (TEST2). One card says so, and how it clears; nothing pretends to start.
+                self.block_stuck(listed, name)
+            elif code == "starting_elsewhere":
                 # Another PC clicked Start first: sharever.app lets only one PC start a world.
-                self.hold(world)
-                who = self.held[str(world_id).lower()][0]
-                self.ctx.toast(f"{who} is starting {name} right now" if who else f"{name} is starting on another PC",
-                               "Only one PC can host a world at a time. You can join as soon as it’s running.", "info")
+                if listed.get("status") not in RUNNING:
+                    self.hold(world)   # a 2.10 site doesn't list it as starting yet
+                    listed = {**listed, "startingName": self.held[str(world_id).lower()][0]}
+                who = listed.get("startingName") or listed.get("hostName")
+                self.block(listed, f"{pc_words(short_name(who))} is starting {name}" if who else
+                           f"{name} is starting on another PC",
+                           "Only one PC can host a world at a time. You can join as soon as it’s running.")
             elif code == "running_elsewhere":
-                self.ctx.toast(f"{name} is already running", error or "It runs on another PC. Join it instead.", "info")
+                self.block(listed, f"{name} is already running", error or "It runs on another PC. Join it instead.")
             elif code == "not_ready":
                 self.ctx.toast(f"{name} can’t start on this PC yet", "Connect needs the ARK server files first: "
-                               "about 40 GB, usually 10–15 minutes.", "warning",
+                               "about 36 GB, usually 10–15 minutes.", "warning",
                                ("Get this PC ready", lambda: self.ctx.open_view(HOSTING_PAGE)))
+            elif error and self.start_failure is not None and self.start_failure.get("world") is world:
+                pass   # the start card already says where it stopped and why, with Try again: no toast besides
+            elif code == "busy" and error:
+                self.ctx.toast(f"{name} waits a moment", error, "info", ("Try again", lambda w=world: self.start(w)))
             elif code == "interrupted":
                 self.ctx.toast(f"Couldn’t start {name} yet", error, "warning",
                                ("Try again", lambda w=world: self.start(w)))
             elif error:
-                self.ctx.toast(f"Couldn’t start {name}", error, "error")
+                self.ctx.toast(f"Couldn’t start {name}", coded(error, code), "error")
             elif mode == "here":
                 self.ctx.toast(f"Starting {name} on this PC", "sharever.app is getting this PC ready. You’ll "
                                "see it on Hosting once it’s running.", "success")
@@ -443,11 +881,9 @@ class WebWorlds(QObject):
             self.loaded_at = 0.0
             self.load()
 
-        if mode == "here" or world.get("hostIsThisDevice"):
-            # The step card shows at once, also when sharever.app starts it on this PC as its host.
-            hosting = getattr(self.ctx, "hosting", None)
-            phase = getattr(getattr(getattr(hosting, "evidence", None), "phase", None), "name", "")
-            self.started_here = (name, time.monotonic(), phase)
+        self.start_failure = None
+        # No progress card yet: it shows once sharever.app has accepted the start (finish), so a PC that
+        # can't host the world never shows "Getting ready" (TEST2, 0.4.8). The button says "Starting…".
         crew = getattr(self.ctx, "crew", None)
         if mode == "here" and crew is not None and getattr(crew, "available", False):
             # One click: sharever.app names the newest save, a crew PC sends it when this PC lacks it
@@ -471,7 +907,8 @@ class WebWorlds(QObject):
                 if not error:
                     remember = getattr(crew, "remember", None)
                     if callable(remember):
-                        remember(world_id, latest, world.get("hostName"), ever_saved(reply, world))
+                        remember(world_id, latest, world.get("hostName"), ever_saved(reply, world),
+                             online=world.get("hostOnline"))
                 go(latest)   # without the list, sharever.app's needs_latest_save names the save instead
 
             if continue_from_last or not world.get("hostDeviceId") or not social.call(
@@ -526,6 +963,9 @@ class WebWorlds(QObject):
                 finish(f"Couldn’t check the saves of {name}", error, "warning")
                 return
             latest = newest_save(reply)
+            remember = getattr(crew, "remember", None)
+            if latest is not None and callable(remember):
+                remember(world_id, latest, world.get("hostName"), ever_saved(reply, world), online=world.get("hostOnline"))
             if latest is None:
                 finish(f"{name} has no save yet", "It hasn’t been saved anywhere yet, so it starts fresh the first "
                        "time it runs.", "info")
@@ -556,10 +996,14 @@ class WebWorlds(QObject):
         social, crew = self.social, getattr(self.ctx, "crew", None)
         if social is None or not self.available or not can_continue(self.ctx) or crew.starting is not None:
             return False
+        if getattr(self, "syncing", False):
+            return False   # a round is under way (the looks after a stop come close together)
         queue = list(self.sync_candidates())
+        self.syncing = True
 
         def step():
             if not queue or crew.starting is not None:
+                self.syncing = False
                 self.draw()
                 if done is not None:
                     done()
@@ -571,7 +1015,8 @@ class WebWorlds(QObject):
                 latest = None if error else newest_save(reply)
                 remember = getattr(crew, "remember", None)
                 if not error and callable(remember):
-                    remember(world_id, latest, world.get("hostName"), ever_saved(reply, world))
+                    remember(world_id, latest, world.get("hostName"), ever_saved(reply, world),
+                             online=world.get("hostOnline"))
                 if latest is not None and crew.has_save(world_id, latest["sha256"]):
                     # Here already (e.g. it came with Start here): make sure sharever.app knows this PC has it.
                     copied = getattr(crew, "copied", None)
@@ -580,7 +1025,11 @@ class WebWorlds(QObject):
                 if latest is None or crew.has_save(world_id, latest["sha256"]):
                     step()
                     return
-                if not crew.fetch_latest(world_id, latest, lambda error, code: (self.draw(), step())):
+                # Each round asks Sharever Network whether a PC sends this save to this PC now (the send at
+                # Save and stop, or Send save to… chosen there), whatever the save's age or sharever.app's
+                # online flag: a send waits for nobody (K2, 0.4.9). Nothing is requested: no background pulls.
+                if not crew.fetch_latest(world_id, latest, lambda error, code: (self.draw(), step()),
+                                         request=False, quiet=True):
                     step()
                 else:
                     self.draw()
@@ -613,8 +1062,8 @@ class WebWorlds(QObject):
                     copies = crew_copies(reply)
                     latest = newest_save(reply)
                     mine = sender.latest.get(seed.world_id) or {}
-                    if seed.sha256.lower() in copies:
-                        sender.confirmed(seed.world_id, seed.sha256)
+                    if seed.sha256.lower() in copies and (getattr(sender, "done", None) or {}).get(seed.world_id) != seed.sha256:
+                        sender.confirmed(seed.world_id, seed.sha256)   # once: the seed stays, held for requests
                         name = (self.by_id().get(seed.world_id) or {}).get("name")
                         self.ctx.toast(f"Your crew has the last save of {name or 'your world'} ✓",
                                        "Any crew PC can start it now and continue where you stopped.", "success")

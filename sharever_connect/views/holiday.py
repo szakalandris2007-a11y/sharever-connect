@@ -10,10 +10,10 @@ from datetime import date
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from ..components import button, card, label
+from ..components import button, card, label, show_if
 
 DROP_PATH = "/#holiday-drop"     # the Holiday Drop section on sharever.app
-TEASER = ("🎄 Happy holidays, adventurers. We’re preparing a little something for you. ✨", "See what’s coming")
+TEASER = ("🎄 Happy holidays, adventurers. I’m preparing a little something for you. ✨", "See what’s coming")
 CHRISTMAS = ("🎄 Happy holidays, adventurers. More time together. More adventures. More memories. Wishing you and "
              "your crew a wonderful holiday season. — Sharever", None)
 NEW_YEAR = ("🎆 Happy New Year, adventurers. More time together. More adventures. More memories. — Sharever", None)
@@ -68,7 +68,7 @@ class HolidayCard(QWidget):
         now = season(self.today())
         shown = (now is not None and ui is not None and ui.holiday_messages
                  and now[0] not in tuple(ui.holiday_dismissed))
-        self.setVisible(bool(shown))
+        show_if(self, bool(shown))
         if not shown:
             return
         self.key, text, link = now

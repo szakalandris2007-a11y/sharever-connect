@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import world_access, world_config, world_saves
+from . import travel, world_access, world_config, world_saves
 from .ark_local_protocol import STEAM_ID
 from .ark_worlds import MAPS, current_map_file, save_stamp, valid_session_name
 from .preparation_io import PrepareError
@@ -80,6 +80,7 @@ class Package:
     access: dict | None = None   # {"bans": [...], "admins": [...]}: the world's own lists, or None
     play: dict | None = None     # world_access.travelling(): players, PvE, gamma, damage, passwordProtected
     secret: dict | None = None   # world_access.secret(): the server password and when it was set, or None
+    mods: tuple | None = None    # ((Workshop id, version), ...) the host ran the world with (0.4.8), or None
 
     @property
     def key(self):
@@ -99,11 +100,15 @@ def file_digest(path, *, limit=MAX_BYTES):
     return digest.hexdigest(), size
 
 
-def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, secret=None):
+def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, secret=None, mods=None):
     """Write ``snapshot`` of ``world`` into ``folder`` as one package. Returns the verified Package.
 
     The snapshot is checked against its manifest first; the archive is written to a ``.partial``
     file, fsynced, read back and verified in full, then renamed into place.
+
+    One snapshot makes one package (0.4.8): when its package is in ``folder`` already and intact, that
+    one is returned, never packed again, so the SHA-256 reported for it stays true. The archive's bytes
+    depend only on the snapshot and the metadata (fixed timestamps), never on when it was packed.
     """
     world_id = str(uuid.UUID(world_id))
     if uuid.UUID(world_id).hex != world.key:
@@ -118,6 +123,16 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
     staged = target.with_name(target.name + ".partial")
     _check_path(target)
     _check_path(staged)
+    if target.is_file():
+        try:
+            existing = read_package(target)
+        except HandoffError:
+            existing = None
+        if (existing is not None and existing.world_id == world_id and existing.host_epoch == host_epoch
+                and existing.seq == snapshot.seq
+                and [(n.casefold(), s, d) for n, s, d, _ in existing.files]
+                == [(n.casefold(), s, d) for n, s, d, _ in snapshot.files]):
+            return existing
     metadata = {
         "format": FORMAT, "version": VERSION, "worldId": world_id, "hostEpoch": host_epoch, "seq": snapshot.seq,
         "map": world.map, "title": world.title, "sessionName": world.session_name, "studio": world.studio,
@@ -128,6 +143,8 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
         **({"play": play} if play is not None else {}),
         # The server password goes to the crew with the world (0.4.6). Older Connect versions ignore it.
         **({"serverPassword": secret} if world_access.valid_secret(secret) else {}),
+        # The mods' Workshop versions the host ran it with (0.4.8): the next host compares. Older versions ignore it.
+        **({"mods": travel.clean_mods(mods)} if travel.clean_mods(mods) is not None else {}),
         "files": [{"name": name, "size": size, "sha256": digest, "mtimeNs": mtime}
                   for name, size, digest, mtime in snapshot.files],
     }
@@ -135,13 +152,14 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
     try:
         with staged.open("xb") as raw:
             with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
-                archive.writestr(METADATA, json.dumps(metadata, ensure_ascii=True, separators=(",", ":")))
+                archive.writestr(_entry(METADATA), json.dumps(metadata, ensure_ascii=True, separators=(",", ":")))
                 for name, size, digest, _ in snapshot.files:
                     source = snapshot.path / name
                     _check_path(source)
                     copied = hashlib.sha256()
                     length = 0
-                    with source.open("rb") as reader, archive.open(SAVES + name, "w", force_zip64=True) as writer:
+                    with source.open("rb") as reader, archive.open(_entry(SAVES + name, size), "w",
+                                                                   force_zip64=True) as writer:
                         while block := reader.read(_CHUNK):
                             length += len(block)
                             copied.update(block)
@@ -158,6 +176,16 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
         staged.unlink(missing_ok=True)
         raise
     return read_package(target, sha256=digest, size=size)
+
+
+def _entry(name, size=0):
+    """A zip member with fixed metadata: the same snapshot always packs to the same bytes."""
+    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_STORED
+    info.create_system = 0
+    info.external_attr = 0
+    info.file_size = size
+    return info
 
 
 def _metadata(data):
@@ -254,7 +282,31 @@ def read_package(path, *, sha256=None, size=None):
                    metadata["map"], metadata["title"], metadata["sessionName"], metadata["studio"],
                    metadata["settings"]["AllowSharedConnections"], metadata["createdAt"], metadata["serverBuild"],
                    files, metadata.get("access"), metadata.get("play"),
-                   metadata.get("serverPassword") if world_access.valid_secret(metadata.get("serverPassword")) else None)
+                   metadata.get("serverPassword") if world_access.valid_secret(metadata.get("serverPassword")) else None,
+                   _mods(metadata.get("mods")))
+
+
+def _mods(items):
+    mods = travel.clean_mods(items)
+    return None if mods is None else tuple((item["id"], item["version"]) for item in mods)
+
+
+def holds(world, package):
+    """True when the world's save files on disk are exactly ``package``'s (a Package or a Snapshot)."""
+    return _holds(world, package)
+
+
+def log_adopt(world, package):
+    """One line in the world's history: this PC's own files are ``package`` (no import was needed)."""
+    history = Path(world.install) / "worlds" / world.key / "history.jsonl"
+    _check_path(history)
+    with history.open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"event": "adopt", "package_seq": package.seq, "host_epoch": package.host_epoch,
+                              "sha256": package.sha256,
+                              "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")},
+                             separators=(",", ":")) + "\n")
+        log.flush()
+        os.fsync(log.fileno())
 
 
 def _holds(world, snapshot):
@@ -330,7 +382,7 @@ def last_import(world):
     return newest
 
 
-def install_package(world, package, *, server_build=None):
+def install_package(world, package, *, server_build=None, latest=False):
     """Make ``package`` the current save of ``world`` (stopped; the caller holds the install lock).
 
     Refuses a package that isn't newer than the last one imported here, by host epoch and then seq
@@ -349,7 +401,9 @@ def install_package(world, package, *, server_build=None):
             _log_import(world, package, resumed.seq, None)   # the try that stopped halfway never got here
         return resumed
     previous = last_import(world)
-    if previous is not None and (package.host_epoch, package.seq) <= previous:
+    if not latest and previous is not None and (package.host_epoch, package.seq) <= previous:
+        # ``latest``: sharever.app names this package the world's latest save, so it goes in whatever came
+        # before (that stays as the "pre-import" snapshot).
         raise StaleHandoff("This PC already has the same or a newer save of this world.")
     current = save_stamp(world)
     kept = None

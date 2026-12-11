@@ -576,7 +576,7 @@ class SetupGuide(QWidget):
         else:
             self.title.setText("Download the server files")
             self.text.setText("Connect downloads the official ARK dedicated server from Steam. You only do "
-                              "this once. It needs about 40 GB and usually takes 10–15 minutes.")
+                              "this once. It needs about 36 GB and usually takes 10–15 minutes.")
             can = prep is not None and prep.can_prepare
             self._primary("Download server files", enabled=can,
                           tip="" if can else "Connect can’t start the download yet. Press Get this PC ready on Home "

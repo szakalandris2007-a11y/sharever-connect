@@ -381,7 +381,7 @@ class AutomaticSaveTests(Base):
             self.host._automatic(self.run, self.world)
         save.assert_called_once()
         snapshot.assert_called_once_with(self.world, "automatic", saved)
-        self.assertGreaterEqual(self.host.next_auto_save, 10.0 + 15 * 60)
+        self.assertGreaterEqual(self.host.next_auto_save, 10.0 + 10 * 60)
 
     def test_failed_automatic_save_is_shown_and_retried_next_interval(self):
         self.host.next_auto_save = 0.0
@@ -389,7 +389,7 @@ class AutomaticSaveTests(Base):
               patch("sharever_connect.ark_hosting.time.monotonic", return_value=10.0)):
             self.host._automatic(self.run, self.world)
         self.assertIn("automatic save", self.host.save_notice)
-        self.assertEqual(self.host.next_auto_save, 10.0 + 15 * 60)
+        self.assertEqual(self.host.next_auto_save, 10.0 + 10 * 60)
 
     def test_arks_own_autosave_is_copied_once_it_is_stable(self):
         self.host.next_auto_save = 10_000.0

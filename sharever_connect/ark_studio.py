@@ -1,5 +1,6 @@
 """Qt-independent preparation, transactional INI apply, and launch gating."""
 
+import logging
 import hashlib
 import io
 import json
@@ -22,6 +23,10 @@ from .ark_worlds import World, check_install, prepared_build, read_record, save_
 from .device_protocol import validate
 from .preparation_io import PrepareError, PrepareCancelled, check_cancel, replace_file
 from .server_preparation import Progress, _check_path, _require_space, install_lock, verified_executable
+
+# A prepare receipt this young carries over to a newer host epoch without asking Steam again (a takeover).
+CARRY_OVER_SECONDS = 30 * 60
+
 
 
 @dataclass(frozen=True)
@@ -93,9 +98,11 @@ def numbered(report, index, total):
     """Progress for mod ``index`` of ``total``: "Mod 2 of 5: Downloading Workshop item"."""
     def forward(update):
         if isinstance(update, Progress):
-            report(replace(update, stage=f"Mod {index} of {total}: {update.stage}"))
+            counted = update.total is None   # the mods so far count on the card's bar
+            report(replace(update, stage=f"Mod {index} of {total}: {update.stage}",
+                           done=index - 1 if counted else update.done, total=total if counted else update.total))
         else:
-            report(Progress(f"Mod {index} of {total}: {update}"))
+            report(Progress(f"Mod {index} of {total}: {update}", index - 1, total))
     return forward
 
 
@@ -173,14 +180,28 @@ class StudioEngine:
                 else:
                     report(Progress("World and mods already checked"))
                     return verified
+            if reuse_verified and current:
+                carried = self._carry_over(preparation, current)
+                if carried is not None:
+                    report(Progress("World and mods already checked"))
+                    return carried
             # An interrupted refresh may leave an older mod version installed.
             # It must never authorize this requested revision.
             receipt_path.unlink(missing_ok=True)
             mods = []
             total = len(preparation.active_mods)
+            # Checked minutes ago by Get ready to host (ready.py): those mods don't go through Steam again.
+            from . import ready
+            checked = ready.fresh_mods(self.install, preparation.scope.world_id) if reuse_verified else {}
             for index, number in enumerate(preparation.active_mods, 1):
                 check_cancel(cancel)
                 self.failed.discard(number)
+                if number in checked:
+                    receipt = self.workshop.installed(number, cancel)
+                    if receipt is not None and receipt.get("version") == checked[number]:
+                        numbered(report, index, total)(Progress("Up to date", detail=number))
+                        mods.append(receipt)
+                        continue
                 try:
                     mods.append(self.workshop.acquire(number, cancel, numbered(report, index, total)))
                 except PrepareCancelled:
@@ -189,10 +210,36 @@ class StudioEngine:
                     self.failed.add(number)
                     raise
             check_cancel(cancel)
-            receipt = {"version": 1, "plan": self._plan(preparation), "mods": mods}
+            receipt = {"version": 1, "plan": self._plan(preparation), "mods": mods, "checkedAt": int(time.time())}
             write_record(receipt_path, receipt)
             report(Progress("World and mods checked"))
             return receipt
+
+    def _carry_over(self, preparation, current):
+        """The receipt for a newer host epoch when only the epoch changed (a takeover, 0.4.8).
+
+        Same world, revision, map, branch, build and mods, checked with Steam less than
+        ``CARRY_OVER_SECONDS`` ago, and every mod still exactly as installed: nothing for Steam to do.
+        Otherwise None, and every mod is checked again."""
+        plan = self._plan(preparation)
+        try:
+            identity, revision, epoch = current["plan"]["scope"]
+            checked = current.get("checkedAt")
+            same = {**current["plan"], "scope": plan["scope"]} == plan
+            mods = [item["id"] for item in current["mods"]]
+        except (KeyError, TypeError, ValueError):
+            return None
+        age = time.time() - checked if type(checked) is int else None
+        if (not same or identity != preparation.scope.world_id or revision != preparation.scope.revision
+                or epoch >= preparation.scope.epoch or mods != list(preparation.active_mods)
+                or age is None or not 0 <= age < CARRY_OVER_SECONDS):
+            return None
+        for item in current["mods"]:
+            if self.workshop.installed(item["id"]) != item:
+                return None
+        receipt = {"version": 1, "plan": plan, "mods": current["mods"], "checkedAt": checked}
+        write_record(self._prepared_path(preparation), receipt)
+        return receipt
 
     def _check_revision(self, preparation, old):
         if old is not None:
@@ -350,6 +397,44 @@ class StudioEngine:
         prepared = self._require_prepared(prep)
         self.require_applied(request)
         return tuple((item["id"], item["version"]) for item in prepared["mods"])
+
+    def restore_applied(self, request, server_running=lambda: False, locked=False):
+        """Before a start: when ARK itself rewrote the world's INIs since Connect applied them (it does when it
+        shuts down, 0.4.9 laptop), put Connect's applied files back once from their verified staged copy, so a
+        start never fails on a false "changed outside Connect". Returns the names restored. Never while an ARK
+        server of this install runs (it would write them again): that is said, with the process named."""
+        prep = request.preparation
+        applied = _json(self.applied)
+        if not applied or applied["plan"] != self._plan(prep) or applied["flags"] != list(request.flags):
+            return ()
+        live = [_digest(_raw(self.config / name)) for name in FILES]
+        if live == applied["fingerprints"]:
+            return ()
+        changed = [name for i, name in enumerate(FILES) if live[i] != applied["fingerprints"][i]]
+        if server_running():
+            raise PrepareError("An ARK server (ShooterGameServer.exe) from an earlier start is still running on this "
+                               "PC and keeps changing " + ", ".join(changed) + ". Stop it in Hosting (Save and stop),"
+                               " then start the world again. (code S11)")
+        job = applied.get("job", "")
+        if not re.fullmatch(r"ini-txn-[a-f0-9]{32}", str(job)):
+            return ()
+        stage = self.state / job
+        staged = [_raw(stage / f"after-{i}") for i in range(len(FILES))]
+        if list(map(_digest, staged)) != applied["fingerprints"]:
+            return ()
+        def put_back():
+            for i, name in enumerate(FILES):
+                if live[i] != applied["fingerprints"][i]:
+                    _atomic(self.config / name, staged[i])
+        if locked:          # the caller holds this install's lock already (the launch)
+            put_back()
+        else:
+            with install_lock(self.install):
+                put_back()
+        logging.getLogger("sharever_connect.studio").warning(
+            "World settings put back before the start (code S10): %s changed since Connect applied them "
+            "(ARK rewrites them when it closes)", ", ".join(changed))
+        return tuple(changed)
 
     def require_applied(self, request):
         prep = request.preparation

@@ -29,7 +29,10 @@ import (
 const (
 	adapterName = "Sharever Network"
 	mtu         = 1380 // leaves room for WireGuard over mobile and PPPoE links
-	version     = "0.4.1"
+	version     = "0.4.9"
+	// apiLevel grows with every change to the local API that Connect relies on: 3 = targeted offers,
+	// probe and save requests (final8). The version string stayed 0.4.8 across those builds.
+	apiLevel = 3
 )
 
 type peerList []string
@@ -324,7 +327,7 @@ func cmdUp(args []string) int {
 	board := &statusBoard{}
 	board.serve()
 	publish := func(stats map[string]peerStats) {
-		st := Status{Version: version, AdapterUp: !driverless, Adapter: adapterName, Name: myName,
+		st := Status{Version: version, API: apiLevel, AdapterUp: !driverless, Adapter: adapterName, Name: myName,
 			Address: self.String(), Network: Overlay.String(), Mode: *mode}
 		if fan != nil {
 			st.Broadcasts = fan.Stats.CopiesSent.Load()

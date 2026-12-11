@@ -20,7 +20,7 @@ member's in-game **LAN** list, as if everyone sat in the same room.
   the tunnel port for `sharever-netd.exe`. Both are removed on exit.
 
 Not yet: coordination through sharever.app (codes are exchanged by hand), relay fallback for
-routers that cannot be punched, a Windows service, Connect UI. See docs/roadmap.md, Phase 3.
+routers that cannot be punched, a Windows service, Connect UI.
 
 ## Two modes, one transport
 
@@ -37,7 +37,11 @@ Friend PC: `sharever-netd up --mode mirror --mirror <host 10.77.x.y> --ports 777
 
 ## Sharever Relay
 
-`sharever-netd relay --listen :3478` runs the fallback relay and a STUN responder on a small Linux server.
+`sharever-netd relay --listen :3478 --auth-key-file /path/auth.key` runs the fallback relay and a STUN responder
+on a small Linux server. The key (hex, shared with sharever.app) is required: only members with a valid
+sharever.app ticket may use the relay. Without it the relay refuses to start; `--insecure-open` runs it open
+for local development only. `relay-deploy/install.sh` installs the key root-only and the service reads it
+through systemd `LoadCredential`.
 Members start with `--relay host:3478`. It only forwards already-encrypted WireGuard packets between
 registered members (per-member rate limit). The lab test `MODE=symnat` proves it: a mobile-carrier style NAT
 that blocks direct links still connects through the relay.
@@ -87,6 +91,9 @@ Control calls need `Authorization: Bearer <token>`; the token is in `api-token` 
 | `POST /v1/transfers/offer` | yes | `{worldId, path}` → `{sha256, size}`: members of that world may now download the file |
 | `POST /v1/transfers/fetch` | yes | `{worldId, from, sha256, size, destPath}`: download (resumes, sha256-checked); `from="*"` = any member offering it |
 | `DELETE /v1/transfers/{sha256}` | yes | withdraw an offer or cancel a download |
+
+With `serve --transfer-root <folder>` (Connect passes its save-copy folder), `path` and `destPath` must be
+inside that folder, and no link or junction below it is followed.
 
 Up to 4 worlds run at once, e.g. hosting your own world while visiting a friend's. A friend who is in
 two of them is one tunnel peer listed with both `worlds`. Status has `sessions[]` (one per world) and,

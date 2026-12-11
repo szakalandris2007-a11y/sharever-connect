@@ -89,12 +89,12 @@ class HandoverStepsTest(TwoPcHandoverTest if TwoPcHandoverTest is not None else 
     def test_each_step_shows_on_both_pcs(self):
         latest = self.stop_with_final_save()
         self.sender.seed_tick()
-        self.assertEqual(steps(self.host_log), ["saved", "packaged", "offered"])
+        self.assertEqual(steps(self.host_log), ["saved", "packaged", "reported", "offered"])
         self.pc_crew.remember(WORLD_ID, latest, "Laptop")
         self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
         self.assertEqual(self.answers, [(3, None, None)])
         self.assertEqual(steps(self.pc_log), ["receiving", "received", "verified", "ready"])
-        self.assertIn("SHA-256", self.pc_log.steps(WORLD_ID)[2]["detail"])
+        self.assertNotIn("SHA-256", self.pc_log.steps(WORLD_ID)[2]["detail"])   # final review D6: no jargon
         self.sender.confirmed(WORLD_ID, latest["sha256"])
         self.assertEqual(steps(self.host_log)[-1], "confirmed")
 
@@ -114,14 +114,20 @@ class HandoverStepsTest(TwoPcHandoverTest if TwoPcHandoverTest is not None else 
 
     def test_an_interrupted_copy_is_noted_and_the_retry_continues(self):
         self.test_an_interrupted_copy_says_where_it_stopped_and_resumes_on_the_next_try()
-        self.assertEqual(steps(self.pc_log), ["receiving", "failed", "retry", "receiving", "received", "verified",
-                                              "ready"])
+        # final8: every try starts with a clean list; it says that it continues where the last one stopped.
+        self.assertEqual(steps(self.pc_log), ["receiving", "received", "verified", "ready"])
+        self.assertIn("continuing where it stopped", self.pc_log.steps(WORLD_ID)[0]["detail"])
 
     def test_send_copy_now_offers_the_last_save_again(self):
         self.stop_with_final_save()
         self.sender.seed_tick()
         offers = len(self.network.offers)
+        self.assertFalse(self.sender.send_now(WORLD_ID))      # one send per world at a time
+        self.assertTrue(self.sender.cancel_send(WORLD_ID))
+        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "held")
+        self.assertEqual(steps(self.host_log)[-1], "failed")   # "Cancelled. Nothing more is sent."
         self.assertTrue(self.sender.send_now(WORLD_ID))
+        self.assertEqual(steps(self.host_log), ["saved", "packaged"])   # a new send: its own steps
         self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "sending")
         self.sender.seed_tick()
         self.assertEqual(len(self.network.offers), offers + 1)
@@ -146,8 +152,8 @@ class HandoverStepsTest(TwoPcHandoverTest if TwoPcHandoverTest is not None else 
         latest = self.stop_with_final_save()
         self.sender.seed_tick()
         self.host_log = HandoverLog(self.root / "laptop" / "handover-log.json")   # Connect restarted
-        self.assertEqual(steps(self.host_log), ["saved", "packaged", "offered"])
-        self.test_after_a_restart_the_last_save_is_offered_again_until_the_crew_has_it()
+        self.assertEqual(steps(self.host_log), ["saved", "packaged", "reported", "offered"])
+        self.test_after_a_restart_the_last_save_is_held_for_the_crew()
 
     def test_two_start_clicks_at_once_claim_once(self):
         """Two crew PCs press Start: sharever.app takes one claim; the other hears it's starting elsewhere."""
@@ -157,7 +163,7 @@ class HandoverStepsTest(TwoPcHandoverTest if TwoPcHandoverTest is not None else 
         self.sender.seed_tick()
         claims = []
 
-        def claim_host(world_id, continue_from_last, callback, original=self.site.claim_host):
+        def claim_host(world_id, continue_from_last, callback, original=self.site.claim_host, **_):
             if claims:
                 error = SocialError("conflict", 409, reason="busy")
                 callback(None, "This world is starting or stopping right now.", start_code(error), None)
@@ -183,11 +189,11 @@ class DiagnosticsTests(unittest.TestCase):
         reports = SimpleNamespace(problem="", pending=lambda: [])
         crew = SimpleNamespace(available=True, log=log, reports=reports)
         ctx = SimpleNamespace(crew=crew)
-        self.assertEqual(handover_check(ctx), ("Save handover", "Nothing handed over yet", "neutral"))
+        self.assertEqual(handover_check(ctx), ("Save copies", "No save copied yet", "neutral"))
         log.note(WORLD_ID, "confirmed", "", title="Crew Island")
         self.assertEqual(handover_check(ctx)[2], "success")
         log.note(WORLD_ID, "failed", "Sharever Network couldn’t offer it.")
-        self.assertEqual(handover_check(ctx), ("Save handover", "Crew Island: Sharever Network couldn’t offer it.",
+        self.assertEqual(handover_check(ctx), ("Save copies", "Crew Island: Sharever Network couldn’t offer it.",
                                                "warning"))
         reports.problem = "sharever.app couldn’t be reached. Connect tries again."
         self.assertEqual(handover_check(ctx)[1], reports.problem)
@@ -209,13 +215,16 @@ class PanelTests(unittest.TestCase):
         dialog = HandoverDialog(None, SimpleNamespace(crew=crew, toast=lambda *a: None), WORLD_ID, "Crew Island",
                                 web=SimpleNamespace(worlds=[]), host_name="Anna")
         self.addCleanup(dialog.deleteLater)
-        self.assertIn("45%", dialog.live.text())
+        self.assertTrue(dialog.status.text().startswith("45%"))
         self.assertFalse(dialog.send.isVisibleTo(dialog))
-        self.assertTrue(dialog.fetch.isVisibleTo(dialog))
+        self.assertFalse(dialog.fetch.isVisibleTo(dialog), "no Get latest save while it's on its way")
         log.note(WORLD_ID, "failed", "The copy from Anna’s PC stopped at 45%.")
+        log.live.pop(WORLD_ID, None)
         dialog.refresh()
         self.assertTrue(dialog.retry.isVisibleTo(dialog))
-        self.assertEqual(dialog.rows.count(), 3)          # two steps and a divider
+        shown = [row for row in dialog.step_rows if row.isVisibleTo(dialog)]
+        self.assertEqual(len(shown), 5)                   # the crew's four steps and what stopped
+        self.assertEqual(shown[-1].state, "failed")
         self.assertEqual(step_line({"step": "failed", "at": 0, "detail": "x"})[2], "error")
         dialog.done(0)
         app.processEvents()

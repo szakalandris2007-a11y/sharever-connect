@@ -6,7 +6,8 @@ package main
 //	GET    /v1/identity   key, overlay address and current endpoints to announce   (token)
 //	PUT    /v1/session    add or update one world's session: world, role, peers  (token)
 //	DELETE /v1/session    leave one world (?worldId=…) or every world             (token)
-//	POST   /v1/transfers/offer  {worldId, path} -> {sha256, size}                 (token)
+//	POST   /v1/transfers/offer  {worldId, path, to?} -> {sha256, size}            (token)
+//	POST   /v1/transfers/probe  {worldId, sha256, request?} -> {from}  who offers it to me (token)
 //	POST   /v1/transfers/fetch  {worldId, from, sha256, size, destPath}           (token)
 //	DELETE /v1/transfers/{sha256}  withdraw an offer / stop a download           (token)
 //
@@ -18,6 +19,7 @@ package main
 // Requests with an Origin header are refused so web pages cannot use the API.
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -52,6 +54,7 @@ type MemberStatus struct {
 
 type Status struct {
 	Version         string           `json:"version"`
+	API             int              `json:"api"` // apiLevel: Connect replaces a running netd with a lower one
 	Mode            string           `json:"mode"` // "lan" (virtual adapter) | "mirror" (driverless)
 	AdapterUp       bool             `json:"adapter_up"`
 	Adapter         string           `json:"adapter"`
@@ -67,6 +70,7 @@ type Status struct {
 	Sessions        []SessionStatus  `json:"sessions"`
 	Members         []MemberStatus   `json:"members"`
 	Transfers       []TransferStatus `json:"transfers"`
+	Requests        []SaveRequest    `json:"requests,omitempty"` // members that asked for a save (Start on their PC)
 	Broadcasts      uint64           `json:"lan_broadcasts_forwarded"`
 }
 
@@ -130,7 +134,12 @@ func loadOrCreateAPIToken() (string, string, error) {
 	}
 	path := filepath.Join(filepath.Dir(idPath), "api-token")
 	if b, err := os.ReadFile(path); err == nil {
-		if t := strings.TrimSpace(string(b)); len(t) >= 32 {
+		if t, plain, err := openSecret(strings.TrimSpace(string(b)), tokenEntropy); err == nil && len(t) >= 32 {
+			if plain { // an older netd's token in the clear: the same token, protected from now on
+				if sealed, err := sealSecret(t, tokenEntropy); err == nil {
+					_ = os.WriteFile(path, []byte(sealed+"\n"), 0o600)
+				}
+			}
 			return t, path, nil
 		}
 	}
@@ -142,7 +151,11 @@ func loadOrCreateAPIToken() (string, string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(path, []byte(t+"\n"), 0o600); err != nil {
+	sealed, err := sealSecret(t, tokenEntropy)
+	if err != nil {
+		return "", "", err
+	}
+	if err := os.WriteFile(path, []byte(sealed+"\n"), 0o600); err != nil {
 		return "", "", err
 	}
 	return t, path, nil
@@ -209,18 +222,41 @@ func controlHandler(e *Engine, token string) http.Handler {
 	}))
 	mux.HandleFunc("POST /v1/transfers/offer", authed(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			WorldID string `json:"worldId"`
-			Path    string `json:"path"`
+			WorldID string   `json:"worldId"`
+			Path    string   `json:"path"`
+			To      []string `json:"to"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		sha, size, err := e.Offer(req.WorldID, req.Path)
+		if len(req.To) > 16 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at most 16 devices"})
+			return
+		}
+		sha, size, err := e.OfferTo(req.WorldID, req.Path, req.To)
 		if err != nil {
 			transferError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"sha256": sha, "size": size})
+	}))
+	mux.HandleFunc("POST /v1/transfers/probe", authed(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			WorldID string `json:"worldId"`
+			SHA256  string `json:"sha256"`
+			Request bool   `json:"request"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		from, err := e.Probe(ctx, req.WorldID, req.SHA256, req.Request)
+		if err != nil {
+			transferError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"from": from})
 	}))
 	mux.HandleFunc("POST /v1/transfers/fetch", authed(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

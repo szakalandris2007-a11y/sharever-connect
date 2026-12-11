@@ -32,9 +32,19 @@ from .server_preparation import _check_path
 # "handoff" is a copy received from another host (world_handoff); it keeps that host's seq.
 KEEP_AUTOMATIC = 10            # newest automatic snapshots always kept
 KEEP_DAILY_DAYS = 7            # plus the newest automatic snapshot of each of the last 7 UTC days
-DISK_CAP_BYTES = 20 * 1024**3  # all snapshots of one world together
+DISK_CAP_BYTES = 20 * 1024**3  # all snapshots of one world together, at most
+# 0.4.9: every Save and stop kept a "pre-stop" copy with no limit but the 20 GB cap. Now the other copies are
+# capped too: the newest KEEP_OTHER, those of the last day, and the newest of each kind. The disk cap is
+# MIN_CAP_BYTES or CAP_SAVES copies of the newest save, whichever is more, never above DISK_CAP_BYTES.
+KEEP_OTHER = 10
+KEEP_RECENT_HOURS = 24
+CAP_SAVES = 8
+MIN_CAP_BYTES = 2 * 1024**3
+TIDY_AUTOMATIC = 3             # Clean up old backups keeps this many automatic copies (and the newest of each kind)
 AUTOMATIC = frozenset({"automatic", "autosave"})
-REASONS = frozenset({"manual", "pre-stop", "pre-restore", "handoff", "pre-import", "pre-delete"}) | AUTOMATIC
+# "fork": what a running host saved when another PC took the world over (0.4.8). Kept on this PC only: it is
+# never packed, offered or started (the world's epoch here is retired), only shown under Details.
+REASONS = frozenset({"manual", "pre-stop", "pre-restore", "handoff", "pre-import", "pre-delete", "fork"}) | AUTOMATIC
 
 MANIFEST = "manifest.json"
 _FOLDER = re.compile(r"([0-9]{6})-([0-9]{8}T[0-9]{6}Z)")
@@ -334,32 +344,56 @@ def receive(world, seq, files, open_file, *, reason="handoff", server_build=None
     return snapshot
 
 
-def keep(items, now=None):
-    """The seqs retention keeps. ``items`` are Snapshots, any order."""
+def _created(item):
+    try:
+        return datetime.fromisoformat(item.created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def disk_cap(ordered):
+    """The most one world's snapshots may take together: about CAP_SAVES copies of its newest save."""
+    newest = ordered[-1].size_bytes if ordered else 0
+    return min(DISK_CAP_BYTES, max(MIN_CAP_BYTES, CAP_SAVES * newest))
+
+
+def keep(items, now=None, tidy=False):
+    """The seqs retention keeps. ``items`` are Snapshots, any order. ``tidy`` is Clean up old backups: only
+    the newest copy, the newest of each kind and TIDY_AUTOMATIC automatic ones."""
     ordered = sorted(items, key=lambda item: item.seq)
     if not ordered:
         return set()
     now = now or datetime.now(timezone.utc)
     kept = {ordered[-1].seq}  # never the newest verified snapshot
+    newest_of_kind = {}
+    for item in ordered:
+        newest_of_kind[item.reason] = item.seq
+    kept.update(newest_of_kind.values())
     automatic = [item for item in ordered if item.reason in AUTOMATIC]
+    other = [item for item in ordered if item.reason not in AUTOMATIC]
+    if tidy:
+        kept.update(item.seq for item in automatic[-TIDY_AUTOMATIC:])
+        return kept
     kept.update(item.seq for item in automatic[-KEEP_AUTOMATIC:])
     days = {}
     for item in automatic:
-        try:
-            created = datetime.fromisoformat(item.created_at.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if 0 <= (now - created).days < KEEP_DAILY_DAYS:
+        created = _created(item)
+        if created is not None and 0 <= (now - created).days < KEEP_DAILY_DAYS:
             days[created.date()] = item.seq  # ascending seq: the last one wins
     kept.update(days.values())
-    kept.update(item.seq for item in ordered if item.reason not in AUTOMATIC)
+    kept.update(item.seq for item in other[-KEEP_OTHER:])
+    for item in other:
+        created = _created(item)
+        if created is not None and 0 <= (now - created).total_seconds() < KEEP_RECENT_HOURS * 3600:
+            kept.add(item.seq)
     # Disk cap: drop the oldest kept snapshots until under the cap. Never the newest, and never the
     # newest "pre-import": this PC's own save from before a crew's or a handover's copy replaced it.
     imported = [item.seq for item in ordered if item.reason == "pre-import"]
     protected = {ordered[-1].seq, *imported[-1:]}
+    cap = disk_cap(ordered)
     total = sum(item.size_bytes for item in ordered if item.seq in kept)
     for item in ordered[:-1]:
-        if total <= DISK_CAP_BYTES:
+        if total <= cap:
             break
         if item.seq in kept and item.seq not in protected:
             kept.discard(item.seq)
@@ -367,13 +401,23 @@ def keep(items, now=None):
     return kept
 
 
-def prune(world, now=None):
+def prune(world, now=None, tidy=False):
+    """Remove the snapshots retention doesn't keep. Returns the bytes freed."""
     items = snapshots(world)
-    kept = keep(items, now)
+    kept = keep(items, now, tidy)
     folder = root(world)
+    freed = 0
     for item in items:
         if item.seq not in kept:
             _remove_tree(item.path, folder)
+            freed += item.size_bytes
+    return freed
+
+
+def tidy(world, now=None):
+    """Clean up old backups: keep the newest copy, the newest of each kind and the newest few automatic ones.
+    Returns the bytes freed."""
+    return prune(world, now, tidy=True)
 
 
 def verify(snapshot):

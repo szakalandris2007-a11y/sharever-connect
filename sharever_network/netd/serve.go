@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -27,7 +28,18 @@ func cmdServe(args []string) int {
 	forceRelay := fs.Bool("force-relay", false, "test option: always use the relay")
 	reserve := fs.String("reserve-ports", "", "UDP ports a game server on this PC uses, e.g. 7777,7778,27015; guest mirrors move aside")
 	listen := fs.String("api", apiAddress, "local API address (keep it on 127.0.0.1)")
+	transferRoot := fs.String("transfer-root", "", "the only folder files may be offered from or saved into (absolute)")
 	_ = fs.Parse(args)
+	if *transferRoot != "" && !filepath.IsAbs(*transferRoot) {
+		fmt.Fprintln(os.Stderr, "Error: --transfer-root must be an absolute path")
+		return 2
+	}
+	if *transferRoot != "" {
+		if err := os.MkdirAll(*transferRoot, 0o700); err != nil { // any drive; a missing folder is made
+			fmt.Fprintf(os.Stderr, "Error: transfer folder %s: %v\n", *transferRoot, err)
+			return 2
+		}
+	}
 
 	logf := func(format string, a ...any) {
 		fmt.Printf("[%s] %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
@@ -68,7 +80,7 @@ func cmdServe(args []string) int {
 		fmt.Fprintf(os.Stderr, "Error: local API %s is in use (is Sharever Network already running?): %v\n", *listen, err)
 		return 1
 	}
-	e, err := NewEngine(EngineConfig{Name: myName, Port: *port, Relay: relayAP, ForceRelay: *forceRelay, Logf: logf, Reserved: reserved}, priv, myName)
+	e, err := NewEngine(EngineConfig{Name: myName, Port: *port, Relay: relayAP, ForceRelay: *forceRelay, Logf: logf, Reserved: reserved, TransferRoot: *transferRoot}, priv, myName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		return 1

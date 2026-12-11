@@ -139,7 +139,7 @@ class PageTests(unittest.TestCase):
         from sharever_connect.components import Collapsible
         from sharever_connect.views.common import SETTINGS as page
         for folded in window.views[page].findChildren(Collapsible):
-            if folded.header.text() == "More":
+            if folded.header.text() == "Help and about":
                 folded.header.setChecked(True)   # the open-source rows sit in Settings › More
         return window
 

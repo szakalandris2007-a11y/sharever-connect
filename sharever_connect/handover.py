@@ -115,8 +115,13 @@ class MemoryTransport:
     next calls raise TransferError; ``corrupt`` flips a byte of what fetch_file delivers.
     """
 
-    def __init__(self, files=None):
+    def __init__(self, files=None, device="pc", shared=None):
         self.files = {} if files is None else files
+        self.device = device
+        # Shared by the PCs of one network: who each offer is for (world -> device ids, None: every PC) and
+        # the requests made with Start ([{sha256, deviceId, worlds}]).
+        self.shared = shared if shared is not None else {"to": {}, "requests": []}
+        self.not_ready = False   # wait_ready answers "timeout", as when Sharever Network never joins
         self.fail = False
         self.corrupt = False
         self.transfers = []
@@ -134,22 +139,52 @@ class MemoryTransport:
     def close_world(self, world_id):
         self.sessions.append(("close", world_id))
 
-    def peer(self):
+    def peer(self, device="peer"):
         """Another PC on the same in-memory network."""
-        return MemoryTransport(self.files)
+        return MemoryTransport(self.files, device, self.shared)
 
-    def offer_file(self, world_id, path):
+    def offer_file(self, world_id, path, to=None):
         if self.fail:
             raise TransferError("Sharever Network couldn’t share the world file.")
         data = Path(path).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         self.files[world_id] = (data, digest, len(data))
+        self.shared["to"][world_id] = None if to is None else [d for d in to if d != "-"]
         self.offers.append((world_id, str(path)))
         return {"sha256": digest, "size": len(data)}
 
+    def cancel_transfer(self, sha256):
+        """As netd: the offer of ``sha256`` is withdrawn (offered to nobody); a fetch of it stops."""
+        for world_id, item in self.files.items():
+            if item[1] == sha256:
+                self.shared["to"][world_id] = []
+        return True
+
+    def wait_ready(self, world_id, timeout=None, cancelled=lambda: False, **_):
+        if cancelled():
+            return "cancelled"
+        return "timeout" if self.not_ready else "ready"
+
+    def probe(self, world_id, sha256, request=False):
+        """"source" when a PC offers ``sha256`` of the world to this PC; ``request`` asks for it."""
+        if self.fail:
+            raise TransferError("Sharever Network couldn’t ask the world’s PCs.")
+        item = self.files.get(world_id)
+        to = self.shared["to"].get(world_id)
+        if item is not None and item[1] == sha256 and (to is None or self.device in to):
+            return "source"
+        if request and not any(r["sha256"] == sha256 and r["deviceId"] == self.device
+                               for r in self.shared["requests"]):
+            self.shared["requests"].append({"sha256": sha256, "deviceId": self.device, "worlds": [world_id]})
+        return ""
+
+    def requests(self):
+        return [dict(r) for r in self.shared["requests"] if r["deviceId"] != self.device]
+
     def fetch_file(self, world_id, from_device_id, sha256, size, dest_dir):
         self.fetches.append((world_id, from_device_id, sha256, size))
-        if self.fail or world_id not in self.files:
+        to = self.shared["to"].get(world_id)
+        if self.fail or world_id not in self.files or (to is not None and self.device not in to):
             raise TransferError("Couldn’t download the world from its current host.")
         data, _, _ = self.files[world_id]
         if self.corrupt:
@@ -195,6 +230,37 @@ def transfer_progress(transport, world_id, direction, sha256=None):
     return None
 
 
+FETCH_STALL = 3 * 60       # seconds without progress before a handover download is given up (and retried)
+FETCH_LIMIT = 4 * 60 * 60  # a whole download never takes longer than this
+
+
+def wait_for_file(transport, world_id, path, sha256, size, now=time.monotonic, sleep=time.sleep,
+                  stall=FETCH_STALL, limit=FETCH_LIMIT):
+    """Sharever Network downloads in the background: fetch_file returns the path the file will have.
+    Waits until it is complete, or raises TransferError when it stops moving (0.4.8: the handover read the
+    file at once, failed, and showed "Couldn’t download" every 30 s while it was arriving)."""
+    started = last_change = now()
+    seen = None
+    while True:
+        try:
+            if path.is_file() and path.stat().st_size == size:
+                return path
+        except OSError:
+            pass
+        progress = transfer_progress(transport, world_id, "receive", sha256)
+        if progress != seen:
+            seen, last_change = progress, now()
+        if now() - last_change > stall or now() - started > limit:
+            cancel = getattr(transport, "cancel_transfer", None)
+            if callable(cancel):
+                try:
+                    cancel(sha256)
+                except Exception:   # noqa: BLE001
+                    pass
+            raise TransferError("The world stopped arriving from its current host. Connect tries again.")
+        sleep(1)
+
+
 class HandoverWorker:
     """Drives this PC's handovers. Every method runs on the UI thread (the journal's thread).
 
@@ -218,6 +284,8 @@ class HandoverWorker:
         self.errors = {}        # handoverId -> user-facing error of the last failed attempt
         self.statuses = ()
         self.closed = False
+        self.offered = set()    # handoverIds offered by this Connect: an older offer died with its netd
+        self.fetching = {}      # handoverId -> sha256 being downloaded
 
     def features(self):
         """Heartbeat features this PC can honour: none without a file transport."""
@@ -257,7 +325,16 @@ class HandoverWorker:
         self.tick()
 
     def _close(self, row):
-        """The handover is over (completed, expired or cancelled): drop its files."""
+        """The handover is over (completed, expired or cancelled): drop its files, and stop any download of
+        it still under way (it would hold one of Sharever Network's few download slots)."""
+        sha256 = self.fetching.pop(row["id"], None)
+        if sha256 and self.transport is not None:
+            cancel = getattr(self.transport, "cancel_transfer", None)
+            if callable(cancel):
+                try:
+                    cancel(sha256)
+                except Exception:   # noqa: BLE001
+                    pass
         self.journal.update_handover(self.identity, row["id"], self.clock(), stage="closed")
         self._remove(row["package"])
         self.errors.pop(row["id"], None)
@@ -332,6 +409,11 @@ class HandoverWorker:
                 return False
             return self._report(row, {"contract": 2, "worldId": world, "hostEpoch": row["epoch"], "role": "source",
                                       "sha256": row["sha256"], "sizeBytes": row["size"]}, "packed", "reported")
+        if stage == "offered" and row["id"] not in self.offered:
+            # Offered before Connect last closed: Sharever Network closed with it and forgot the offer, so
+            # the other PC could never fetch it ("Sending…" for good). Offer it again (same file, same hash).
+            self.journal.update_handover(self.identity, row["id"], self.clock(), expect="offered", stage="reported")
+            return False
         if stage == "reported":
             if not self._package_present(row):
                 return False
@@ -349,6 +431,7 @@ class HandoverWorker:
                 else:
                     self.journal.update_handover(self.identity, handover, self.clock(), expect="reported",
                                                  stage="offered")
+                    self.offered.add(handover)
                     self.errors.pop(handover, None)
                 self.tick()
 
@@ -398,6 +481,7 @@ class HandoverWorker:
                     shutil.copyfile(replica, path)
                 else:
                     path = Path(self.transport.fetch_file(world, None, sha256, size, str(folder)))
+                    path = wait_for_file(self.transport, world, path, sha256, size)
                 digest, length = world_handoff.file_digest(path)
                 if digest != sha256 or length != size:
                     path.unlink(missing_ok=True)
@@ -406,6 +490,7 @@ class HandoverWorker:
 
             def fetched(path, error):
                 self.running = None
+                self.fetching.pop(handover, None)
                 if error is not None:
                     self._later(row, _message(error, "Couldn’t download the world from its current host."))
                 elif not self.journal.update_handover(self.identity, handover, self.clock(), expect="new",
@@ -416,6 +501,7 @@ class HandoverWorker:
                     self.errors.pop(handover, None)
                 self.tick()
 
+            self.fetching[handover] = sha256
             return self._start(handover, lambda: self.spawn(fetch, fetched) or True)
         if stage == "fetched":
             install, epoch = self.install(), row["epoch"]

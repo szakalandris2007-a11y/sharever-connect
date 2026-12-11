@@ -49,6 +49,11 @@ JOURNAL_FILES = ("commands-v2.sqlite3", "commands-v2.sqlite3-wal", "commands-v2.
                  "commands-v2.sqlite3-journal")
 # Sharever Connect 0.2 kept these in %LOCALAPPDATA%\Sharever, next to today's Connect folder.
 LEGACY_FILES = ("desktop-window.ini", "preferences.json", "tutorial-progress.json", "logs/managed-ark.log")
+# What Connect knows about the worlds on this PC: which folder is which world, the packed saves it sent as
+# host and the crew copies it keeps. They stay with the worlds (keep_worlds), so a Connect installed again
+# finds them, and this PC can say again that it holds a world's newest save (0.4.8: a reinstall on the
+# laptop lost TEST2's only save record with them). The MSI uninstall keeps the same (packaging/make-msi.py).
+SAVE_KNOWLEDGE = ("ark-local-worlds.json", "world-access.dpapi", "handover")
 DEVICES_PAGE = "sharever.app/app/devices"
 # plan() stops measuring folder sizes after this many seconds; the rest show no size.
 MEASURE_SECONDS = 8.0
@@ -514,9 +519,11 @@ def plan(keep_worlds, *, env=None, seconds=MEASURE_SECONDS):
         if path.exists():
             items.append(Item("Command history", str(path), "journal", size(path), True))
     if root.exists():
-        rest = size(root, skip=inside)
+        knowledge = [root / "state" / name for name in SAVE_KNOWLEDGE] if keep_worlds else []
+        rest = size(root, skip=inside + knowledge)
         rest = max(rest - sum(item.size_bytes for item in items), 0) if rest else 0
-        items.append(Item("Connect settings, world list and logs", str(root), "app_data", rest, True))
+        items.append(Item("Connect settings and logs" if keep_worlds else "Connect settings, world list and logs",
+                          str(root), "app_data", rest, True))
     legacy = [path for path in legacy_paths(root) if path.is_file()]
     if legacy:
         items.append(Item("Settings from an older Sharever Connect", str(root.parent), "app_data",
@@ -674,7 +681,8 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
 
     # 5. Server files (only when asked), then Connect's own data.
     managed = env.managed_roots()
-    kept = [folder for folder in managed] if keep_worlds else []
+    kept = ([folder for folder in managed] + [root / "state" / name for name in SAVE_KNOWLEDGE
+                                               if (root / "state" / name).exists()]) if keep_worlds else []
     if not keep_worlds:
         problems = []
         for folder in managed:
@@ -685,7 +693,9 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
             done("servers", True, f"Deleted {len(managed)} Sharever server folder(s)." if managed else
                  "There were no Sharever server folders.")
     elif managed:
-        done("servers", True, "World saves and server files were kept in: " + "; ".join(map(str, managed)))
+        done("servers", True, "World saves and server files were kept in: " + "; ".join(map(str, managed))
+             + ". Connect’s list of your worlds and their save copies stay too, so installing Connect again "
+               "finds them.")
 
     # Connect's own log and lock files stay open while it runs; those finish after exit. The files
     # Connect 0.2 kept next to its folder go too, so nothing of Sharever is left in %LOCALAPPDATA%.

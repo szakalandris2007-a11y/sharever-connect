@@ -84,13 +84,17 @@ class FixtureTests(unittest.TestCase):
         (managed / MANAGED_MARKER).write_text('{"version":1,"appId":"376030","branch":"public"}')
         image(managed / "server" / APPS[ASE_SERVER][1])
         found = discover(steam_roots=(steam,), drives=(), manual=(cmd, existing), managed=managed)
-        self.assertEqual(set(found.libraries), {steam, alternate, old_library})
+        # Found libraries are in long form; TEMP may be an 8.3 short path (GitHub's runner): the same folders.
+        from sharever_connect.ark_worlds import long_path
+        self.assertEqual({long_path(path) for path in found.libraries},
+                         {long_path(path) for path in (steam, alternate, old_library)})
         self.assertEqual({(item.app_id, item.kind) for item in found.installations}, {
             (ASE_CLIENT, "client"), (ASA_CLIENT, "client"), (ASA_SERVER, "existing server"),
             (None, "tool"), (ASE_SERVER, "existing server"), (ASE_SERVER, "Sharever-managed server"),
         })
         self.assertEqual(next(item for item in found.installations if item.kind == "existing server").branch, "public")
-        self.assertEqual({item.kind for item in found.installations if item.root == cmd}, {
+        from sharever_connect.ark_worlds import same_folder
+        self.assertEqual({item.kind for item in found.installations if same_folder(item.root, cmd)}, {
             "tool", "client", "existing server",
         })
         self.assertEqual(list((steam / "steamapps").iterdir()), [steam / "steamapps/libraryfolders.vdf"])
@@ -347,7 +351,8 @@ Unloading Steam API...OK'''
             patch("sharever_connect.server_preparation._bootstrap"),
             patch("sharever_connect.server_preparation._query_build", return_value=BUILD),
             patch("sharever_connect.server_preparation.ensure_dependencies", return_value=("kernel32.dll",)),
-            patch("sharever_connect.server_preparation._download_server", side_effect=lambda *args: next(attempts)(*args)),
+            patch("sharever_connect.server_preparation._download_server",
+                  side_effect=lambda *args, **kwargs: next(attempts)(*args)),
         ):
             with self.assertRaises(PrepareCancelled):
                 prepare_server(root, cancel=threading.Event(), report=output.append)
@@ -430,3 +435,32 @@ class PreparationUiTests(unittest.TestCase):
             installer.assert_not_called()
             self.assertFalse(jobs.busy)
             self.assertFalse(jobs.root.exists())
+
+
+class ShortPathTests(__import__("unittest").TestCase):
+    """An 8.3 short path (long or accented Windows user names) is the same folder, never "not direct"."""
+
+    def test_short_and_long_names_are_the_same_folder_but_a_junction_is_not(self):
+        import ctypes
+        import os
+        import subprocess
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from sharever_connect.ark_worlds import long_path, same_folder
+        if os.name != "nt":
+            self.skipTest("Windows paths")
+        base = Path(self.enterContext(TemporaryDirectory()))
+        long = base / "Löng Ársever Folder"
+        long.mkdir()
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(long), buffer, len(buffer))
+        short = Path(buffer.value)
+        if not size or str(short) == str(long):
+            self.skipTest("this volume makes no 8.3 names")
+        self.assertTrue(same_folder(short, long))
+        self.assertTrue(same_folder(short.resolve(), short))         # what check_install compares
+        self.assertEqual(os.path.normcase(str(long_path(short / "not yet" / "x"))),
+                         os.path.normcase(str(long_path(long) / "not yet" / "x")))
+        junction = base / "junction"
+        if subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(long)], capture_output=True).returncode == 0:
+            self.assertFalse(same_folder(junction.resolve(), long_path(junction)))  # still refused

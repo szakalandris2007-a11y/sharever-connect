@@ -287,6 +287,22 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(sent()["capabilities"]["contractMinor"], 7)
         self.assertIn("crewReplicas", sent()["capabilities"]["features"])
 
+    def test_the_full_list_is_offered_a_second_after_the_site_says_it_takes_it(self):
+        def sent():
+            return self.f.requests[-1][1]["reported"]
+
+        self.session.command_worker_enabled = True
+        self.seed()
+        self.assertFalse(self.session.parity_pending())
+        count = len(self.f.requests)
+        self.heartbeat(60, minor=13)            # the first answer: a 2.13 site, the next beat in 60 s
+        self.assertTrue(self.session.parity_pending())
+        self.f.advance(1)                        # offered again a second later, not after 60 s
+        self.assertGreater(len(self.f.requests), count + 0)
+        self.assertIn("appParity", sent()["capabilities"]["features"])
+        self.assertTrue(self.session.app_parity)
+        self.assertFalse(self.session.parity_pending())
+
     def test_a_2_10_site_hears_contract_minor_10_and_the_heartbeat_fits_its_schema(self):
         from jsonschema import Draft202012Validator
 
@@ -499,9 +515,9 @@ class DeviceTests(unittest.TestCase):
         self.heartbeat()
         self.assertTrue(self.session.has_current_authorization)
 
-    def test_rotation_on_upgrade_replaces_durably_and_retains_scopes(self):
+    def test_rotation_before_expiry_replaces_durably_and_retains_scopes(self):
         self.seed(version="0.1.0")
-        self.heartbeat(5)
+        self.heartbeat(5, lifetime=13 * 86400)
         self.assertTrue(self.f.credential.rotation_pending)
         self.assertFalse(self.session.has_current_authorization)
         self.reply("credential/rotate", 200, {"deviceId": ID, "deviceCredential": NEW,
@@ -529,23 +545,23 @@ class DeviceTests(unittest.TestCase):
     def test_restart_with_rotation_intent_checks_old_token_before_retry(self):
         self.seed(version="0.1.0", pending=True)
         self.assertEqual(self.f.requests[-1][0], "heartbeat")
-        self.heartbeat(5)
+        self.heartbeat(5, lifetime=13 * 86400)
         self.assertFalse(self.f.credential.rotation_pending)
         for _ in range(12):
             self.f.advance(5)
-            self.heartbeat(5)
+            self.heartbeat(5, lifetime=13 * 86400)
         self.assertEqual(self.f.requests[-1][0], "credential/rotate")
 
     def test_rotation_never_attempted_if_intent_cannot_be_saved(self):
         self.seed(version="0.1.0")
         self.f.fail_writes = True
-        self.heartbeat()
+        self.heartbeat(lifetime=13 * 86400)
         self.assertFalse(self.session.has_current_authorization)
         self.assertEqual([r[0] for r in self.f.requests], ["heartbeat"])
 
     def test_invalid_or_unwritable_rotation_result_requires_reconnect(self):
         self.seed(version="0.1.0")
-        self.heartbeat(5)
+        self.heartbeat(5, lifetime=13 * 86400)
         self.f.fail_writes = True
         self.reply("credential/rotate", 200, {"deviceId": ID, "deviceCredential": NEW,
                                                "credentialExpiresAt": stamp(TIME + 90 * 86400)})

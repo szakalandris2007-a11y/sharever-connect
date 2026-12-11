@@ -1,6 +1,8 @@
 """The start card on Worlds: which step a start is on, and what it says. Runs offscreen."""
 
 import unittest
+
+from sharever_connect.ark_hosting import RCON_WAIT
 from types import SimpleNamespace
 
 from PySide6.QtWidgets import QApplication
@@ -28,7 +30,11 @@ class StepTests(unittest.TestCase):
         self.assertEqual(current_step(ctx(kind="world.applyConfig"))[0], SETTINGS)
         self.assertEqual(current_step(ctx(kind="world.start"))[0], SERVER)
         self.assertEqual(current_step(ctx(phase="STARTING"))[0], SERVER)
-        self.assertEqual(current_step(ctx(phase="RUNNING"))[0], ANSWER)
+        # ARK runs but still loads the world: still that step; the next one only once it answers (0.4.8).
+        self.assertEqual(current_step(ctx(phase="RUNNING"))[0], SERVER)
+        answering = ctx(phase="RUNNING")
+        answering.hosting.evidence.message = RCON_WAIT
+        self.assertEqual(current_step(answering)[0], ANSWER)
         self.assertIsNone(current_step(ctx(phase="READY")))
         self.assertEqual(current_step(ctx(busy=True), requested=True)[0], FILES)
 
@@ -42,7 +48,7 @@ class CardTests(unittest.TestCase):
         steps = StartSteps()
         steps.set("Starting Ragnarok", (MODS, "Mod 1 of 2: Up to date", 1, 2))
         self.assertFalse(steps.widget.isHidden())
-        self.assertEqual([state.text() for state in steps.states], ["Done", "Now", "", "", "", ""])
+        self.assertEqual([state.text() for state in steps.states], ["Done", "In progress", "", "", "", ""])
         self.assertEqual([dot.tone for dot in steps.dots][:3], ["success", "warning", "neutral"])
         self.assertEqual(steps.bar.value(), 500)
         self.assertEqual(len(steps.names), len(STEPS))

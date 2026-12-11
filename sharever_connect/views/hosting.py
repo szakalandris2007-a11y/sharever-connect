@@ -1,16 +1,19 @@
 """Hosting: the live server, its lifecycle and the controls that matter, technical details folded away."""
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget
 
+from ..command_worker import NEEDS_REVIEW
 from ..ark_join import JoinStage
+from ..ark_hosting import Phase
 from ..ark_process import SERVER_PROCESS
 from ..ark_local_protocol import AdminAction, AdminCommand
-from ..components import (Activity, Collapsible, Meter, Pill, Stepper, button, card, confirm, label, line_edit,
+from ..components import (Activity, Collapsible, Dialog, Meter, Pill, Stepper, button, card, confirm, label, line_edit,
                           set_shown)
 from ..pages import header, page
 from ..server_preparation import GIB, windows_supported
 from .common import WORLDS, save_and_stop, save_now
+from .start_steps import STOP_STARTING, can_stop_start
 
 
 class PlayersCard(QWidget):
@@ -57,7 +60,10 @@ class PlayersCard(QWidget):
     def run(self, command, done):
         hosting = self.ctx.hosting
         if hosting is None or not hosting.admin(command, done):
-            self.ctx.toast("Try again in a moment", "The server is busy starting or stopping.", "info")
+            # Refused before it started: the note never stays on "Asking the server…" (0.4.8).
+            self.note.setText("The server is busy starting or stopping. Try again in a moment.")
+            return False
+        return True
 
     def load(self):
         def done(players, problem):
@@ -75,11 +81,13 @@ class PlayersCard(QWidget):
         while self.rows.count():
             item = self.rows.takeAt(0)
             if item.widget():
+                item.widget().hide()   # gone at once, not after the next paint
                 item.widget().deleteLater()
             elif item.layout():
                 while item.layout().count():
                     child = item.layout().takeAt(0)
                     if child.widget():
+                        child.widget().hide()   # gone at once, not after the next paint
                         child.widget().deleteLater()
         for player in self.players:
             line = QHBoxLayout()
@@ -135,8 +143,6 @@ from .state import (FIRST_JOIN_NOTE, JOIN_TIP, STEPS, ago, join_elapsed_text, ma
                     running_transfers_text, size_text, start_eta_text)
 
 TIMED_JOIN = (JoinStage.IN_GAME, JoinStage.CHECKING)
-CONSOLE_WARNING = ("ARK’s server window opens on your desktop. Don’t close it: closing that window stops the "
-                   "server without saving. Use Save and stop in Connect instead.")
 TRAFFIC = {"on": "On", "waiting_for_host": "Waiting for the host", "error": "Error"}
 
 LISTENING_TIP = ("The server answered on these addresses when Connect checked from this PC. Friends’ PCs may "
@@ -246,7 +252,7 @@ class HostingView(QWidget):
         hosting = ctx.hosting
         if hosting is None or ctx.view is None:
             if ctx.preparation is not None:
-                self.subtitle.setText("Download the ARK server files once (about 40 GB), then host worlds for your "
+                self.subtitle.setText("Download the ARK server files once (about 36 GB), then host worlds for your "
                                       "friends.")
                 layout.addWidget(PrepareCard(ctx))
             else:
@@ -259,7 +265,11 @@ class HostingView(QWidget):
         self.stop.setToolTip("Save the world, then shut the server down safely")
         self.join = button("Join world", hosting.request_join, "primary", "Play")
         self.join.setToolTip(JOIN_TIP)
-        for control in (self.save, self.stop, self.join):
+        # While ARK still loads, Save and stop can't work yet (ARK takes no save command before it is
+        # ready): this ends the start. Nothing was played, so nothing is lost.
+        self.stop_start = button("Stop starting…", self.stop_starting, "secondary")
+        self.stop_start.setToolTip("End this start. The world’s last save stays as it is.")
+        for control in (self.save, self.stop, self.stop_start, self.join):
             actions.addWidget(control)
 
         self.problem_box, problem_layout = card(kind="problem", spacing=8, margins=(16, 12, 16, 12))
@@ -272,6 +282,10 @@ class HostingView(QWidget):
         problem_actions.addWidget(self.get_help)
         self.emergency = button("End server without saving…", self.end_world, "quiet-danger")
         problem_actions.addWidget(self.emergency)
+        # Nothing runs any more: the note only says how the last server ended. Dismiss puts it away (0.4.8).
+        self.dismiss = button("Dismiss", lambda: self.act(self.ctx.hosting.dismiss_note), "link")
+        self.dismiss.setToolTip("Hide this note. Nothing is running.")
+        problem_actions.addWidget(self.dismiss)
         problem_actions.addStretch()
         problem_layout.addLayout(problem_actions)
         layout.addWidget(self.problem_box)
@@ -370,13 +384,21 @@ class HostingView(QWidget):
         self.process_name.setToolTip("The ARK server runs as a separate program. Ending it in Task Manager "
                                      "stops the server without saving.")
         resources_layout.addWidget(self.process_name)
-        self.console = button("Show server console", self.toggle_console, "link")
-        self.console.setToolTip("Bring ARK’s own server window forward")
+        # ARK runs without a console window (0.4.8: "Show server console" found none); its own log
+        # shows what it is doing, live.
+        self.console = button("Open server log", self.open_log, "link")
+        self.console.setToolTip("See what ARK is doing, as it writes it")
         resources_layout.addWidget(self.console, 0, Qt.AlignmentFlag.AlignLeft)
         grid.addWidget(resources, 0, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         layout.addWidget(self.live)
+        # The hosted world's mods (0.4.9): the website's list, and what's in the server's Mods folder.
+        self.mods_card, mods_layout = card(spacing=6, margins=(18, 14, 18, 14))
+        from .mods import ModsPanel
+        self.mods_panel = ModsPanel(ctx)
+        mods_layout.addWidget(self.mods_panel)
+        layout.addWidget(self.mods_card)
         self.roster = PlayersCard(ctx)
         layout.addWidget(self.roster)
         self.crew = CrewCard(ctx)
@@ -477,14 +499,15 @@ class HostingView(QWidget):
                    "Save and stop"):
             self.act(lambda: save_and_stop(self.ctx))
 
-    def toggle_console(self):
-        hosting = self.ctx.hosting
-        if getattr(hosting, "console_visible", False):
-            hosting.show_console(False)
-            return
-        if confirm(self.window(), "Show the server console?", CONSOLE_WARNING, "Show console"):
-            self.error = ""
-            hosting.show_console(True)
+    def stop_starting(self):
+        title = self.ctx.view.world_title() or "this world"
+        if confirm(self.window(), f"Stop starting {title}?", STOP_STARTING, "Stop starting", destructive=True):
+            if self.ctx.notifier is not None:
+                self.ctx.notifier.expect_stop()
+            self.act(self.ctx.hosting.stop_starting)
+
+    def open_log(self):
+        ServerLogDialog(self.window(), self.ctx.hosting).exec()
 
     def end_world(self):
         if confirm(self.window(), "End the server without saving?",
@@ -518,25 +541,30 @@ class HostingView(QWidget):
         if running:
             self.subtitle.setText(f"ARK: Survival Evolved · {map_name(evidence.map)} · Hosted on this PC")
         elif preparing:
-            self.subtitle.setText("Downloading the ARK server files to this PC (about 40 GB, usually 10–15 "
+            self.subtitle.setText("Downloading the ARK server files to this PC (about 36 GB, usually 10–15 "
                                   "minutes).")
         elif not ready:
-            self.subtitle.setText("Download the ARK server files once (about 40 GB), then host worlds for your "
+            self.subtitle.setText("Download the ARK server files once (about 36 GB), then host worlds for your "
                                   "friends.")
         else:
             self.subtitle.setText("Start a world from Worlds and keep an eye on it here.")
 
         controllable = view.can_control() and not busy
+        loading = can_stop_start(hosting) or (running and word == "Starting")
         for control in (self.save, self.stop):
-            control.setVisible(running)
+            control.setVisible(running and not loading)
             control.setEnabled(controllable)
+        self.stop_start.setVisible(loading)
+        self.stop_start.setEnabled(not busy)
         self.join.setVisible(evidence.join_target is not None)
         self.join.setEnabled(not busy and not hosting.joining)
 
         problem = self.error or (evidence.message if word == "Needs attention" else "")
         self.problem.setText(problem)
         self.problem_box.setVisible(bool(problem))
-        self.emergency.setVisible(running and word == "Needs attention")
+        self.emergency.setVisible(running and word == "Needs attention" and not loading)
+        self.dismiss.setVisible(not running and not busy and evidence.phase is Phase.CRASHED
+                                and hasattr(hosting, "dismiss_note"))
         self.emergency.setEnabled(not busy)
 
         active = running or busy or preparing or word in ("Starting", "Saving", "Stopping")
@@ -548,6 +576,10 @@ class HostingView(QWidget):
         self.last_save.setText(f"Last save {ago(evidence.saved_at).lower()}" if running else "")
         web = hosting.web_progress
         notice = (web.stage + (f" · {web.detail}" if web.detail else "")) if web else hosting.web_notice
+        if notice == NEEDS_REVIEW and word in ("Starting", "Preparing"):
+            # The start is still under way here: its own steps are the truth. The note comes back only if it
+            # ends without the world up (it is cleared once the world answers).
+            notice = ""
         if notice and notice != self.message.text():
             self.message.setText(notice)
             self.message.setVisible(True)
@@ -574,11 +606,21 @@ class HostingView(QWidget):
             self.prepare.setVisible(preparing or not ready)
 
         self.live.setVisible(running)
+        hosted_id = None
+        if (running or busy) and evidence.world:
+            engine = getattr(hosting, "engine", None)
+            hosted = view.world() or (engine.worlds.get(evidence.world) if engine is not None else None)
+            if hosted is not None and getattr(hosted, "studio", False):
+                import uuid
+                try:
+                    hosted_id = str(uuid.UUID(hex=hosted.key))
+                except (TypeError, ValueError):
+                    hosted_id = None
+        self.mods_card.setVisible(hosted_id is not None)
+        if hosted_id is not None:
+            self.mods_panel.set_world(hosted_id, title or "this world")
         self.roster.set_running(running and hasattr(hosting, "admin"))
-        self.console.setText("Hide server console" if getattr(hosting, "console_visible", False)
-                             else "Show server console")
-        self.console.setVisible(hasattr(hosting, "show_console"))
-        self.console.setEnabled(not busy)
+        self.console.setVisible(hasattr(hosting, "server_log"))
         if running:
             self.players.setText(view.players_text())
             self.players_note.setText("Counted by the server itself." if evidence.query_verified
@@ -625,3 +667,42 @@ class HostingView(QWidget):
         }
         for name, value in values.items():
             self.detail_values[name].setText(value)
+
+
+class ServerLogDialog(Dialog):
+    """ARK's own log for the world running here, refreshed every two seconds, passwords hidden."""
+
+    def __init__(self, parent, hosting):
+        super().__init__(parent, "Server log", "What ARK writes while it runs. Passwords are hidden.",
+                         confirm="Close", cancel=None)
+        self.setMinimumWidth(640)
+        self.MAX_WIDTH = 900
+        self.hosting = hosting
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.text.setMinimumHeight(360)
+        self.text.setAccessibleName("Server log")
+        self.body.addWidget(self.text)
+        self.shown = None
+        self.timer = QTimer(self)
+        self.timer.setInterval(2000)
+        self.timer.timeout.connect(self.reload)
+        self.timer.start()
+        self.reload()
+
+    def reload(self):
+        try:
+            text = self.hosting.server_log() or (
+                "ARK writes its log when the server stops, so it’s empty while the world runs or loads. "
+                "The start card shows how loading is going.")
+        except Exception as error:   # noqa: BLE001  shown as words, never a crash
+            text = str(error) or "Couldn’t read the server log."
+        if text == self.shown:
+            return
+        bar = self.text.verticalScrollBar()
+        at_end = self.shown is None or bar.value() >= bar.maximum() - 4   # follow the end unless scrolled up
+        self.shown = text
+        self.text.setPlainText(text)
+        if at_end:
+            bar.setValue(bar.maximum())

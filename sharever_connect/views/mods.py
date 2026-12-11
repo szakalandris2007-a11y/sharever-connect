@@ -84,7 +84,9 @@ class ModsLine(QWidget):
         self.status.setProperty("role", "small")
         self.offer.setText(mods.offer(self.name) if offer else "")
         self.offer.setVisible(offer)
-        self.meter.setVisible(busy)
+        hold_height(self.status, busy)
+        if self.meter.isVisibleTo(self) != busy:
+            self.meter.setVisible(busy)
         self.meter.set_value(mods.job.fraction if busy else None)
         self.error.setText(mods.error)
         self.error.setVisible(bool(mods.error) and not busy)
@@ -97,6 +99,8 @@ class ModsLine(QWidget):
         self.status.setToolTip("\n".join(f"{item.title or 'Workshop item ' + item.id}: {STATE_WORDS[item.state]}"
                                          for item in mods.states))
         self.setAccessibleName(f"Mods for {self.name}: {self.status.text()}")
+        # All there and nothing going on: no line at all (0.4.8 feedback: "Mods ready ✓" on every row).
+        set_shown(self, not (mods.ready and not busy and not queued and not mods.error))
 
 
 class ServerLine(QWidget):
@@ -167,7 +171,9 @@ class ServerLine(QWidget):
         self.status.setText("Waiting for the other download to finish…" if queued else server_status(mods))
         self.offer.setText(server_offer(mods, files) if offer else "")
         self.offer.setVisible(offer)
-        self.meter.setVisible(busy)
+        hold_height(self.status, busy)
+        if self.meter.isVisibleTo(self) != busy:
+            self.meter.setVisible(busy)
         self.meter.set_value(mods.job.fraction if busy else None)
         self.error.setText(mods.error)
         self.error.setVisible(bool(mods.error) and not busy)
@@ -178,11 +184,25 @@ class ServerLine(QWidget):
         self.stop.setVisible(busy or queued)
         self.tip.setVisible(needed or busy or queued)
         self.setAccessibleName(f"Server for {self.name}: {self.status.text()}")
+        set_shown(self, not (mods.ready and not busy and not queued and not mods.error))
+
+
+def hold_height(words, busy):
+    """While a download runs its line only grows, never jumps back (0.4.9: the app jumped on every progress
+    tick as the wrapped status changed between one and two lines). Back to normal when it's done."""
+    if busy:
+        words.setMinimumHeight(max(words.minimumHeight(), words.sizeHint().height(),
+                                   words.heightForWidth(words.width()) if words.width() > 0 else 0))
+    elif words.minimumHeight():
+        words.setMinimumHeight(0)
 
 
 def check_before_join(ctx, world_id, name, parent):
     """True when Join may go ahead. When mods are missing or downloading, ask first."""
     model = getattr(ctx, "client_mods", None)
+    fresh = getattr(model, "is_fresh", None)
+    if callable(fresh) and world_id in getattr(model, "lists", {}) and not fresh(world_id):
+        model.reread(world_id)   # 0.4.9: the offer goes by the newest list from the next answer on
     mods = model.world(world_id) if model is not None else None
     if mods is None or not mods.needed:
         return True
@@ -262,6 +282,7 @@ class ModsSection:
         while self.list_layout.count():
             item = self.list_layout.takeAt(0)
             if item.widget():
+                item.widget().hide()   # gone at once, not after the next paint
                 item.widget().deleteLater()
         for number, size, source, title, used in lines[:200]:
             if source == BY_GAME:   # part of ARK: its name and where it comes from say it all
@@ -274,3 +295,161 @@ class ModsSection:
             row = SettingRow(title or f"Workshop item {number}", " · ".join(parts))
             row.setAccessibleName(f"Mod {title or number}")
             self.list_layout.addWidget(row)
+
+
+MOD_STATES = {"ready": "Installed and up to date", "update": "Update available", "missing": "Needs download"}
+
+
+def mod_state_text(item, mods):
+    """One mod's state on this PC, in the words the Mods section shows."""
+    from ..client_mods import BUILT_IN
+    if item.id in BUILT_IN:
+        return "Comes with ARK"
+    job = mods.job
+    if job is not None and item.id in job.numbers:
+        position = job.numbers.index(item.id)
+        if position == job.index:
+            if job.checking:
+                return "Checking…"
+            part = int(min(1.0, job.done / item.size) * 100) if item.size else None
+            return f"Downloading {part}%" if part is not None else "Downloading…"
+        if position > job.index:
+            return "Waiting to download"
+    if mods.error and item.state != "ready":
+        return f"Failed (code M20) – {mods.error}"
+    return MOD_STATES.get(item.state, item.state)
+
+
+class ModsPanel(QWidget):
+    """A world's Mods section (0.4.9): every mod in sharever.app's current list with its state on this PC,
+    its size and when it was checked; mods here that no world uses any more; Check mods now; Download again.
+    Values change in place: rows are only added or removed when the list itself changes (no flicker)."""
+
+    def __init__(self, ctx, world_id=None, name="this world", kind=None):
+        super().__init__()
+        self.ctx, self.world_id, self.name, self.kind = ctx, world_id, name, kind
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        self.header = label("", "group")
+        top.addWidget(self.header, 1)
+        self.check = button("Check mods now", self.check_now, "ghost", "Refresh")
+        self.check.setToolTip("Reads the world’s mods from sharever.app again and looks at the Mods folder on "
+                              "this PC.")
+        top.addWidget(self.check, 0)
+        layout.addLayout(top)
+        self.checked = label("", "small")
+        layout.addWidget(self.checked)
+        self.rows_box = QVBoxLayout()
+        self.rows_box.setSpacing(4)
+        layout.addLayout(self.rows_box)
+        self.rows = {}      # (mod id, leftover) -> (state label, size label, Download again)
+        self.shown_ids = None
+        model = self.model()
+        if model is not None:
+            model.changed.connect(self.refresh)
+        self.read_fresh()
+        self.refresh()
+
+    def model(self):
+        return getattr(self.ctx, "client_mods", None)
+
+    def read_fresh(self):
+        """Opened: the live list from sharever.app, never only what was read a while ago."""
+        model = self.model()
+        fresh = getattr(model, "is_fresh", None)
+        if callable(fresh) and self.world_id and not fresh(self.world_id) and model.available():
+            model.reread(self.world_id)
+
+    def set_world(self, world_id, name):
+        if world_id != self.world_id:
+            self.world_id, self.name, self.shown_ids = world_id, name, None
+            self.read_fresh()
+        self.refresh()
+
+    def check_now(self):
+        model = self.model()
+        if model is not None and self.world_id:
+            model.check_now(self.world_id)
+            self.checked.setText("Checking…")
+
+    def mods(self):
+        model = self.model()
+        if model is None or not self.world_id:
+            return None
+        if self.kind == SERVER or (self.kind is None and model.server(self.world_id) is not None):
+            return model.server(self.world_id)
+        return model.world(self.world_id)
+
+    def again(self, number):
+        model = self.model()
+        if model is not None:
+            model.download_mod(self.world_id, number, SERVER if self.kind == SERVER else "game")
+
+    def _row(self, number, title, leftover):
+        line = QHBoxLayout()
+        line.setSpacing(10)
+        name = label(f"{title or 'Workshop item'} · {number}", "body", wrap=True)
+        line.addWidget(name, 3)
+        state = label("", "small", wrap=True)
+        line.addWidget(state, 3)
+        size = label("", "mono")
+        size.setMinimumWidth(70)
+        line.addWidget(size, 0)
+        again = button("Download again", lambda checked=False, n=number: self.again(n), "ghost")
+        again.setVisible(False)
+        line.addWidget(again, 0)
+        self.rows_box.addLayout(line)
+        self.rows[(number, leftover)] = (name, state, size, again)
+
+    def _clear(self):
+        while self.rows_box.count():
+            item = self.rows_box.takeAt(0)
+            inner = item.layout()
+            while inner is not None and inner.count():
+                widget = inner.takeAt(0).widget()
+                if widget is not None:
+                    widget.hide()
+                    widget.deleteLater()
+        self.rows = {}
+
+    def refresh(self):
+        model = self.model()
+        mods = self.mods()
+        set_shown(self, model is not None and bool(self.world_id))
+        if model is None or not self.world_id:
+            return
+        states = tuple(mods.states) if mods is not None else ()
+        leftovers = model.leftovers(self.world_id) if hasattr(model, "leftovers") else []
+        ids = tuple((item.id, False) for item in states) + tuple((number, True) for number, _, _ in leftovers)
+        if ids != self.shown_ids:   # the list itself changed: rows added or removed once, not per tick
+            self._clear()
+            for item in states:
+                self._row(item.id, item.title, False)
+            for number, _, title in leftovers:
+                self._row(number, title, True)
+            self.shown_ids = ids
+        ready = sum(1 for item in states if item.state == "ready")
+        if mods is None:
+            self.header.setText("Mods: reading the list from sharever.app…" if model.lists.get(self.world_id) is None
+                                else "This world uses no mods")
+        else:
+            self.header.setText(f"{ready} of {len(states)} mod{'' if len(states) == 1 else 's'} ready on this PC")
+        when = getattr(model, "checked_wall", {}).get(self.world_id)
+        if when:
+            import time as _time
+            self.checked.setText("Last checked " + _time.strftime("%H:%M:%S", _time.localtime(when)))
+        for item in states:
+            name, state, size, again = self.rows[(item.id, False)]
+            name.setText(f"{item.title or 'Workshop item'} · {item.id}")
+            words = mod_state_text(item, mods)
+            state.setText(words)
+            size.setText(size_text(item.size) or "—")
+            busy = mods.job is not None and item.id in mods.job.numbers
+            again.setVisible(not busy and words.startswith(("Failed", "Needs download", "Update available")))
+        for number, bytes_, title in leftovers:
+            name, state, size, again = self.rows[(number, True)]
+            state.setText("Not used by this world")
+            size.setText(size_text(bytes_) or "—")

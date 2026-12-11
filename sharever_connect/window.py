@@ -278,6 +278,7 @@ class MainWindow(QMainWindow):
             QKeySequence("Ctrl+K"))
         self.more_menu.addAction(icon("Diagnostics", "secondary", 16), "Diagnostics",
                                  lambda: self.open_view(DIAGNOSTICS))
+        self.more_menu.addAction(icon("Diagnostics", "secondary", 16), "Report a problem", self.report_problem)
         self.more_menu.addAction(icon("Heart", "secondary", 16), "Support Sharever", lambda: self.open_view(SUPPORT))
         self.more_menu.addSeparator()
         self.more_menu.addAction(icon("External", "secondary", 16), "Open sharever.app", lambda: self.open_web(""))
@@ -382,6 +383,11 @@ class MainWindow(QMainWindow):
         self.update_offline()
         self.account_menu.popup(self.account.mapToGlobal(self.account.rect().topLeft())
                                 - QPoint(0, self.account_menu.sizeHint().height() + 4))
+
+    def report_problem(self):
+        from .views.welcome import ReportDialog
+        diagnostics = self.views[DIAGNOSTICS] if hasattr(self, "views") else None
+        ReportDialog(self, getattr(diagnostics, "save_diagnostics", None)).exec()
 
     def show_more_menu(self):
         self.more_menu.popup(self.more_button.mapToGlobal(self.more_button.rect().topLeft())
@@ -689,7 +695,7 @@ class MainWindow(QMainWindow):
             self.restore_window()
             self.open_view(HOSTING, focus_nav=True)
             Dialog(self, "Server files are still downloading",
-                   "Let the download finish, or cancel it on the Hosting page (in the sidebar) before quitting.",
+                   "Let the download finish, or choose Cancel next to it on the Hosting page that’s open now.",
                    confirm="OK", cancel=None).exec()
             return
         activity = self.activity()
@@ -703,7 +709,46 @@ class MainWindow(QMainWindow):
                 self.open_view(DIAGNOSTICS)
             Dialog(self, "Connect needs to stay open", detail, confirm="OK", cancel=None).exec()
             return
+        crew = getattr(self.ctx, "crew", None)
+        unsent = getattr(crew, "unsent_last_saves", None)
+        worlds = unsent() if callable(unsent) else []
+        if worlds:
+            # The crew can continue a world only from a save that reached them (0.4.8). Asked only when
+            # another PC could host it: a world nobody else can host has nothing to wait for.
+            online = getattr(crew, "crew_online", None)
+            online = online(worlds) if callable(online) else None   # True / False / None (not known)
+            others = self.crew_can_host(worlds)                       # True / False / None (not known)
+            if online is None:
+                online = None if others is not False else False       # nobody else can host: nothing to wait for
+            if online is not False:
+                self.restore_window()
+                if Dialog(self, "Your crew doesn’t have the last save yet",
+                          "Keep Connect open for a minute so it can send it. If you quit now, your crew can’t "
+                          "continue the world until this PC runs Connect again.",
+                          confirm="Keep Connect open", cancel="Quit anyway").exec():
+                    return
+            elif others:
+                self.restore_window()
+                if not Dialog(self, "Your crew doesn’t have the last save yet",
+                              "None of your crew’s PCs are online. They get the save the next time both PCs run "
+                              "Connect.", confirm="Quit", cancel="Keep Connect open").exec():
+                    return
         self.finish_exit()
+
+    def crew_can_host(self, world_ids):
+        """True when a crew of one of ``world_ids`` has another member who can host it, False when its crews
+        are known and none does, None when Connect doesn't know the crews (yet)."""
+        social = getattr(self.ctx, "social", None)
+        crews = getattr(social, "crews", None)
+        if not crews:
+            return None
+        wanted = {str(world_id).lower() for world_id in world_ids}
+        for crew in crews:
+            if wanted & {str(world_id).lower() for world_id, _ in getattr(crew, "worlds", ())}:
+                hosts = [member for member in getattr(crew, "members", ()) if getattr(member, "can_host", False)]
+                if len(hosts) >= 2:   # this PC's player and someone else
+                    return True
+        return False
 
     # Updates ---------------------------------------------------------------------------------
     def update_blocked(self):
@@ -720,6 +765,18 @@ class MainWindow(QMainWindow):
             return "Save and stop your world first. Connect closes while it updates."
         if activity != HostActivity.IDLE:
             return "Connect couldn’t confirm that no world is running. Check Home first, then try again."
+        crew = getattr(self.ctx, "crew", None)
+        unsent = getattr(crew, "unsent_last_saves", None)
+        worlds = unsent() if callable(unsent) else []
+        if worlds:
+            sender = getattr(crew, "sender", None)
+            pending = getattr(sender, "final_pending", None)
+            if callable(pending) and any(pending(world) for world in worlds):
+                return "Wait until Connect has packed your world’s last save. Connect closes while it updates."
+            online = getattr(crew, "crew_online", None)
+            if callable(online) and online(worlds):
+                return ("Wait until your crew has your world’s last save. It takes a minute or two. Connect "
+                        "closes while it updates.")
         return ""
 
     def update_changed(self):
@@ -777,7 +834,8 @@ class MainWindow(QMainWindow):
             Dialog(self, "Update downloaded", blocked + " Then choose Install update in Settings.",
                    confirm="OK", cancel=None).exec()
             return False
-        if updates.file is None or not install_after_exit(updates.file):
+        if (updates.file is None or updates.update is None
+                or not install_after_exit(updates.file, updates.update.sha256)):
             Dialog(self, "Couldn’t start the update",
                    "Download it from sharever.app instead. Your link and settings stay as they are.",
                    confirm="OK", cancel=None).exec()

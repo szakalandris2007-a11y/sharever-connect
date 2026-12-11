@@ -41,7 +41,7 @@ FALLBACKS = {
     "rate_limited": "Lots of questions right now. Try again in a moment.",
     "not_found": COMING_SOON,
     "offline": OFFLINE,
-    "failed": "Something went wrong on our side. Try again in a few minutes.",
+    "failed": "Something went wrong on Sharever’s side. Try again in a few minutes.",
 }
 STATUS_ERRORS = {429: "daily_limit", 503: "monthly_limit", 401: "unauthorized", 400: "invalid_request",
                  413: "too_large", 502: "ai_unavailable", 404: "not_found"}

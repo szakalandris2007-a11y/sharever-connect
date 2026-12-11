@@ -382,7 +382,7 @@ class HelpPageTests(unittest.TestCase):
         self.assertEqual(page.question.toPlainText(), "")
         card.up.click()
         self.assertEqual(self.backend.feedbacks, [(CONVERSATION, True)])
-        self.assertEqual(card.helpful.text(), "Thanks for telling us.")
+        self.assertEqual(card.helpful.text(), "Thanks for telling me.")
         card.down.click()
         self.assertEqual(len(self.backend.feedbacks), 1)
         page.include.setChecked(True)

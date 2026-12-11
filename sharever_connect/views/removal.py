@@ -34,6 +34,58 @@ STEP_LABELS = dict(STEPS)
 DONE_TEXT = "Sharever Connect was removed. Thanks for playing."
 
 
+def only_here(ctx):
+    """Worlds whose newest save is on this PC alone, as [{"worldId", "name", "crew"}], newest first.
+
+    A world counts unless a crew PC has confirmed holding its newest save (replication: "confirmed").
+    Worlds that never had a save here aren't listed. ``crew`` is True when "Send the saves to your crew
+    first" can help (this PC packed the world's newest save as its host)."""
+    import uuid as _uuid
+
+    hosting = getattr(ctx, "hosting", None)
+    engine = getattr(hosting, "engine", None)
+    worlds = getattr(engine, "worlds", None) or {}
+    sender = getattr(getattr(ctx, "crew", None), "sender", None)
+    latest = getattr(sender, "latest", None) or {}
+    out = []
+    for key, world in list(worlds.items()):
+        try:
+            world_id = str(_uuid.UUID(hex=key))
+        except (TypeError, ValueError):
+            continue
+        has_save = bool(getattr(world, "has_verified_save", False))
+        try:
+            has_save = has_save or any(world.directory.glob("*.ark"))
+        except OSError:
+            pass
+        if not has_save and world_id not in latest:
+            continue
+        state = None
+        if sender is not None:
+            try:
+                state, _ = sender.copy_state(world_id)
+            except Exception:   # noqa: BLE001  unknown counts as "only here": the safe side
+                state = None
+        if state == "confirmed":
+            continue
+        out.append({"worldId": world_id, "name": getattr(world, "title", None) or "A world",
+                    "crew": world_id in latest})
+    return out
+
+
+def send_to_crew(ctx, worlds):
+    """Offer each listed world's newest save to the crew again now. How many went out."""
+    sender = getattr(getattr(ctx, "crew", None), "sender", None)
+    sent = 0
+    for world in worlds:
+        if world.get("crew") and sender is not None:
+            try:
+                sent += bool(sender.send_now(world["worldId"]))
+            except Exception:   # noqa: BLE001
+                pass
+    return sent
+
+
 def amount_text(size):
     if not size:
         return ""
@@ -246,11 +298,13 @@ class RemoveDialog(Dialog):
     WORD = "REMOVE"
     CONFIRM, PROGRESS, RESULT = range(3)
 
-    def __init__(self, parent, job):
+    def __init__(self, parent, job, *, at_risk=(), send=None):
         super().__init__(parent, "Remove Sharever Connect?",
                          "Your Sharever account isn’t affected. Here’s exactly what happens on this PC.",
                          confirm="Remove", destructive=True)
         self.job = job
+        self.at_risk = list(at_risk or ())   # worlds whose newest save is on this PC alone (only_here)
+        self.send = send                     # send(worlds) -> how many went to the crew, or None
         self.exit_after = False
         self.outcome = None
         self.setMinimumWidth(520)
@@ -284,6 +338,24 @@ class RemoveDialog(Dialog):
         self.delete_saves.setChecked(False)
         self.delete_saves.toggled.connect(self.describe)
         layout.addWidget(self.delete_saves)
+        # The only copy of a world's newest save is never deleted from here (0.4.8: TEST2 after a reinstall).
+        self.only_here = label("", "small", wrap=True)
+        self.only_here.setVisible(False)
+        layout.addWidget(self.only_here)
+        self.send_button = button("Send the saves to your crew first", self.send_first, "secondary")
+        self.send_button.setVisible(False)
+        layout.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignLeft)
+        if self.at_risk:
+            names = [world["name"] for world in self.at_risk]
+            listed = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+            self.delete_saves.setChecked(False)
+            self.delete_saves.setEnabled(False)
+            self.delete_saves.setToolTip("Connect keeps these saves: this PC has the only copy.")
+            self.only_here.setText(f"Only this PC has the newest save of {listed}. Removing Connect keeps "
+                                   "these saves on this PC, and installing Connect again finds them.")
+            self.only_here.setProperty("role", "warning-small")
+            self.only_here.setVisible(True)
+            self.send_button.setVisible(callable(self.send) and any(world.get("crew") for world in self.at_risk))
         self.saves_note = label("", "small", wrap=True)
         self.saves_note.setVisible(False)
         layout.addWidget(self.saves_note)
@@ -400,6 +472,14 @@ class RemoveDialog(Dialog):
         grid.setColumnStretch(0, 1)
         return line
 
+    def send_first(self):
+        sent = self.send([world for world in self.at_risk if world.get("crew")]) if callable(self.send) else 0
+        self.send_button.setEnabled(False)
+        self.send_button.setText("Sending to your crew…" if sent else "Nothing to send")
+        if sent:
+            self.only_here.setText(self.only_here.text() + " The copies go out while Connect is open: wait until "
+                                   "Worlds says your crew has them, then remove Connect.")
+
     def check(self):
         listed = bool(getattr(self, "items", None))
         self.confirm_button.setEnabled(listed and self.typed.text().strip().upper() == self.WORD)
@@ -491,7 +571,7 @@ class RemoveDialog(Dialog):
         self.copy_button.setText("Copied")
 
 
-def remove_connect(parent, hosting_active, finish_exit, *, uninstall=None, job=None):
+def remove_connect(parent, hosting_active, finish_exit, *, uninstall=None, job=None, ctx=None):
     if uninstall is None:
         from .. import uninstall
 
@@ -502,7 +582,9 @@ def remove_connect(parent, hosting_active, finish_exit, *, uninstall=None, job=N
                "Use Stop… on Home to save and stop it, then try again.", confirm="OK", cancel=None).exec()
         return
     job = job or RemovalJob(uninstall, environment, parent)
-    chooser = RemoveDialog(parent, job)
+    at_risk = only_here(ctx) if ctx is not None else ()
+    chooser = RemoveDialog(parent, job, at_risk=at_risk,
+                           send=(lambda worlds: send_to_crew(ctx, worlds)) if ctx is not None else None)
     chooser.exec()
     if chooser.exit_after:
         finish_exit()

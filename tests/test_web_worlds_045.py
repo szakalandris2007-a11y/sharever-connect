@@ -92,6 +92,8 @@ class ButtonTests(unittest.TestCase):
         self.addCleanup(host.deleteLater)
         calls = []
         saves = {"w1": "b" * 64, "w2": "c" * 64}
+        from datetime import datetime, timezone
+        just_now = datetime.now(timezone.utc).isoformat()
 
         class Social:
             available = parity = True
@@ -99,7 +101,7 @@ class ButtonTests(unittest.TestCase):
             def call(self, path, body, callback, action):
                 calls.append((path, body["worldId"]))
                 callback({"snapshots": [{"snapshotId": "1", "role": "source", "sha256": saves[body["worldId"]],
-                                         "sizeBytes": 5, "hostEpoch": 2, "createdAt": "x"}]}, None, None)
+                                         "sizeBytes": 5, "hostEpoch": 2, "createdAt": just_now}]}, None, None)
                 return True
 
         class Crew:
@@ -109,20 +111,25 @@ class ButtonTests(unittest.TestCase):
             def has_save(self, world_id, sha256):
                 return world_id == "w2"           # w2's newest save is here already
 
-            def fetch_latest(self, world_id, latest, done):
+            def fetch_latest(self, world_id, latest, done, **how):
+                self.how = how
                 calls.append(("fetch", world_id))
                 done(None, "fetched")
                 return True
 
         ctx = SimpleNamespace(social=Social(), crew=Crew(), hosting=None, preparation=None)
         web = WebWorlds(ctx, host)
-        crew_world = {"status": "running", "crewName": "Crew", "hostDeviceId": "d", "role": "player"}
+        # Each crew world whose newest save isn't here is looked for in the background (0.4.9, K2): nothing
+        # is requested, so only a save a PC sends to this one arrives.
+        crew_world = {"status": "running", "crewName": "Crew", "hostDeviceId": "d", "role": "player",
+                      "hostOnline": True}
         web.worlds = [{**crew_world, "worldId": "w1"}, {**crew_world, "worldId": "w2"},
                       {**crew_world, "worldId": "w3", "hostIsThisDevice": True},    # this PC hosts it
                       {"worldId": "w4", "status": "stopped", "hostDeviceId": "d", "role": "player"}]  # no crew
         finished = []
         self.assertTrue(web.sync_copies(done=lambda: finished.append(1)))
         self.assertEqual(calls, [("worlds/snapshots", "w1"), ("fetch", "w1"), ("worlds/snapshots", "w2")])
+        self.assertEqual(ctx.crew.how, {"request": False, "quiet": True})   # never asks, never alarms
         self.assertEqual(finished, [1])
 
 
@@ -161,7 +168,7 @@ class OneClickTests(unittest.TestCase):
 
         self.crew = SimpleNamespace(available=True, can_pull=True, starting=None, remembered=[],
                                     copy_for=lambda world_id: None)
-        self.crew.remember = lambda world_id, latest, host, saved=None: self.crew.remembered.append((world_id, latest, host))
+        self.crew.remember = lambda world_id, latest, host, saved=None, online=None: self.crew.remembered.append((world_id, latest, host))
         hosting = SimpleNamespace(busy=False, active=lambda: False, evidence=None)
         prep = SimpleNamespace(busy=False, ready=True)
         self.ctx = SimpleNamespace(social=Social(), crew=self.crew, hosting=hosting, preparation=prep,
@@ -195,7 +202,7 @@ class OneClickTests(unittest.TestCase):
         self.crew.start_here = start_here
         self.web.start(self.world)
         title, body, tone, action = self.toasts[-1]
-        self.assertIn("40 GB", body)
+        self.assertIn("36 GB", body)
         self.assertEqual(action[0], "Get this PC ready")
         action[1]()
         self.assertEqual(len(self.opened), 1)
@@ -208,10 +215,13 @@ class OneClickTests(unittest.TestCase):
             return True
 
         self.crew.start_here = start_here
+        self.toasts.clear()
         self.web.start(self.world)
-        title, body, tone, action = self.toasts[-1]
-        self.assertEqual(action[0], "Try again")
-        action[1]()
+        # 0.4.8: the start card says where it stopped, with its own Try again; no toast besides it.
+        self.assertEqual(self.web.start_failure["code"], "interrupted")
+        self.assertIn("stopped at 40%", self.web.start_failure["reason"])
+        self.assertEqual(self.toasts, [])
+        self.web.start(self.world)                    # the card's Try again
         self.assertEqual(self.toasts[-1][0], "Starting Test123 on this PC")
 
     def test_the_old_host_stops_offering_once_a_crew_pc_has_its_last_save(self):

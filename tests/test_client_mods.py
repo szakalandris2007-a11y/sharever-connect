@@ -539,6 +539,16 @@ class ViewTests(QtCase):
         self.assertTrue(line.tip.isHidden())
         self.assertIn("Spyglass: on this PC", line.status.toolTip())
 
+    def test_a_mod_that_arrived_since_the_offer_is_only_checked(self):
+        """0.4.8: Download ran Steam again for a mod a Start (or ARK) had put in place meanwhile."""
+        self.model.track([(WORLD, "TesztiMeszti")])
+        self.settle(lambda: self.model.world(WORLD) is not None)
+        self.assertTrue(self.model.world(WORLD).needed)
+        self.engine.present.add(SPYGLASS)          # ARK downloaded it itself when joining
+        self.model.download(WORLD)
+        self.settle(lambda: self.model.job is None and self.model.world(WORLD).ready)
+        self.assertEqual(self.engine.installs, [])
+
     def test_join_asks_first_when_mods_are_missing(self):
         from sharever_connect.views import mods as view
         self.model.track([(WORLD, "TesztiMeszti")])
@@ -725,13 +735,13 @@ class HostModelTests(QtCase):
         self.assertEqual(self.game.installs, [])
         self.assertEqual(server_status(model.server(WORLD)), "Server mods ready ✓")
 
-    def test_a_started_world_stops_the_download_plainly(self):
+    def test_a_started_world_takes_over_the_download_silently(self):
         model = self.make()
         self.server.fail = client_mods.SERVER_RUNNING
         model.download(WORLD, "server")
-        self.settle(lambda: model.job is None and model.server(WORLD).error)
-        self.assertEqual(model.server(WORLD).error,
-                         "The world was started, so Connect stopped. Its Start downloads the rest of the mods.")
+        self.settle(lambda: model.job is None)
+        self.assertFalse(model.server(WORLD).error)   # the Start took over: nothing went wrong, nothing to say
+        self.assertTrue(model.server(WORLD).needed)    # what is still missing stays on offer
 
     def test_without_server_files_everything_is_still_to_download(self):
         from sharever_connect.client_mods_qt import server_offer
@@ -741,7 +751,7 @@ class HostModelTests(QtCase):
         self.assertFalse(model.server_files_ready())
         self.assertFalse(model.download(WORLD, "server"))   # the server files come first
         self.assertEqual(server_offer(mods, files_ready=False),
-                         "Get ready now: download the ARK server files (about 40 GB) and 2 mods (1000 MB, about "
+                         "Get ready now: download the ARK server files (about 36 GB) and 2 mods (1000 MB, about "
                          "1–3 min). Then the first Start is quick.")
         self.assertEqual(server_offer(model.server(WORLD)), "Get ready now: download 2 mods (1000 MB, about 1–3 min) "
                                                             "for the server. Then the first Start is quick.")

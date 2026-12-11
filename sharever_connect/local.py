@@ -60,6 +60,12 @@ class Preferences:
     idle_world: str | None = None     # world key that has had nobody playing since idle_since (epoch seconds)
     idle_since: float | None = None
     auto_shutdown_pc: bool = False    # after an idle auto-stop: shut this PC down (power.py, HostingJobs)
+    server_window: bool = False       # start ARK with its window shown instead of hidden (0.4.8)
+    # "Keep running when the lid is closed while hosting" (keep_awake.LidWhileHosting): "ask" until the
+    # player answered the one-time tip, then "yes" or "no". lid_restore holds the plan's own (AC, DC) lid
+    # action while Connect changed it, so it comes back even after a crash.
+    lid_while_hosting: str = "ask"
+    lid_restore: tuple | None = None
     # News (until 0.3.0 in connect-news.json): ids opened on the News page, and ids ever loaded.
     # news_known is None until a feed was first seen; that first feed is a baseline with no "What's new".
     news_seen: tuple = ()
@@ -92,6 +98,11 @@ def valid_preference(key, value):
         return value is None or (type(value) is str and re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){2}", value) is not None)
     if key == "idle_since":
         return value is None or (type(value) in (int, float) and value > 0)
+    if key == "lid_while_hosting":
+        return value in ("ask", "yes", "no")
+    if key == "lid_restore":
+        return value is None or (type(value) in (list, tuple) and len(value) == 2
+                                 and all(type(item) is int and 0 <= item <= 3 for item in value))
     if key == "holiday_dismissed":
         return type(value) in (list, tuple) and len(value) <= 40 and all(
             type(item) is str and re.fullmatch(r"[a-z]{3,12}-[0-9]{4}", item) for item in value)
@@ -170,7 +181,8 @@ class PreferencesStore:
             if not all(valid_preference(key, value) for key, value in known.items()):
                 raise ValueError
             return {key: news_ids(value) if key.startswith("news_") and value is not None
-                    else tuple(value) if key == "holiday_dismissed" else value
+                    else tuple(value) if key == "holiday_dismissed" or (key == "lid_restore" and value is not None)
+                    else value
                     for key, value in known.items()}
         except (ValueError, KeyError) as error:
             raise StateError from error
@@ -243,10 +255,13 @@ class Event(Enum):
     ARK_JOIN = "ark_join"
     CREW_WORLDS_FAILED = "crew_worlds_failed"
     NETWORK_BACKEND = "network_backend"     # sharever.app's answer for a world on Sharever Network changed
+    ARK_LAUNCH = "ark_launch"               # how Connect started ARK: known switches and window/power state
+    RESET = "connect_reset"                 # Reset Connect state / Reset status, with its code (X00–X11)
 
 # Codes sharever_network.BackendError uses, plus "bad_answer" for a reply Connect couldn't read.
 NETWORK_CODES = ("ok", "unauthorized", "forbidden", "not_running", "world_not_running", "not_announced", "rate_limited",
                  "invalid_request", "server_error", "network", "backend")
+RESET_CODES = ("X00", "X01", "X10", "X11")
 CREW_ERROR_CODES = ("unauthorized", "forbidden", "rate_limited", "invalid_request", "server_error", "network",
                     "not_supported", "bad_answer", "unknown")
 
@@ -257,7 +272,8 @@ class Diagnostics:
     def __init__(self, file: Path):
         self.sink = RotatingFileHandler(file, maxBytes=256 * 1024, backupCount=2, encoding="utf-8")
 
-    def record(self, event: Event, *, join_attempt=None, join_stage=None, code=None, status=None, role=None):
+    def record(self, event: Event, *, join_attempt=None, join_stage=None, code=None, status=None, role=None,
+               launch=None):
         if not isinstance(event, Event):
             raise TypeError("Diagnostics require an allowlisted event")
         data = {
@@ -276,6 +292,16 @@ class Diagnostics:
             # Only an allowlisted code ("ok" once it works again) and the role: no world ids, no names.
             data.update(code=code if code in NETWORK_CODES else "unknown",
                         role=role if role in ("host", "guest") else None)
+        if event is Event.ARK_LAUNCH:
+            # Built by ark_hosting.launch_report: allowlisted switches and booleans only.
+            launch = launch if isinstance(launch, dict) else {}
+            switches = launch.get("switches")
+            data.update(switches=[s for s in switches if isinstance(s, str) and s.startswith("-") and len(s) <= 48][:32]
+                        if isinstance(switches, list) else [],
+                        **{key: launch.get(key) is True for key in ("battleye", "unthrottled", "priority_normal")},
+                        window="shown" if launch.get("window") in ("shown", "minimized") else "hidden")
+        if event is Event.RESET:
+            data.update(code=code if code in RESET_CODES else "unknown")
         if event is Event.CREW_WORLDS_FAILED:
             # Only an allowlisted code and the HTTP status: never the reply's text.
             data.update(code=code if code in CREW_ERROR_CODES else "unknown",

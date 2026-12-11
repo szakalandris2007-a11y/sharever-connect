@@ -176,9 +176,34 @@ def build_note(root, *, manual=()):
             "If ARK won’t join, update ARK in Steam, then press Get this PC ready on Home again.")
 
 
+def long_path(path):
+    """``path`` in its long form: an 8.3 short name (C:\\Users\\ANDRS~1, common with long or accented user
+    names) names the same folder as its long name. Parts that don't exist are kept as given."""
+    path = Path(path)
+    if os.name != "nt":
+        return path
+    import ctypes
+    rest = []
+    at = path
+    while True:
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetLongPathNameW(str(at), buffer, len(buffer))
+        if 0 < size < len(buffer):
+            return Path(buffer.value, *reversed(rest))
+        if at.parent == at:
+            return path
+        rest.append(at.name)
+        at = at.parent
+
+
+def same_folder(first, second):
+    """True when two paths name the same place on this PC (8.3 short names and letter case aside)."""
+    return os.path.normcase(str(long_path(first))) == os.path.normcase(str(long_path(second)))
+
+
 def check_install(root, map_name, *, manual=()):
     _check_path(root)
-    if root.resolve() != root:
+    if not same_folder(root.resolve(), long_path(root)):
         raise PrepareError("Choose the direct path of the Sharever-managed installation before starting.")
     if not managed_marker_matches(root):
         raise PrepareError("Download the ARK server files first: press Get this PC ready on Home.")

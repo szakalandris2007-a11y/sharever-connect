@@ -1,23 +1,26 @@
 """Execute only scoped, typed commands through the local ARK engine."""
 
+import logging
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import BadZipFile
 
-from .ark_hosting import DELETED_ON_WEB, HOST_ERRORS, Phase
+from .ark_hosting import DELETED_ON_WEB, HOST_ERRORS, Phase, low_memory_note
 from .ark_process import uses_executable
 from .ark_local_protocol import AdminAction, AdminCommand, chat_message, steam_id
 from .ark_studio import Start, StudioEngine
 from .ark_studio_config import Configuration, Preparation, _identity, _ids, _keys
-from .ark_worlds import check_install
+from . import travel
+from .ark_worlds import check_install, server_build
 from .device_protocol import validate
 from .game_discovery import discover
 from .preparation_io import PrepareCancelled, PrepareError, check_cancel
-from .server_preparation import Progress, RECEIPT, install_lock, prepare_server
+from .server_preparation import Progress, RECEIPT, seed_source, install_lock, lock_policy, prepare_server
 from .world_backup import backup_world
 from .world_config import ADMINS, STUDIO, WorldConfigs, id_lines
 
@@ -29,7 +32,12 @@ class Outcome:
     report: dict | None = None
 
 
+OFFLINE_AUTHORITY_SECONDS = 180   # command_worker.OFFLINE_AUTHORITY
+log = logging.getLogger("sharever_connect.commands")
+SLEEP_GAP = 30            # seconds between two checks that mean the PC was asleep
 START_WAIT = (900, 2700)  # seconds a web start waits for ARK: at least 15 min, at most 45 min
+START_MORE = 5 * 60       # then 5 more minutes at a time while ARK still makes progress loading (0.4.9 laptop)
+START_CAP = 2 * 60 * 60   # never longer than this in all
 
 
 def start_wait(host, key):
@@ -40,6 +48,26 @@ def start_wait(host, key):
     except Exception:
         expected = 0
     return min(START_WAIT[1], max(START_WAIT[0], 2 * expected))
+
+
+def previous_world(host, scope):
+    """This web world's record on this PC, or None."""
+    try:
+        return host.worlds.get(uuid.UUID(scope.world_id).hex)
+    except (AttributeError, ValueError, TypeError):
+        return None
+
+
+def loading_progress(host, now=None):
+    """True while ARK is alive and made progress loading within the stall window (ark_hosting._stalled
+    tracks CPU, memory, disk, page faults and the server log)."""
+    from .ark_hosting import STALL_SECONDS
+    stall = getattr(host, "_stall", None)
+    run = getattr(host, "run", None)
+    if run is None or not isinstance(stall, dict) or stall.get("nonce") != getattr(run, "nonce", None):
+        return False
+    now = time.monotonic() if now is None else now
+    return now - stall.get("since", 0) < STALL_SECONDS
 
 
 class UncertainOperation(Exception):
@@ -61,6 +89,13 @@ class Lease:
     def cancel(self):
         with self._lock:
             self._cancelled = True
+
+    def stop_by_user(self):
+        """The player chose Stop starting on this PC: end the work, as a clean failure."""
+        self.user_stop = True
+        self.cancel()
+
+    user_stop = False
 
     def is_set(self):
         with self._lock:
@@ -146,6 +181,10 @@ def _admin_payload(kind, scope, data):
 # exact and lets the website go on (an unknown outcome blocks the world until someone reviews it).
 SAFE_TO_FAIL = ("world.prepare", "world.players")
 INTERRUPTED = "The request was interrupted before it finished. Try again."
+USER_STOPPABLE = ("world.prepare", "world.start")
+USER_STOPPED = "The start was stopped on the host PC. The world’s last save wasn’t changed. Start it again any time."
+AUTHORITY_LOST = ("Connect lost touch with sharever.app while starting, so it stopped the start: a world never runs on "
+                  "two PCs at once. The last save wasn’t changed. Start it again once you’re online.")
 
 
 _SUCCESS = {
@@ -186,6 +225,11 @@ def failure_detail(error):
     return text[:300] if text else None
 
 
+LOCK_WHAT = {"world.prepare": "the world’s preparation", "world.applyConfig": "applying the world’s settings",
+             "world.start": "the world’s start", "world.save": "a save", "world.stop": "Save and stop",
+             "world.backup": "a backup"}
+
+
 class Execution:
     def __init__(self, hosting, root, manual=()):
         self.host = hosting
@@ -204,11 +248,31 @@ class Execution:
                 detail, report = self._admin(claim, payload, lease)
                 return Outcome("succeeded", detail, report)
             try:
-                report = self._perform(claim, payload, lease, allow_install=allow_install)
+                # A busy server folder (a background mod download, a copy coming in) is waited for, said
+                # on the start card and asked to step aside, never a failed start (0.4.8).
+                with lock_policy(LOCK_WHAT.get(claim.kind, "another step"), wait=True,
+                                 cancel=lambda: check_cancel(lease),
+                                 report=lambda text: getattr(lease, "progress", lambda _: None)(text)):
+                    report = self._perform(claim, payload, lease, allow_install=allow_install)
             except _AlreadyStopped:
                 return Outcome("succeeded", ALREADY_STOPPED, None)
             return Outcome("succeeded", _SUCCESS[claim.kind], report)
         except (PrepareCancelled, UncertainOperation):
+            if getattr(lease, "authority_lost", False) and claim.kind == "world.start":
+                log.warning("Start stopped (code S30): no answer from sharever.app for %d s, a world never runs on "
+                            "two PCs at once", OFFLINE_AUTHORITY_SECONDS)
+                try:
+                    self.host.stop_loading()
+                except HOST_ERRORS:
+                    pass
+                return Outcome("failed", AUTHORITY_LOST)
+            if getattr(lease, "user_stop", False) and claim.kind in USER_STOPPABLE:
+                if claim.kind == "world.start":
+                    try:
+                        self.host.stop_loading()
+                    except HOST_ERRORS:
+                        pass
+                return Outcome("failed", USER_STOPPED)
             if claim.kind in SAFE_TO_FAIL:
                 return Outcome("failed", INTERRUPTED)
             return Outcome(None, "The request was interrupted before it finished. Check the world’s status, then "
@@ -269,9 +333,25 @@ class Execution:
                 protected = (*inventory.steam_roots, *inventory.libraries,
                              *(installation.root for installation in inventory.installations
                                if installation.root not in owned))
+                prepare_server(root, protected=protected, cancel=lease, report=lease.progress,
+                               seed=seed_source(inventory))
+            elif travel.update_wanted(root, current=server_build(root)):
+                # The save came from a PC with newer ARK server files: update these first (0.4.8).
+                lease.progress("Updating the ARK server files to the build this save was made with")
+                inventory = discover(managed=root, manual=self.manual)
+                owned = {root / "server", root / "steamcmd"}
+                protected = (*inventory.steam_roots, *inventory.libraries,
+                             *(installation.root for installation in inventory.installations
+                               if installation.root not in owned))
                 prepare_server(root, protected=protected, cancel=lease, report=lease.progress)
+                travel.update_wanted(root, current=server_build(root))
             check_install(root, payload.map_id, manual=self.manual)
-            self.studio.prepare(payload, lease, lease.progress, reuse_verified=True)
+            receipt = self.studio.prepare(payload, lease, lease.progress, reuse_verified=True)
+            changed = travel.changed_mods(root, scope.world_id, (receipt or {}).get("mods")
+                                          if isinstance(receipt, dict) else None)
+            if changed:
+                # Never silent: the start card says which mods differ from the ones the save was made with.
+                lease.progress("Mods updated since this save was made: " + ", ".join(map(str, changed[:6])))
             return self._report(self.studio, Configuration(payload, payload.active_mods, (), ("", "")))
         if kind == "world.applyConfig":
             host._need_idle()
@@ -290,6 +370,11 @@ class Execution:
                 host._need_idle()
             check_install(root, payload.preparation.map_id, manual=self.manual)
             studio = self.studio
+            if not adopt:
+                server = (previous_world(host, scope) or SimpleNamespace(executable=None)).executable
+                if studio.restore_applied(payload, server_running=lambda: server is not None and
+                                          uses_executable(server)):
+                    lease.progress("World settings put back (ARK had rewritten them when it closed)")
             studio.require_start(payload)
             desired = _ids(list(studio.require_applied(payload)))
             key = uuid.UUID(scope.world_id).hex
@@ -297,6 +382,9 @@ class Execution:
             if previous and (not previous.studio or previous.managed_epoch not in (None, scope.epoch)
                              or previous.map != payload.preparation.map_id or Path(previous.install) != root):
                 raise PrepareError("This save belongs to a different world, map or host.")
+            note = "" if adopt else low_memory_note()
+            if note:
+                lease.progress(note)
             if not adopt:
                 try:
                     host.start_studio(root, scope, claim.payload, claim.world_name or "Sharever world",
@@ -305,12 +393,23 @@ class Execution:
                     if host.run is not None:
                         raise UncertainOperation from error
                     raise
-            lease.progress("Waiting for ARK to be ready")
-            deadline = time.monotonic() + start_wait(host, key)
+            lease.progress("Waiting for ARK to be ready" + (". " + note if note else ""))
+            began = time.monotonic()
+            deadline = began + start_wait(host, key)
+            cap = began + START_CAP
+            last = time.monotonic()
             while time.monotonic() < deadline:
+                now = time.monotonic()
+                if now - last > SLEEP_GAP:
+                    # The PC slept (the clock runs on through sleep, ARK doesn't): the wait starts its
+                    # count again from the wake-up instead of giving up on a world that is still loading.
+                    deadline += now - last
+                    lease.progress("Waiting for ARK to be ready (this PC was asleep)")
+                last = now
                 check_cancel(lease)
                 if host.run is None:
-                    raise PrepareError("ARK closed before the world was ready. Try starting it again. If it keeps "
+                    raise PrepareError(getattr(host, "last", "") or
+                                       "ARK closed before the world was ready. Try starting it again. If it keeps "
                                        "happening, open "
                                        "Help & more → Diagnostics on the host PC.")
                 if host.run.studio_scope != scope:
@@ -322,7 +421,17 @@ class Execution:
                         configuration = Configuration(payload.preparation, desired, payload.flags, ("", ""))
                         return self._report(studio, configuration, mods)
                 time.sleep(1)
-            raise UncertainOperation("The world didn’t become ready in time. Try starting it again.")
+                if time.monotonic() >= deadline and loading_progress(host) and time.monotonic() < cap:
+                    # ARK is alive and still loading (CPU, memory, disk or its log moved lately): a slow PC
+                    # gets more time, never a give-up (0.4.9: an 8 GB laptop was cut off at 21 minutes).
+                    deadline = time.monotonic() + START_MORE
+                    log.info("Start: ARK still loading after %d min, waiting %d min more (code S21)",
+                             int((time.monotonic() - began) / 60), START_MORE // 60)
+                    lease.progress("ARK is still loading the world. This PC is slow to load it; Connect waits")
+            alive = host.run is not None and getattr(getattr(host, "evidence", None), "process_running", False)
+            log.warning("Start: ARK didn’t answer within %d min (code S20); ARK is %s", int((time.monotonic() - began) / 60),
+                        "still running" if alive else "not running")
+            raise UncertainOperation("The world didn’t become ready in time. Try starting it again. (code S20)")
         key = uuid.UUID(scope.world_id).hex
         world = host.worlds.get(key)
         if (world is None or not world.studio or world.managed_epoch != scope.epoch or root != Path(world.install)

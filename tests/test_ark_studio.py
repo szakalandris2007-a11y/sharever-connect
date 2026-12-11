@@ -133,6 +133,21 @@ class TransactionTests(unittest.TestCase):
         self.assertIn(b"; external change", self.marker.read_bytes())
         self.assertEqual(self.engine.require_start(request(initial)), ())
 
+    def test_ark_rewriting_its_inis_on_close_is_put_back_once_not_a_failed_start(self):
+        initial = configuration(settings={"XPMultiplier": 3})
+        self.engine.prepare(initial.preparation, self.cancel, self.report)
+        self.engine.apply(initial, self.cancel, self.report)
+        applied = self.marker.read_bytes()
+        self.assertEqual(self.engine.restore_applied(request(initial)), ())          # nothing changed
+        self.marker.write_bytes(applied + b"; ARK wrote this on exit\n")
+        with self.assertRaisesRegex(PrepareError, r"still running.*code S11"):
+            self.engine.restore_applied(request(initial), server_running=lambda: True)
+        with self.assertLogs("sharever_connect.studio", "WARNING") as logs:
+            self.assertEqual(self.engine.restore_applied(request(initial)), ("GameUserSettings.ini",))
+        self.assertIn("code S10", logs.output[0])
+        self.assertEqual(self.marker.read_bytes(), applied)
+        self.assertEqual(self.engine.require_start(request(initial)), ())             # Try again never loops
+
     def test_interrupted_two_file_write_restores_both_original_paths(self):
         self.engine.state.mkdir()
         job = "ini-txn-" + "a" * 32

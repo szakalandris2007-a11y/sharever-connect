@@ -86,3 +86,6 @@ def backup_world(root, world, scope, command_id, cancel, progress):
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
+    # 0.4.9: each website Backup left a zip for good; keep the newest few per world.
+    from .save_storage import prune_backup_zips
+    prune_backup_zips(folder)

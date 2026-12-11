@@ -1,11 +1,14 @@
 """Friends and crews for the UI: SocialClient calls on a worker thread, results back on the UI thread."""
 
+import json
 import logging
+import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from .device_session import ConnectionState
 from .social import PRESENCE_MINOR, REQUESTS_MINOR, SOCIAL_MINOR, Friends, SocialError, message
@@ -13,11 +16,14 @@ from .social import PRESENCE_MINOR, REQUESTS_MINOR, SOCIAL_MINOR, Friends, Socia
 log = logging.getLogger("sharever.social")
 
 REFRESH_EVERY = 20   # seconds between automatic refreshes (the site allows 30 calls a minute per device)
+HOLDS_MINOR = 12     # sharever.app takes claimHost "holds" from this contract minor (2.12)
+HEARTBEAT_WAIT = 15  # seconds a claim waits for the heartbeat that carries this PC's copies
+TRANSIENT = ("network", "server_error", "rate_limited", "bad_answer")   # the claim may not have arrived: same key
 CREW_ERRORS = {"not_found": "That invite code doesn’t match a crew. Check it and try again.",
                "conflict": "You’re already in that crew."}
 REQUEST_ERRORS = {
     "conflict": "That world is busy right now (starting, stopping or saving). Wait a moment and try again.",
-    "fenced": "Another PC hosts this world now. Stop it on that PC first, then start it here.",
+    "fenced": "sharever.app is holding this world after a start that didn’t finish. Try again in a minute.",
     "forbidden": "Only the world’s owner or an admin can start or stop it on its host PC.",
     "not_found": "sharever.app doesn’t know this world any more.",
     "rate_limited": "Too many requests at once. Wait a minute and try again.",
@@ -25,7 +31,8 @@ REQUEST_ERRORS = {
 CLAIM_ERRORS = {
     "forbidden": "Only crew members whose PCs can host can continue this world here.",
     "conflict": "This world is running or busy on another PC right now. Try again once it has stopped.",
-    "fenced": "Another crew member started this world a moment ago. Join them instead.",
+    "fenced": ("sharever.app is holding this world for another PC whose start didn’t finish. Open Connect on "
+               "that PC to clear it."),
     "needs_latest_save": "Your copy isn’t the world’s newest save yet. Connect gets it from your crew while "
                          "they’re online, then you can start it here.",
     "not_found": "sharever.app doesn’t know this world any more.",
@@ -34,9 +41,10 @@ CLAIM_ERRORS = {
 CONFLICT_REASONS = {
     "busy": "This world is starting or stopping right now. Try again in a moment.",
     "active": "This world is already running on another PC. Join it instead.",
+    "stuck": "A start on another PC never finished, and sharever.app still holds the world for it.",
 }
-NO_LATEST = ("The PC that hosted this world last hasn’t shared its newest save yet. It does that by itself "
-             "as soon as it’s online with Connect; try again then, or start the world on that PC.")
+NO_LATEST = ("The PC that hosted this world last hasn’t shared its newest save yet. Press Start while that PC "
+             "is online with Sharever Connect, or start the world on that PC. (code R31)")
 
 
 STOP_ACTIVE = "This world runs on another PC. Stop it there, or on sharever.app."
@@ -44,6 +52,10 @@ STOP_ACTIVE = "This world runs on another PC. Stop it there, or on sharever.app.
 
 def start_error(error, action, overrides):
     """What to say when starting a world was refused, using the site's conflict reason when it gives one."""
+    if getattr(error, "reason", None) == "final_save_pending":   # 2.12
+        name = getattr(error, "waiting_for", None)
+        return (f"Waiting for {name} to finish saving…" if name   # a PC's own name ("Gaming PC")
+                else "Waiting for the PC that hosted it to finish saving…")
     if error.code == "conflict" and getattr(error, "reason", None) in CONFLICT_REASONS:
         if error.reason == "active" and action.startswith("stop"):
             return STOP_ACTIVE
@@ -54,6 +66,13 @@ def start_error(error, action, overrides):
 def start_code(error):
     """The error code a start passes on, telling a world starting on another PC apart from one running there."""
     code, reason = error.code, getattr(error, "reason", None)
+    if reason == "final_save_pending":
+        return "final_save_pending"   # the host that stopped still sends its final save: Connect waits
+    if code == "conflict" and reason == "stuck":
+        # 2.13: the stuck-start card; one that may be cleared offers "Clear and start here"
+        if getattr(error, "detail", None) == "final_save_unconfirmed":
+            return "stuck_unconfirmed"
+        return "stuck_clearable" if getattr(error, "clearable", False) else "fenced"
     if code == "conflict" and reason == "busy":
         return "starting_elsewhere"
     if (code == "conflict" and reason == "active") or code == "already_running":
@@ -83,9 +102,11 @@ class SocialModel(QObject):
     changed = Signal()
     _done = Signal(object, object, object)   # (callback, result, error), emitted on the worker thread
 
-    def __init__(self, client, session, parent=None, *, unauthorized=lambda: None, now=time.monotonic):
+    def __init__(self, client, session, parent=None, *, unauthorized=lambda: None, now=time.monotonic,
+                 attempts=None):
         super().__init__(parent)
         self.client, self.session, self.unauthorized, self.now = client, session, unauthorized, now
+        self.attempts = Path(attempts) if attempts is not None else None   # claimHost keys, kept across restarts
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-social")
         self.friends = Friends()
         self.crews = ()
@@ -262,20 +283,96 @@ class SocialModel(QObject):
         """True when sharever.app takes crew hosting from Connect (2.7) and this heartbeat offers it."""
         return self.requests and getattr(self.session, "crew_replicas", False) is True
 
-    def claim_host(self, world_id, continue_from_last, callback):
-        """callback(new host epoch, error text or None, error code or None, latest save or None).
-        The latest save comes with needs_latest_save: what this PC has to get from its crew first."""
+    def _keys(self):
+        if self.attempts is None:
+            return {}
+        try:
+            data = json.loads(self.attempts.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_keys(self, keys):
+        if self.attempts is None:
+            return
+        try:
+            self.attempts.parent.mkdir(parents=True, exist_ok=True)
+            staged = self.attempts.with_name(self.attempts.name + ".tmp")
+            staged.write_text(json.dumps(keys), encoding="utf-8")
+            os.replace(staged, self.attempts)
+        except OSError:
+            log.warning("The claim key couldn’t be kept")
+
+    def claim_key(self, world_id, attempt=None):
+        """The idempotency key of this start attempt's next claim. The same one again while the last claim
+        may not have reached sharever.app (a network error, Connect closed): it never claims twice."""
+        world_id = str(world_id).lower()
+        keys = self._keys()
+        entry = keys.get(world_id) if isinstance(keys.get(world_id), dict) else None
+        if (entry is not None and not entry.get("settled") and entry.get("attempt") == attempt
+                and isinstance(entry.get("key"), str) and time.time() - float(entry.get("at", 0)) < 3600):
+            return entry["key"]
         key = uuid.uuid4().hex
+        keys = {name: item for name, item in keys.items() if isinstance(item, dict)
+                and time.time() - float(item.get("at", 0)) < 86400}
+        keys[world_id] = {"attempt": attempt, "key": key, "settled": False, "at": time.time()}
+        self._save_keys(dict(list(keys.items())[-32:]))
+        return key
+
+    def _settle_key(self, world_id, key):
+        keys = self._keys()
+        entry = keys.get(str(world_id).lower())
+        if isinstance(entry, dict) and entry.get("key") == key:
+            entry["settled"] = True
+            self._save_keys(keys)
+
+    def claim_host(self, world_id, continue_from_last, callback, *, holds=None, attempt=None):
+        """callback(new host epoch, error text or None, error code or None, latest save or None).
+        The latest save comes with needs_latest_save: what this PC has to get from its crew first.
+
+        A heartbeat goes first and the claim waits for its answer (at most HEARTBEAT_WAIT seconds), so
+        sharever.app knows the copy this PC holds before it decides. ``holds`` {"sha256", "sizeBytes"}: the
+        save verified in place here, sent to a site that takes it (2.12)."""
+        if not self.available:
+            return False
+        minor = getattr(self.session, "site_minor", 0) or 0
+        holds = holds if holds and minor >= HOLDS_MINOR else None
+        # The key is reused only for the very same request: a "continue from my copy" or "clear and start
+        # here" claim, or one holding another save, is a new request and gets its own key (0.4.8).
+        shape = [bool(continue_from_last), (holds or {}).get("sha256")]
+        key = self.claim_key(world_id, shape if attempt is None else [attempt, *shape])
 
         def done(result, error):
             text = None
+            if error is None or error.code not in TRANSIENT:
+                self._settle_key(world_id, key)
             if error is not None:
                 text = start_error(error, "start that world here", CLAIM_ERRORS)
                 if error.code == "needs_latest_save" and getattr(error, "latest", None) is None:
                     text = NO_LATEST   # the site didn't say which save: nothing to fetch
             callback(result, text, None if error is None else start_code(error), getattr(error, "latest", None))
 
-        return self._submit(lambda: self.client.claim_host(world_id, key, continue_from_last), done)
+        def claim():
+            if not self._submit(lambda: self.client.claim_host(
+                    world_id, key, continue_from_last, **({"holds": holds} if holds else {})), done):
+                callback(None, "Link this PC to your Sharever account first.", "unlinked", None)
+
+        heartbeat = getattr(self.session, "heartbeat_then", None)
+        if not callable(heartbeat):
+            claim()
+            return True
+        sent = []
+
+        def beat(ok=False):
+            if sent or self.closed:
+                return
+            sent.append(ok)
+            claim()
+
+        heartbeat(beat)
+        if not sent:
+            QTimer.singleShot(HEARTBEAT_WAIT * 1000, self, beat)
+        return True
 
     @property
     def parity(self):

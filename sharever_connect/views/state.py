@@ -4,6 +4,7 @@ The runtime objects (DeviceSession, PreparationJobs, HostingJobs) stay untouched
 fan their single callbacks out to Qt signals and turn raw evidence into words and tones.
 """
 
+import logging
 import shutil
 import time
 import uuid
@@ -16,10 +17,12 @@ from PySide6.QtWidgets import QFileDialog
 from ..ark_hosting import Phase
 from ..ark_join import JoinTarget
 from ..ark_worlds import MAPS
-from ..components import Dialog, Toggle, dialog, label, row
+from ..components import Dialog, Toggle, button, dialog, label, row
 from ..device_session import ConnectionState
 from ..estimates import StartupHistory, TransferRate, duration_text, first_start, hardware, span_text
-from ..server_preparation import GIB, MIN_FREE, RECEIPT, Progress, windows_supported
+from ..server_preparation import GIB, MIN_FREE, RECEIPT, Progress, need_text, seed_source, windows_supported
+
+log = logging.getLogger("sharever_connect.preparation")
 
 STEPS = ("Preparing", "Starting", "Hosting", "Saving", "Stopping")
 
@@ -78,7 +81,7 @@ _hardware = None
 
 
 def first_start_text(hosting, root):
-    """"First start usually takes 2–4 min on this PC" until this PC has timed a start of its own."""
+    """"A world usually starts in 2–4 min on this PC. …" until this PC has timed a start of its own."""
     global _hardware
     try:
         startup = getattr(getattr(hosting, "engine", None), "startup", None)
@@ -91,7 +94,8 @@ def first_start_text(hosting, root):
         estimate = first_start(*_hardware)
     except Exception:
         return ""
-    return f"First start usually takes {span_text(estimate.low, estimate.high)} on this PC"
+    return (f"A world usually starts in {span_text(estimate.low, estimate.high)} on this PC. The first start of a "
+            "world takes longer while its mods download.")
 
 
 def size_text(value):
@@ -237,7 +241,15 @@ class PreparationModel(QObject):
             return "No ARK installation found. Choose a folder if ARK is installed elsewhere."
         names = sorted({"Sharever-managed ARK SE server" if item.kind == "Sharever-managed server" else item.name
                         for item in inventory.installations})
-        return "Found " + ", ".join(names) + "."
+        text = "Found " + ", ".join(names) + "."
+        managed = next((item for item in inventory.installations if item.kind == "Sharever-managed server"), None)
+        seed = seed_source(inventory)
+        if managed is not None:
+            text += f" Server files on {managed.root.parent}" + (" (verified)." if self.ready else ".")
+        elif seed is not None:
+            text += (f" ARK server files found on {seed}: Connect copies them instead of downloading everything "
+                     "again.")
+        return text
 
     def free_bytes(self):
         root = self.jobs.root
@@ -322,15 +334,75 @@ class PreparationModel(QObject):
             self.save_settings(parent)
             self.scan()
 
+    def needed_bytes(self):
+        """Free space the first preparation needs on the chosen drive: less when server files on this PC are
+        copied (only what Steam changed since is downloaded)."""
+        from ..server_preparation import ROOM_GIB, SERVER_GIB
+        return (SERVER_GIB + ROOM_GIB) * GIB if seed_source(self.jobs.inventory) is not None else MIN_FREE
+
+    def drive_choices(self, needed=None):
+        """[(folder for the server files, free bytes, enough room)] for every local drive (0.4.9 laptop)."""
+        from ..game_discovery import local_drives
+        needed = self.needed_bytes() if needed is None else needed
+        choices = []
+        for drive in local_drives():
+            try:
+                free = shutil.disk_usage(drive).free
+            except OSError:
+                continue
+            choices.append((drive / "Sharever Connect Servers", free, free >= needed))
+        return choices
+
+    def choose_drive(self, parent, free):
+        """The chosen drive hasn't room: say exactly why, with numbers, and offer every drive here (not only
+        in Settings). True when a folder with room was chosen."""
+        needed = self.needed_bytes()
+        drive = self.jobs.root.anchor.rstrip("\\/") or str(self.jobs.root)
+        log.warning("Server files: %s refused, %.1f GB free, needs %.1f GB (code P01)", drive, free / GIB,
+                    needed / GIB)
+        seed = seed_source(self.jobs.inventory)
+        seed_drive = seed.anchor.rstrip("\\/") if seed is not None else ""
+        found = (f" ARK server files are already on {seed_drive}: pick {seed_drive} to copy them there quickly, or "
+                 "another drive to download them fresh." if seed_drive else "")
+        choice = Dialog(parent, "Choose a drive for the ARK server files",
+                        f"The ARK server needs {need_text(needed, download=0 if seed else None)}. {drive} has "
+                        f"{size_text(free)} free.{found}", confirm="Choose folder…")
+        chosen = {}
+        for folder, space, enough in self.drive_choices(needed):
+            name = folder.anchor.rstrip("\\/")
+            pick = button(f"Use {name} · {size_text(space)} free" + ("" if enough else " (not enough)"),
+                          lambda _=False, folder=folder: (chosen.update(folder=folder), choice.done(2)),
+                          "primary" if enough else "secondary")
+            pick.setEnabled(enough)
+            choice.body.addWidget(pick)
+        result = choice.exec()
+        if result == 2:
+            self.jobs.root = chosen["folder"]
+        elif result == Dialog.DialogCode.Accepted:
+            selected = QFileDialog.getExistingDirectory(parent, "Choose where server files are stored")
+            if not selected:
+                return False
+            self.jobs.root = Path(selected) / "Sharever Connect Servers"
+        else:
+            return False
+        log.info("Server files: the player chose %s (code P02)", self.jobs.root.anchor.rstrip("\\/"))
+        self.save_settings(parent)
+        self.changed.emit()
+        free = self.free_bytes()
+        return free is None or free >= needed or self.choose_drive(parent, free)
+
     def prepare(self, parent):
         if not self.can_prepare:
+            return
+        free = self.free_bytes()
+        if free is not None and free < self.needed_bytes() and not self.choose_drive(parent, free):
             return
         free = self.free_bytes()
         space = f"{size_text(free)} free on that drive." if free is not None else "Free space couldn’t be checked."
         confirm = Dialog(
             parent, "Download ARK server files?",
             f"Connect downloads the official ARK: Survival Evolved dedicated server from Steam. "
-            f"It needs about {MIN_FREE // GIB} GB and usually takes 10–15 minutes. {space}",
+            f"It needs {need_text(self.needed_bytes())} and usually takes 10–15 minutes. {space}",
             confirm="Download",
         )
         where = label(f"Folder: {self.jobs.root}", "small", wrap=True)

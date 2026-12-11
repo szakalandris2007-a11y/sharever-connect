@@ -342,6 +342,55 @@ class HandoverTests(unittest.TestCase):
         self.assertTrue(package.is_file())
         self.assertEqual(self.a.journal.handover(self.a.device.command_identity, HANDOVER)["stage"], "offered")
 
+    def test_an_offer_lost_with_its_netd_is_made_again_after_a_restart(self):
+        # 0.4.8: Sharever Network closes with Connect and forgets its offers. A handover already "offered"
+        # stayed "Sending…" for good after a restart: the other PC could never fetch it.
+        self.host_world(self.a)
+        self.heartbeat(self.a, "source")
+        self.assertEqual(self.a.journal.handover(self.a.device.command_identity, HANDOVER)["stage"], "offered")
+        self.files.clear()                       # netd closed with Connect: no offer any more
+        self.a.worker = HandoverWorker(self.a.journal, self.a.device, self.a.engine, self.a.transport,
+                                       self.root / "a" / "state" / "handover", lambda: self.a.install,
+                                       self.a.worker.submit, self.a.worker.spawn,
+                                       on_change=self.a.statuses.append, now=lambda: self.clock[0])
+        self.heartbeat(self.a, "source")
+        self.heartbeat(self.a, "source")
+        self.assertIn(WORLD_ID, self.files)      # offered again
+        self.assertEqual(self.a.journal.handover(self.a.device.command_identity, HANDOVER)["stage"], "offered")
+
+    def test_a_download_still_arriving_is_waited_for(self):
+        from sharever_connect.handover import TransferError, wait_for_file
+        path = self.root / "arriving.zip"
+        clock, steps = [0.0], []
+        transport = SimpleNamespace(status=lambda: {"transfers": [{"worldId": WORLD_ID, "direction": "receive",
+                                                                     "sha256": "a" * 64, "bytes": len(steps),
+                                                                     "size": 10}]},
+                                    cancel_transfer=lambda sha: steps.append("cancelled"))
+
+        def sleep(seconds):
+            clock[0] += seconds
+            steps.append("tick")
+            if len(steps) == 3:
+                path.write_bytes(b"x" * 10)      # netd finished writing it
+        self.assertEqual(wait_for_file(transport, WORLD_ID, path, "a" * 64, 10, now=lambda: clock[0], sleep=sleep),
+                         path)
+        path.unlink()
+        steps.clear()
+        stuck = SimpleNamespace(status=lambda: {"transfers": []}, cancel_transfer=lambda sha: steps.append("cancel"))
+        with self.assertRaises(TransferError):
+            wait_for_file(stuck, WORLD_ID, path, "a" * 64, 10, now=lambda: clock[0],
+                          sleep=lambda s: clock.__setitem__(0, clock[0] + 30))
+        self.assertEqual(steps, ["cancel"])      # the download slot is given back
+
+    def test_a_closed_handover_stops_its_download(self):
+        cancelled = []
+        self.b.transport.cancel_transfer = cancelled.append
+        row = {"id": HANDOVER, "package": None}
+        self.b.worker.identity = self.b.device.command_identity
+        self.b.worker.fetching[HANDOVER] = "b" * 64
+        self.b.worker._close(row)
+        self.assertEqual(cancelled, ["b" * 64])
+
     def test_retry_after_a_rejected_report(self):
         self.host_world(self.a)
         self.a.device.answer = Reply(409, error="conflict")
@@ -420,28 +469,16 @@ class ReplicationTests(unittest.TestCase):
         (self.world.directory / "TheIsland.ark").write_bytes(content * 1000)
         return world_saves.take(self.world, reason)[0]
 
-    def test_sends_a_copy_after_every_save_at_most_every_two_minutes(self):
+    def test_nothing_goes_out_while_it_runs(self):
+        """final8: no background copies during play; the save goes out at Save and stop, on request or by hand."""
         self.snapshot(b"one", "automatic")
         self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 1)  # first copy right away
-        state = self.states[-1]
-        self.assertEqual((state.world, state.last_sent, state.seq, state.error), (WORLD_ID, 5555.0, 1, ""))
-        self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 1)  # nothing new
         self.snapshot(b"two", "automatic")
-        self.clock[0] += 30
+        self.clock[0] += 600
         self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 1)  # throttled: two minutes between copies
-        self.clock[0] += 120
-        self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 2)  # ARK's autosave goes out too
-        package = world_handoff.read_package(self.transport.offers[-1][1])
-        self.assertEqual((package.seq, package.host_epoch), (2, 2))
-        self.assertEqual(len(list((self.root / "out" / WORLD_ID).iterdir())), 1)  # newest only
-        self.assertEqual(self.sender.latest_save(WORLD_ID, 2),
-                         {"sha256": package.sha256, "sizeBytes": package.size, "hostEpoch": 2,
-                          "savedAt": package.created_at})
-        self.assertIsNone(self.sender.latest_save(WORLD_ID, 3))   # only for the epoch it was packed at
+        self.assertEqual(self.transport.offers, [])
+        self.assertEqual(self.transport.sessions, [])
+        self.assertFalse((self.root / "out" / WORLD_ID).exists())   # nothing packed either
 
     def test_the_final_save_goes_out_after_the_world_stopped(self):
         from sharever_connect.ark_hosting import Phase
@@ -456,14 +493,16 @@ class ReplicationTests(unittest.TestCase):
         self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "sending")
         self.sender.seed_tick()                           # from a guest session of the world: its host session ended
         self.assertEqual(self.transport.sessions, [("open", WORLD_ID)])
-        self.assertEqual(len(self.transport.offers), 2)   # no two-minute wait for the last one
+        self.assertEqual(len(self.transport.offers), 1)   # the one send at Save and stop, to every crew PC
+        self.assertIsNone(self.transport.shared["to"][WORLD_ID])
         self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "sent")
         self.assertEqual(world_handoff.read_package(self.transport.offers[-1][1]).seq, 2)
         self.sender.tick(stopped)
         self.assertIsNone(self.sender.last_world)
         self.snapshot(b"later", "manual")                 # a backup taken while stopped isn't a play save
         self.sender.tick(stopped)
-        self.assertEqual(len(self.transport.offers), 2)
+        self.sender.seed_tick()
+        self.assertEqual(len(self.transport.offers), 1)
 
     def test_only_web_worlds_this_pc_still_hosts(self):
         from dataclasses import replace
@@ -478,26 +517,38 @@ class ReplicationTests(unittest.TestCase):
         self.sender.paused = False
 
     def test_without_sharever_network_the_latest_save_is_still_known(self):
+        from sharever_connect.ark_hosting import Phase
         self.sender.transport = None
         self.snapshot(b"one", "manual")
         self.sender.tick(self.evidence)
-        self.assertEqual(self.sender.latest_save(WORLD_ID, 2)["hostEpoch"], 2)
-        self.assertEqual(self.states, [])
-
-    def test_never_while_stopped_and_failures_back_off(self):
-        self.snapshot(b"one", "manual")
-        from sharever_connect.ark_hosting import Phase
+        self.engine.run = None
         self.sender.tick(SimpleNamespace(process_running=False, phase=Phase.STOPPED))
-        self.assertEqual(self.transport.offers, [])
+        self.assertEqual(self.sender.latest_save(WORLD_ID, 2)["hostEpoch"], 2)
+        self.assertEqual(self.sender.seeds, {})
+
+    def test_a_failed_send_at_stop_says_so_once_and_is_never_retried_on_a_timer(self):
+        from sharever_connect.ark_hosting import Phase
+        from sharever_connect.replication import NOT_SENT
+        self.snapshot(b"one", "automatic")
+        self.sender.tick(self.evidence)
+        self.engine.run = None
+        self.snapshot(b"last", "pre-stop")
+        self.sender.tick(SimpleNamespace(process_running=False, phase=Phase.STOPPED))
         self.transport.fail = True
-        self.sender.tick(self.evidence)
-        self.assertIn("Couldn’t share", self.states[-1].error)
+        self.sender.seed_tick()
+        self.assertEqual(self.sender.copy_state(WORLD_ID), ("held", ""))   # calm: no T10 (F1, 0.4.9)
+        self.assertNotIn("T10", NOT_SENT)
         self.transport.fail = False
-        self.sender.tick(self.evidence)
-        self.assertEqual(self.transport.offers, [])  # waits before trying again
-        self.clock[0] += 301
-        self.sender.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 1)
+        for _ in range(3):
+            self.clock[0] += 30
+            self.sender.seed_tick()
+        self.assertEqual(self.transport.offers, [])        # no send on a timer
+        self.clock[0] += 30
+        self.sender.seed_tick()                            # only a quiet rejoin, offered to nobody
+        self.assertEqual(self.transport.shared["to"][WORLD_ID], [])
+        self.assertEqual(self.sender.send_to(WORLD_ID, ()), "")   # Try again sends it, to everyone
+        self.sender.seed_tick()
+        self.assertIsNone(self.transport.shared["to"][WORLD_ID])
 
     def restarted(self):
         """A new sender over the same folder, as after Connect (or Windows) restarted."""
@@ -509,13 +560,19 @@ class ReplicationTests(unittest.TestCase):
         from sharever_connect.ark_hosting import Phase
         self.snapshot(b"one", "automatic")
         self.sender.tick(self.evidence)
+        self.engine.run = None
+        stopped = SimpleNamespace(process_running=False, phase=Phase.STOPPED)
+        self.sender.tick(stopped)
+        self.sender.seed_tick()
         before = self.sender.latest_save(WORLD_ID, 2)
         again = self.restarted()
         self.assertIsNone(again.latest_save(WORLD_ID, 2))
-        again.tick(self.evidence)                         # reads the package on disk back first
+        again.tick(stopped)                               # reads the package on disk back first
         self.assertEqual(again.latest_save(WORLD_ID, 2), before)
-        again.tick(self.evidence)
-        self.assertEqual(len(self.transport.offers), 1)   # the same save isn't packed or sent again
+        again.tick(stopped)
+        again.seed_tick()
+        self.assertEqual(len(self.transport.offers), 2)   # the same package, now held: offered to nobody
+        self.assertEqual(self.transport.shared["to"][WORLD_ID], [])
 
     def test_a_stopped_world_whose_last_save_never_went_out_sends_it_without_starting(self):
         # 0.3.8 never finished a crew copy, so sharever.app had no latest save and nobody could Start here.
@@ -748,3 +805,74 @@ class ThreadRunnerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.name == "nt", "the hosting engine's install lock is Windows-only")
+class SendRoundTests(unittest.TestCase):
+    """0.4.9 review: F5 (a failed send stopped serving Start), F6 (the window closed during a resumed
+    download), F7 (a visit gave T11). ReplicationTests' setup."""
+
+    setUp = ReplicationTests.setUp
+    snapshot = ReplicationTests.snapshot
+
+    def stopped(self):
+        from sharever_connect.ark_hosting import Phase
+        self.snapshot(b"one", "automatic")
+        self.sender.tick(self.evidence)
+        self.engine.run = None
+        self.snapshot(b"last", "pre-stop")
+        self.sender.tick(SimpleNamespace(process_running=False, phase=Phase.STOPPED))
+        return self.sender.seeds[WORLD_ID]
+
+    def test_a_failed_send_still_answers_start(self):
+        from sharever_connect.replication import HOLD_RETRY
+        seed = self.stopped()
+        self.sender.seed_tick()
+        self.transport.fail = True
+        self.sender.cancel_send(WORLD_ID)
+        self.assertEqual(self.sender.send_to(WORLD_ID, ("laptop",)), "")
+        self.sender.seed_tick()
+        self.assertEqual(self.sender.copy_state(WORLD_ID)[0], "failed")
+        self.transport.fail = False
+        offers = len(self.transport.offers)
+        self.sender.seed_tick()
+        self.assertEqual(len(self.transport.offers), offers)     # nothing tried again on its own
+        self.clock[0] += HOLD_RETRY + 1
+        self.transport.shared["requests"].append({"sha256": self.sender.seeds[WORLD_ID].sha256,
+                                                  "deviceId": "pc2", "worlds": [WORLD_ID]})
+        self.sender.seed_tick()                                    # rejoins quietly
+        self.sender.seed_tick()                                    # and offers it to the PC that asked
+        now = self.sender.seeds[WORLD_ID]
+        self.assertEqual((now.to, now.state), (("pc2",), "sent"))   # the PC that pressed Start gets it
+        self.assertGreater(len(self.transport.offers), offers)
+        del seed
+
+    def test_a_paused_download_keeps_the_window_open(self):
+        from sharever_connect.replication import PUSH_WINDOW, RESUME_GRACE
+        seed = self.stopped()
+        self.sender.seed_tick()
+        self.assertEqual(seed.state, "sent")
+        self.transport.transfers = [{"direction": "send", "sha256": seed.sha256, "state": "sending"}]
+        self.clock[0] += PUSH_WINDOW + 1
+        self.sender.seed_tick()
+        self.transport.transfers = [{"direction": "send", "sha256": seed.sha256, "state": "waiting"}]
+        self.clock[0] += RESUME_GRACE - 10
+        self.sender.seed_tick()
+        self.assertEqual(seed.mode, "push")                       # still served: the download resumes
+        self.clock[0] += 20
+        self.sender.seed_tick()
+        self.assertEqual(seed.mode, "hold")                       # then only on request, calmly
+        self.assertIn(self.sender.copy_state(WORLD_ID)[0], ("sending", "held"))
+
+    def test_a_visit_that_began_meanwhile_says_t15(self):
+        from sharever_connect.replication import NotReady
+        self.stopped()
+        self.sender.seed_tick()
+        self.transport.wait_ready = lambda *a, **k: (_ for _ in ()).throw(NotReady())
+        self.transport.visiting = lambda: True
+        self.sender.cancel_send(WORLD_ID)
+        self.assertEqual(self.sender.send_to(WORLD_ID, ("laptop",)), "")
+        self.sender.seed_tick()
+        state, text = self.sender.copy_state(WORLD_ID)
+        self.assertEqual(state, "failed")
+        self.assertIn("(code T15)", text)

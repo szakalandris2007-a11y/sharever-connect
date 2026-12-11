@@ -92,15 +92,26 @@ func LoadOrCreateIdentity(name string) (Key, string, error) {
 		if err := json.Unmarshal(b, &id); err != nil {
 			return Key{}, "", fmt.Errorf("read %s: %w", path, err)
 		}
-		k, err := ParseKey(id.PrivateKey)
-		if err != nil {
-			return Key{}, "", fmt.Errorf("read %s: %w", path, err)
+		secret, plain, err := openSecret(id.PrivateKey, identityEntropy)
+		if err == nil {
+			k, err := ParseKey(secret)
+			if err != nil {
+				return Key{}, "", fmt.Errorf("read %s: %w", path, err)
+			}
+			id.PrivateKey = secret
+			if name != "" && name != id.Name {
+				id.Name = name
+				plain = true
+			}
+			if plain { // an older netd's file in the clear, or a new name: keep it protected from now on
+				_ = writeIdentity(path, id)
+			}
+			return k, id.Name, nil
 		}
-		if name != "" && name != id.Name {
-			id.Name = name
-			_ = writeIdentity(path, id)
+		// DPAPI can't open it (another Windows user's file, or a damaged one): this PC gets a new key below.
+		if name == "" {
+			name = id.Name
 		}
-		return k, id.Name, nil
 	}
 	k, err := NewPrivateKey()
 	if err != nil {
@@ -115,7 +126,17 @@ func LoadOrCreateIdentity(name string) (Key, string, error) {
 	return k, name, nil
 }
 
+// writeIdentity keeps the private key DPAPI-protected (secrets.go).
 func writeIdentity(path string, id Identity) error {
+	sealed, err := sealSecret(id.PrivateKey, identityEntropy)
+	if err != nil {
+		return err
+	}
+	id.PrivateKey = sealed
+	return writeIdentityPlain(path, id)
+}
+
+func writeIdentityPlain(path string, id Identity) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
