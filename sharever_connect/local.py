@@ -4,7 +4,7 @@ import json
 import re
 import logging
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from logging.handlers import RotatingFileHandler
@@ -40,6 +40,10 @@ class Paths:
 AUTO_STOP_CHOICES = (15, 30, 60, 120)
 NEWS_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")   # the feed's id format (views/feed.py)
 NEWS_LIMIT = 200
+# World pictures (round 2, step 9): the emblems a world can wear, and how many worlds are remembered.
+PICTURE_NAMES = ("rex", "bronto", "para", "raptor", "mega")
+PICTURES_LIMIT = 100
+PICTURE_KEY_MAX = 200
 
 
 @dataclass(frozen=True)
@@ -52,6 +56,7 @@ class Preferences:
     guide_step: int = 0               # index into the setup guide's steps
     guide_closed: bool = False        # finished or skipped: don't open the guide on launch again
     setup_hidden: bool = False        # the Home "Get set up" card was hidden
+    ready_done: bool = False          # Home's "Get ready to play" was finished once: it never comes back
     welcomed: bool = False
     invited: bool = False             # copied an invite, or a friend has played on a world here
     hosted: bool = False              # a world has been hosted from this PC
@@ -75,6 +80,11 @@ class Preferences:
     # Holiday messages on Home (views/holiday.py): shown at all, and the seasons closed ("teaser-2026").
     holiday_messages: bool = True
     holiday_dismissed: tuple = ()
+    # Settings → App → "Try the new title bar" (Mossort step 5): Connect's top bar as the window's title bar,
+    # from the next start. Off until it has passed the manual checklist (docs/title-bar-checklist.md).
+    custom_title_bar: bool = False
+    # World pictures chosen on this PC (world id -> emblem name); a world without an entry wears the rex.
+    world_pictures: dict = field(default_factory=dict)
 
 
 DEFAULTS = asdict(Preferences())
@@ -106,6 +116,10 @@ def valid_preference(key, value):
     if key == "holiday_dismissed":
         return type(value) in (list, tuple) and len(value) <= 40 and all(
             type(item) is str and re.fullmatch(r"[a-z]{3,12}-[0-9]{4}", item) for item in value)
+    if key == "world_pictures":
+        return (type(value) is dict and len(value) <= PICTURES_LIMIT
+                and all(type(world) is str and 0 < len(world) <= PICTURE_KEY_MAX and name in PICTURE_NAMES
+                        for world, name in value.items()))
     if key in ("news_seen", "news_known"):
         return (value is None and key == "news_known") or (
             type(value) in (list, tuple) and len(value) <= NEWS_LIMIT
@@ -181,7 +195,8 @@ class PreferencesStore:
             if not all(valid_preference(key, value) for key, value in known.items()):
                 raise ValueError
             return {key: news_ids(value) if key.startswith("news_") and value is not None
-                    else tuple(value) if key == "holiday_dismissed" or (key == "lid_restore" and value is not None)
+                    else tuple(value) if key == "holiday_dismissed" or (key == "lid_restore"
+                                                                        and value is not None)
                     else value
                     for key, value in known.items()}
         except (ValueError, KeyError) as error:

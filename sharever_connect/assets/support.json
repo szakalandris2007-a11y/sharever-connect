@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "currency": null,
+  "give_share": 0.1,
+  "totals": {
+    "received": null,
+    "given": null,
+    "as_of": null
+  },
+  "costs": [
+    {"name": "Claude Max", "what": "Writing and testing Connect", "monthly": null},
+    {"name": "ChatGPT Plus", "what": "Planning, design and second opinions", "monthly": null},
+    {"name": "Lovable", "what": "The sharever.app website", "monthly": null},
+    {"name": "Relay server", "what": "Lets friends join when a PC can't be reached directly", "monthly": null},
+    {"name": "sharever.app domain", "what": "The address everything lives at", "monthly": null}
+  ],
+  "organisations": [],
+  "documents": [],
+  "supporters": []
+}

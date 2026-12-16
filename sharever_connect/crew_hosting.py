@@ -737,6 +737,49 @@ class CrewHosting:
         when = saved_ago(copy.get("savedAt"), now) if copy else ""
         return f"Your copy is from {when}" if when else "No copy on this PC yet"
 
+    def card_status(self, world_id, now=None, running_on=None):
+        """Where the world's save is, in one short line for its Worlds card, or "" when crew hosting isn't on.
+        Only a status: the card's line opens nothing (András, build12); the world page shows the saves.
+
+        "Latest save is on this PC · 5 days ago", "Saved here 5 days ago · newer save on Anna’s PC",
+        "Latest save is on Anna’s PC", "No copy on this PC yet". ``running_on`` is the PC the world runs on
+        now when that isn't this one: its newest save is there."""
+        if not self.available:
+            return ""
+        world_id = str(world_id).lower()
+        if world_id in self.waiting:
+            return self.waiting[world_id]
+        pulling = self.pulling
+        if pulling and str(pulling[0]).lower() == world_id:
+            return self.status(world_id, now)   # "Newer save on …: getting it… 45%"
+        copy = self.copy_for(world_id)
+        mine = saved_ago(copy.get("savedAt"), now) if copy else ""
+        if self.hosts(world_id) and running_on is None:
+            sender = self.sender
+            pending = getattr(sender, "final_pending", None)
+            if callable(pending) and pending(world_id):
+                return "Saving the final copy…"
+            latest = sender.latest.get(world_id) if sender is not None else None
+            when = saved_ago(latest["savedAt"], now) if latest else mine
+            if not latest and not copy:
+                return "Not saved yet"
+            return "Latest save is on this PC" + (f" · {when}" if when else "")
+        known = self.known.get(world_id)
+        where = pc_words(running_on if running_on is not None else (known or {}).get("host"), "another crew PC")
+        if running_on is not None:
+            return f"Saved here {mine} · newer save on {where}" if mine else f"Latest save is on {where}"
+        if known is not None:
+            latest = known.get("latest")
+            if latest is None:
+                if copy and copy.get("savedAt"):
+                    return f"Latest save is on this PC · {mine}"
+                return f"Latest save is on {where}" if known.get("saved") else "Not saved yet"
+            when = saved_ago(latest.get("savedAt"), now)
+            if self.has_save(world_id, latest.get("sha256")):
+                return "Latest save is on this PC" + (f" · {when}" if when else "")
+            return f"Saved here {mine} · newer save on {where}" if mine else f"Latest save is on {where}"
+        return f"Saved here {mine}" if mine else "No copy on this PC yet"
+
     def _host_status(self, world_id, now):
         sender = self.sender
         pending = getattr(sender, "final_pending", None)
@@ -946,7 +989,7 @@ class CrewHosting:
             # 2.12: the save verified in place goes with the claim, so sharever.app needn't guess
             holds = {"sha256": package.sha256, "sizeBytes": package.size} if package is not None else None
             if not self.social.claim_host(world_id, continue_from_last, claimed, holds=holds):
-                finish(None, "Link this PC to your Sharever account first.", "unlinked")
+                finish(None, "Sign in to your Sharever account first.", "unlinked")
 
         def start():
             if engine.run is not None:

@@ -418,14 +418,19 @@ class DesignTests(unittest.TestCase):
         self.assertIsNotNone(Collapsible)
 
     def test_d11_wide_windows_keep_a_readable_column_and_cards_never_stretch(self):
-        from sharever_connect.pages import MAX_CONTENT, PAGE_SIDE, page
+        # Round 2: a page's content is one column of at most 1180 px, centred in a wide window.
+        from sharever_connect.pages import CONTENT_COLUMN, PAGE_SIDE, page
+        self.assertEqual(CONTENT_COLUMN, 1180)
         widget, layout = page()
         self.addCleanup(widget.deleteLater)
         widget.resize(2400, 900)
         widget.show()
         self.app.processEvents()
         margins = layout.contentsMargins()
-        self.assertEqual(widget.width() - margins.left() - margins.right(), MAX_CONTENT)
+        self.assertEqual((margins.left(), margins.right()), (610, 610))
+        widget.resize(1180 + 2 * PAGE_SIDE, 900)
+        self.app.processEvents()
+        self.assertEqual(layout.contentsMargins().left(), PAGE_SIDE)
         widget.resize(900, 900)
         self.app.processEvents()
         self.assertEqual(layout.contentsMargins().left(), PAGE_SIDE)

@@ -1,0 +1,114 @@
+# Connect's checks on GitHub's free Windows runners, for the ui/* work branches and pull requests.
+# It builds, signs and publishes nothing, never runs for a tag and needs no secrets.
+#
+# - gate: the release gate (version, contract pin, the whole Python suite offscreen, netd's Go tests).
+# - layout: every page and every New world step at 800x600 up to 3840x2160, at 100/125/150/200 %, on the
+#   real Windows platform (its fonts are the ones people see): fails on any text cut or widget past its
+#   parent; the failing pages' pictures are uploaded.
+# - frames: the frame-timing tests again, on their own. Their budgets are measured on a real 240 Hz PC; a
+#   shared runner has no GPU and no steady clock, so this job only informs and never fails the run. The
+#   same tests still decide the release gate on the PC.
+name: CI
+
+on:
+  push:
+    branches: ["ui/**", "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Release gate
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sharever_network/netd/go.mod
+          cache-dependency-path: sharever_network/netd/go.sum
+      - name: Install Connect's Python packages
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Release gate
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONIOENCODING: utf-8
+        run: python scripts/release_gate.py
+
+  layout:
+    name: Layout ${{ matrix.scale }}x
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: ["1", "1.25", "1.5", "2"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install Connect's Python packages
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Nothing cut, nothing outside its box
+        env:
+          QT_QPA_PLATFORM: windows
+          QT_SCALE_FACTOR: ${{ matrix.scale }}
+          LAYOUT_SIZES: 800x600,1280x720,1360x900,1920x1080,2560x1440,3840x2160
+          LAYOUT_SHOTS: layout-shots
+          PYTHONIOENCODING: utf-8
+          PYTHONPATH: .
+        run: python -X faulthandler -m unittest -v tests.test_layout_fit
+      - name: Pictures of the pages that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: layout-shots-${{ matrix.scale }}
+          path: layout-shots
+          if-no-files-found: ignore
+          retention-days: 14
+
+  frames:
+    name: Frame timing (informational)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install Connect's Python packages
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Frame-timing tests (a shared runner, not the 240 Hz PC they are budgeted on)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONIOENCODING: utf-8
+          PYTHONPATH: .
+        run: >-
+          python -X faulthandler -m unittest tests.test_cadence tests.test_controls_motion tests.test_feel
+          tests.test_fold_close_scrolled tests.test_fold_shot tests.test_map_art_frames tests.test_motion
+          tests.test_motion_frames tests.test_round2_frames tests.test_shell_motion tests.test_signin_frames
+          tests.test_startup_budget

@@ -1,0 +1,1790 @@
+{
+ "version": 1,
+ "topicArticle": {
+  "people-in-a-world": "invite-friends",
+  "signing-in": "i-cant-sign-in",
+  "linking-this-pc": "this-pc-was-signed-out",
+  "your-account": "change-email-or-password",
+  "signing-out": "sign-out",
+  "creating-a-world": "create-a-world",
+  "world-settings": "change-a-setting",
+  "mods": "add-mods",
+  "getting-this-pc-ready": "get-this-pc-ready",
+  "starting-a-world": "my-world-wont-start",
+  "while-a-world-runs": "world-stopped-by-itself",
+  "stopping-and-power": "save-and-stop",
+  "joining-a-world": "join-does-nothing",
+  "saves-on-this-pc": "where-are-my-saves",
+  "sending-a-save": "send-a-save",
+  "bringing-the-newest-save": "continue-crew-world-here",
+  "host-change": "take-over-hosting",
+  "friends-and-crews": "add-a-friend",
+  "deleting-a-world": "delete-a-world",
+  "updating-connect": "update-connect",
+  "the-app": "connect-wont-start",
+  "reaching-sharever": "connect-cant-reach-sharever",
+  "unexpected-error": "report-a-problem",
+  "ask-sharever-help": "ask-sharever-help",
+  "removing-connect": "remove-connect",
+  "sharever-network": "sharever-network"
+ },
+ "codeArticle": {
+  "SV-AUTH-001": "i-cant-sign-in",
+  "SV-AUTH-002": "confirmation-email-didnt-arrive",
+  "SV-AUTH-003": "i-cant-sign-in",
+  "SV-AUTH-004": "confirmation-email-didnt-arrive",
+  "SV-AUTH-005": "i-cant-sign-in",
+  "SV-AUTH-006": "i-cant-sign-in",
+  "SV-AUTH-007": "i-cant-sign-in",
+  "SV-AUTH-008": "i-cant-sign-in",
+  "SV-AUTH-009": "i-cant-sign-in",
+  "SV-AUTH-010": "i-cant-sign-in",
+  "SV-AUTH-013": "i-cant-sign-in",
+  "SV-AUTH-014": "i-cant-sign-in",
+  "SV-AUTH-020": "this-pc-was-signed-out",
+  "SV-AUTH-021": "reached-10-pcs",
+  "SV-AUTH-022": "this-pc-was-signed-out",
+  "SV-AUTH-023": "this-pc-was-signed-out",
+  "SV-AUTH-024": "this-pc-was-signed-out",
+  "SV-AUTH-025": "this-pc-was-signed-out",
+  "SV-AUTH-026": "this-pc-was-signed-out",
+  "SV-AUTH-030": "connect-cant-reach-sharever",
+  "SV-AUTH-031": "connect-cant-reach-sharever",
+  "SV-AUTH-032": "connect-cant-reach-sharever",
+  "SV-AUTH-033": "connect-cant-reach-sharever",
+  "SV-AUTH-040": "choose-or-change-username",
+  "SV-AUTH-041": "choose-or-change-username",
+  "SV-AUTH-042": "change-email-or-password",
+  "SV-AUTH-043": "change-email-or-password",
+  "SV-AUTH-044": "change-email-or-password",
+  "SV-AUTH-050": "sign-out",
+  "SV-AUTH-051": "sign-out",
+  "SV-AUTH-052": "sign-out",
+  "SV-AUTH-060": "this-pc-was-signed-out",
+  "SV-AUTH-061": "this-pc-was-signed-out",
+  "SV-AUTH-062": "this-pc-was-signed-out",
+  "SV-AUTH-063": "this-pc-was-signed-out",
+  "SV-WORLD-001": "create-a-world",
+  "SV-WORLD-002": "create-a-world",
+  "SV-WORLD-003": "cant-host-while-offline",
+  "SV-WORLD-004": "create-a-world",
+  "SV-WORLD-005": "create-a-world",
+  "SV-WORLD-006": "create-a-world",
+  "SV-WORLD-007": "create-a-world",
+  "SV-WORLD-010": "someone-else-changed-settings",
+  "SV-WORLD-011": "change-a-setting",
+  "SV-WORLD-012": "change-a-setting",
+  "SV-WORLD-013": "change-a-setting",
+  "SV-WORLD-014": "change-a-setting",
+  "SV-WORLD-016": "change-a-setting",
+  "SV-WORLD-017": "which-map",
+  "SV-WORLD-018": "world-password",
+  "SV-WORLD-019": "world-password",
+  "SV-WORLD-020": "add-mods",
+  "SV-WORLD-021": "add-mods",
+  "SV-WORLD-022": "add-mods",
+  "SV-WORLD-023": "mod-removed-from-steam",
+  "SV-WORLD-024": "add-mods",
+  "SV-WORLD-025": "add-mods",
+  "SV-WORLD-026": "add-mods",
+  "SV-WORLD-027": "add-mods",
+  "SV-WORLD-028": "mods-still-downloading",
+  "SV-WORLD-029": "not-enough-disk-space",
+  "SV-WORLD-030": "invite-friends",
+  "SV-WORLD-031": "invite-friends",
+  "SV-WORLD-032": "invite-friends",
+  "SV-WORLD-033": "invite-friends",
+  "SV-WORLD-034": "newest-save-on-another-pc",
+  "SV-WORLD-035": "leave-or-remove",
+  "SV-WORLD-036": "invite-friends",
+  "SV-WORLD-037": "add-mods",
+  "SV-WORLD-040": "delete-a-world",
+  "SV-WORLD-041": "delete-a-world",
+  "SV-WORLD-042": "delete-a-world",
+  "SV-WORLD-043": "restore-deleted-world",
+  "SV-WORLD-044": "restore-deleted-world",
+  "SV-WORLD-045": "delete-a-world",
+  "SV-WORLD-050": "connect-cant-reach-sharever",
+  "SV-WORLD-051": "connect-cant-reach-sharever",
+  "SV-WORLD-052": "this-pc-was-signed-out",
+  "SV-WORLD-053": "change-a-setting",
+  "SV-HOST-001": "not-enough-disk-space",
+  "SV-HOST-002": "get-this-pc-ready",
+  "SV-HOST-003": "get-this-pc-ready",
+  "SV-HOST-004": "get-this-pc-ready",
+  "SV-HOST-005": "get-this-pc-ready",
+  "SV-HOST-006": "get-this-pc-ready",
+  "SV-HOST-007": "get-this-pc-ready",
+  "SV-HOST-008": "get-this-pc-ready",
+  "SV-HOST-009": "get-this-pc-ready",
+  "SV-HOST-010": "get-this-pc-ready",
+  "SV-HOST-011": "get-this-pc-ready",
+  "SV-HOST-012": "get-this-pc-ready",
+  "SV-HOST-013": "get-this-pc-ready",
+  "SV-HOST-014": "get-this-pc-ready",
+  "SV-HOST-015": "get-this-pc-ready",
+  "SV-HOST-016": "get-this-pc-ready",
+  "SV-HOST-017": "get-this-pc-ready",
+  "SV-HOST-018": "get-this-pc-ready",
+  "SV-HOST-019": "get-this-pc-ready",
+  "SV-HOST-020": "get-this-pc-ready",
+  "SV-HOST-021": "get-this-pc-ready",
+  "SV-HOST-022": "not-enough-disk-space",
+  "SV-HOST-030": "my-world-wont-start",
+  "SV-HOST-031": "my-world-wont-start",
+  "SV-HOST-032": "my-world-wont-start",
+  "SV-HOST-033": "my-world-wont-start",
+  "SV-HOST-034": "starting-takes-long",
+  "SV-HOST-035": "starting-takes-long",
+  "SV-HOST-036": "my-world-wont-start",
+  "SV-HOST-037": "my-world-wont-start",
+  "SV-HOST-038": "my-world-wont-start",
+  "SV-HOST-039": "my-world-wont-start",
+  "SV-HOST-040": "change-didnt-apply",
+  "SV-HOST-041": "mods-still-downloading",
+  "SV-HOST-042": "mods-still-downloading",
+  "SV-HOST-043": "my-world-wont-start",
+  "SV-HOST-044": "world-password",
+  "SV-HOST-045": "my-world-wont-start",
+  "SV-HOST-046": "take-over-hosting",
+  "SV-HOST-047": "take-over-hosting",
+  "SV-HOST-048": "hosting-turned-off",
+  "SV-HOST-049": "my-world-wont-start",
+  "SV-HOST-050": "my-world-wont-start",
+  "SV-HOST-051": "my-world-wont-start",
+  "SV-HOST-052": "my-world-wont-start",
+  "SV-HOST-053": "outcome-unknown",
+  "SV-HOST-054": "my-world-wont-start",
+  "SV-HOST-055": "this-pc-was-signed-out",
+  "SV-HOST-056": "my-world-wont-start",
+  "SV-HOST-060": "world-stopped-by-itself",
+  "SV-HOST-061": "world-stopped-by-itself",
+  "SV-HOST-062": "world-stopped-by-itself",
+  "SV-HOST-063": "world-stopped-by-itself",
+  "SV-HOST-064": "world-stopped-by-itself",
+  "SV-HOST-065": "world-stopped-by-itself",
+  "SV-HOST-066": "world-stopped-by-itself",
+  "SV-HOST-067": "world-stopped-by-itself",
+  "SV-HOST-068": "world-stopped-by-itself",
+  "SV-HOST-069": "world-stopped-by-itself",
+  "SV-HOST-070": "world-stopped-by-itself",
+  "SV-HOST-072": "world-stopped-by-itself",
+  "SV-HOST-080": "save-and-stop",
+  "SV-HOST-081": "save-and-stop",
+  "SV-HOST-082": "save-and-stop",
+  "SV-HOST-083": "save-and-stop",
+  "SV-HOST-084": "save-and-stop",
+  "SV-HOST-085": "save-and-stop",
+  "SV-HOST-086": "keep-pc-awake",
+  "SV-JOIN-001": "friends-cant-see-my-world",
+  "SV-JOIN-002": "friends-cant-see-my-world",
+  "SV-JOIN-003": "connection-slow-relay",
+  "SV-JOIN-004": "connection-slow-relay",
+  "SV-JOIN-005": "paid-expansion-maps",
+  "SV-JOIN-006": "which-map",
+  "SV-JOIN-007": "version-mismatch",
+  "SV-JOIN-008": "version-mismatch",
+  "SV-JOIN-009": "join-does-nothing",
+  "SV-JOIN-010": "join-does-nothing",
+  "SV-JOIN-011": "mod-mismatch",
+  "SV-JOIN-012": "mod-mismatch",
+  "SV-JOIN-014": "join-does-nothing",
+  "SV-JOIN-015": "your-status",
+  "SV-JOIN-016": "join-does-nothing",
+  "SV-JOIN-017": "join-does-nothing",
+  "SV-JOIN-018": "join-does-nothing",
+  "SV-SAVE-001": "where-are-my-saves",
+  "SV-SAVE-002": "where-are-my-saves",
+  "SV-SAVE-003": "where-are-my-saves",
+  "SV-SAVE-004": "not-enough-disk-space",
+  "SV-SAVE-005": "where-are-my-saves",
+  "SV-SAVE-006": "where-are-my-saves",
+  "SV-SAVE-007": "where-are-my-saves",
+  "SV-SAVE-008": "restore-a-backup",
+  "SV-SAVE-009": "restore-a-backup",
+  "SV-SAVE-010": "restore-a-backup",
+  "SV-SAVE-011": "restore-a-backup",
+  "SV-SAVE-012": "where-are-my-saves",
+  "SV-SAVE-013": "where-are-my-saves",
+  "SV-SAVE-015": "send-a-save",
+  "SV-SAVE-016": "where-are-my-saves",
+  "SV-SAVE-017": "outcome-unknown",
+  "SV-SAVE-018": "where-are-my-saves",
+  "SV-SAVE-019": "where-are-my-saves",
+  "SV-SAVE-020": "newest-save-on-another-pc",
+  "SV-SAVE-021": "continue-crew-world-here",
+  "SV-SAVE-022": "newest-save-on-another-pc",
+  "SV-SAVE-023": "continue-crew-world-here",
+  "SV-SAVE-024": "continue-crew-world-here",
+  "SV-SAVE-025": "continue-crew-world-here",
+  "SV-SAVE-026": "continue-crew-world-here",
+  "SV-SAVE-028": "continue-crew-world-here",
+  "SV-SAVE-029": "continue-crew-world-here",
+  "SV-SAVE-030": "continue-crew-world-here",
+  "SV-SAVE-031": "continue-crew-world-here",
+  "SV-SAVE-032": "continue-crew-world-here",
+  "SV-SAVE-033": "continue-crew-world-here",
+  "SV-SAVE-034": "continue-crew-world-here",
+  "SV-SAVE-035": "continue-crew-world-here",
+  "SV-SAVE-036": "continue-crew-world-here",
+  "SV-SAVE-037": "newest-save-on-another-pc",
+  "SV-SAVE-040": "send-a-save",
+  "SV-SAVE-041": "send-a-save",
+  "SV-SAVE-042": "send-a-save",
+  "SV-SAVE-043": "send-a-save",
+  "SV-SAVE-044": "send-a-save",
+  "SV-SAVE-045": "send-a-save",
+  "SV-SAVE-046": "send-a-save",
+  "SV-SAVE-047": "send-a-save",
+  "SV-SAVE-048": "send-a-save",
+  "SV-SAVE-049": "send-a-save",
+  "SV-SAVE-050": "send-a-save",
+  "SV-SAVE-051": "send-a-save",
+  "SV-SAVE-052": "send-a-save",
+  "SV-SAVE-060": "take-over-hosting",
+  "SV-SAVE-061": "take-over-hosting",
+  "SV-SAVE-062": "take-over-hosting",
+  "SV-SAVE-063": "take-over-hosting",
+  "SV-SAVE-064": "take-over-hosting",
+  "SV-SAVE-065": "take-over-hosting",
+  "SV-SAVE-066": "take-over-hosting",
+  "SV-SAVE-067": "take-over-hosting",
+  "SV-NET-001": "connect-cant-reach-sharever",
+  "SV-NET-002": "connect-cant-reach-sharever",
+  "SV-NET-003": "connect-cant-reach-sharever",
+  "SV-NET-004": "connect-cant-reach-sharever",
+  "SV-NET-005": "connect-cant-reach-sharever",
+  "SV-NET-006": "connect-cant-reach-sharever",
+  "SV-NET-007": "connect-cant-reach-sharever",
+  "SV-NET-010": "sharever-network",
+  "SV-NET-011": "sharever-network",
+  "SV-NET-012": "sharever-network",
+  "SV-NET-013": "sharever-network",
+  "SV-NET-014": "windows-firewall",
+  "SV-NET-015": "windows-firewall",
+  "SV-NET-016": "connection-slow-relay",
+  "SV-NET-017": "sharever-network",
+  "SV-NET-018": "windows-firewall",
+  "SV-NET-019": "sharever-network",
+  "SV-FRIEND-001": "add-a-friend",
+  "SV-FRIEND-002": "add-a-friend",
+  "SV-FRIEND-003": "add-a-friend",
+  "SV-FRIEND-004": "create-or-join-crew",
+  "SV-FRIEND-005": "create-or-join-crew",
+  "SV-FRIEND-006": "create-or-join-crew",
+  "SV-FRIEND-007": "create-or-join-crew",
+  "SV-FRIEND-008": "your-status",
+  "SV-FRIEND-009": "your-status",
+  "SV-FRIEND-010": "add-a-friend",
+  "SV-FRIEND-011": "add-a-friend",
+  "SV-FRIEND-012": "add-a-friend",
+  "SV-UPDATE-001": "update-connect",
+  "SV-UPDATE-002": "update-connect",
+  "SV-UPDATE-003": "update-connect",
+  "SV-UPDATE-004": "update-connect",
+  "SV-UPDATE-005": "update-connect",
+  "SV-UPDATE-006": "update-connect",
+  "SV-UPDATE-007": "update-connect",
+  "SV-UPDATE-008": "update-connect",
+  "SV-UPDATE-009": "update-connect",
+  "SV-UPDATE-010": "update-connect",
+  "SV-APP-001": "connect-wont-start",
+  "SV-APP-002": "connect-wont-start",
+  "SV-APP-003": "connect-wont-start",
+  "SV-APP-004": "connect-wont-start",
+  "SV-APP-005": "connect-wont-start",
+  "SV-APP-006": "connect-wont-start",
+  "SV-APP-007": "connect-wont-start",
+  "SV-APP-008": "connect-wont-start",
+  "SV-APP-009": "connect-wont-start",
+  "SV-APP-010": "connect-wont-start",
+  "SV-APP-020": "remove-connect",
+  "SV-APP-021": "remove-connect",
+  "SV-APP-022": "remove-connect",
+  "SV-APP-023": "remove-connect",
+  "SV-APP-024": "remove-connect",
+  "SV-APP-025": "remove-connect",
+  "SV-APP-026": "remove-connect",
+  "SV-APP-027": "remove-connect",
+  "SV-APP-030": "ask-sharever-help",
+  "SV-APP-031": "ask-sharever-help",
+  "SV-APP-999": "report-a-problem"
+ },
+ "articles": [
+  {
+   "slug": "your-first-world",
+   "steps": [
+    "Go to Worlds and press Create world. [Create world]",
+    "Give it a name, pick a map and how it plays. You can change most settings later.",
+    "Press Start. The first start downloads the game server files, so it takes a while once.",
+    "When it says Running, press Join to play yourself.",
+    "Invite friends from the world's People tab. They join from Connect too."
+   ],
+   "title": "Your first world",
+   "group": "Start here",
+   "short": "Create a world, press Start, and invite your friends. Connect does the server part for you.",
+   "more": "If the start fails, open the message's Learn more link. It goes straight to the fix.",
+   "why": "A Sharever world is a real ARK server that runs on your own PC while you play. Nothing is rented, so it costs nothing, but your PC has to be on for others to play.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "invite-friends",
+   "steps": [
+    "Ask your friend for their Sharever username and add them on Friends. [Open Friends]",
+    "Wait until they accept.",
+    "Open your world, go to People and press Invite. Pick your friend.",
+    "They see the world in their Connect under Worlds, and join with Join when it runs."
+   ],
+   "title": "Invite friends",
+   "group": "Start here",
+   "topic": "people-in-a-world",
+   "short": "Add them as friends first, then invite them on the world's People tab.",
+   "more": "A world can have 50 invited players. If the invite doesn't go out, try again in a few minutes; Connect tells you which invites failed.",
+   "why": "Only friends can be invited, so a stranger can never find or join your world. There is no server list and no public address: worlds are reachable only through Sharever.",
+   "codes": [
+    "SV-WORLD-030",
+    "SV-WORLD-031",
+    "SV-WORLD-032",
+    "SV-WORLD-033",
+    "SV-WORLD-036"
+   ],
+   "footer": "SV-WORLD-030 · SV-WORLD-031 · SV-WORLD-032 · SV-WORLD-033 · SV-WORLD-036 · Connect 0.5 and later"
+  },
+  {
+   "slug": "join-a-friends-world",
+   "steps": [
+    "Open Worlds. Your friends' worlds are there once they invite you. [Open Worlds]",
+    "Wait until it says Running. Join only works while the host's PC runs the world.",
+    "Press Join. Connect checks your game, downloads the world's mods and opens ARK straight into the world."
+   ],
+   "title": "Join a friend's world",
+   "group": "Start here",
+   "short": "Press Join on the world in Connect. Never look for it in ARK's server list.",
+   "more": "If Join is greyed out, the reason is written right under it. The usual ones: the world isn't running, or ARK is already open.",
+   "why": "Sharever worlds are private. They don't show in ARK's own server list; Connect opens a private path to the host's PC and tells ARK where to go.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "host-together-as-a-crew",
+   "steps": [
+    "Open Friends, go to Crews and press Create crew. [Open Friends]",
+    "Send the invite code to the people you trust with hosting.",
+    "Create a world and choose your crew under Who plays.",
+    "Whoever starts the world hosts it. Connect brings the newest save to that PC first."
+   ],
+   "title": "Host together as a crew",
+   "group": "Start here",
+   "short": "In a crew, any member's PC can host the crew's worlds, so the world doesn't depend on one PC.",
+   "more": "Crew members can host and receive save copies. Only invite people you'd hand your world to.",
+   "why": "A crew shares its worlds and its saves. When one host goes to bed, another member can start the world and continue exactly where it stopped.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "move-a-world-to-another-pc",
+   "steps": [
+    "Stop the world with Save and stop.",
+    "Open the world, press ⋯ and choose Send save to… Pick the other PC. It has to be online with Connect open.",
+    "Wait for Sent. Connect checks the copy before it says so.",
+    "On the other PC, open the world and press Start."
+   ],
+   "title": "Move a world to another PC",
+   "group": "Start here",
+   "short": "Send the newest save to the other PC, then start the world there.",
+   "more": "The other PC must belong to you or to a member of the world's crew. Friends who only play can't host.",
+   "why": "Your world lives in its save. Whichever PC has the newest save can continue it, and Connect always checks that nothing older overwrites something newer.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "friends-or-crew",
+   "steps": [
+    "Invite people who just want to play as friends, then invite them to a world.",
+    "Put people in a crew only if you want their PC to be able to host your shared worlds."
+   ],
+   "title": "Friends or crew: which one?",
+   "group": "Start here",
+   "short": "Friends play in your worlds. A crew also hosts them and keeps copies of the saves.",
+   "more": "You can be friends with someone and in a crew with them at the same time.",
+   "why": "Hosting means a full copy of the world sits on that person's PC. That's great for keeping a world alive, but it's a matter of trust, so it is a separate step.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "is-sharever-free",
+   "steps": [
+    "Nothing to do. There's no trial and no card."
+   ],
+   "title": "Is Sharever free?",
+   "group": "Start here",
+   "short": "Yes. Hosting, playing, friends and crews are free, and they stay free.",
+   "more": "Optional memberships with extras are coming later. Everything that is free today stays free.",
+   "why": "Your worlds run on your own PCs, so there's no server rent to pass on. My running costs are the Sharever Network relay, the website and my time. If you want to help, open Support Sharever.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "i-cant-sign-in",
+   "steps": [
+    "Check that you use the same way you signed up: e-mail and password, or Google.",
+    "Type the e-mail again. A space at the end is enough to break it.",
+    "Press Forgot password? to set a new one. [Forgot password]",
+    "After too many tries, wait a few minutes before the next one."
+   ],
+   "title": "I can't sign in",
+   "group": "Signing in and account",
+   "topic": "signing-in",
+   "short": "Check the e-mail and password, or use Forgot password. If you signed up with Google, use Continue with Google.",
+   "more": "If your account is suspended, Connect says so. Ask me on Discord and I'll look at it.",
+   "why": "For safety, Connect never says whether the e-mail or the password was wrong, so nobody can test which e-mails have an account.",
+   "codes": [
+    "SV-AUTH-001",
+    "SV-AUTH-003",
+    "SV-AUTH-005",
+    "SV-AUTH-006",
+    "SV-AUTH-007",
+    "SV-AUTH-008",
+    "SV-AUTH-009",
+    "SV-AUTH-010",
+    "SV-AUTH-013",
+    "SV-AUTH-014"
+   ],
+   "footer": "SV-AUTH-001 · SV-AUTH-003 · SV-AUTH-005 · SV-AUTH-006 · SV-AUTH-007 · SV-AUTH-008 · SV-AUTH-009 · SV-AUTH-010 · SV-AUTH-013 · SV-AUTH-014 · Connect 0.5 and later"
+  },
+  {
+   "slug": "confirmation-email-didnt-arrive",
+   "steps": [
+    "Search your mailbox for \"Sharever\", including spam and Promotions.",
+    "Check the e-mail address on the screen. If it's wrong, go back and fix it.",
+    "Wait a few minutes, then press Send again."
+   ],
+   "title": "The confirmation e-mail didn't arrive",
+   "group": "Signing in and account",
+   "short": "Check spam and the Promotions tab, then ask for a new one after a few minutes.",
+   "more": "Only the newest e-mail works. If nothing arrives after three tries, ask me on Discord.",
+   "why": "Mail can take a few minutes. To stop abuse, only a few e-mails can go to one address in a short time.",
+   "codes": [
+    "SV-AUTH-002",
+    "SV-AUTH-004"
+   ],
+   "footer": "SV-AUTH-002 · SV-AUTH-004 · Connect 0.5 and later"
+  },
+  {
+   "slug": "forgot-my-password",
+   "steps": [
+    "On the sign-in screen press Forgot password? [Forgot password]",
+    "Type your e-mail and press Send link.",
+    "Open the e-mail on any device and set a new password.",
+    "Go back to Connect and sign in with it."
+   ],
+   "title": "I forgot my password",
+   "group": "Signing in and account",
+   "short": "Press Forgot password?, open the e-mail and choose a new password.",
+   "more": "If you signed up with Google, you have no Sharever password. Use Continue with Google instead.",
+   "why": "Connect never stores your password. This PC keeps only its own key, so changing the password doesn't sign this PC out.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "sign-in-with-google",
+   "steps": [
+    "Press Continue with Google. Your browser opens.",
+    "Sign in with Google in the browser.",
+    "Check that the code in the browser matches the one in Connect, then approve.",
+    "Go back to Connect. It continues by itself."
+   ],
+   "title": "Sign in with Google",
+   "group": "Signing in and account",
+   "short": "Press Continue with Google. Your browser opens, you sign in there, and Connect signs this PC in.",
+   "more": "If the browser didn't open, press Copy link and paste it into your browser. If the code expired, start again; a code lasts 10 minutes.",
+   "why": "Google doesn't allow its sign-in inside desktop apps, so the browser does it and Connect gets its own key for this PC.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "this-pc-was-signed-out",
+   "steps": [
+    "Press Sign in and sign in as usual.",
+    "If Connect says your account already has 10 PCs, remove an old one first. [Open Settings > Account]",
+    "If Connect couldn't save this PC's key, restart Connect and try again."
+   ],
+   "title": "This PC was signed out",
+   "group": "Signing in and account",
+   "topic": "linking-this-pc",
+   "short": "Sign in again on this PC. Your worlds and saves are still here.",
+   "more": "If someone removed this PC from your account and it wasn't you, change your password.",
+   "why": "Each PC has its own key. It ends when you sign out, when the PC is removed under Account > PCs, or when it hasn't been used for a long time. Signing in gives it a new key.",
+   "codes": [
+    "SV-AUTH-020",
+    "SV-AUTH-022",
+    "SV-AUTH-023",
+    "SV-AUTH-024",
+    "SV-AUTH-025",
+    "SV-AUTH-026",
+    "SV-AUTH-060",
+    "SV-AUTH-061",
+    "SV-AUTH-062",
+    "SV-AUTH-063",
+    "SV-WORLD-052",
+    "SV-HOST-055"
+   ],
+   "footer": "SV-AUTH-020 · SV-AUTH-022 · SV-AUTH-023 · SV-AUTH-024 · SV-AUTH-025 · SV-AUTH-026 · SV-AUTH-060 · SV-AUTH-061 · SV-AUTH-062 · SV-AUTH-063 · SV-WORLD-052 · SV-HOST-055 · Connect 0.5 and later"
+  },
+  {
+   "slug": "reached-10-pcs",
+   "steps": [
+    "Open Settings > Account. [Open Settings > Account]",
+    "Under PCs, find one you no longer use and press Remove.",
+    "Sign in on the new PC again."
+   ],
+   "title": "I've reached 10 PCs",
+   "group": "Signing in and account",
+   "short": "Remove a PC you don't use any more under Settings > Account > PCs.",
+   "more": "A PC that runs a world can't be removed until the world stops. Removing a PC never deletes a world.",
+   "why": "An account can be signed in on 10 PCs. The limit keeps a stolen password from being used on endless PCs.",
+   "codes": [
+    "SV-AUTH-021"
+   ],
+   "footer": "SV-AUTH-021 · Connect 0.5 and later"
+  },
+  {
+   "slug": "change-email-or-password",
+   "steps": [
+    "Open Settings > Account. [Open Settings > Account]",
+    "Choose Change password or Change e-mail.",
+    "Connect asks you to sign in once more. That's a safety step.",
+    "For a new e-mail, confirm it from the e-mail Sharever sends."
+   ],
+   "title": "Change my e-mail or password",
+   "group": "Signing in and account",
+   "topic": "your-account",
+   "short": "Open Settings > Account and choose Change e-mail or Change password.",
+   "more": "A new password can't be the old one. An e-mail that already has an account can't be used twice.",
+   "why": "These changes protect your whole account, so the PC's own key isn't enough. A fresh sign-in proves it's you.",
+   "codes": [
+    "SV-AUTH-042",
+    "SV-AUTH-043",
+    "SV-AUTH-044"
+   ],
+   "footer": "SV-AUTH-042 · SV-AUTH-043 · SV-AUTH-044 · Connect 0.5 and later"
+  },
+  {
+   "slug": "choose-or-change-username",
+   "steps": [
+    "Open Settings > Account and press Change next to Username. [Open Settings > Account]",
+    "Type a new one. Connect shows at once if it's free.",
+    "Press Save."
+   ],
+   "title": "Choose or change my username",
+   "group": "Signing in and account",
+   "short": "Friends find you by username: 3 to 20 characters, a to z, 0 to 9 and _.",
+   "more": "Your display name can have capitals and spaces. The username is always lowercase.",
+   "why": "Usernames are unique and simple so they're easy to tell a friend.",
+   "codes": [
+    "SV-AUTH-040",
+    "SV-AUTH-041"
+   ],
+   "footer": "SV-AUTH-040 · SV-AUTH-041 · Connect 0.5 and later"
+  },
+  {
+   "slug": "sign-out",
+   "steps": [
+    "Stop the world on this PC with Save and stop.",
+    "Open Settings > Account and press Sign out. [Open Settings > Account]"
+   ],
+   "title": "Sign out of Connect",
+   "group": "Signing in and account",
+   "topic": "signing-out",
+   "short": "Stop any world running on this PC, then sign out in Settings > Account.",
+   "more": "If Connect can't reach Sharever, it still signs out on this PC. Remove the PC later under Account > PCs.",
+   "why": "A running world needs this PC's key to stay reachable. Your saves and worlds stay on this PC after signing out.",
+   "codes": [
+    "SV-AUTH-050",
+    "SV-AUTH-051",
+    "SV-AUTH-052"
+   ],
+   "footer": "SV-AUTH-050 · SV-AUTH-051 · SV-AUTH-052 · Connect 0.5 and later"
+  },
+  {
+   "slug": "delete-my-account",
+   "steps": [
+    "Stop all your worlds.",
+    "Open Settings > Account and press Delete account. [Open Settings > Account]",
+    "Sign in once more and confirm."
+   ],
+   "title": "Delete my account",
+   "group": "Signing in and account",
+   "short": "Open Settings > Account and press Delete account. It can't be undone.",
+   "more": "Saves on your PCs aren't deleted by this. To remove Connect and its files too, see Remove Connect completely.",
+   "why": "Deleting the account removes your profile, friends, crews you own and your worlds from Sharever. It's separate from removing the app so nothing goes by accident.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "create-a-world",
+   "steps": [
+    "Press Create world. [Create world]",
+    "Name it (up to 60 characters) and pick a map.",
+    "Choose how it plays: PvE or PvP and a playstyle.",
+    "Choose who plays: invited friends or your crew.",
+    "Press Create. This PC hosts it."
+   ],
+   "title": "Create a world",
+   "group": "Creating and setting up a world",
+   "topic": "creating-a-world",
+   "short": "Worlds > Create world: name and map, how it plays, who plays. Three short steps.",
+   "more": "An account can have 50 worlds. If you're offline, go online first: an offline PC can't host.",
+   "why": "Everything you pick is a starting point. Settings, mods and people can change later; only the map is fixed after the first start.",
+   "codes": [
+    "SV-WORLD-001",
+    "SV-WORLD-002",
+    "SV-WORLD-004",
+    "SV-WORLD-005",
+    "SV-WORLD-006",
+    "SV-WORLD-007"
+   ],
+   "footer": "SV-WORLD-001 · SV-WORLD-002 · SV-WORLD-004 · SV-WORLD-005 · SV-WORLD-006 · SV-WORLD-007 · Connect 0.5 and later"
+  },
+  {
+   "slug": "which-map",
+   "steps": [
+    "Check that all your friends have the map. Free maps are free for everyone; paid ones must be owned.",
+    "Pick it in Create world. Each map card shows whether it's free or paid."
+   ],
+   "title": "Which map should I pick?",
+   "group": "Creating and setting up a world",
+   "short": "New to ARK? The Island. Everyone in the world needs the map in their game.",
+   "more": "The map can't change after the first start, because the save belongs to that map.",
+   "why": "The Island is the original. The free maps add bigger worlds; the paid expansions add new creatures and stories.",
+   "codes": [
+    "SV-WORLD-017",
+    "SV-JOIN-006"
+   ],
+   "footer": "SV-WORLD-017 · SV-JOIN-006 · Connect 0.5 and later"
+  },
+  {
+   "slug": "paid-expansion-maps",
+   "steps": [
+    "Ask your friends whether they own the map before you create the world.",
+    "If someone gets \"a paid expansion you don't have\", they can buy it on Steam or play another world."
+   ],
+   "title": "Paid expansion maps",
+   "group": "Creating and setting up a world",
+   "short": "Every player who joins needs to own the paid map on Steam. The host PC doesn't.",
+   "more": "Scorched Earth, Aberration, Extinction, Genesis Part 1 and Genesis Part 2 are paid.",
+   "why": "The game server can run any map, but ARK only lets players in who own it.",
+   "codes": [
+    "SV-JOIN-005"
+   ],
+   "footer": "SV-JOIN-005 · Connect 0.5 and later"
+  },
+  {
+   "slug": "playstyles",
+   "steps": [
+    "In Create world, read each playstyle's one-line description.",
+    "Pick the closest. Game defaults is plain ARK.",
+    "Change single values later under the world's Settings."
+   ],
+   "title": "Playstyles explained",
+   "group": "Creating and setting up a world",
+   "short": "A playstyle is a ready set of rates, like faster taming. Pick one and fine-tune later.",
+   "more": "The playstyle is a starting point only. Changing a value later doesn't change the playstyle name.",
+   "why": "ARK has hundreds of settings. A playstyle sets the important ones together so you don't have to.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "pve-and-pvp",
+   "steps": [
+    "Choose it in Create world, or later under Settings.",
+    "Restart the world to apply it."
+   ],
+   "title": "PvE and PvP",
+   "group": "Creating and setting up a world",
+   "short": "PvE: players can't hurt each other or their bases. PvP: they can. New worlds start as PvE.",
+   "more": "Tell your friends before you switch an existing world to PvP.",
+   "why": "I made PvE the default because Sharever is about playing together.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "change-a-setting",
+   "steps": [
+    "Open the world and go to Settings.",
+    "Use the search to find a setting by name.",
+    "Change it. Connect saves it at once.",
+    "If the world is running, press Restart to apply."
+   ],
+   "title": "Change a setting",
+   "group": "Creating and setting up a world",
+   "topic": "world-settings",
+   "short": "Open the world, go to Settings and change the value. Restart the world to apply it.",
+   "more": "Only the owner and admins can change settings. If someone else changed the world a moment ago, Connect shows the new values; check them and change again.",
+   "why": "ARK reads settings only when the server starts, so changes wait for the next start.",
+   "codes": [
+    "SV-WORLD-011",
+    "SV-WORLD-012",
+    "SV-WORLD-013",
+    "SV-WORLD-014",
+    "SV-WORLD-016",
+    "SV-WORLD-053"
+   ],
+   "footer": "SV-WORLD-011 · SV-WORLD-012 · SV-WORLD-013 · SV-WORLD-014 · SV-WORLD-016 · SV-WORLD-053 · Connect 0.5 and later"
+  },
+  {
+   "slug": "change-didnt-apply",
+   "steps": [
+    "Open the world. A note says when changes wait for a restart.",
+    "Press Restart, or Save and stop and then Start."
+   ],
+   "title": "My change didn't apply",
+   "group": "Creating and setting up a world",
+   "short": "The world needs a restart. ARK reads settings only at start.",
+   "more": "If it still didn't apply after a restart, another setting may override it. Report a problem and I'll check.",
+   "why": "Changes are saved right away on Sharever, but the game server keeps what it read when it started.",
+   "codes": [
+    "SV-HOST-040"
+   ],
+   "footer": "SV-HOST-040 · Connect 0.5 and later"
+  },
+  {
+   "slug": "someone-else-changed-settings",
+   "steps": [
+    "Read the message: it names who changed it.",
+    "Check the setting; Connect already shows the newest value.",
+    "Change it again if you still want to."
+   ],
+   "title": "Someone else changed the settings",
+   "group": "Creating and setting up a world",
+   "short": "An admin changed the world at the same time. Look at the new values, then change again.",
+   "more": "To stop others changing it, remove their admin role on the People tab.",
+   "why": "Connect never quietly overwrites someone else's change. It asks you to look first.",
+   "codes": [
+    "SV-WORLD-010"
+   ],
+   "footer": "SV-WORLD-010 · Connect 0.5 and later"
+  },
+  {
+   "slug": "world-password",
+   "steps": [
+    "Open the world > Settings > Password.",
+    "Type 4 to 32 letters, numbers, dots, dashes or underscores.",
+    "Restart the world."
+   ],
+   "title": "World password",
+   "group": "Creating and setting up a world",
+   "short": "A password is optional. Only invited people can join anyway.",
+   "more": "The password is kept on the host PC and travels with the save. If another PC hosts and doesn't have it, Connect asks for it.",
+   "why": "Sharever never stores the password, so even I can't read it.",
+   "codes": [
+    "SV-WORLD-018",
+    "SV-WORLD-019",
+    "SV-HOST-044"
+   ],
+   "footer": "SV-WORLD-018 · SV-WORLD-019 · SV-HOST-044 · Connect 0.5 and later"
+  },
+  {
+   "slug": "max-players",
+   "steps": [
+    "Open the world > Settings.",
+    "Change Max players.",
+    "Restart the world."
+   ],
+   "title": "Max players",
+   "group": "Creating and setting up a world",
+   "short": "Set it under Settings > Players. It's kept on the host PC.",
+   "more": "More players need more memory on the host PC.",
+   "why": "Like the password, it's a host setting that travels with the save.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "raw-ini-lines",
+   "steps": [
+    "Open the world > Settings > Advanced.",
+    "Add the line exactly as ARK expects it.",
+    "Restart the world."
+   ],
+   "title": "Raw INI lines (advanced)",
+   "group": "Creating and setting up a world",
+   "short": "For settings that aren't in the list, add raw lines under Settings > Advanced.",
+   "more": "A wrong line can stop the world from starting. Remove it and start again.",
+   "why": "The list covers the 341 settings people use. ARK has more, so advanced users can add them directly.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "add-mods",
+   "steps": [
+    "Open the world and go to Mods.",
+    "Paste a Workshop link, a mod ID or a public collection link.",
+    "Press Add. Connect checks it on Steam.",
+    "Restart the world. The host PC downloads the mods."
+   ],
+   "title": "Add mods to a world",
+   "group": "Mods",
+   "topic": "mods",
+   "short": "Paste a Steam Workshop link or ID on the world's Mods tab. Collections work too.",
+   "more": "Up to 200 mods. A mod that's private, removed or for another game can't be added.",
+   "why": "Players get the same mods automatically when they press Join.",
+   "codes": [
+    "SV-WORLD-020",
+    "SV-WORLD-021",
+    "SV-WORLD-022",
+    "SV-WORLD-024",
+    "SV-WORLD-025",
+    "SV-WORLD-026",
+    "SV-WORLD-027",
+    "SV-WORLD-037"
+   ],
+   "footer": "SV-WORLD-020 · SV-WORLD-021 · SV-WORLD-022 · SV-WORLD-024 · SV-WORLD-025 · SV-WORLD-026 · SV-WORLD-027 · SV-WORLD-037 · Connect 0.5 and later"
+  },
+  {
+   "slug": "mod-mismatch",
+   "steps": [
+    "Close ARK.",
+    "Press Join in Connect and let the mod download finish.",
+    "If a mod fails, check your free space and Steam, then press Join again."
+   ],
+   "title": "Mod mismatch when joining",
+   "group": "Mods",
+   "short": "Join from Connect: it downloads the world's mods before ARK opens.",
+   "more": "If it keeps failing for one mod, the mod may have been updated a moment ago. Wait a few minutes.",
+   "why": "ARK needs exactly the same mod versions as the server.",
+   "codes": [
+    "SV-JOIN-011",
+    "SV-JOIN-012"
+   ],
+   "footer": "SV-JOIN-011 · SV-JOIN-012 · Connect 0.5 and later"
+  },
+  {
+   "slug": "mod-removed-from-steam",
+   "steps": [
+    "Open the world > Mods. The removed mod is marked.",
+    "Press Remove.",
+    "Restart the world."
+   ],
+   "title": "A mod was removed from Steam",
+   "group": "Mods",
+   "short": "Remove it from the world's Mods tab. The world can't download it any more.",
+   "more": "Connect backs up the world before a mod change, so you can go back under Saves.",
+   "why": "Steam removed the mod, so no new PC can get it. Things it added may disappear from the world.",
+   "codes": [
+    "SV-WORLD-023"
+   ],
+   "footer": "SV-WORLD-023 · Connect 0.5 and later"
+  },
+  {
+   "slug": "mods-still-downloading",
+   "steps": [
+    "Keep Connect open. The progress is on the world's page.",
+    "Check that Steam is signed in and not paused.",
+    "If it stopped, press Try again."
+   ],
+   "title": "Mods are still downloading",
+   "group": "Mods",
+   "short": "Wait until the download finishes. Large mods can take minutes.",
+   "more": "Not enough free space stops it too. Connect says how much it needs.",
+   "why": "The host and every player need the mods before the world can load.",
+   "codes": [
+    "SV-WORLD-028",
+    "SV-HOST-041",
+    "SV-HOST-042"
+   ],
+   "footer": "SV-WORLD-028 · SV-HOST-041 · SV-HOST-042 · Connect 0.5 and later"
+  },
+  {
+   "slug": "mod-order",
+   "steps": [
+    "Open the world > Mods.",
+    "Drag a mod up or down. Map mods usually go first.",
+    "Restart the world."
+   ],
+   "title": "Mod order",
+   "group": "Mods",
+   "short": "Mods load from top to bottom. Drag them to change the order.",
+   "more": "If a mod's page on Steam asks for a position, follow it.",
+   "why": "When two mods change the same thing, the lower one wins.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "get-this-pc-ready",
+   "steps": [
+    "Make sure the drive has enough free space. Connect shows how much it needs.",
+    "Keep Connect open until it says Ready. You can use your PC meanwhile.",
+    "If a download stops, press Try again. It continues where it stopped.",
+    "If Windows blocks the folder, press Choose folder and pick another drive."
+   ],
+   "title": "Get this PC ready to host",
+   "group": "Starting and hosting",
+   "topic": "getting-this-pc-ready",
+   "short": "The first time, Connect downloads the game server files from Steam. It needs space and a little time.",
+   "more": "If Connect says the server files didn't pass its check, it downloads them again. Report a problem if that repeats.",
+   "why": "The ARK game server is a separate program from the game. Connect gets it with Steam's own download tool and checks it before use.",
+   "codes": [
+    "SV-HOST-002",
+    "SV-HOST-003",
+    "SV-HOST-004",
+    "SV-HOST-005",
+    "SV-HOST-006",
+    "SV-HOST-007",
+    "SV-HOST-008",
+    "SV-HOST-009",
+    "SV-HOST-010",
+    "SV-HOST-011",
+    "SV-HOST-012",
+    "SV-HOST-013",
+    "SV-HOST-014",
+    "SV-HOST-015",
+    "SV-HOST-016",
+    "SV-HOST-017",
+    "SV-HOST-018",
+    "SV-HOST-019",
+    "SV-HOST-020",
+    "SV-HOST-021"
+   ],
+   "footer": "SV-HOST-002 · SV-HOST-003 · SV-HOST-004 · SV-HOST-005 · SV-HOST-006 · SV-HOST-007 · SV-HOST-008 · SV-HOST-009 · SV-HOST-010 · SV-HOST-011 · SV-HOST-012 · SV-HOST-013 · SV-HOST-014 · SV-HOST-015 · SV-HOST-016 · SV-HOST-017 · SV-HOST-018 · SV-HOST-019 · SV-HOST-020 · SV-HOST-021 · Connect 0.5 and later"
+  },
+  {
+   "slug": "my-world-wont-start",
+   "steps": [
+    "Press the message's button. It fixes most cases, for example by bringing the newest save.",
+    "If another world runs on this PC, stop it first. One PC hosts one world at a time.",
+    "If the world is busy, wait a minute: another PC may be starting it.",
+    "Restart Connect and press Start again."
+   ],
+   "title": "My world won't start",
+   "group": "Starting and hosting",
+   "topic": "starting-a-world",
+   "short": "Read the message: it names the reason and has a button for the usual fix.",
+   "more": "If it still fails, Report a problem. The report shows me exactly which step stopped.",
+   "why": "A start has many steps: the newest save, the settings, the mods, the network, then the game server. Each has its own message, so you know which one stopped.",
+   "codes": [
+    "SV-HOST-030",
+    "SV-HOST-031",
+    "SV-HOST-032",
+    "SV-HOST-033",
+    "SV-HOST-036",
+    "SV-HOST-037",
+    "SV-HOST-038",
+    "SV-HOST-039",
+    "SV-HOST-043",
+    "SV-HOST-045",
+    "SV-HOST-049",
+    "SV-HOST-050",
+    "SV-HOST-051",
+    "SV-HOST-052",
+    "SV-HOST-054",
+    "SV-HOST-056"
+   ],
+   "footer": "SV-HOST-030 · SV-HOST-031 · SV-HOST-032 · SV-HOST-033 · SV-HOST-036 · SV-HOST-037 · SV-HOST-038 · SV-HOST-039 · SV-HOST-043 · SV-HOST-045 · SV-HOST-049 · SV-HOST-050 · SV-HOST-051 · SV-HOST-052 · SV-HOST-054 · SV-HOST-056 · Connect 0.5 and later"
+  },
+  {
+   "slug": "starting-takes-long",
+   "steps": [
+    "Keep Connect open. The steps are shown on the world's page.",
+    "If it says loading made no progress, press Try again."
+   ],
+   "title": "Starting takes a long time",
+   "group": "Starting and hosting",
+   "short": "The first start, a new map or new mods can take 10 minutes or more. Later starts are quicker.",
+   "more": "Connect waits a fixed time for the world to load. If yours is very large, tell me on Discord.",
+   "why": "ARK loads the whole map and every mod before anyone can join. Slow disks make it slower; an SSD helps a lot.",
+   "codes": [
+    "SV-HOST-034",
+    "SV-HOST-035"
+   ],
+   "footer": "SV-HOST-034 · SV-HOST-035 · Connect 0.5 and later"
+  },
+  {
+   "slug": "not-enough-memory",
+   "steps": [
+    "Close the game and other large programs on the host PC.",
+    "Start the world again.",
+    "If you play on the same PC, consider letting a crew member's PC host."
+   ],
+   "title": "Not enough memory",
+   "group": "Starting and hosting",
+   "short": "Close other programs, or host on a PC with more memory.",
+   "more": "Fewer mods and fewer players also use less memory.",
+   "why": "The ARK server alone needs several gigabytes, and the game needs as much again.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "not-enough-disk-space",
+   "steps": [
+    "Read how much space Connect needs and on which drive.",
+    "Free up space there, or press Choose folder and pick another drive.",
+    "Press Try again."
+   ],
+   "title": "Not enough disk space",
+   "group": "Starting and hosting",
+   "short": "Free up space on the drive Connect named, or pick another drive.",
+   "more": "Connect keeps a few backups of each world. Old ones are removed automatically.",
+   "why": "Server files, mods and save copies all need room. Connect checks before it starts so it never runs out halfway.",
+   "codes": [
+    "SV-WORLD-029",
+    "SV-HOST-001",
+    "SV-HOST-022",
+    "SV-SAVE-004"
+   ],
+   "footer": "SV-WORLD-029 · SV-HOST-001 · SV-HOST-022 · SV-SAVE-004 · Connect 0.5 and later"
+  },
+  {
+   "slug": "world-stopped-by-itself",
+   "steps": [
+    "Open the world. The message says why it stopped, if Connect knows.",
+    "Press Start.",
+    "If it stops again soon, check memory and the last mod you added."
+   ],
+   "title": "The world stopped by itself",
+   "group": "Starting and hosting",
+   "topic": "while-a-world-runs",
+   "short": "The game server closed. Start it again; your last save is kept.",
+   "more": "Report a problem after the second time. The report includes the server's last log lines.",
+   "why": "ARK saves regularly, so you lose at most the last few minutes. Connect keeps watching the server and tells you when it isn't answering.",
+   "codes": [
+    "SV-HOST-060",
+    "SV-HOST-061",
+    "SV-HOST-062",
+    "SV-HOST-063",
+    "SV-HOST-064",
+    "SV-HOST-065",
+    "SV-HOST-066",
+    "SV-HOST-067",
+    "SV-HOST-068",
+    "SV-HOST-069",
+    "SV-HOST-070",
+    "SV-HOST-072"
+   ],
+   "footer": "SV-HOST-060 · SV-HOST-061 · SV-HOST-062 · SV-HOST-063 · SV-HOST-064 · SV-HOST-065 · SV-HOST-066 · SV-HOST-067 · SV-HOST-068 · SV-HOST-069 · SV-HOST-070 · SV-HOST-072 · Connect 0.5 and later"
+  },
+  {
+   "slug": "needs-attention",
+   "steps": [
+    "Open the world. The banner names the problem.",
+    "Press its button. Usually it brings the newest save or checks the last stop.",
+    "If you're not sure, don't delete anything. Report a problem first."
+   ],
+   "title": "Needs attention: what now?",
+   "group": "Starting and hosting",
+   "short": "Something didn't finish, so Connect stopped to keep your save safe. Open the world and follow its message.",
+   "more": "Connect never starts a world from an older save when it can't tell which is newest.",
+   "why": "\"Needs attention\" means Connect couldn't confirm what happened, for example after a power cut. It waits for you rather than guessing.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "save-and-stop",
+   "steps": [
+    "Open the world and press Save and stop.",
+    "Wait until it says Stopped.",
+    "If the game hasn't stopped after a while, press Save and stop again."
+   ],
+   "title": "Save and stop",
+   "group": "Starting and hosting",
+   "topic": "stopping-and-power",
+   "short": "Always stop with Save and stop. It saves the world, closes the server and keeps a backup.",
+   "more": "If you choose to shut down the PC after stopping, Connect does it only after the save is safe.",
+   "why": "Closing the server window or the PC without saving loses everything since the last automatic save.",
+   "codes": [
+    "SV-HOST-080",
+    "SV-HOST-081",
+    "SV-HOST-082",
+    "SV-HOST-083",
+    "SV-HOST-084",
+    "SV-HOST-085"
+   ],
+   "footer": "SV-HOST-080 · SV-HOST-081 · SV-HOST-082 · SV-HOST-083 · SV-HOST-084 · SV-HOST-085 · Connect 0.5 and later"
+  },
+  {
+   "slug": "keep-pc-awake",
+   "steps": [
+    "Start the world. Connect keeps the PC from sleeping until it stops.",
+    "On a laptop, keep it plugged in."
+   ],
+   "title": "Keep my PC awake while hosting",
+   "group": "Starting and hosting",
+   "short": "Nothing to set. Connect keeps your PC awake while a world runs.",
+   "more": "If Windows didn't let Connect change what closing the lid does, keep the lid open while hosting.",
+   "why": "A sleeping PC drops every player. Connect changes the power settings only while hosting and puts them back afterwards.",
+   "codes": [
+    "SV-HOST-086"
+   ],
+   "footer": "SV-HOST-086 · Connect 0.5 and later"
+  },
+  {
+   "slug": "cant-host-while-offline",
+   "steps": [
+    "Click your name at the bottom of the sidebar.",
+    "Choose Online.",
+    "Start the world."
+   ],
+   "title": "Can't host while offline",
+   "group": "Starting and hosting",
+   "short": "Your status is Offline, so your PCs can't host. Go online first.",
+   "more": "A world that was already running keeps running when you go offline, but friends can't find it to join.",
+   "why": "Offline means you're not around. Hosting means friends can find you, so the two don't go together.",
+   "codes": [
+    "SV-WORLD-003"
+   ],
+   "footer": "SV-WORLD-003 · Connect 0.5 and later"
+  },
+  {
+   "slug": "hosting-turned-off",
+   "steps": [
+    "Open Settings and find Hosting. [Open Settings]",
+    "Turn on Let my PCs host crew worlds.",
+    "Start the world."
+   ],
+   "title": "Hosting is turned off for me",
+   "group": "Starting and hosting",
+   "short": "Your own \"Can host\" switch is off. Turn it on in Settings.",
+   "more": "The switch is yours: nobody in a crew can change it for you.",
+   "why": "Some people want to play in a crew but never host. The switch covers all your PCs and crews.",
+   "codes": [
+    "SV-HOST-048"
+   ],
+   "footer": "SV-HOST-048 · Connect 0.5 and later"
+  },
+  {
+   "slug": "friends-cant-see-my-world",
+   "steps": [
+    "Ask your friend to open Connect. [Open Worlds]",
+    "Make sure they're invited, or in the world's crew.",
+    "Make sure the world says Running on your side.",
+    "They press Join on the world."
+   ],
+   "title": "My friends can't see my world in ARK",
+   "group": "Joining",
+   "short": "They join from Connect, not from ARK's server list.",
+   "more": "If they still can't see it, check that you're Online, not Offline.",
+   "why": "Sharever worlds never show in ARK's server list. That's on purpose: only invited people can reach them.",
+   "codes": [
+    "SV-JOIN-001",
+    "SV-JOIN-002"
+   ],
+   "footer": "SV-JOIN-001 · SV-JOIN-002 · Connect 0.5 and later"
+  },
+  {
+   "slug": "join-does-nothing",
+   "steps": [
+    "If ARK is already open, close it and press Join again.",
+    "If the world isn't running, ask the host to start it.",
+    "If Steam didn't open, open Steam yourself and sign in.",
+    "Restart Connect and try again."
+   ],
+   "title": "Join does nothing",
+   "group": "Joining",
+   "topic": "joining-a-world",
+   "short": "Read the line under Join, or the message after it. It names the reason.",
+   "more": "If you're in another world right now, leave it first. One PC joins one world at a time.",
+   "why": "Join checks your game, the world's map and mods, and the network path to the host. Any of them can stop it, and each has its own message.",
+   "codes": [
+    "SV-JOIN-009",
+    "SV-JOIN-010",
+    "SV-JOIN-014",
+    "SV-JOIN-016",
+    "SV-JOIN-017",
+    "SV-JOIN-018"
+   ],
+   "footer": "SV-JOIN-009 · SV-JOIN-010 · SV-JOIN-014 · SV-JOIN-016 · SV-JOIN-017 · SV-JOIN-018 · Connect 0.5 and later"
+  },
+  {
+   "slug": "version-mismatch",
+   "steps": [
+    "Close ARK.",
+    "In Steam, right-click ARK > Properties > Betas and choose None.",
+    "Let Steam update ARK.",
+    "Press Join again."
+   ],
+   "title": "Version mismatch",
+   "group": "Joining",
+   "short": "Update ARK in Steam and leave any beta branch.",
+   "more": "If the server is older than your game, the host restarts the world; Connect updates the server at start.",
+   "why": "ARK only lets a game join a server of the same version.",
+   "codes": [
+    "SV-JOIN-007",
+    "SV-JOIN-008"
+   ],
+   "footer": "SV-JOIN-007 · SV-JOIN-008 · Connect 0.5 and later"
+  },
+  {
+   "slug": "ark-evolved-or-ascended",
+   "steps": [
+    "Install ARK: Survival Evolved from Steam.",
+    "Join from Connect."
+   ],
+   "title": "ARK: Survival Evolved or Ascended?",
+   "group": "Joining",
+   "short": "Sharever runs ARK: Survival Evolved on Steam. Ascended isn't supported yet.",
+   "more": "More games are coming.",
+   "why": "The two games use different servers and saves.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "connection-slow-relay",
+   "steps": [
+    "Turn off VPNs on both PCs and press Join again.",
+    "Restart your router if you can.",
+    "Wired internet helps more than Wi-Fi."
+   ],
+   "title": "Connection is slow (relay)",
+   "group": "Joining",
+   "short": "Your PCs couldn't connect directly, so traffic goes through the Sharever relay.",
+   "more": "The relay always works, just slower. Connect switches to direct by itself when it can.",
+   "why": "Some home networks block direct connections. The relay is a fallback that passes the data along without reading it.",
+   "codes": [
+    "SV-JOIN-003",
+    "SV-JOIN-004",
+    "SV-NET-016"
+   ],
+   "footer": "SV-JOIN-003 · SV-JOIN-004 · SV-NET-016 · Connect 0.5 and later"
+  },
+  {
+   "slug": "vpns-and-sharever",
+   "steps": [
+    "Turn off the VPN app.",
+    "Restart Connect.",
+    "Join or start again."
+   ],
+   "title": "VPNs and Sharever",
+   "group": "Joining",
+   "short": "Turn off other VPNs while you play. They can block Sharever Network.",
+   "more": "Hamachi or similar programs can stay installed; just don't run them at the same time.",
+   "why": "Sharever Network is a small private network of its own. Two such programs fight over the same traffic.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "windows-firewall",
+   "steps": [
+    "If Windows asks about Sharever or the ARK server, press Allow.",
+    "If you pressed Cancel, restart the world. Connect sets its own rules again."
+   ],
+   "title": "Windows Firewall asked a question",
+   "group": "Joining",
+   "short": "Allow it. Connect needs it to let your friends into your world.",
+   "more": "The rules only let in traffic from Sharever Network, not the whole internet.",
+   "why": "Windows asks the first time a program waits for connections. Connect adds the rules itself where it can.",
+   "codes": [
+    "SV-NET-014",
+    "SV-NET-015",
+    "SV-NET-018"
+   ],
+   "footer": "SV-NET-014 · SV-NET-015 · SV-NET-018 · Connect 0.5 and later"
+  },
+  {
+   "slug": "where-are-my-saves",
+   "steps": [
+    "Open the world and go to Saves.",
+    "Read where the newest save is and when it was made.",
+    "Restore an older one from the list if you need it."
+   ],
+   "title": "Where are my saves?",
+   "group": "Saves",
+   "topic": "saves-on-this-pc",
+   "short": "On the PC that hosted last. The world's Saves tab shows which PC has the newest one.",
+   "more": "Connect keeps backups: manual ones, one at each Save and stop, one before a mod change, and copies received from other PCs.",
+   "why": "Sharever doesn't keep saves in a cloud. They stay on your PCs, and only go where you or your crew send them.",
+   "codes": [
+    "SV-SAVE-001",
+    "SV-SAVE-002",
+    "SV-SAVE-003",
+    "SV-SAVE-005",
+    "SV-SAVE-006",
+    "SV-SAVE-007",
+    "SV-SAVE-012",
+    "SV-SAVE-013",
+    "SV-SAVE-016",
+    "SV-SAVE-018",
+    "SV-SAVE-019"
+   ],
+   "footer": "SV-SAVE-001 · SV-SAVE-002 · SV-SAVE-003 · SV-SAVE-005 · SV-SAVE-006 · SV-SAVE-007 · SV-SAVE-012 · SV-SAVE-013 · SV-SAVE-016 · SV-SAVE-018 · SV-SAVE-019 · Connect 0.5 and later"
+  },
+  {
+   "slug": "send-a-save",
+   "steps": [
+    "Stop the world first.",
+    "Press ⋯ > Send save to… and pick a PC.",
+    "Wait for Sent. You can cancel any time."
+   ],
+   "title": "Send a save to another PC",
+   "group": "Saves",
+   "topic": "sending-a-save",
+   "short": "Open the world, press ⋯ and choose Send save to… The other PC must be online.",
+   "more": "Connect checks the copy at the other end before it says Sent. If Sharever Network is busy, it waits and continues.",
+   "why": "Saves travel directly between your PCs over Sharever Network.",
+   "codes": [
+    "SV-SAVE-015",
+    "SV-SAVE-040",
+    "SV-SAVE-041",
+    "SV-SAVE-042",
+    "SV-SAVE-043",
+    "SV-SAVE-044",
+    "SV-SAVE-045",
+    "SV-SAVE-046",
+    "SV-SAVE-047",
+    "SV-SAVE-048",
+    "SV-SAVE-049",
+    "SV-SAVE-050",
+    "SV-SAVE-051",
+    "SV-SAVE-052"
+   ],
+   "footer": "SV-SAVE-015 · SV-SAVE-040 · SV-SAVE-041 · SV-SAVE-042 · SV-SAVE-043 · SV-SAVE-044 · SV-SAVE-045 · SV-SAVE-046 · SV-SAVE-047 · SV-SAVE-048 · SV-SAVE-049 · SV-SAVE-050 · SV-SAVE-051 · SV-SAVE-052 · Connect 0.5 and later"
+  },
+  {
+   "slug": "continue-crew-world-here",
+   "steps": [
+    "Open the crew world and press Start.",
+    "If the PC with the newest save is offline, ask its owner to open Connect.",
+    "Wait while the save comes over. Connect checks it before starting."
+   ],
+   "title": "Continue a crew world here",
+   "group": "Saves",
+   "topic": "bringing-the-newest-save",
+   "short": "Press Start. Connect brings the newest save from the PC that has it first.",
+   "more": "Bring the save to this PC does the same without starting.",
+   "why": "Connect never starts a crew world from an older save. If the newest one can't be reached, it waits rather than lose progress.",
+   "codes": [
+    "SV-SAVE-021",
+    "SV-SAVE-023",
+    "SV-SAVE-024",
+    "SV-SAVE-025",
+    "SV-SAVE-026",
+    "SV-SAVE-028",
+    "SV-SAVE-029",
+    "SV-SAVE-030",
+    "SV-SAVE-031",
+    "SV-SAVE-032",
+    "SV-SAVE-033",
+    "SV-SAVE-034",
+    "SV-SAVE-035",
+    "SV-SAVE-036"
+   ],
+   "footer": "SV-SAVE-021 · SV-SAVE-023 · SV-SAVE-024 · SV-SAVE-025 · SV-SAVE-026 · SV-SAVE-028 · SV-SAVE-029 · SV-SAVE-030 · SV-SAVE-031 · SV-SAVE-032 · SV-SAVE-033 · SV-SAVE-034 · SV-SAVE-035 · SV-SAVE-036 · Connect 0.5 and later"
+  },
+  {
+   "slug": "take-over-hosting",
+   "steps": [
+    "Ask the host to stop with Save and stop.",
+    "On your PC, open the world and press Start.",
+    "Connect brings the newest save and starts the world here."
+   ],
+   "title": "Take over hosting",
+   "group": "Saves",
+   "topic": "host-change",
+   "short": "When the host stops, any crew member can start the world on their own PC.",
+   "more": "If the host's PC switched off without stopping, Connect asks you what to do, because the last minutes may be missing.",
+   "why": "A crew world belongs to the whole crew, so it isn't tied to one PC.",
+   "codes": [
+    "SV-HOST-046",
+    "SV-HOST-047",
+    "SV-SAVE-060",
+    "SV-SAVE-061",
+    "SV-SAVE-062",
+    "SV-SAVE-063",
+    "SV-SAVE-064",
+    "SV-SAVE-065",
+    "SV-SAVE-066",
+    "SV-SAVE-067"
+   ],
+   "footer": "SV-HOST-046 · SV-HOST-047 · SV-SAVE-060 · SV-SAVE-061 · SV-SAVE-062 · SV-SAVE-063 · SV-SAVE-064 · SV-SAVE-065 · SV-SAVE-066 · SV-SAVE-067 · Connect 0.5 and later"
+  },
+  {
+   "slug": "restore-a-backup",
+   "steps": [
+    "Stop the world.",
+    "Open Saves and pick a backup. The date and kind are shown.",
+    "Press Restore and confirm."
+   ],
+   "title": "Restore a backup",
+   "group": "Saves",
+   "short": "Open the world's Saves tab, pick a backup and press Restore.",
+   "more": "Connect makes a backup of the current save before it restores, so you can go back again.",
+   "why": "Backups are checked when they're made and again before a restore.",
+   "codes": [
+    "SV-SAVE-008",
+    "SV-SAVE-009",
+    "SV-SAVE-010",
+    "SV-SAVE-011"
+   ],
+   "footer": "SV-SAVE-008 · SV-SAVE-009 · SV-SAVE-010 · SV-SAVE-011 · Connect 0.5 and later"
+  },
+  {
+   "slug": "newest-save-on-another-pc",
+   "steps": [
+    "Press Bring the save to this PC. That PC must be online with Connect open.",
+    "Or ask its owner to start the world on their PC."
+   ],
+   "title": "The newest save is on another PC",
+   "group": "Saves",
+   "short": "Bring it here first, or let that PC host.",
+   "more": "If that PC is gone for good, Report a problem. I'll help you continue from the newest copy you have.",
+   "why": "Starting from an older save would lose progress, so Connect stops you.",
+   "codes": [
+    "SV-WORLD-034",
+    "SV-SAVE-020",
+    "SV-SAVE-022",
+    "SV-SAVE-037"
+   ],
+   "footer": "SV-WORLD-034 · SV-SAVE-020 · SV-SAVE-022 · SV-SAVE-037 · Connect 0.5 and later"
+  },
+  {
+   "slug": "outcome-unknown",
+   "steps": [
+    "Open the world > Saves.",
+    "Look at the time of the newest save.",
+    "If it looks right, press Start. If not, Report a problem."
+   ],
+   "title": "Outcome unknown: was it saved?",
+   "group": "Saves",
+   "short": "Connect couldn't confirm the last step. Check the world's Saves tab before you start.",
+   "more": "Don't delete anything while it's unclear.",
+   "why": "This happens when a PC loses power or the connection breaks in the middle. Connect would rather ask than guess.",
+   "codes": [
+    "SV-HOST-053",
+    "SV-SAVE-017"
+   ],
+   "footer": "SV-HOST-053 · SV-SAVE-017 · Connect 0.5 and later"
+  },
+  {
+   "slug": "old-ark-saves",
+   "steps": [
+    "Keep them. Nothing in Connect deletes them."
+   ],
+   "title": "I found old ARK saves",
+   "group": "Saves",
+   "short": "Connect doesn't touch ARK's own save folders. Your old single-player and server saves stay where they are.",
+   "more": "Bringing an old save into a Sharever world isn't in the app yet. Ask me on Discord if you need it.",
+   "why": "Sharever keeps its worlds in their own folder so nothing gets mixed up.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "add-a-friend",
+   "steps": [
+    "Ask your friend for their Sharever username.",
+    "Open Friends > Add friend and type it. [Open Friends]",
+    "Press Send. They see the request the next time Connect refreshes."
+   ],
+   "title": "Add a friend",
+   "group": "Friends and crews",
+   "topic": "friends-and-crews",
+   "short": "Open Friends, press Add friend and type their username.",
+   "more": "You can have 300 friends. If nobody has that username, check the spelling: usernames are lowercase.",
+   "why": "Friends see each other's status and can be invited to worlds.",
+   "codes": [
+    "SV-FRIEND-001",
+    "SV-FRIEND-002",
+    "SV-FRIEND-003",
+    "SV-FRIEND-010",
+    "SV-FRIEND-011",
+    "SV-FRIEND-012"
+   ],
+   "footer": "SV-FRIEND-001 · SV-FRIEND-002 · SV-FRIEND-003 · SV-FRIEND-010 · SV-FRIEND-011 · SV-FRIEND-012 · Connect 0.5 and later"
+  },
+  {
+   "slug": "request-didnt-arrive",
+   "steps": [
+    "Look under Friends > Requests > Sent. If it's there, it went out.",
+    "Ask your friend to open Connect. Requests show within a minute.",
+    "If it's not there, send it again."
+   ],
+   "title": "My request didn't arrive",
+   "group": "Friends and crews",
+   "short": "Check the username, then ask your friend to open Friends in Connect.",
+   "more": "For privacy, Connect can't tell you if someone blocked you.",
+   "why": "Connect checks for new requests regularly, not instantly.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "your-status",
+   "steps": [
+    "Click your name.",
+    "Choose Online or Offline."
+   ],
+   "title": "Your status: Online and Offline",
+   "group": "Friends and crews",
+   "short": "Click your name at the bottom of the sidebar to change it. It's the same on all your PCs.",
+   "more": "Offline: friends see you as offline, this PC doesn't host, and you can't join. Invisible is coming later: friends see you as offline but everything still works.",
+   "why": "Your status is kept on Sharever, so it stays as you set it, even after a restart.",
+   "codes": [
+    "SV-JOIN-015",
+    "SV-FRIEND-008",
+    "SV-FRIEND-009"
+   ],
+   "footer": "SV-JOIN-015 · SV-FRIEND-008 · SV-FRIEND-009 · Connect 0.5 and later"
+  },
+  {
+   "slug": "create-or-join-crew",
+   "steps": [
+    "Open Friends > Crews. [Open Friends]",
+    "Press Create crew, or Join crew and paste the code.",
+    "Share your crew's code only with people you trust to host."
+   ],
+   "title": "Create or join a crew",
+   "group": "Friends and crews",
+   "short": "Create one under Friends > Crews, or type an invite code you got.",
+   "more": "You can be in 30 crews.",
+   "why": "Crew members can host the crew's worlds and keep copies of their saves.",
+   "codes": [
+    "SV-FRIEND-004",
+    "SV-FRIEND-005",
+    "SV-FRIEND-006",
+    "SV-FRIEND-007"
+   ],
+   "footer": "SV-FRIEND-004 · SV-FRIEND-005 · SV-FRIEND-006 · SV-FRIEND-007 · Connect 0.5 and later"
+  },
+  {
+   "slug": "leave-or-remove",
+   "steps": [
+    "Open Friends.",
+    "Press ⋯ next to the friend, or next to the crew.",
+    "Choose Remove friend, Remove from crew, or Leave crew."
+   ],
+   "title": "Leave or remove someone",
+   "group": "Friends and crews",
+   "short": "Use the ⋯ menu next to the person or the crew.",
+   "more": "The owner of a crew can't leave it.",
+   "why": "When someone leaves a crew, their PC stops hosting its worlds.",
+   "codes": [
+    "SV-WORLD-035"
+   ],
+   "footer": "SV-WORLD-035 · Connect 0.5 and later"
+  },
+  {
+   "slug": "who-can-see-my-worlds",
+   "steps": [
+    "Open the world > People to see the list.",
+    "Remove anyone who shouldn't be there."
+   ],
+   "title": "Who can see my worlds?",
+   "group": "Friends and crews",
+   "short": "Only people you invited, and members of the world's crew.",
+   "more": "Friends who aren't invited can see that you're playing, but not join.",
+   "why": "There's no public list and no address to find. Sharever worlds are private by design.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "delete-a-world",
+   "steps": [
+    "Stop the world.",
+    "Press ⋯ > Delete world.",
+    "Type the world's name and confirm."
+   ],
+   "title": "Delete a world",
+   "group": "Deleting and restoring",
+   "topic": "deleting-a-world",
+   "short": "Stop the world, then use ⋯ > Delete world and type its name.",
+   "more": "It goes to Recently deleted on this PC for 7 days. You can also delete it for good right away.",
+   "why": "Typing the name makes sure it's the right world.",
+   "codes": [
+    "SV-WORLD-040",
+    "SV-WORLD-041",
+    "SV-WORLD-042",
+    "SV-WORLD-045"
+   ],
+   "footer": "SV-WORLD-040 · SV-WORLD-041 · SV-WORLD-042 · SV-WORLD-045 · Connect 0.5 and later"
+  },
+  {
+   "slug": "recently-deleted",
+   "steps": [
+    "Open Worlds > Recently deleted.",
+    "Restore a world, or delete it for good."
+   ],
+   "title": "Recently deleted",
+   "group": "Deleting and restoring",
+   "short": "Deleted worlds stay on the PC where you deleted them for 7 days.",
+   "more": "After 7 days the copy is removed by itself.",
+   "why": "Mistakes happen. The copy is local, so it's only on that one PC.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "restore-deleted-world",
+   "steps": [
+    "Open Worlds > Recently deleted on that PC.",
+    "Press Restore.",
+    "Invite your friends again."
+   ],
+   "title": "Restore a deleted world",
+   "group": "Deleting and restoring",
+   "short": "Open Recently deleted on the PC where you deleted it and press Restore.",
+   "more": "It comes back as a new world with the same save, settings and mods.",
+   "why": "Sharever deleted the world itself, so Connect recreates it from this PC's copy.",
+   "codes": [
+    "SV-WORLD-043",
+    "SV-WORLD-044"
+   ],
+   "footer": "SV-WORLD-043 · SV-WORLD-044 · Connect 0.5 and later"
+  },
+  {
+   "slug": "update-connect",
+   "steps": [
+    "Open ☰ > Check for updates.",
+    "Press Update. Stop running worlds first.",
+    "If it fails twice, download the newest version from sharever.app and install it over this one."
+   ],
+   "title": "Update Connect",
+   "group": "The app",
+   "topic": "updating-connect",
+   "short": "Connect checks for updates by itself. To check now, open ☰ > Check for updates.",
+   "more": "Your worlds, saves and sign-in stay as they are.",
+   "why": "Every update is signed by me, and Connect refuses one that doesn't match.",
+   "codes": [
+    "SV-UPDATE-001",
+    "SV-UPDATE-002",
+    "SV-UPDATE-003",
+    "SV-UPDATE-004",
+    "SV-UPDATE-005",
+    "SV-UPDATE-006",
+    "SV-UPDATE-007",
+    "SV-UPDATE-008",
+    "SV-UPDATE-009",
+    "SV-UPDATE-010"
+   ],
+   "footer": "SV-UPDATE-001 · SV-UPDATE-002 · SV-UPDATE-003 · SV-UPDATE-004 · SV-UPDATE-005 · SV-UPDATE-006 · SV-UPDATE-007 · SV-UPDATE-008 · SV-UPDATE-009 · SV-UPDATE-010 · Connect 0.5 and later"
+  },
+  {
+   "slug": "connect-wont-start",
+   "steps": [
+    "Check the tray: Connect may already be open.",
+    "Restart your PC.",
+    "Download Connect from sharever.app and install it over this one."
+   ],
+   "title": "Connect won't start",
+   "group": "The app",
+   "topic": "the-app",
+   "short": "Restart the PC. If that doesn't help, install the newest version from sharever.app.",
+   "more": "Reinstalling keeps your worlds and saves.",
+   "why": "A copy that hangs in the background, or a damaged file, can stop Connect from opening.",
+   "codes": [
+    "SV-APP-001",
+    "SV-APP-002",
+    "SV-APP-003",
+    "SV-APP-004",
+    "SV-APP-005",
+    "SV-APP-006",
+    "SV-APP-007",
+    "SV-APP-008",
+    "SV-APP-009",
+    "SV-APP-010"
+   ],
+   "footer": "SV-APP-001 · SV-APP-002 · SV-APP-003 · SV-APP-004 · SV-APP-005 · SV-APP-006 · SV-APP-007 · SV-APP-008 · SV-APP-009 · SV-APP-010 · Connect 0.5 and later"
+  },
+  {
+   "slug": "connect-cant-reach-sharever",
+   "steps": [
+    "Check that other websites open.",
+    "Turn off VPNs or proxies.",
+    "Press Try again."
+   ],
+   "title": "Connect can't reach Sharever",
+   "group": "The app",
+   "topic": "reaching-sharever",
+   "short": "Check your internet, then try again. Worlds that are running keep running.",
+   "more": "If Connect says Sharever is having trouble, it's on my side. Check Discord for news.",
+   "why": "Connect needs Sharever for sign-in, friends, worlds and joining.",
+   "codes": [
+    "SV-AUTH-030",
+    "SV-AUTH-031",
+    "SV-AUTH-032",
+    "SV-AUTH-033",
+    "SV-WORLD-050",
+    "SV-WORLD-051",
+    "SV-NET-001",
+    "SV-NET-002",
+    "SV-NET-003",
+    "SV-NET-004",
+    "SV-NET-005",
+    "SV-NET-006",
+    "SV-NET-007"
+   ],
+   "footer": "SV-AUTH-030 · SV-AUTH-031 · SV-AUTH-032 · SV-AUTH-033 · SV-WORLD-050 · SV-WORLD-051 · SV-NET-001 · SV-NET-002 · SV-NET-003 · SV-NET-004 · SV-NET-005 · SV-NET-006 · SV-NET-007 · Connect 0.5 and later"
+  },
+  {
+   "slug": "report-a-problem",
+   "steps": [
+    "Open ☰ > Report a problem.",
+    "Look at what's included. Personal details are already removed.",
+    "Press Copy report, or Save diagnostics… for the full logs.",
+    "Paste it on Discord with a line about what happened."
+   ],
+   "title": "Report a problem",
+   "group": "The app",
+   "topic": "unexpected-error",
+   "short": "Open ☰ > Report a problem, copy the report and send it to me on Discord.",
+   "more": "Nothing leaves your PC by itself. You decide what you send.",
+   "why": "The report shows me the exact step that failed, so I can fix it.",
+   "codes": [
+    "SV-APP-999"
+   ],
+   "footer": "SV-APP-999 · Connect 0.5 and later"
+  },
+  {
+   "slug": "what-does-connect-send",
+   "steps": [
+    "Read the list below."
+   ],
+   "title": "What does Connect send?",
+   "group": "The app",
+   "short": "Only what Sharever needs to work. Logs and reports stay on your PC.",
+   "more": "Sent to Sharever: your account, this PC's key, your status, your worlds and their settings, and which world runs where. Saves travel only between your PCs and your crew's PCs. Ask Sharever Help sends your question, and the world's details only if you tick the box.",
+   "why": "Logs remove e-mail addresses, IP addresses, Steam IDs, keys and your Windows user name before they're written.",
+   "footer": "Connect 0.5 and later"
+  },
+  {
+   "slug": "ask-sharever-help",
+   "steps": [
+    "Type your question in the search and press Ask Sharever Help.",
+    "Tick the box only if you want to include your world's details."
+   ],
+   "title": "Ask Sharever Help",
+   "group": "The app",
+   "topic": "ask-sharever-help",
+   "short": "Ask a question in your own words. It answers from these articles first.",
+   "more": "You get 20 answers a day. If it isn't available, the articles still work.",
+   "why": "It's an AI helper running on Sharever. Common questions get the written answer straight away.",
+   "codes": [
+    "SV-APP-030",
+    "SV-APP-031"
+   ],
+   "footer": "SV-APP-030 · SV-APP-031 · Connect 0.5 and later"
+  },
+  {
+   "slug": "remove-connect",
+   "steps": [
+    "Stop all worlds on this PC.",
+    "Open ☰ > Remove Connect.",
+    "Choose what goes: the app, server files, saves, settings.",
+    "Confirm."
+   ],
+   "title": "Remove Connect completely",
+   "group": "The app",
+   "topic": "removing-connect",
+   "short": "Open ☰ > Remove Connect and choose what to remove.",
+   "more": "Keep your saves if any world's only copy is here. Connect warns you when that's the case.",
+   "why": "It removes everything Connect put on this PC, including firewall rules and the start-at-sign-in entry. Your account is deleted separately.",
+   "codes": [
+    "SV-APP-020",
+    "SV-APP-021",
+    "SV-APP-022",
+    "SV-APP-023",
+    "SV-APP-024",
+    "SV-APP-025",
+    "SV-APP-026",
+    "SV-APP-027"
+   ],
+   "footer": "SV-APP-020 · SV-APP-021 · SV-APP-022 · SV-APP-023 · SV-APP-024 · SV-APP-025 · SV-APP-026 · SV-APP-027 · Connect 0.5 and later"
+  },
+  {
+   "slug": "sharever-network",
+   "steps": [
+    "Close Connect from the tray and open it again.",
+    "If Connect says an older version is still running, restart your PC.",
+    "If it says Sharever Network isn't set up, install Connect again from sharever.app."
+   ],
+   "title": "Sharever Network isn't working",
+   "group": "Joining",
+   "topic": "sharever-network",
+   "short": "Restart Connect. It restarts Sharever Network with it.",
+   "more": "Running worlds stop when Sharever Network stops, so save and stop first if you can.",
+   "why": "Sharever Network is the part of Connect that connects your PC with your friends' PCs, privately. It runs as its own small program.",
+   "codes": [
+    "SV-NET-010",
+    "SV-NET-011",
+    "SV-NET-012",
+    "SV-NET-013",
+    "SV-NET-017",
+    "SV-NET-019"
+   ],
+   "footer": "SV-NET-010 · SV-NET-011 · SV-NET-012 · SV-NET-013 · SV-NET-017 · SV-NET-019 · Connect 0.5 and later"
+  }
+ ]
+}

@@ -20,7 +20,7 @@ member's in-game **LAN** list, as if everyone sat in the same room.
   the tunnel port for `sharever-netd.exe`. Both are removed on exit.
 
 Not yet: coordination through sharever.app (codes are exchanged by hand), relay fallback for
-routers that cannot be punched, a Windows service, Connect UI.
+routers that cannot be punched, a Windows service, Connect UI. See docs/roadmap.md, Phase 3.
 
 ## Two modes, one transport
 

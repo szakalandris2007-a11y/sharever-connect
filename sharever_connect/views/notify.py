@@ -25,7 +25,7 @@ class Note:
     run: Callable | None = None   # what the button (or clicking the Windows notice) does
     page: int | None = None       # page to show when the Windows notice is clicked
     feedback: bool = False        # direct answer to the player's own button press
-    lifetime: int = 5000
+    lifetime: int | None = None   # None: 6 s, or 3 s for a short confirmation (no line, no button)
 
 
 START_GRACE = 180     # seconds after a world is up while Sharever Network problems aren't announced
@@ -146,7 +146,7 @@ class Notifier(QObject):
                 return
         if word == "Needs attention" and before != "Needs attention" and running is not False:
             self.emit(Note("attention", f"{title} needs attention",
-                           view.evidence.message or "Open Hosting for details.", "error", "View details",
+                           view.evidence.message or "Open the world for details.", "error", "View details",
                            lambda: self.ctx.open_view(HOSTING), HOSTING))
         if (running is True and was_running is True and world == old_world and players is not None
                 and old_players is not None and players != old_players and self.ui.notify_players):

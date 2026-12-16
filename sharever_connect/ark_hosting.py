@@ -1421,16 +1421,31 @@ class ArkHosting:
 
     def deleted_worlds(self, installs):
         """Worlds deleted from this PC that can still come back, newest first: (World, deleted_at, seq)."""
+        import os
+        from .server_preparation import _check_path, _plain
         found = []
         for install in {str(Path(item)) for item in installs if item}:
             folder = Path(install) / "worlds"
             try:
-                entries = list(folder.iterdir()) if folder.is_dir() else []
-            except OSError:
+                # The folder and everything above it are checked once here, not again for every world in it
+                # (this runs on the UI thread: that was 30-50 ms of stat calls in the middle of a motion).
+                _check_path(folder)
+                with os.scandir(folder) as listing:
+                    entries = [entry for entry in listing][:256] if folder.is_dir() else []
+            except (OSError, PrepareError):
                 continue
-            for entry in entries[:256]:
+            for entry in entries:
                 try:
-                    note = read_record(entry / "deleted.json")
+                    if not entry.is_dir(follow_symlinks=False) or not _plain(entry.stat(follow_symlinks=False)):
+                        continue
+                    record = Path(entry.path) / "deleted.json"
+                    try:
+                        info = record.lstat()
+                    except FileNotFoundError:
+                        continue   # most worlds: not deleted
+                    if not _plain(info):
+                        raise PrepareError("A deleted world's note is a shortcut.")
+                    note = read_record(record, checked=True)
                     if not isinstance(note, dict) or note.get("version") != 1:
                         continue
                     world = World.read(note["world"])

@@ -9,7 +9,7 @@ import unittest.mock
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from sharever_connect.ark_hosting import Evidence, Phase
 from sharever_connect.components import apply_theme
@@ -20,7 +20,7 @@ from sharever_connect.views.help_api import (
     BROWSE_URL, EngineHelpBackend, HelpBackend, parse_answer, parse_error, parse_search, text_blocks, until_text)
 
 CONVERSATION = "3f2a8c1e-1111-4222-8333-444455556666"
-USER = "Alex"
+USER = "Andras"
 
 
 def answer_doc(**changes):
@@ -282,12 +282,11 @@ class HelpPageTests(unittest.TestCase):
         page.question.setPlainText(text)
         page.send.click()
 
-    def test_help_is_first_in_help_and_more(self):
+    def test_help_has_its_own_sidebar_item(self):
         window = self.make()
         texts = [action.text() for action in window.more_menu.actions() if action.text()]
-        self.assertEqual(texts[:2], ["Help", "Diagnostics"])
-        self.assertTrue(window.more_button.isChecked())   # the Help page is open
-        self.assertNotIn(HELP, window.nav)  # not in the main list
+        self.assertIn("Save diagnostics", texts)   # the ☰ menu keeps diagnostics, reports and updates
+        self.assertTrue(window.nav[HELP].isChecked())   # Help has its own sidebar item (redesign phase 10)
 
     def test_search_waits_for_typing_to_pause(self):
         self.make()
@@ -322,7 +321,14 @@ class HelpPageTests(unittest.TestCase):
         self.assertIsInstance(place, PlaceRow)
         place.open.click()
         self.assertEqual(window.stack.currentIndex(), SETTINGS)
-        window.open_search()                                      # Ctrl+K
+        window.open_search()                                      # Ctrl+K: type into the top bar's search
+        window.search_panel.field.setText("update")
+        self.assertTrue(window.search_panel.isVisible())
+        self.assertIn("Check for updates", [r.title_text for r in window.search_panel.results])
+        help_row = next(r for r in window.search_panel.results if r.kind == "Help")
+        self.assertEqual(help_row.kind, "Help")
+        window.search_panel.choose(help_row)
+        self.app.processEvents()
         self.assertEqual(window.stack.currentIndex(), HELP)
 
     def test_results_render_as_cards_and_fall_back_to_the_help_site(self):
@@ -336,26 +342,21 @@ class HelpPageTests(unittest.TestCase):
             {"id": "b", "title": "Saves", "snippet": "", "url": "https://sharever.app/help/saves"}]})
         self.assertTrue(self.visible(page.results_card))
         self.assertEqual([row.title.text() for row in page.result_rows], ["Friends can’t join", "Saves"])
-        self.assertFalse(self.visible(page.browse))
+        self.assertFalse(hasattr(page, "browse"), "no Browse help on sharever.app (build12)")
         with patch("sharever_connect.views.help.QDesktopServices.openUrl") as opened:
             page.result_rows[0].open.click()
         self.assertEqual(opened.call_args[0][0].toString(), "https://sharever.app/help/join")
         self.backend._searched("firewall", 200, {"results": []})
         self.assertTrue(self.visible(page.empty))
-        self.assertTrue(self.visible(page.browse))
         self.backend._searched("firewall", 404, None)
         self.assertFalse(self.visible(page.results_card))
-        self.assertTrue(self.visible(page.browse))
-        self.assertEqual(page.browse.text(), "Browse help on sharever.app")
-        with patch("sharever_connect.views.help.QDesktopServices.openUrl") as opened:
-            page.browse.click()
-        self.assertEqual(opened.call_args[0][0].toString(), BROWSE_URL)
+        self.assertFalse([b for b in page.findChildren(QPushButton) if "sharever.app" in b.text()])
 
     def test_ask_flow_answer_card_and_follow_up(self):
         self.make()
         page = self.page
         self.assertTrue(self.visible(page.ask_open))
-        self.assertEqual(page.ask_open.text(), "Still stuck? Ask Sharever Help")
+        self.assertEqual(page.ask_open.text(), "Ask a question")   # round 2: inside the "Still stuck? Ask me." card
         page.ask_open.click()
         self.assertFalse(page.include.isChecked())
         self.assertEqual(page.include.text(),

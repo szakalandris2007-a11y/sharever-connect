@@ -6,9 +6,9 @@ from typing import Any, Callable
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from ..components import Activity, Dot, button, card, label
+from ..components import Activity, Dot, Emblem, IconTile, MapArt, OneLine, Pill, button, card, label
 from ..device_session import ConnectionState
-from .state import map_name, map_tag
+from .state import map_name
 
 
 @dataclass
@@ -29,16 +29,20 @@ class Context:
     transfers: Any = None       # state.TransferModel or None
     shutdown: Any = None        # shutdown.ShutdownAdapter or None
     social: Any = None          # social_qt.SocialModel or None
+    friends: Any = None         # friends_feed.FriendsFeed or None (the Friends page and its sidebar count)
     updates: Any = None         # update_qt.UpdateModel or None
     crew: Any = None            # crew_hosting.CrewHosting or None (Start here on crew copies)
+    account: Any = None         # account_settings.AccountSettings or None (Settings > Account and PCs)
     client_mods: Any = None     # client_mods_qt.ClientModsModel or None (mods for friends' worlds)
     toast: Callable = lambda *args, **kwargs: None  # in-app toast: (title, body="", tone="info", action=None)
     open_help: Callable = lambda query="", problem_code=None: None  # Help page, search prefilled
 
 
 HOME, WORLDS, HOSTING, SETTINGS, DIAGNOSTICS = range(5)
-SUPPORT = 5  # in the sidebar's Help & more menu
-HELP = 6     # in the sidebar's Help & more menu
+SUPPORT = 5  # a sidebar item
+HELP = 6     # a sidebar item
+FRIENDS = 7  # a sidebar item (round 3, step one)
+NEW_WORLD = 8  # New world, under Worlds (Worlds step 2)
 
 
 def save_now(ctx):
@@ -56,30 +60,37 @@ def save_and_stop(ctx):
     return ctx.hosting.save(stop=True)
 
 
-class StatusTile(QWidget):
-    """Small card: dot + caption, headline, one line of detail."""
+TILE_TAGS = {"success": "Ready", "warning": "Check", "danger": "Problem", "neutral": "Not ready"}
 
-    def __init__(self, caption):
+
+class StatusTile(QWidget):
+    """A plain row of the "This PC" panel (build9 feedback: no cards inside the popup): a 36 px icon tile, the
+    title (600) with a muted line under it, and a small status tag on the right. Padding 10 / 12, no border."""
+
+    def __init__(self, caption, glyph="pc"):
         super().__init__()
-        frame, layout = card(spacing=4, margins=(18, 15, 18, 15))
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(frame)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        self.dot = Dot("neutral", 7)
-        top.addWidget(self.dot)
-        top.addWidget(label(caption, "caption"))
-        top.addStretch()
-        layout.addLayout(top)
-        layout.addSpacing(4)
-        self.headline = label("", "row-title", wrap=True)
-        self.detail = label("", "small", wrap=True)
-        layout.addWidget(self.headline)
-        layout.addWidget(self.detail)
+        self.setObjectName("statusRow")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 10, 12, 10)
+        row.setSpacing(12)
+        row.addWidget(IconTile(glyph), 0, Qt.AlignmentFlag.AlignVCenter)
+        words = QVBoxLayout()
+        words.setSpacing(1)
+        self.title = label(caption, "row-title")
+        self.title.setObjectName("statusRowTitle")
+        self.headline = OneLine("", "small")
+        self.detail = label("", "small", wrap=True)   # kept for the tooltip and screen readers
+        self.detail.hide()
+        words.addWidget(self.title)
+        words.addWidget(self.headline)
         self.activity = Activity(f"{caption} in progress")
         self.activity.hide()
-        layout.addWidget(self.activity)
+        words.addWidget(self.activity)
+        row.addLayout(words, 1)
+        self.dot = Dot("neutral", 7)   # the tone, read by the status pill; the tag shows it
+        self.dot.hide()
+        self.tag = Pill("Not ready", "neutral")
+        row.addWidget(self.tag, 0, Qt.AlignmentFlag.AlignVCenter)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.caption = caption
 
@@ -88,11 +99,19 @@ class StatusTile(QWidget):
         self.headline.setText(headline)
         self.detail.setText(detail)
         self.dot.set_tone(tone)
+        self.tag.set("Working" if moving else TILE_TAGS.get(tone, "Not ready"), tone)
+        self.setToolTip(detail or headline)
         self.setAccessibleName(f"{self.caption}: {headline}. {detail}")
 
 
 class LinkCard(QWidget):
     """Device pairing: shows the code and the few actions that make sense in each state."""
+
+    def sign_in(self, session):
+        """Sign in: the sign-in screens where the window has them, else the old pairing code."""
+        signin = getattr(getattr(self.ctx, "window", None), "request_signin", None)
+        if not (callable(signin) and signin()):
+            session.begin_pairing()
 
     def __init__(self, ctx, compact=False):
         super().__init__()
@@ -102,7 +121,7 @@ class LinkCard(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
-        self.title = label("Link this PC to Sharever", "row-title" if compact else "section")
+        self.title = label("Sign in to Sharever", "row-title" if compact else "section")
         self.detail = label("", "muted", wrap=True)
         layout.addWidget(self.title)
         layout.addWidget(self.detail)
@@ -114,9 +133,9 @@ class LinkCard(QWidget):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         session = ctx.device.session
-        self.link = button("Link this PC", session.begin_pairing, "primary", "Link")
+        self.link = button("Sign in", lambda: self.sign_in(session), "primary", "Link")
         self.web = button("Open sharever.app", lambda: ctx.open_web("/app/devices"), "secondary", "External")
-        self.web.setToolTip("Approve or remove this PC in your browser")
+        self.web.setToolTip("Approve this PC in your browser")
         self.copy = button("Copy code", self.copy_code, "secondary", "Copy")
         self.cancel = button("Cancel", session.cancel_pairing, "ghost")
         for control in (self.link, self.web, self.copy, self.cancel):
@@ -134,7 +153,7 @@ class LinkCard(QWidget):
         state = connection.state
         connected = state is ConnectionState.CONNECTED
         self.title.setText("Sharever account" if connected else
-                           ("Approve this PC on Sharever" if connection.code else "Link this PC to Sharever"))
+                           ("Approve this PC on Sharever" if connection.code else "Sign in to Sharever"))
         name = self.ctx.device.account_name if connected else None
         self.detail.setText(connection.detail if not connected else
                             (f"Signed in as {name}. This PC is linked as {self.ctx.device.device_name}." if name else
@@ -143,17 +162,20 @@ class LinkCard(QWidget):
         self.code.setVisible(bool(connection.code))
         self.copy.setVisible(bool(connection.code))
         self.copy.setText("Copy code")
-        self.link.setText("Link this PC again" if state is ConnectionState.RECONNECT else "Link this PC")
+        self.link.setText("Sign in again" if state is ConnectionState.RECONNECT else "Sign in")
         self.link.setVisible(state in (ConnectionState.NOT_CONNECTED, ConnectionState.RECONNECT))
         self.cancel.setVisible(state is ConnectionState.WAITING)
-        self.web.setText("Your PCs on sharever.app" if connected else "Open sharever.app")
-        self.web.setVisible(bool(connection.code) or state in (
-            ConnectionState.CONNECTED, ConnectionState.LOST, ConnectionState.RECONNECT))
+        # Only to approve a pairing code there (the sign-in plan). Your PCs come into Connect (roadmap), so no
+        # "Your PCs on sharever.app" link out meanwhile (build12, András).
+        self.web.setText("Open sharever.app")
+        self.web.setVisible(bool(connection.code))
 
 
-def map_badge(key, size=40):
-    badge = label(map_tag(key), "tag")
+def map_badge(key, size=40, world=None):
+    """A world's picture beside its name: the emblem chosen for ``world`` on this PC, the rex until one is
+    chosen (round 2, step 9)."""
+    badge = Emblem(map_name(key) if key else "", radius=max(8, round(size * 16 / 84)))
     badge.setFixedSize(size, size)
-    badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    badge.setToolTip(map_name(key))
+    if world is not None:
+        badge.show_world(world)
     return badge

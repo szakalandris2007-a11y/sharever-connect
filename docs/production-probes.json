@@ -1,0 +1,259 @@
+{
+  "checkedDate": "2026-12-03",
+  "method": "Read-only GET and malformed or unauthenticated POST with redirects and cookies disabled. No credentials sent. Opaque platform deployment header shortened to its UUID component.",
+  "landingMarkers": {
+    "ShareverLiveHeading": true,
+    "ShareverLiveText": true,
+    "LegacyMetricsCopy": false,
+    "NoDownloadCopy": true
+  },
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://ark-local-world-keeper.lovable.app/",
+      "status": 301,
+      "contentType": "",
+      "headers": {
+        "Location": "https://sharever.app/",
+        "Cache-Control": "no-cache"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://ark-local-world-keeper.lovable.app/releases",
+      "status": 301,
+      "contentType": "",
+      "headers": {
+        "Location": "https://sharever.app/releases",
+        "Cache-Control": "no-cache"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://ark-local-world-keeper.lovable.app/api/public/connect/v1/pair/start",
+      "status": 301,
+      "contentType": "",
+      "headers": {
+        "Location": "https://sharever.app/api/public/connect/v1/pair/start",
+        "Cache-Control": "no-cache"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://ark-local-world-keeper.lovable.app/api/public/connect/v1/pair/start",
+      "status": 307,
+      "contentType": "",
+      "headers": {
+        "Location": "https://sharever.app/api/public/connect/v1/pair/start",
+        "Cache-Control": "no-cache"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://sharever.app/",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "headers": {
+        "Cache-Control": "must-revalidate, no-cache, max-age=0",
+        "x-deployment-id": "6430026a-7432-4863-8ae8-15c007c8d17a"
+      },
+      "title": "sharever — More playing. Less paying.",
+      "noPublicDownloads": false,
+      "assets": [
+        "/assets/index-BXAcfpA0.js",
+        "/assets/jsx-runtime-Cltr0gcK.js",
+        "/assets/react-dom-B-pPXn5B.js",
+        "/assets/matchContext-8DLp_zzO.js"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "https://sharever.app/releases",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "headers": {
+        "Cache-Control": "must-revalidate, no-cache, max-age=0",
+        "x-deployment-id": "6430026a-7432-4863-8ae8-15c007c8d17a"
+      },
+      "title": "Releases — sharever",
+      "noPublicDownloads": true,
+      "assets": [
+        "/assets/index-BXAcfpA0.js",
+        "/assets/jsx-runtime-Cltr0gcK.js",
+        "/assets/react-dom-B-pPXn5B.js",
+        "/assets/matchContext-8DLp_zzO.js"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "https://sharever.app/api/public/connect/v1/pair/start",
+      "status": 405,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "method_not_allowed"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/pair/start",
+      "status": 400,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/pair/redeem",
+      "status": 400,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/heartbeat",
+      "status": 400,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/heartbeat",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/commands/claim",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/commands/progress",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/commands/result",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/commands/reconcile",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/worlds/report",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/snapshots/report",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "https://sharever.app/api/public/connect/v1/credential/rotate",
+      "status": 401,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Sharever-Contract": "2"
+      },
+      "body": {
+        "error": "unauthorized"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://sharever.app/api/public/community/live",
+      "status": 200,
+      "contentType": "application/json",
+      "headers": {
+        "Cache-Control": "public, max-age=300, s-maxage=300",
+        "x-deployment-id": "6430026a-7432-4863-8ae8-15c007c8d17a"
+      },
+      "body": {
+        "status": "prelaunch",
+        "checkedAt": "2026-12-03T13:45:02.651Z",
+        "metrics": []
+      }
+    }
+  ]
+}

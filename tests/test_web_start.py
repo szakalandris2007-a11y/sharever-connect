@@ -319,7 +319,7 @@ class StartTests(QtCase):
         running = {**FRESH, "status": "running", "hostDeviceId": "pc-2", "hostName": "Anna"}
         view, card = self.card(running)
         self.assertEqual(self.web_starts(view) + self.buttons(view, "Stop"), [])
-        stop, = [a for b in self.buttons(view, "More") for a in b.menu().actions() if a.text().startswith("Stop")]
+        stop, = [a for b in self.buttons(view, "More") for a in b.popup_menu.actions() if a.text().startswith("Stop")]
         with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Rejected):
             stop.trigger()
         self.assertEqual(self.calls("request_world"), [])
@@ -336,7 +336,8 @@ class StartTests(QtCase):
         join, = self.buttons(view, "Join")
         self.assertFalse(join.isEnabled())          # not announced on Sharever Network yet
         more, = [b for b in self.buttons(view, "More") if b.accessibleName() == "More for Web Island"]
-        self.assertEqual([a.text() for a in more.menu().actions()], ["Manage on sharever.app"])   # players can't stop
+        self.assertEqual([a.text() for a in more.popup_menu.actions()],
+                         ["Change picture…"])   # players can't stop; no link out to sharever.app (build12)
         world = CrewWorld(WORLD, "Web Island", "Anna", True, "TheIsland", (7777, 27015))
         view.ctx.crew_worlds = MagicMock(worlds=MagicMock(return_value=[world]), error=MagicMock(return_value=None))
         joined = []
@@ -448,6 +449,7 @@ class RowWidthTests(QtCase):
         for _ in range(5):
             self.app.processEvents()
         window.ctx.open_view(WORLDS_PAGE)
+        window.page_enter.tween.finish()   # a list drawn during the fade waits for its end
         for _ in range(5):
             self.app.processEvents()
         if pulling:
@@ -470,48 +472,47 @@ class RowWidthTests(QtCase):
                                               f"at {width}px ({edge} > {right})")
         self.assertLessEqual(view.mapTo(window, QPoint(view.width(), 0)).x(), right)
         self.hints_follow_words(view, width)
-        self.save_line_opens_copies(view, window, width)
+        self.save_line_is_plain_words(view, window, width)
         self.controls_centred_and_apart(start[0], width)
 
-    def save_line_opens_copies(self, view, window, width):
-        """The save line is the way into Save copies: the words, then a chevron, all inside the window."""
-        from PySide6.QtCore import QPoint
+    def save_line_is_plain_words(self, view, window, width):
+        """The save line says where the save is and opens nothing (András, build12): no link, no chevron, all
+        inside the window."""
+        from PySide6.QtCore import QPoint, Qt
         from PySide6.QtWidgets import QAbstractButton, QLabel
         from sharever_connect.components import LinkLine
-        links = [link for link in view.findChildren(LinkLine) if link.isVisible()]
-        self.assertEqual([link.text() for link in links], ["Saved on Test1’s PC · no copy for your crew yet"])
-        link = links[0]
-        self.assertTrue(QLabel.text(link).endswith(" ›"), "the chevron ends the line")
-        self.assertLessEqual(link.mapTo(window, QPoint(link.width(), 0)).x(), window.width())
-        self.assertGreaterEqual(link.width(), min(link.sizeHint().width(), 160),
-                                f"the save line is squeezed at {width}px ({link.width()}px)")
+        self.assertEqual([link for link in view.findChildren(LinkLine) if link.isVisible()], [])
+        lines = [line for line in view.findChildren(QLabel) if line.isVisible()
+                 and line.text().startswith("Saved on Test1’s PC")]
+        self.assertEqual(len(lines), 1)
+        line = lines[0]
+        self.assertNotIn("›", line.text())
+        self.assertTrue(line.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        self.assertLessEqual(line.mapTo(window, QPoint(line.width(), 0)).x(), window.width())
+        self.assertGreaterEqual(line.width(), min(line.sizeHint().width(), 160),
+                                f"the save line is squeezed at {width}px ({line.width()}px)")
         self.assertFalse(any(b.text() == "Handover" for b in view.findChildren(QAbstractButton)),
                          "no separate Handover button")
 
     def controls_centred_and_apart(self, start, width):
-        """Status, Details, More and Start share one centre line, a steady gap away from the row's words. In a
-        narrow window a long status sits under the world's name instead, lined up with the words."""
-        from PySide6.QtCore import QPoint
+        """A world card (Mossort step 4): its main button and "…" share one line at the bottom, under the
+        words, and the state tag sits by the name."""
         from PySide6.QtWidgets import QAbstractButton
-        from sharever_connect.components import LinkLine, Pill
-        from sharever_connect.views.worlds import ROW_GAP
+        from sharever_connect.components import Pill
         line = start.parentWidget()
-        centre = line.height() / 2
-        controls = [w for w in line.findChildren(QAbstractButton) + line.findChildren(Pill)
-                    if w.isVisible() and w.parentWidget() is line]
-        words_left = min(w.x() for w in line.findChildren(LinkLine) if w.isVisible())
-        under = [w for w in controls if isinstance(w, Pill) and abs(w.x() - words_left) <= 1]
-        controls = [w for w in controls if w not in under]
-        self.assertGreaterEqual(len(controls) + len(under), 4, "status, Details, More and Start")
+        controls = [w for w in line.findChildren(QAbstractButton) if w.isVisible() and w.parentWidget() is line]
+        self.assertGreaterEqual(len(controls), 2, "the main button and …")
+        centre = start.y() + start.height() / 2
         for widget in controls:
             middle = widget.y() + widget.height() / 2
             self.assertLessEqual(abs(middle - centre), 1.5,
-                                 f"{type(widget).__name__} is off centre at {width}px ({middle} vs {centre})")
-        leftmost = min(widget.x() for widget in controls)
-        words = [w for w in line.findChildren(LinkLine) if w.isVisible()]
+                                 f"{type(widget).__name__} is off the button line at {width}px")
+        from PySide6.QtWidgets import QLabel
+        words = [w for w in line.findChildren(QLabel) if w.isVisible() and w.text().startswith("Saved on Test1’s PC")]
         self.assertTrue(words)
-        gap = leftmost - (words[0].x() + words[0].width())
-        self.assertGreaterEqual(gap, ROW_GAP - 1, f"the words come within {gap}px of the controls at {width}px")
+        self.assertLessEqual(words[-1].y() + words[-1].height(), min(w.y() for w in controls),
+                             f"the words run into the buttons at {width}px")
+        self.assertTrue([w for w in line.findChildren(Pill) if w.isVisible()], "the state tag")
 
     def hints_follow_words(self, view, width):
         """Every "?" sits right after the words it explains, never at the far edge of a wide row."""

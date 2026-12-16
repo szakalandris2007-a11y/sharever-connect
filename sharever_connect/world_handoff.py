@@ -27,6 +27,7 @@ received files as a "handoff" snapshot under the package's seq.
 
 import hashlib
 import json
+import logging
 import os
 import re
 import uuid
@@ -200,6 +201,14 @@ def _metadata(data):
     except (ValueError, KeyError, TypeError, AttributeError):
         raise HandoffError("This world copy is damaged. Try again.") from None
     (kind, version, epoch, seq, map_name, title, session, studio, created, build, shared) = fields
+    refused = world_saves.refused_names([name for name, *_ in files])
+    if refused:
+        # The whole package is refused before anything is written (security review L2).
+        logging.getLogger("sharever_connect.world_handoff").warning(
+            "World copy refused (code %s): %d file name(s) a save can't have: %s", world_saves.NAME_REFUSED,
+            len(refused), ", ".join(repr(str(name)[:40]) for name in refused[:5]))
+        raise HandoffError("This world copy holds a file that isn’t a save file, so Connect didn’t use it. "
+                           f"(code {world_saves.NAME_REFUSED})")
     if (kind != FORMAT or version != VERSION or metadata["worldId"] != world_id
             or type(epoch) is not int or not 1 <= epoch < 2**53 or type(seq) is not int or not 1 <= seq < 2**53
             or map_name not in MAPS or not isinstance(title, str) or not 1 <= len(title) <= 64

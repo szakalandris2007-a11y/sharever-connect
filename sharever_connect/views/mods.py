@@ -1,5 +1,6 @@
 """ARK mods on this PC: the line under a friend's world, the check before Join, and Settings → ARK mods."""
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ..client_mods import BY_CONNECT, BY_GAME, BY_STEAM
@@ -325,9 +326,13 @@ class ModsPanel(QWidget):
     its size and when it was checked; mods here that no world uses any more; Check mods now; Download again.
     Values change in place: rows are only added or removed when the list itself changes (no flicker)."""
 
-    def __init__(self, ctx, world_id=None, name="this world", kind=None):
+    summary_changed = Signal(str)   # "1 of 1 ready on this PC · checked 21:14", for a folding card's header
+
+    def __init__(self, ctx, world_id=None, name="this world", kind=None, embedded=False):
         super().__init__()
         self.ctx, self.world_id, self.name, self.kind = ctx, world_id, name, kind
+        self.embedded = embedded   # in a folding card: its header says the count and holds Check mods now
+        self.summary = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 6, 0, 0)
         layout.setSpacing(6)
@@ -342,6 +347,11 @@ class ModsPanel(QWidget):
         layout.addLayout(top)
         self.checked = label("", "small")
         layout.addWidget(self.checked)
+        if embedded:
+            self.header.hide()
+            self.check.hide()
+            self.checked.hide()
+            layout.setContentsMargins(0, 8, 0, 4)
         self.rows_box = QVBoxLayout()
         self.rows_box.setSpacing(4)
         layout.addLayout(self.rows_box)
@@ -374,6 +384,7 @@ class ModsPanel(QWidget):
         if model is not None and self.world_id:
             model.check_now(self.world_id)
             self.checked.setText("Checking…")
+            self.refresh()
 
     def mods(self):
         model = self.model()
@@ -441,6 +452,18 @@ class ModsPanel(QWidget):
         if when:
             import time as _time
             self.checked.setText("Last checked " + _time.strftime("%H:%M:%S", _time.localtime(when)))
+        if mods is None:
+            summary = self.header.text()
+        else:
+            summary = f"{ready} of {len(states)} ready on this PC"
+        if self.checked.text() == "Checking…":
+            summary += " · checking…"
+        elif when:
+            import time as _time
+            summary += " · checked " + _time.strftime("%H:%M", _time.localtime(when))
+        if summary != self.summary:
+            self.summary = summary
+            self.summary_changed.emit(summary)
         for item in states:
             name, state, size, again = self.rows[(item.id, False)]
             name.setText(f"{item.title or 'Workshop item'} · {item.id}")

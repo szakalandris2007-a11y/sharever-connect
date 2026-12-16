@@ -6,12 +6,12 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog, QGridLayout, QHBoxLayout, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .. import event_log
-from ..components import TONES, card, button, label
+from ..components import TONES, card, button, icon, label
 from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
 from ..pages import header, page
@@ -30,7 +30,7 @@ EVENTS = {
     "device_waiting": "Waiting for this PC to be approved",
     "device_connected": "This PC connected to Sharever",
     "device_connection_lost": "Connection to Sharever lost",
-    "device_reconnect_required": "This PC needs to be linked again",
+    "device_reconnect_required": "This PC needs to sign in again",
     "ark_join": "Opening ARK",
     "ark_launch": "ARK server started",
     "crew_worlds_failed": "Friends’ worlds couldn’t be read",
@@ -40,7 +40,7 @@ EVENTS = {
 NETWORK_WORDS = {"ok": "connected to sharever.app", "network": "couldn’t reach sharever.app",
                  "rate_limited": "sharever.app asked to wait a moment", "not_running": "the world isn’t running",
                  "world_not_running": "the world isn’t running", "not_announced": "announcing this PC again",
-                 "unauthorized": "this PC needs to be linked again", "forbidden": "not allowed for this world",
+                 "unauthorized": "this PC needs to sign in again", "forbidden": "not allowed for this world",
                  "server_error": "sharever.app had a problem", "invalid_request": "sharever.app refused a request",
                  "backend": "sharever.app had a problem"}
 RESET_WORDS = {"X10": "done", "X00": "done for one world", "X11": "refused: a world runs here",
@@ -48,12 +48,37 @@ RESET_WORDS = {"X10": "done", "X00": "done for one world", "X11": "refused: a wo
 WARNINGS = {"preferences_read_failed", "preferences_write_failed", "web_open_failed", "host_status_unavailable",
             "device_connection_lost", "device_reconnect_required"}
 MARKS = {"success": "✓", "warning": "!", "error": "×", "neutral": "i"}   # neutral: information, not a check
+# On screen the marks are the app's own icons (redesign phase 6), drawn the same on every PC and font; the text
+# marks above stay for the copied report.
+MARK_ICONS = {"success": "Check", "warning": "Alert", "error": "Close", "neutral": "Info"}
+
+
+TAIL_BYTES = 64 * 1024   # the newest lines are at the end: only this much of the log is read (it grows to MBs)
+
+
+def tail_lines(path, limit):
+    """The last ``limit`` lines of ``path``, reading only its end (redesign phase 2: Diagnostics read the
+    whole events log, close to 1 MB, on the UI thread on every refresh)."""
+    with open(path, "rb") as source:
+        source.seek(0, 2)
+        size = source.tell()
+        reach = TAIL_BYTES
+        while True:
+            start = max(0, size - reach)
+            source.seek(start)
+            chunk = source.read(size - start)
+            lines = chunk.split(b"\n")
+            if start > 0:
+                lines = lines[1:]   # the first one is cut off
+            lines = [line for line in lines if line.strip()]
+            if len(lines) >= limit or start == 0:
+                return [line.decode("utf-8", "replace") for line in lines[-limit:]]
+            reach *= 4
 
 
 def recent_events(path, limit=8):
     try:
-        with open(path, encoding="utf-8") as source:
-            lines = deque(source, maxlen=limit)
+        lines = deque(tail_lines(path, limit), maxlen=limit)
     except OSError:
         return []
     events = []
@@ -222,6 +247,7 @@ class CheckRow(QWidget):
         layout.setSpacing(12)
         self.mark = label("", "body")
         self.mark.setFixedWidth(24)
+        self.mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.mark)
         words = QVBoxLayout()
         words.setSpacing(2)
@@ -234,8 +260,9 @@ class CheckRow(QWidget):
     def set(self, title, detail, tone):
         self.title.setText(title)
         self.detail.setText(detail)
-        self.mark.setText(MARKS[tone])
-        self.mark.setStyleSheet(f"color: {TONES[tone]}; font-size: 15px; font-weight: 600;")
+        self.mark.setPixmap(icon(MARK_ICONS[tone], TONES[tone], 18).pixmap(18, 18))
+        self.mark.setAccessibleName({"success": "OK", "warning": "Needs attention", "error": "Problem",
+                                     "neutral": "Information"}[tone])
         self.setAccessibleName(f"{title}: {detail}")
 
 
@@ -282,23 +309,27 @@ class DiagnosticsView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        _, self.summary, actions = header(layout, "Diagnostics", " ")
+        _, self.summary, actions = header(layout, "Diagnostics", " ", eyebrow="Checks and logs")
+        tools = QHBoxLayout()   # what to do with the report: a row of its own, so the title keeps its room
+        tools.setSpacing(10)
         self.copy = button("Copy report", self.copy_report, "secondary", "Copy")
         self.copy.setToolTip("Copies a short report without passwords, keys or file paths")
-        actions.addWidget(self.copy)
+        tools.addWidget(self.copy)
         self.save = button("Save diagnostics", self.save_diagnostics, "secondary", "Download")
         self.save.setToolTip("Saves a zip of Connect’s logs for support. Personal data, passwords and keys are "
                              "removed first.")
-        actions.addWidget(self.save)
+        tools.addWidget(self.save)
         self.get_help = button("Get help", self.open_help, "ghost", "Help")
         self.get_help.setToolTip("Look up what these checks found in Help")
-        actions.addWidget(self.get_help)
+        tools.addWidget(self.get_help)
+        tools.addStretch()
         again = button("Run checks again", lambda: self.checking.start(self.checks_now), "secondary",
                        "Refresh")
         from .refresh_feedback import RefreshFeedback
         self.checking = RefreshFeedback(again, idle="Run checks again", busy="Checking…", done="Checked just now",
                                         code="L02")
         actions.addWidget(again)
+        layout.addLayout(tools)
 
         checks, checks_layout = card(spacing=0, margins=(0, 4, 0, 4))
         grid = QGridLayout()
@@ -382,7 +413,7 @@ class DiagnosticsView(QWidget):
             else:
                 results.append(("Server files", f"Found on {prep.jobs.root.anchor.rstrip(chr(92) + '/')} (verified)" if prep.ready else
                                 "Not found on this PC yet", "success" if prep.ready else "neutral"))
-            free = prep.free_bytes()
+            free = prep.free_bytes_shown()
             if free is None:
                 results.append(("Free space", "Couldn’t check the storage drive", "warning"))
             else:

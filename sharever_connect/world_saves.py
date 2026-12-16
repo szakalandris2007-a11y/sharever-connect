@@ -16,6 +16,7 @@ without the suffix always holds a complete, verified snapshot.
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -25,7 +26,7 @@ from pathlib import Path
 
 from .ark_worlds import current_map_file, save_stamp
 from .preparation_io import PrepareError, replace_file
-from .server_preparation import _check_path
+from .server_preparation import _check_path, _plain
 
 # Retention. Automatic copies (Connect's timer or ARK's own autosave) are
 # thinned; manual, pre-stop, pre-restore, handoff and pre-import copies are kept until the disk cap.
@@ -79,9 +80,34 @@ def _safe_dir(path):
         raise PrepareError("A world save folder is not a regular folder.")
 
 
+# The only files a save copy holds: what save_stamp() packs from ARK's save folder (the map's .ark, the
+# players' .arkprofile and the tribes' .arktribe). ARK's .bak / .profilebak / numbered .ark backups and
+# Connect's sharever-world.json stay behind and never travel.
+SAVE_KINDS = (".ark", ".arkprofile", ".arktribe")
+# Windows device names, with any extension and in any case ("con.ark", "COM¹.arktribe"): opening one opens the
+# device, not a file.
+_DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[0-9\u00b9\u00b2\u00b3]"
+                     r"|lpt[0-9\u00b9\u00b2\u00b3])", re.IGNORECASE)
+_NOT_IN_NAMES = set('<>:"/\\|?*') | {chr(code) for code in range(32)} | {"\x7f"}
+NAME_REFUSED = "R26"   # log code: a save copy named a file that isn't a save file
+
+
 def _plain_name(name):
-    return (isinstance(name, str) and 1 <= len(name) <= 200 and "/" not in name and "\\" not in name
-            and name not in (".", "..") and ":" not in name)
+    """True for the name of a save file a world copy may hold: one plain Windows file name (no folder, no
+    device, no trailing dot or space, nothing Windows forbids) of one of SAVE_KINDS."""
+    if not isinstance(name, str) or not 1 <= len(name) <= 200:
+        return False
+    if any(char in _NOT_IN_NAMES for char in name) or name[-1] in ". " or name in (".", ".."):
+        return False
+    if _DEVICE.fullmatch(name.split(".", 1)[0].rstrip(" ")):
+        return False
+    stem, dot, kind = name.rpartition(".")
+    return bool(dot) and bool(stem.strip(" .")) and "." + kind.casefold() in SAVE_KINDS
+
+
+def refused_names(names):
+    """The names among ``names`` a world copy may not hold (see _plain_name), for the log."""
+    return [name for name in names if not _plain_name(name)]
 
 
 def _hash(path):
@@ -92,12 +118,32 @@ def _hash(path):
     return digest.hexdigest()
 
 
-def _read_manifest(folder, world):
+_MANIFESTS = {}   # (manifest path, its size and time, the world's key, slot and map) -> Snapshot
+_MANIFESTS_KEPT = 512
+
+
+def _read_manifest(folder, world, parents_checked=False, folder_info=None):
+    """``folder``'s snapshot, or None. ``parents_checked``: the snapshots folder and everything above it were
+    checked just now (snapshots() checks them once for all its folders), so only this folder and its manifest
+    are. A complete snapshot never changes: one read already, the same size and time, isn't parsed again."""
     match = _FOLDER.fullmatch(folder.name)
     if not match:
         return None
     try:
-        _check_path(folder / MANIFEST)
+        if parents_checked:
+            # ``folder_info``: the folder's own lstat, as the directory listing already had it
+            if not _plain(folder_info if folder_info is not None else folder.lstat()):
+                raise PrepareError("A snapshot folder is a shortcut.")
+            info = (folder / MANIFEST).lstat()
+            if not _plain(info):
+                raise PrepareError("A snapshot's manifest is a shortcut.")
+        else:
+            _check_path(folder / MANIFEST)
+            info = (folder / MANIFEST).lstat()
+        key = (str(folder), info.st_size, info.st_mtime_ns, world.key, world.slot, world.map)
+        known = _MANIFESTS.get(key)
+        if known is not None:
+            return known
         with (folder / MANIFEST).open("rb") as source:
             data = json.loads(source.read(256 * 1024))
         files = tuple((item["name"], item["size"], item["sha256"], item["mtime_ns"]) for item in data["files"])
@@ -115,6 +161,9 @@ def _read_manifest(folder, world):
             or len({name.casefold() for name, *_ in files}) != len(files)
             or current_map_file(world, tuple((name, size, mtime, 0) for name, size, _, mtime in files)) is None):
         return None
+    if len(_MANIFESTS) >= _MANIFESTS_KEPT:
+        _MANIFESTS.clear()
+    _MANIFESTS[key] = snapshot
     return snapshot
 
 
@@ -125,11 +174,15 @@ def snapshots(world):
     if not folder.exists():
         return []
     found = []
-    for entry in folder.iterdir():
-        if entry.is_dir() and not entry.is_symlink() and _FOLDER.fullmatch(entry.name):
-            snapshot = _read_manifest(entry, world)
-            if snapshot is not None:
-                found.append(snapshot)
+    # _safe_dir checked the folder and everything above it, once for all its snapshot folders; the listing
+    # already carries each entry's own attributes (no further look at the disk for them).
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False) and _FOLDER.fullmatch(entry.name):
+                snapshot = _read_manifest(Path(entry.path), world, parents_checked=True,
+                                          folder_info=entry.stat(follow_symlinks=False))
+                if snapshot is not None:
+                    found.append(snapshot)
     return sorted(found, key=lambda item: item.seq)
 
 
@@ -231,8 +284,9 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True):
     stamp = save_stamp(world) if stamp is None else stamp
     if current_map_file(world, stamp) is None:
         raise PrepareError("The world hasn’t been saved yet. Play for a bit or press Save, then try again.")
-    if not all(_plain_name(name) for name, *_ in stamp):
-        raise PrepareError("The world contains an invalid save name.")
+    if refused_names([name for name, *_ in stamp]):
+        # Never packed, so never offered to another PC.
+        raise PrepareError(f"The world contains an invalid save name. (code {NAME_REFUSED})")
     folder = root(world)
     _safe_dir(folder.parent)
     _safe_dir(folder)
@@ -294,6 +348,15 @@ def receive(world, seq, files, open_file, *, reason="handoff", server_build=None
         raise ValueError("Unknown snapshot reason.")
     if type(seq) is not int or seq < 1:
         raise PrepareError("The world copy has an invalid version number.")
+    files = tuple(files)
+    refused = refused_names([name for name, *_ in files])
+    if refused:
+        # Refused whole, before anything is written, not even a folder (security review L2).
+        logging.getLogger("sharever_connect.world_saves").warning(
+            "Received save refused (code %s): %d file name(s) a save can't have: %s", NAME_REFUSED, len(refused),
+            ", ".join(repr(str(name)[:40]) for name in refused[:5]))
+        raise PrepareError(f"The world copy holds a file that isn’t a save file, so Connect didn’t keep any of it. "
+                           f"(code {NAME_REFUSED})")
     folder = root(world)
     _safe_dir(folder.parent)
     _safe_dir(folder)
@@ -303,8 +366,7 @@ def receive(world, seq, files, open_file, *, reason="handoff", server_build=None
     existing = snapshots(world)
     if seq <= _last(folder, existing):
         raise PrepareError("This PC already has the same or a newer save of this world.")
-    files = tuple(files)
-    if (not files or not all(_plain_name(name) for name, *_ in files)
+    if (not files
             or len({name.casefold() for name, *_ in files}) != len(files)
             or current_map_file(world, tuple((name, size, mtime, 0) for name, size, _, mtime in files)) is None):
         raise PrepareError("The world copy doesn’t contain this world’s map.")

@@ -442,7 +442,7 @@ class WebWorlds(QObject):
                 if entry["auto"] else "Press Start again once that PC is online with Sharever Connect.")
         self.block(world, f"Waiting for the newest save of {name}",
                    f"{reason} {then} Nothing was lost.",
-                   (first, ("Open on sharever.app", lambda w=world: self.open_world(w), "secondary")))
+                   (first,))   # no link out to sharever.app (build12)
 
     def find_saves(self):
         """Saves of listed worlds that sit on this PC while sharever.app lists no PC holding them here (after
@@ -525,7 +525,7 @@ class WebWorlds(QObject):
         first = (("Clear and start here…", recover, "primary") if (lock or {}).get("clearable") is True
                  else ("Try again", retry, "primary"))
         self.block(world, f"{name} is stuck on an unfinished start", stuck_text(world, lock),
-                   (first, ("Open on sharever.app", lambda w=world: self.open_world(w), "secondary")))
+                   (first,))   # no link out to sharever.app (build12)
 
     def open_world(self, world):
         opener = getattr(self.ctx, "open_web", None)
@@ -921,7 +921,7 @@ class WebWorlds(QObject):
         else:
             sent = social.request_world_code(world_id, "start", lambda result, error, code: finish(error, code))
         if not sent:
-            self.ctx.toast("Try again in a moment", "Link this PC to your Sharever account first.", "info")
+            self.ctx.toast("Try again in a moment", "Sign in to your Sharever account first.", "info")
             return
         self.starting.add(world_id)
         self.draw()

@@ -1,33 +1,301 @@
 {
   "schemaVersion": 2,
-  "theme": "Obsidian & Crimson",
+  "theme": "Sharever season (Mossort design system)",
   "colors": {
-    "canvas": "#080809",
+    "canvas": "#09090B",
     "surface": "#101012",
     "elevated": "#151518",
     "hover": "#1C1C20",
     "border": "#29292E",
-    "accent": "#E63946",
-    "accentAction": "#CF2F3F",
-    "accentHighlight": "#FF5252",
+    "accent": "#E5202E",
+    "accentAction": "#C81723",
+    "accentHighlight": "#FF5A5F",
     "text": "#F5F5F7",
-    "secondary": "#A1A1AA",
+    "secondary": "#BDB2B5",
     "subtle": "#8A8A93",
-    "muted": "#71717A",
+    "muted": "#85858C",
     "success": "#4ADE80",
     "warning": "#FBBF24",
     "error": "#F87171"
   },
   "typography": {
-    "desktop": "Geist",
-    "mono": "Geist Mono",
-    "fallback": "Segoe UI"
+    "desktop": "Segoe UI Variable",
+    "mono": "Consolas",
+    "fallback": "Segoe UI",
+    "icons": "Segoe Fluent Icons",
+    "iconsFallback": "Segoe MDL2 Assets"
   },
   "desktop": {
-    "defaultWindow": [1080, 720],
-    "minimumWindow": [820, 560],
-    "sidebar": 224,
+    "defaultWindow": [
+      1360,
+      900
+    ],
+    "minimumWindow": [
+      800,
+      600
+    ],
+    "topBar": 76,
+    "sidebar": 280,
     "compactSidebar": 68,
-    "compactBreakpoint": 940
+    "compactBreakpoint": 940,
+    "maxContent": 1280,
+    "widePage": 1180,
+    "formPage": 1000,
+    "contentColumn": 1180
+  },
+  "motion": {
+    "quick": 150,
+    "accordion": 220,
+    "fade": 180,
+    "step": 230,
+    "celebrate": 380,
+    "pulse": 1400,
+    "sweep": 1600,
+    "easing": "OutCubic"
+  },
+  "season": {
+    "canvas": "#09090B",
+    "sidebar": "#1A0A0C",
+    "backgroundStops": [
+      [
+        0,
+        "#1A0A0C"
+      ],
+      [
+        0.55,
+        "#09090B"
+      ],
+      [
+        1,
+        "#09090B"
+      ]
+    ],
+    "surface": "#221D1E",
+    "solidCard": "#171415",
+    "text": "#F5F5F7",
+    "muted": "#BDB2B5",
+    "accent": "#E5202E",
+    "accentDark": "#C81723",
+    "accentText": "#FF5A5F",
+    "glass": "#171415",
+    "glassBorder": "rgba(255,255,255,0.09)",
+    "glassHover": "#221D1E",
+    "glassPressed": "#130F10",
+    "popup": "#1B1718",
+    "accentSoft": "rgba(229,32,46,0.16)",
+    "divider": "rgba(255,255,255,0.10)",
+    "rowHover": "rgba(255,255,255,0.06)",
+    "good": "#4ADE80",
+    "warning": "#FBBF24",
+    "error": "#F87171",
+    "type": {
+      "pageTitle": [
+        40,
+        700
+      ],
+      "wordmark": [
+        28,
+        700
+      ],
+      "wordmarkEdition": [
+        14,
+        600
+      ],
+      "cardTitle": [
+        22,
+        700
+      ],
+      "rowTitle": [
+        17,
+        600
+      ],
+      "subtitle": [
+        16,
+        400
+      ],
+      "sidebarItem": [
+        16,
+        400
+      ],
+      "menuItem": [
+        15,
+        400
+      ],
+      "search": [
+        15,
+        400
+      ],
+      "bigButton": [
+        15,
+        600
+      ],
+      "body": [
+        14,
+        400
+      ],
+      "button": [
+        14,
+        400
+      ],
+      "eyebrow": [
+        13,
+        700
+      ],
+      "small": [
+        13,
+        400
+      ],
+      "tag": [
+        12,
+        600
+      ],
+      "counter": [
+        11,
+        600
+      ]
+    },
+    "shape": {
+      "card": [
+        16,
+        24
+      ],
+      "statusPill": [
+        22,
+        16,
+        10
+      ],
+      "tile": [
+        14,
+        14,
+        12
+      ],
+      "popup": [
+        14,
+        6
+      ],
+      "dialog": [
+        16,
+        24
+      ],
+      "menuItem": [
+        9,
+        12,
+        9
+      ],
+      "button": [
+        8,
+        12,
+        6
+      ],
+      "primary": [
+        10,
+        20,
+        10
+      ],
+      "tabs": [
+        12,
+        8,
+        4,
+        14,
+        7
+      ],
+      "input": [
+        10,
+        40,
+        14
+      ],
+      "switch": [
+        40,
+        20,
+        12,
+        10
+      ],
+      "tag": [
+        10,
+        8,
+        2
+      ],
+      "iconTile": [
+        44,
+        10,
+        18
+      ],
+      "avatar": [
+        40,
+        11
+      ]
+    },
+    "layout": {
+      "topBar": 76,
+      "logo": 44,
+      "sidebar": 280,
+      "sidebarTop": 20,
+      "navItem": [
+        256,
+        50
+      ],
+      "navPitch": 58,
+      "navIconX": 41,
+      "navTextX": 73,
+      "pagePadding": [
+        48,
+        32,
+        48,
+        48
+      ],
+      "pageSpacing": 28,
+      "headerSpacing": 6,
+      "cardGap": 16,
+      "rowMin": 48
+    },
+    "curves": {
+      "inOut": [
+        0.42,
+        0,
+        0.58,
+        1
+      ],
+      "soft": [
+        0.25,
+        0.1,
+        0.25,
+        1
+      ],
+      "close": [
+        0.4,
+        0,
+        0.9,
+        0.6
+      ]
+    },
+    "motion": {
+      "press": 220,
+      "pill": 300,
+      "tabs": 300,
+      "page": 280,
+      "pageSlide": 0,
+      "menuOpen": 260,
+      "menuFade": 180,
+      "menuClose": 200,
+      "toastIn": 260,
+      "toastOut": 200,
+      "dialog": 220,
+      "bar": 340,
+      "barFade": 260,
+      "accordionOpen": 300,
+      "accordionClose": 260,
+      "listIn": 200,
+      "listOut": 160,
+      "glide": 260,
+      "textOut": 140,
+      "textIn": 260,
+      "switch": 220,
+      "scroll": 200,
+      "disabledOpacity": 0.45
+    },
+    "navDivider": "rgba(255,255,255,0.20)",
+    "cardHover": "#221D1E",
+    "control": "#1F1A1B",
+    "controlHover": "#272122"
   }
 }

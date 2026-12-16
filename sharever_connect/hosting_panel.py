@@ -137,6 +137,18 @@ class HostingJobs(QObject):
         self.timer.timeout.connect(self.poll)
         QTimer.singleShot(0, self, self.initialize)
 
+    def notify_changed(self):
+        """``changed``, now when nothing moves on screen, else once the motion ends (at most 500 ms later):
+        the pages it refreshes read files and lay out rows, 40-90 ms that stalled any motion they fell in."""
+        from .frame_clock import when_idle
+        when_idle(("hosting changed", id(self)), self._emit_changed)
+
+    def _emit_changed(self):
+        try:
+            self.changed.emit()
+        except RuntimeError:   # gone while it waited
+            pass
+
     def active(self):
         return self.busy or self.evidence.process_running
 
@@ -151,7 +163,7 @@ class HostingJobs(QObject):
             evidence = replace(evidence, **self._network_fields(self.network.status))
         evidence = self._with_handover(evidence)
         self.evidence = evidence
-        self.changed.emit()
+        self.notify_changed()
 
     @property
     def visit_target(self):
@@ -263,10 +275,10 @@ class HostingJobs(QObject):
         self.crew_error = CREW_UNLINKED
         if self.evidence.process_running:
             # Never stopped for this: the world keeps running and saving here. Say what changed.
-            self.web_notice = ("This PC was unlinked from Sharever while your world is running. It keeps running "
+            self.web_notice = ("This PC was signed out of Sharever while your world is running. It keeps running "
                                "here, but sharever.app can’t control it and friends can’t join through Sharever "
-                               "until you link this PC again. Use Save and stop when you’re done.")
-        self.changed.emit()
+                               "until you sign in again. Use Save and stop when you’re done.")
+        self.notify_changed()
 
     def _crew_received(self, items, error):
         self.crew_fetching = False
@@ -278,7 +290,7 @@ class HostingJobs(QObject):
             code, status = crew_error_code(error)
             if code == "unauthorized" and status == 401 and not self.crew_retried:
                 # Right after start the credential is often being renewed: one quiet retry a moment later
-                # instead of a "Link this PC" flash and a log line.
+                # instead of a "Sign in" flash and a log line.
                 self.crew_retried = True
                 self.crew_next = time.monotonic() + 3
                 QTimer.singleShot(3000, self, lambda: self.refresh_crew_worlds(force=True))
@@ -298,7 +310,7 @@ class HostingJobs(QObject):
             self.crew_next = time.monotonic() + 30
         if self.network is not None:
             self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(self.network.status)))
-        self.changed.emit()
+        self.notify_changed()
 
     # Ask Sharever ------------------------------------------------------------------------------------
     # The Help page's EngineHelpBackend calls these. Callbacks run on the UI thread with
@@ -438,7 +450,7 @@ class HostingJobs(QObject):
             return
         self.handovers = tuple(statuses)
         self.evidence = self._with_handover(self.evidence)
-        self.changed.emit()
+        self.notify_changed()
 
     def set_replica(self, state):
         """Crew replication state (replication.ReplicaState) from CommandJobs."""
@@ -446,7 +458,7 @@ class HostingJobs(QObject):
             return
         self.replica = state
         self.evidence = self._with_handover(self.evidence)
-        self.changed.emit()
+        self.notify_changed()
 
     def _with_handover(self, evidence):
         replica = self.replica
@@ -485,7 +497,7 @@ class HostingJobs(QObject):
             self.unauthorized()    # throttled by the device session; it checks the link right away
         self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(status)))
         self._follow_remote_join()
-        self.changed.emit()
+        self.notify_changed()
 
     def _follow_remote_join(self):
         target = self.join_target
@@ -534,7 +546,7 @@ class HostingJobs(QObject):
         if self.closed or state is getattr(self, "ark_client", None):
             return
         self.ark_client = state
-        self.changed.emit()   # Join turns off or back on
+        self.notify_changed()   # Join turns off or back on
 
     def _client_seen(self, state):
         """While mirroring a friend's world: leave once ARK has closed again."""
@@ -569,7 +581,7 @@ class HostingJobs(QObject):
             self.busy = False
         self.worlds = worlds
         self.web_worlds = self._web_snapshot
-        self.changed.emit()
+        self.notify_changed()
         if action and self.idle_stop is not None:
             self.idle_stop = None
             if not error:
@@ -630,14 +642,14 @@ class HostingJobs(QObject):
         """Shown while a step waits for the server folder (worker thread: the UI reads it on changed)."""
         if text != getattr(self, "lock_waiting", ""):
             self.lock_waiting = text
-            self.changed.emit()
+            self.notify_changed()
 
     def submit(self, operation, *, action=False):
         if self.closed or self.busy or (self.pending and not action):
             return False
         self.pending += 1
         self.busy = action
-        self.changed.emit()
+        self.notify_changed()
 
         def run():
             try:
@@ -706,7 +718,7 @@ class HostingJobs(QObject):
         self.join_stage = stage
         if self.diagnostics is not None:
             self.diagnostics.record(Event.ARK_JOIN, join_attempt=self.join_id, join_stage=stage)
-        self.changed.emit()
+        self.notify_changed()
 
     def request_join(self):
         """Open ARK through Steam and watch for this PC's Steam account on the server's roster.
@@ -949,7 +961,7 @@ class HostingJobs(QObject):
     def set_world_access(self, world, access):
         """Keep a new password / player limit for ``world``; it applies from its next start."""
         self.engine.access.set(world.key, access)
-        self.changed.emit()
+        self.notify_changed()
 
     def play_style(self, world):
         """(pve, gamma, damage) the world runs with at its next start, or None when unknown.
@@ -1037,7 +1049,7 @@ class HostingJobs(QObject):
             self.network.close()
 
 
-CREW_UNLINKED = "Link this PC to Sharever again to see your friends’ worlds."
+CREW_UNLINKED = "Sign in to Sharever again to see your friends’ worlds."
 
 
 def crew_error_code(error):
@@ -1056,7 +1068,7 @@ def crew_error_message(code, status=None):
     if code == "unauthorized":
         return CREW_UNLINKED
     if code == "forbidden":
-        return "Sharever didn’t let this PC see your friends’ worlds. Press Link this PC again in Settings."
+        return "Sharever didn’t let this PC see your friends’ worlds. Sign in again."
     if code == "network":
         return "Couldn’t reach Sharever. Check your internet connection. Connect tries again."
     if code == "rate_limited":

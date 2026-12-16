@@ -12,7 +12,7 @@ import time
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..components import (Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
+from ..components import (OneLine, Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
                           set_shown)
 from ..local import Event
 from .common import map_badge
@@ -668,7 +668,7 @@ class CrewWorldsCard(QWidget):
         empty_layout.addWidget(self.empty_text)
         self.web = button("Open sharever.app", lambda: ctx.open_web("/app/worlds"), "link")
         self.web.setToolTip("See and share worlds on sharever.app")
-        empty_layout.addWidget(self.web, 0, Qt.AlignmentFlag.AlignLeft)
+        self.web.hide()   # no link out to sharever.app (build12): worlds are made and shared in Connect
         layout.addWidget(self.empty)
         self.rows = QVBoxLayout()
         self.rows.setSpacing(0)
@@ -712,16 +712,31 @@ class CrewWorldsCard(QWidget):
         show_if(self.empty_text, not note)
         if tuple(worlds) != self.shown:
             self.shown = tuple(worlds)
-            while self.rows.count():
-                item = self.rows.takeAt(0)
-                if item.widget():
-                    item.widget().hide()   # gone at once, not after the next paint
-                    item.widget().deleteLater()
-            self.joins = {}
-            self.mods = {}
+            # Rows are kept by world id while their world is the same (redesign phase 2): a friend's world
+            # starting rebuilds its own row, not every row.
+            kept = getattr(self, "kept", {})
+            fresh, joins, mods = {}, {}, {}
             for world in worlds:
+                entry = kept.get(world.world_id)
+                if entry is None or entry[0] != world:
+                    self.joins, self.mods = {}, {}
+                    line = self.row(world)
+                    entry = (world, line, self.joins.get(world.world_id), self.mods.get(world.world_id))
+                fresh[world.world_id] = entry
+                joins[world.world_id] = entry[2]
+                if entry[3] is not None:
+                    mods[world.world_id] = entry[3]
+            keep = {id(entry[1]) for entry in fresh.values()}
+            while self.rows.count():
+                widget = self.rows.takeAt(0).widget()
+                if widget is not None and id(widget) not in keep:
+                    widget.hide()   # gone at once, not after the next paint
+                    widget.deleteLater()
+            for entry in fresh.values():
                 self.rows.addWidget(divider())
-                self.rows.addWidget(self.row(world))
+                self.rows.addWidget(entry[1])
+                entry[1].show()
+            self.kept, self.joins, self.mods = fresh, joins, mods
         for world in worlds:
             self.update_join(self.joins[world.world_id], world, joining, self.ctx)
         mods = getattr(self.ctx, "client_mods", None)
@@ -759,7 +774,7 @@ class CrewWorldsCard(QWidget):
         layout.addWidget(map_badge(world.map, 38))
         words = QVBoxLayout()
         words.setSpacing(2)
-        words.addWidget(label(world.name, "row-title"))
+        words.addWidget(OneLine(world.name, "row-title"))
         running = world.running is True
         if not running:
             words.addWidget(label(NOT_RUNNING, "small"))
@@ -839,7 +854,7 @@ class HandoffRow(QWidget):
         line.addLayout(words, 1)
         self.open = button("Open sharever.app", lambda: ctx.open_web("/app/worlds"), "primary", "External")
         self.retry = button("Retry", self.do_retry, "secondary", "Refresh")
-        line.addWidget(self.open, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.open.hide()   # no link out to sharever.app (build12)
         line.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
         self.activity = Activity("Host change in progress")

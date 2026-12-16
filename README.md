@@ -35,5 +35,8 @@ Run the test suite in an interactive Windows desktop session:
 - [Windows game discovery and server preparation](docs/server-preparation.md)
 - [Local ARK hosting, save and recovery](docs/local-ark-hosting.md)
 - [ARK Studio configuration and Workshop execution](docs/ark-studio.md)
+- [Web command execution and production verification](docs/web-command-execution.md)
+- [Integration baseline and contract gaps](docs/integration-baseline.md)
+- [Legacy reuse and Windows evidence](docs/legacy-evidence.md)
 - [Windows stack decision and acceptance gates](docs/windows-stack.md)
 - [Pinned upstream contract](contracts/connect-contract.v2.json)

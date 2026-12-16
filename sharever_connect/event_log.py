@@ -38,6 +38,7 @@ _PATTERNS = (
     (re.compile(r"(?i)\bbearer\s+[^\s\"',;]+"), "Bearer [hidden]"),
     (re.compile(r"(?i)\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), r"\1…"),
     (re.compile(r"\bshv[a-z]?_[A-Za-z0-9_-]{16,}"), "[token]"),
+    (re.compile(r"\bsb_(?:publishable|secret)_[A-Za-z0-9_-]{8,}"), "[key]"),     # the sign-in service's keys
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), "[token]"),
     (re.compile(r"\b7656119\d{10}\b"), "[steam id]"),
     (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b"), "[ip]"),

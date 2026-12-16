@@ -18,6 +18,13 @@ class DeviceQt(QObject):
         super().__init__(parent)
         self.manager = QNetworkAccessManager(self)
 
+    def warm_up(self):
+        """Open the HTTPS connection to sharever.app ahead (name lookup, TCP and TLS on Qt's network thread),
+        so the first heartbeat, sent once the window is built, doesn't wait for the handshake (startup)."""
+        url = QUrl(CONNECT_API_BASE)
+        if url.scheme() == "https" and url.host():
+            self.manager.connectToHostEncrypted(url.host(), url.port(443))
+
     def after(self, seconds, callback):
         timer = QTimer(self)
         timer.setSingleShot(True)

@@ -157,7 +157,7 @@ class UpdateModel(QObject):
         except OSError:
             self._set("failed", "Connect couldn’t save the update. Check that your drive has free space.")
             return False
-        self.received, self.progress = 0, 0.0
+        self.received, self.progress, self.cancelled = 0, 0.0, False
         self.download = self._manager().get(self._request(update.url, DOWNLOAD_STALL_MS))
         self.download.readyRead.connect(self._receive)
         self.download.downloadProgress.connect(self._progress)
@@ -220,11 +220,19 @@ class UpdateModel(QObject):
             part.unlink()
         except OSError:
             pass
-        self._set("failed", "The update couldn’t be downloaded or didn’t match what sharever.app published. "
-                            "Try again in a moment.")
+        if getattr(self, "cancelled", False):   # the user's Cancel: back to offering it, nothing went wrong
+            self.cancelled, self.progress = False, 0.0
+            self._set("available")
+            return
+        if ok:   # it arrived whole but its size or SHA-256 isn't what the signed manifest says
+            self._set("failed", "The downloaded update didn’t match what Sharever published, so Connect didn’t "
+                                "keep it. Try again in a moment.")
+        else:
+            self._set("failed", "The update download stopped. Check your internet connection and try again.")
 
     def cancel(self):
         if self.download is not None:
+            self.cancelled = True
             self.download.abort()
 
     def close(self):

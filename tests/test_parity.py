@@ -69,7 +69,7 @@ CASES = {
     "social/blocked": ({}, {"blocked": [{"userId": "u1", "displayName": "Anna", "handle": "anna"}]}, [{"x": 1}]),
     "social/search": ({"query": "an"}, {"players": [{"userId": "u1", "displayName": "Anna", "handle": "anna",
                                                      "isFriend": False, "pending": None}]}, [{"query": "a"}]),
-    "account/profile": ({}, {"displayName": "Alex", "handle": "alex", "appearOffline": False, "hostOptOut": False},
+    "account/profile": ({}, {"displayName": "Andras", "handle": "andras", "appearOffline": False, "hostOptOut": False},
                         [{"x": 1}]),
     "account/profile-set": ({"handle": "new_name"}, {"ok": True}, [{}, {"handle": "Bad Name"}]),
     "devices/list": ({}, {"devices": [{"deviceId": "d1", "name": "Gaming PC", "isThisDevice": True,

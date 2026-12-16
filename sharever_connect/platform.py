@@ -69,6 +69,24 @@ def system_reduces_motion():
     return bool(result and not enabled.value)
 
 
+# SHQueryUserNotificationState: a full-screen app (a game, borderless too), Direct3D full screen, or a
+# presentation is in front. Windows asks apps not to notify then.
+BUSY_STATES = (2, 3, 4)
+
+
+def game_in_front():
+    """True while a full-screen game (or a presentation) is in front: no Windows notice pops up over it."""
+    if os.name != "nt":
+        return False
+    state = ctypes.c_int(0)
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return False
+    except (AttributeError, OSError):
+        return False
+    return state.value in BUSY_STATES
+
+
 def set_dark_caption(window):
     if os.name != "nt":
         return

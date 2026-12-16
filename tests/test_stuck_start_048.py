@@ -234,7 +234,7 @@ class StartRefusals(unittest.TestCase):
         self.assertEqual(blocked["title"], "TEST2 is stuck on an unfinished start")
         self.assertIn("Test1’s PC", blocked["text"])
         self.assertIn("Open Connect on Test1’s PC", blocked["text"])
-        self.assertEqual([label for label, _, _ in blocked["actions"]], ["Try again", "Open on sharever.app"])
+        self.assertEqual([label for label, _, _ in blocked["actions"]], ["Try again"])   # no links out to sharever.app (build12, András)
         self.assertNotEqual(web.worlds[0]["status"], "starting")   # never shown as starting when it isn't
 
     def test_a_fenced_world_gets_the_same_card(self):

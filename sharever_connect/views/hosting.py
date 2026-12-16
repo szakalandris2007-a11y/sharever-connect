@@ -1,16 +1,19 @@
 """Hosting: the live server, its lifecycle and the controls that matter, technical details folded away."""
 
+import time
+
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QPlainTextEdit, QProgressBar, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from ..command_worker import NEEDS_REVIEW
 from ..ark_join import JoinStage
 from ..ark_hosting import Phase
 from ..ark_process import SERVER_PROCESS
 from ..ark_local_protocol import AdminAction, AdminCommand
-from ..components import (Activity, Collapsible, Dialog, Meter, Pill, Stepper, button, card, confirm, label, line_edit,
+from ..components import (OneLine, Activity, Collapsible, reveal, Dialog, Meter, Pill, Stepper, WarningBar, button, card, confirm, label, line_edit,
                           set_shown)
-from ..pages import header, page
+from ..pages import WIDE_PAGE, column, header, page
 from ..server_preparation import GIB, windows_supported
 from .common import WORLDS, save_and_stop, save_now
 from .start_steps import STOP_STARTING, can_stop_start
@@ -23,12 +26,12 @@ class PlayersCard(QWidget):
         super().__init__()
         self.ctx = ctx
         self.running = False
-        frame, layout = card(spacing=8, margins=(18, 14, 18, 14))
+        frame, layout = card(spacing=8, margins=(26, 20, 26, 20))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
         top = QHBoxLayout()
-        top.addWidget(label("Players", "row-title"))
+        top.addWidget(label("Players", "card-title"))
         top.addStretch()
         self.show_button = button("Show players", self.load, "secondary")
         top.addWidget(self.show_button)
@@ -92,7 +95,7 @@ class PlayersCard(QWidget):
         for player in self.players:
             line = QHBoxLayout()
             name = player.get("name") or "Player"
-            line.addWidget(label(name, "body"), 1)
+            line.addWidget(OneLine(name, "body"), 1)
             kick = button("Kick", lambda checked=False, p=player: self.act(p, AdminAction.KICK), "ghost")
             kick.setAccessibleName(f"Kick {name}")
             ban = button("Ban", lambda checked=False, p=player: self.act(p, AdminAction.BAN), "ghost")
@@ -137,10 +140,18 @@ class PlayersCard(QWidget):
                 self.ctx.toast("Message sent", "Everyone in the world sees it.", "success")
 
         self.run(command, done)
-from .home import total_memory
 from .network import CrewCard, FirewallRow, HandoffCard, TransferList, VisitCard, network_of
 from .state import (FIRST_JOIN_NOTE, JOIN_TIP, STEPS, ago, join_elapsed_text, map_name, replica_text,
                     running_transfers_text, size_text, start_eta_text)
+
+
+def total_memory():
+    """This PC's memory in bytes, or None (the Live tab's memory meter)."""
+    try:
+        import psutil
+        return psutil.virtual_memory().total
+    except Exception:   # noqa: BLE001 - psutil missing or refused: the meter says it isn't measured
+        return None
 
 TIMED_JOIN = (JoinStage.IN_GAME, JoinStage.CHECKING)
 TRAFFIC = {"on": "On", "waiting_for_host": "Waiting for the host", "error": "Error"}
@@ -239,16 +250,29 @@ class PrepareCard(QWidget):
 
 
 class HostingView(QWidget):
-    def __init__(self, ctx):
+    def __init__(self, ctx, embedded=False):
         super().__init__()
         self.ctx = ctx
         self.timed = False
         self.tick = None
         widget, layout = page()
+        if embedded:   # the Live tab of a world's page (world_page.WorldPage): its header is the page's
+            widget.flush = True
+            layout.setContentsMargins(0, 0, 0, 0)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        self.heading, self.subtitle, actions = header(layout, "Hosting", " ")
+        # Hosting has no sidebar item (an item that came and went moved the whole sidebar): it opens from
+        # Home's hero and the running world's row, and goes back to Worlds from here.
+        self.back = button("Worlds", lambda: ctx.open_view(WORLDS), "link", "Back")
+        self.back.setAccessibleName("Back to Worlds")
+        layout.addWidget(self.back, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addSpacing(4)
+        self.heading, self.subtitle, actions = header(layout, "Hosting", " ", eyebrow="Hosting")
+        if embedded:
+            for part in (self.back, self.heading, self.heading.eyebrow, self.subtitle):
+                part.hide()
+                part.setProperty("embedded", True)
         hosting = ctx.hosting
         if hosting is None or ctx.view is None:
             if ctx.preparation is not None:
@@ -272,14 +296,12 @@ class HostingView(QWidget):
         for control in (self.save, self.stop, self.stop_start, self.join):
             actions.addWidget(control)
 
-        self.problem_box, problem_layout = card(kind="problem", spacing=8, margins=(16, 12, 16, 12))
-        self.problem = label("", "body", wrap=True)
-        problem_layout.addWidget(self.problem)
-        problem_actions = QHBoxLayout()
-        problem_actions.setSpacing(16)
-        self.get_help = button("Get help", self.open_help, "link", "Help")
+        # Mossort's warning bar: what happened, its code and the next step (Get help).
+        self.problem_box = WarningBar("Get help", self.open_help)
+        self.problem = self.problem_box.text
+        self.get_help = self.problem_box.next
         self.get_help.setToolTip("Look this problem up in Help")
-        problem_actions.addWidget(self.get_help)
+        problem_actions = self.problem_box.extra
         self.emergency = button("End server without saving…", self.end_world, "quiet-danger")
         problem_actions.addWidget(self.emergency)
         # Nothing runs any more: the note only says how the last server ended. Dismiss puts it away (0.4.8).
@@ -287,7 +309,6 @@ class HostingView(QWidget):
         self.dismiss.setToolTip("Hide this note. Nothing is running.")
         problem_actions.addWidget(self.dismiss)
         problem_actions.addStretch()
-        problem_layout.addLayout(problem_actions)
         layout.addWidget(self.problem_box)
 
         # Sharever Network ---------------------------------------------------------------------
@@ -300,8 +321,10 @@ class HostingView(QWidget):
         layout.addWidget(self.handoff)
 
         # Lifecycle ----------------------------------------------------------------------------
-        self.state_card, state_layout = card(spacing=10, margins=(18, 16, 18, 16))
+        self.state_card, state_layout = card(spacing=12, margins=(26, 22, 26, 22))
         top = QHBoxLayout()
+        top.setSpacing(12)
+        top.addWidget(label("Lifecycle", "card-title"))
         self.pill = Pill("Stopped")
         top.addWidget(self.pill)
         top.addStretch()
@@ -350,26 +373,29 @@ class HostingView(QWidget):
 
         # Live numbers ------------------------------------------------------------------------
         self.live = QWidget()
+        # Never taller than its cards: spare height goes below the page, not into an empty Players card.
+        self.live.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         grid = QGridLayout(self.live)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(12)
-        players, players_layout = card(spacing=4, margins=(18, 16, 18, 16))
-        players_layout.addWidget(label("Players online", "group"))
+        players, players_layout = card(spacing=6, margins=(26, 22, 26, 22))
+        players_layout.addWidget(label("Players online", "card-title"))
         self.players = label("—", "hero")
         self.players.setAccessibleName("Players online")
         players_layout.addWidget(self.players)
         self.players_note = label("", "small", wrap=True)
         players_layout.addWidget(self.players_note)
         players_layout.addStretch()
+        self.players_card = players
         grid.addWidget(players, 0, 0)
-        resources, resources_layout = card(spacing=6, margins=(18, 16, 18, 16))
-        resources_layout.addWidget(label("This PC", "group"))
+        resources, resources_layout = card(spacing=8, margins=(26, 22, 26, 22))
+        resources_layout.addWidget(label("This PC", "card-title"))
         self.meters = {}
         for name, tip in (("CPU", "How much of your PC’s processor (CPU) the server uses"),
                           ("Memory", "Memory used by the server"),
                           ("Disk", "Free space where server files are stored")):
             line = QHBoxLayout()
-            title = label(name, "body")
+            title = OneLine(name, "body")
             title.setToolTip(tip)
             line.addWidget(title)
             line.addStretch()
@@ -389,12 +415,13 @@ class HostingView(QWidget):
         self.console = button("Open server log", self.open_log, "link")
         self.console.setToolTip("See what ARK is doing, as it writes it")
         resources_layout.addWidget(self.console, 0, Qt.AlignmentFlag.AlignLeft)
+        self.resources = resources
         grid.addWidget(resources, 0, 1)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         layout.addWidget(self.live)
         # The hosted world's mods (0.4.9): the website's list, and what's in the server's Mods folder.
-        self.mods_card, mods_layout = card(spacing=6, margins=(18, 14, 18, 14))
+        self.mods_card, mods_layout = card(spacing=6, margins=(26, 20, 26, 20))
         from .mods import ModsPanel
         self.mods_panel = ModsPanel(ctx)
         mods_layout.addWidget(self.mods_panel)
@@ -415,7 +442,7 @@ class HostingView(QWidget):
                                       "Network game traffic", "Crew copies")):
             cell = QVBoxLayout()
             cell.setSpacing(3)
-            caption = label(name, "caption")
+            caption = OneLine(name, "caption")
             cell.addWidget(caption)
             value = label("—", "mono", wrap=True)
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -437,6 +464,7 @@ class HostingView(QWidget):
             self.details.setColumnStretch(column, 1)
         self.technical = Collapsible("Technical details", body)
         layout.addWidget(self.technical)
+        self.split_columns(layout)
         layout.addStretch()
 
         self.error = ""
@@ -447,20 +475,85 @@ class HostingView(QWidget):
         self.clock = QTimer(self)
         self.clock.setInterval(30_000)
         self.clock.timeout.connect(self.refresh)
-        self.clock.start()
+        # Only while on screen (redesign phase 7: no UI timers in the tray); a page shown after a longer break
+        # refreshes at once (pause_clock / resume_clock).
+        self.hidden_at = None
         # Ticks the elapsed times once a second, only while this page is on screen and something is timed.
         self.tick = QTimer(self)
         self.tick.setInterval(1000)
         self.tick.timeout.connect(self.update_elapsed)
         self.refresh()
 
+    # Wide window (redesign phase 4) ---------------------------------------------------------------
+    def split_columns(self, layout):
+        """The server's state, mods, players and details on the left; at WIDE_PAGE and wider, the live numbers
+        (players online, This PC) and the crew beside them. Cards are only moved, never rebuilt."""
+        moving = [w for w in (self.state_card, self.idle, self.prepare, self.live, self.mods_card, self.roster,
+                              self.crew, self.technical) if w is not None]
+        for widget in moving:
+            layout.removeWidget(widget)
+        self.left, self.left_column = column(16)
+        self.right, self.right_column = column(16)
+        for widget in moving:
+            self.left_column.addWidget(widget)
+        self.right_column.addStretch()
+        row = QHBoxLayout()
+        row.setSpacing(16)
+        row.addWidget(self.left, 3, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.right, 2, Qt.AlignmentFlag.AlignTop)
+        self.right.hide()
+        layout.addLayout(row)
+        self.wide = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "right"):
+            self.arrange(self.width() >= WIDE_PAGE)
+
+    def arrange(self, wide):
+        if wide == self.wide:
+            return
+        self.wide = wide
+        grid, left, right = self.live.layout(), self.left_column, self.right_column
+        if wide:
+            for index, widget in enumerate((self.players_card, self.resources)):
+                grid.removeWidget(widget)
+                right.insertWidget(index, widget)
+            left.removeWidget(self.crew)
+            right.insertWidget(2, self.crew)
+        else:
+            for widget in (self.players_card, self.resources, self.crew):
+                right.removeWidget(widget)
+            grid.addWidget(self.players_card, 0, 0)
+            grid.addWidget(self.resources, 0, 1)
+            left.insertWidget(left.indexOf(self.technical), self.crew)
+        self.refresh()
+
     def showEvent(self, event):
         super().showEvent(event)
+        self.resume_clock()
         self.sync_tick()
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self.pause_clock()
         self.sync_tick()
+
+    def resume_clock(self):
+        clock = getattr(self, "clock", None)
+        if clock is None or clock.isActive():
+            return
+        hidden = self.hidden_at
+        self.hidden_at = None
+        clock.start()
+        if hidden is not None and time.monotonic() - hidden >= clock.interval() / 1000:
+            self.refresh()   # its "ago" words may have aged while nobody looked
+
+    def pause_clock(self):
+        clock = getattr(self, "clock", None)
+        if clock is not None and clock.isActive():
+            clock.stop()
+            self.hidden_at = time.monotonic()
 
     def sync_tick(self):
         if self.tick is None:
@@ -517,11 +610,13 @@ class HostingView(QWidget):
                 self.ctx.notifier.expect_stop()
             self.act(self.ctx.hosting.emergency_stop)
 
-    def open_help(self):
+    def problem_code(self):
         view = self.ctx.view
         word = view.status()[0] if view is not None else ""
-        code = "hosting_" + ("error" if self.error else word.lower().replace(" ", "_"))
-        self.ctx.open_help(self.problem.text(), code, "hosting")
+        return "hosting_" + ("error" if self.error else word.lower().replace(" ", "_"))
+
+    def open_help(self):
+        self.ctx.open_help(self.problem.text(), self.problem_code(), "hosting")
 
     def refresh(self, *_):
         ctx = self.ctx
@@ -538,8 +633,13 @@ class HostingView(QWidget):
 
         title = view.world_title() if running or (busy and evidence.world) else "Hosting"
         self.heading.setText(title or "Hosting")
+        self.heading.eyebrow.setText(("LIVE ON THIS PC" if word == "Hosting" else word.upper()) if running or busy
+                                     else "HOSTING")
         if running:
-            self.subtitle.setText(f"ARK: Survival Evolved · {map_name(evidence.map)} · Hosted on this PC")
+            # One sentence, as on the world's row (redesign phase 4): "The Island · Running on this PC ·
+            # 3 players · saved 4 min ago".
+            sentence = view.sentence() if hasattr(view, "sentence") else "Hosted on this PC"
+            self.subtitle.setText(f"{map_name(evidence.map)} · {sentence}")
         elif preparing:
             self.subtitle.setText("Downloading the ARK server files to this PC (about 36 GB, usually 10–15 "
                                   "minutes).")
@@ -560,20 +660,22 @@ class HostingView(QWidget):
         self.join.setEnabled(not busy and not hosting.joining)
 
         problem = self.error or (evidence.message if word == "Needs attention" else "")
-        self.problem.setText(problem)
-        self.problem_box.setVisible(bool(problem))
+        self.problem_box.set_problem(problem, self.problem_code() if problem else None)
+        reveal(self.problem_box, bool(problem))   # folds in and out: the cards below slide, never jump
         self.emergency.setVisible(running and word == "Needs attention" and not loading)
         self.dismiss.setVisible(not running and not busy and evidence.phase is Phase.CRASHED
                                 and hasattr(hosting, "dismiss_note"))
         self.emergency.setEnabled(not busy)
 
         active = running or busy or preparing or word in ("Starting", "Saving", "Stopping")
-        self.state_card.setVisible(active or word in ("Needs attention", "Checking"))
+        reveal(self.state_card, active or word in ("Needs attention", "Checking"))
         self.pill.set(word, tone)
         self.stepper.set_current(step, "warning" if tone == "warning" else "success")
         self.message.setText(view.message())
         self.message.setVisible(bool(self.message.text()))
-        self.last_save.setText(f"Last save {ago(evidence.saved_at).lower()}" if running else "")
+        # The subtitle's sentence already says when it last saved; the card says it only when that doesn't.
+        said = "· saved " in self.subtitle.text()
+        self.last_save.setText(f"Last save {ago(evidence.saved_at).lower()}" if running and not said else "")
         web = hosting.web_progress
         notice = (web.stage + (f" · {web.detail}" if web.detail else "")) if web else hosting.web_notice
         if notice == NEEDS_REVIEW and word in ("Starting", "Preparing"):
@@ -601,11 +703,14 @@ class HostingView(QWidget):
         self.update_elapsed()
         self.sync_tick()
 
-        self.idle.setVisible(not active and ready and word in ("Stopped",))
+        reveal(self.idle, not active and ready and word in ("Stopped",))
         if self.prepare:
-            self.prepare.setVisible(preparing or not ready)
+            reveal(self.prepare, preparing or not ready)
 
-        self.live.setVisible(running)
+        wide = getattr(self, "wide", False)
+        self.live.setVisible(running and not wide)
+        self.players_card.setVisible(running)
+        self.resources.setVisible(running)
         hosted_id = None
         if (running or busy) and evidence.world:
             engine = getattr(hosting, "engine", None)
@@ -616,7 +721,7 @@ class HostingView(QWidget):
                     hosted_id = str(uuid.UUID(hex=hosted.key))
                 except (TypeError, ValueError):
                     hosted_id = None
-        self.mods_card.setVisible(hosted_id is not None)
+        reveal(self.mods_card, hosted_id is not None)
         if hosted_id is not None:
             self.mods_panel.set_world(hosted_id, title or "this world")
         self.roster.set_running(running and hasattr(hosting, "admin"))
@@ -631,7 +736,7 @@ class HostingView(QWidget):
             self.meters["CPU"][1].set_value(cpu)
             self.meters["Memory"][0].setText(memory_text)
             self.meters["Memory"][1].set_value(memory)
-            free = prep.free_bytes() if prep is not None else None
+            free = prep.free_bytes_shown() if prep is not None else None
             self.meters["Disk"][0].setText(f"{size_text(free)} free" if free is not None else "Unknown")
             self.meters["Disk"][1].set_value(None)
 
@@ -639,6 +744,9 @@ class HostingView(QWidget):
         self.visit.refresh()
         self.crew.refresh()
         self.handoff.refresh()
+        if hasattr(self, "right"):
+            self.right.setVisible(wide and any(widget.isVisibleTo(self.right) for widget in
+                                               (self.players_card, self.resources, self.crew)))
 
         # World copies: the handoff card lists them while a handover is on; otherwise Technical details does.
         handing_off = ctx.handoff is not None and ctx.handoff.active()
@@ -652,7 +760,7 @@ class HostingView(QWidget):
         target = evidence.join_target or hosting.join_target
         network = network_of(ctx)
         shared = network.host if network is not None else None
-        self.technical.setVisible(running or target is not None or bool(copies))
+        reveal(self.technical, running or target is not None or bool(copies))
         values = {
             "Map": map_name(evidence.map) if evidence.map else "—",
             "Server name in ARK": target.session if target else "—",

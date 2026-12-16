@@ -94,16 +94,15 @@ class CrewLineTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_says_where_the_latest_save_is_with_a_hint(self):
-        from sharever_connect.views.worlds import CREW_TIP, crew_line
+    def test_says_where_the_latest_save_is_in_plain_words(self):
+        from sharever_connect.views.worlds import crew_line
 
         def texts(layout):
             return [layout.itemAt(i).widget() for i in range(layout.count()) if layout.itemAt(i).widget()]
         crew = SimpleNamespace(available=True, status=lambda world_id: "Your copy is from 11:02")
         first, = texts(crew_line(SimpleNamespace(crew=crew), "W"))
         self.assertEqual(first.text(), "Your copy is from 11:02")
-        self.assertEqual(first.text_label.text(), "Your copy is from 11:02")
-        self.assertEqual(first.mark.tip_text, CREW_TIP)
+        self.assertFalse(hasattr(first, "mark"), "a status, with no ? and nothing to open (András, build12)")
         crew.status = lambda world_id: "No copy on this PC yet"
         self.assertEqual(texts(crew_line(SimpleNamespace(crew=crew), "W"))[0].text(), "No copy on this PC yet")
         self.assertIsNone(crew_line(SimpleNamespace(crew=None), "W"))

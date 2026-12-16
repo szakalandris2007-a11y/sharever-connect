@@ -42,7 +42,7 @@ PROBLEMS = {
     "restarting": "Sharever Network stopped. Reconnecting, usually within a few seconds…",
     "port": "Another program is using a network port the game needs. Connect keeps trying. Closing other game "
             "servers may help.",
-    "unauthorized": "Link this PC to Sharever again to use Sharever Network.",
+    "unauthorized": "Sign in to Sharever again to use Sharever Network.",
     "forbidden": ("sharever.app doesn’t let this PC into this world. Check on sharever.app that you’re a "
                   "member of it; Connect keeps trying."),
     "not_running": ("Waiting for sharever.app to see the world running. Connect keeps asking; friends can "

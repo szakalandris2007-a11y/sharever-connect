@@ -1,0 +1,63 @@
+old_code	new_code	note
+B10	log only	Old backups cleaned up
+B11	log only	Half-written save copies removed
+C10	SV-SAVE-008	
+C11	SV-SAVE-009	
+C12	log only	Restore succeeded
+H01	SV-HOST-034	
+H02	log only	Normal stop on this PC
+H03	SV-HOST-037	
+H04	SV-HOST-046	
+H05	SV-HOST-064	
+H06	SV-HOST-065	
+H07	SV-HOST-082	
+J03	SV-JOIN-017	
+J05	SV-JOIN-003	
+J07	log only	Join again in the same session
+K10	log only	The visible case is SV-SAVE-029
+M10	log only	
+M11	log only	
+M12	log only	
+M20	SV-JOIN-011	
+M40	not a code	False hit: drawing data in hero_art.py
+M50	not a code	False hit: drawing data in hero_art.py
+N03	SV-NET-012	
+P01	SV-HOST-001, SV-HOST-012	Was used for two things: free space and the time limit
+P02	log only	Was used for two log events
+P10	log only	
+P11	log only	
+R20	SV-SAVE-020	
+R21	SV-SAVE-021	
+R22	SV-SAVE-022	
+R23	SV-SAVE-023	
+R24	SV-SAVE-024	
+R25	SV-SAVE-025	
+R26	SV-SAVE-007, SV-SAVE-026	Own world folder, or a received copy
+R27	no code	Plain notice, not an error: Cancelled. Nothing changed on this PC.
+R30	SV-SAVE-028	
+R31	SV-SAVE-029	
+R32	SV-JOIN-016	
+R33	SV-SAVE-030	
+R34	SV-SAVE-031	
+S09	SV-APP-999	Was the catch-all for unnamed start failures; each one now needs its own SV-HOST code
+S10	SV-HOST-040	
+S20	SV-HOST-034	
+S21	log only	Still loading, waiting longer
+S30	SV-HOST-036	
+T11	SV-SAVE-040	
+T12	SV-SAVE-041	
+T13	SV-SAVE-042	
+T14	SV-SAVE-043	
+T16	SV-SAVE-044	
+T17	SV-SAVE-045	
+U00	log only	Start-up timing
+V02	SV-NET-013	
+W02	SV-SAVE-016	
+X00	SV-APP-999	Also reused for a log line (reset status done), which stays log only
+X01	SV-APP-009	Also reused for a log line (reset refused), which stays log only
+X02	log only	
+X03	log only	
+X04	log only	
+X05	SV-APP-005	
+X10	log only	
+X11	log only	

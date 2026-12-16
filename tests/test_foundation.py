@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from sharever_connect import __main__ as entry
-from sharever_connect.components import apply_theme
+from sharever_connect.components import TOKENS, apply_theme
 from sharever_connect.local import Diagnostics, Event, Paths, Preferences, PreferencesStore, StateError
 from sharever_connect.window import HostActivity, MainWindow
 from sharever_connect.views.common import SETTINGS
@@ -95,7 +95,10 @@ class WindowsUiTests(unittest.TestCase):
         hwnd = ctypes.c_void_p(int(window.winId()))
         style = ctypes.windll.user32.GetWindowLongW(hwnd, -16)
         self.assertEqual(style & 0x00CF0000, 0x00CF0000)
-        self.assertEqual(window.size().toTuple(), (1080, 720))
+        area = window.screen().availableGeometry()
+        default = TOKENS["desktop"]["defaultWindow"]
+        self.assertEqual(window.size().toTuple(), (max(820, min(default[0], area.width())),
+                                                   max(560, min(default[1], area.height()))))
         self.assertEqual(window.minimumSize().toTuple(), (820, 560))
         self.assertGreaterEqual(window.devicePixelRatioF(), 1)
         if expected := os.environ.get("SHAREVER_TEST_DPR"):
@@ -111,13 +114,12 @@ class WindowsUiTests(unittest.TestCase):
                 self.assertLessEqual(scroll.widget().minimumWidth(), scroll.viewport().width())
             self.assertEqual(window.sidebar.width(), 68 if width < 940 else 224)
 
-    def test_keyboard_navigation(self):
+    def test_mouse_first_with_the_shortcuts_kept(self):
         window = self.window
         self.assertTrue(QTest.qWaitForWindowActive(window))
-        window.nav[0].setFocus()
-        QTest.keyClick(window.nav[0], Qt.Key.Key_Tab)
-        self.assertIs(window.focusWidget(), window.nav[1])
-        QTest.keyClick(window.nav[1], Qt.Key.Key_Space)
+        # No keyboard navigation (András, build11): the sidebar takes no Tab; its shortcuts still work.
+        self.assertTrue(all(item.focusPolicy() == Qt.FocusPolicy.NoFocus for item in window.nav.values()))
+        QTest.mouseClick(window.nav[1], Qt.MouseButton.LeftButton)
         self.assertEqual(window.stack.currentIndex(), 1)
         QTest.keyClick(window, Qt.Key.Key_4, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(window.stack.currentIndex(), SETTINGS)  # Ctrl+N follows the sidebar order

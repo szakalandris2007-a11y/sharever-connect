@@ -6,6 +6,7 @@ fan their single callbacks out to Qt signals and turn raw evidence into words an
 
 import logging
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -180,8 +181,11 @@ class DeviceModel(QObject):
         if state is ConnectionState.LOST:
             return "Reconnecting", "Checking the connection to Sharever", "warning"
         if state is ConnectionState.RECONNECT:
-            return "Link again", "This PC needs to be linked again", "error"
-        return "Not linked", "Link this PC to your Sharever account", "neutral"
+            return "Sign in again", "This PC needs to sign in again", "error"
+        return "Not signed in", "Sign in to your Sharever account", "neutral"
+
+
+SPACE_FRESH_S = 15   # how old a shown free-space reading may get before it is read again (off the UI thread)
 
 
 class PreparationModel(QObject):
@@ -261,8 +265,32 @@ class PreparationModel(QObject):
                 return None
         return None
 
+    def free_bytes_shown(self, clock=time.monotonic):
+        """Free space for what the screens show (Hosting's meter, Diagnostics, Settings): the last reading at
+        once, read again on a worker thread when older than SPACE_FRESH_S (redesign phase 3: a sleeping or
+        network drive kept the UI thread waiting). Decisions (Download, a new folder) still use free_bytes()."""
+        root, now = self.jobs.root, clock()
+        cached = getattr(self, "_space", None)
+        if cached is None or cached[0] != root:
+            value = self.free_bytes()   # the first reading for this folder: needed now, once
+            self._space = (root, now, value)
+            return value
+        if now - cached[1] > SPACE_FRESH_S and not getattr(self, "_space_reading", False):
+            self._space_reading = True
+
+            def read():
+                try:
+                    value = self.free_bytes()
+                except Exception:   # noqa: BLE001 - shown as "unknown", never a crash on a worker thread
+                    value = None
+                self._space = (root, clock(), value)
+                self._space_reading = False
+
+            threading.Thread(target=read, name="free-space", daemon=True).start()
+        return cached[2]
+
     def storage_text(self):
-        free = self.free_bytes()
+        free = self.free_bytes_shown()
         suffix = f" · {size_text(free)} free" if free is not None else ""
         return f"{self.jobs.root}{suffix}"
 
@@ -483,6 +511,21 @@ class HostingView:
 
     def can_control(self):
         return self.running and self.evidence.phase in (Phase.READY, Phase.PLAYING, Phase.ATTENTION)
+
+    def sentence(self, now=None):
+        """The world running here in one line: "Running on this PC · 3 players · saved 2 min ago" ("" when
+        nothing runs here). Players and the last save only when Connect knows them."""
+        if not self.running:
+            return ""
+        word, _, _ = self.status()
+        parts = [{"Hosting": "Running on this PC"}.get(word, f"{word} on this PC")]
+        count = self.evidence.players
+        if word == "Hosting" and count is not None:
+            parts.append("nobody playing" if count == 0 else f"{count} player" + ("" if count == 1 else "s"))
+        saved = getattr(self.evidence, "saved_at", None)
+        if isinstance(saved, (int, float)) and saved > 0:
+            parts.append(f"saved {ago(saved, now).lower()}")
+        return " · ".join(parts)
 
     def players_text(self):
         count = self.evidence.players

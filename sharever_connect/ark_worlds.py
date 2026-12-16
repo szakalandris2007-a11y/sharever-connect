@@ -103,8 +103,10 @@ class World:
         return world
 
 
-def read_record(path, default=None):
-    _check_path(path)
+def read_record(path, default=None, checked=False):
+    """``checked``: the caller checked the path itself just now (its parents once for many records)."""
+    if not checked:
+        _check_path(path)
     try:
         with path.open("rb") as source:
             data = source.read(64 * 1024 + 1)

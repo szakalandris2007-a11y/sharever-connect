@@ -740,7 +740,7 @@ class HostingWiringTests(unittest.TestCase):
                 raise items
             return items
 
-        jobs = self.make(crew=crew, display_name=lambda: "Alex-PC")
+        jobs = self.make(crew=crew, display_name=lambda: "Andras-PC")
         return jobs, calls
 
     def wait_crew(self, jobs):
@@ -809,7 +809,7 @@ class HostingWiringTests(unittest.TestCase):
         self.assertEqual((jobs.crew_error, checks, records), ("", [], []))   # the first 401 is retried quietly
         jobs.refresh_crew_worlds(force=True)
         self.wait_crew(jobs)
-        self.assertIn("Link this PC", jobs.crew_error)
+        self.assertIn("Sign in", jobs.crew_error)
         self.assertEqual(checks, [1])  # the device session asks Sharever right away
         self.assertEqual(records, [(Event.CREW_WORLDS_FAILED, {"code": "unauthorized", "status": 401})])
         for error, words in ((BackendError("forbidden", 403), "didn’t let"),
@@ -860,7 +860,7 @@ class HostingWiringTests(unittest.TestCase):
         jobs.evidence = replace(jobs.evidence, process_running=True)
         jobs.device_linked(False)
         self.assertEqual(jobs.crew_worlds, [])
-        self.assertIn("Link this PC", jobs.crew_error)
+        self.assertIn("Sign in", jobs.crew_error)
         self.assertIn("keeps running", jobs.web_notice)
         self.assertIn("Save and stop", jobs.web_notice)
 
@@ -879,7 +879,7 @@ class HostingWiringTests(unittest.TestCase):
         self.join(jobs, self.friend(), ClientState.OPEN)
         self.process(jobs, lambda: jobs.evidence.network.guest is not None)
         network = jobs.evidence.network
-        self.assertEqual((network.host.world_name, network.host.host_name), ("Island Crew", "Alex-PC"))
+        self.assertEqual((network.host.world_name, network.host.host_name), ("Island Crew", "Andras-PC"))
         self.assertEqual((network.guest.world_name, network.guest.host_name), ("Bea's Island", "Bea"))
 
     def test_guest_names_fall_back_to_the_join_target_and_host_member(self):

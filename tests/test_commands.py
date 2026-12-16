@@ -437,8 +437,8 @@ class FailureDetail(unittest.TestCase):
 
         self.assertEqual(failure_detail(PrepareError("This world’s mods aren’t ready yet. Start the world again so Connect can download them.")),
                          "This world’s mods aren’t ready yet. Start the world again so Connect can download them.")
-        scrubbed = failure_detail(PrepareError(r"GameUserSettings.ini changed in C:\Users\Alex\x while 10.0.0.7 watched"))
-        self.assertNotIn("Alex", scrubbed)
+        scrubbed = failure_detail(PrepareError(r"GameUserSettings.ini changed in C:\Users\Kestrel\x while 10.0.0.7 watched"))
+        self.assertNotIn("Kestrel", scrubbed)
         self.assertNotIn("10.0.0.7", scrubbed)
         self.assertLessEqual(len(failure_detail(PrepareError("x" * 900))), 300)
         for other in (OSError(r"disk C:\secret"), ValueError("bad"), PrepareCancelled("stop"), PrepareError("")):

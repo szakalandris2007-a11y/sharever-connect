@@ -14,8 +14,8 @@ from sharever_connect import assistant
 from sharever_connect.assistant import (MAX_BODY, QUESTION_MAX, AssistantClient, allowed_link, build_context, clean_settings,
                                         log_tail, request_body, sanitize_context, scrub)
 
-NAMES = {"AlexPC", "Alex"}
-USER = "Alex"
+NAMES = {"KestrelPC", "Kestrel"}
+USER = "Kestrel"
 CONVERSATION = "0b5c6c5e-9a43-4d62-9e9b-1d1f0c2a7e11"
 SECRETS = [
     "ServerAdminPassword=hunter2secret", "ServerPassword=friendsonly", "SpectatorPassword=watchme",
@@ -23,13 +23,13 @@ SECRETS = [
     "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", "api-token: 9f8e7d6c5b4a39281706f5e4d3c2b1a0",
     "netd key 9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c", "steam 76561198012345678 joined",
     "mail me at someone.name@example.com", "from 192.168.1.23:7777", "peer 2001:db8:85a3::8a2e:370:7334",
-    "fe80::1%12", "C:\\Users\\Alex\\AppData\\Local\\Sharever", "D:/Games/ARK/ShooterGame",
-    "C:\\Program Files\\Sharever Connect\\x.exe", "\\\\NAS\\share\\saves", "/home/alex/.config/sharever",
-    "Hello from AlexPC", "user alex logged in",
+    "fe80::1%12", "C:\\Users\\Kestrel\\AppData\\Local\\Sharever", "D:/Games/ARK/ShooterGame",
+    "C:\\Program Files\\Sharever Connect\\x.exe", "\\\\NAS\\share\\saves", "/home/kestrel/.config/sharever",
+    "Hello from KestrelPC", "user kestrel logged in",
 ]
 LEAKS = ["hunter2secret", "friendsonly", "watchme", "27020", "shvd_", "shvc_", "eyJhbGci", "9f8e7d6c5b4a",
-         "76561198012345678", "example.com", "192.168", "2001:db8", "fe80", "Users\\Alex", "D:/Games",
-         "Program Files", "NAS", "/home/", "AlexPC", "alex"]
+         "76561198012345678", "example.com", "192.168", "2001:db8", "fe80", "Users\\Kestrel", "D:/Games",
+         "Program Files", "NAS", "/home/", "KestrelPC", "kestrel"]
 
 
 class Response(io.BytesIO):
@@ -92,7 +92,7 @@ class RedactionTests(unittest.TestCase):
         kept = clean_settings({"XPMultiplier": 2.5, "difficultyoffset": 1, "ServerAdminPassword": "x",
                                "ServerPassword": "y", "RCONPort": 27020, "RCONEnabled": True, "SessionName": "Mine",
                                "Port": 7777, "Message": "hi", "TamingSpeedMultiplier": "3",
-                               "HarvestAmountMultiplier": "C:\\Users\\Alex", "MadeUpKey": 1})
+                               "HarvestAmountMultiplier": "C:\\Users\\Kestrel", "MadeUpKey": 1})
         self.assertEqual(kept, {"XPMultiplier": 2.5, "DifficultyOffset": 1, "TamingSpeedMultiplier": "3"})
         many = {f"PerLevelStatsMultiplier_Player[{index}]": 1.0 for index in range(12)}
         self.assertLessEqual(len(clean_settings(many)), assistant.SETTINGS_LIMIT)
@@ -100,7 +100,7 @@ class RedactionTests(unittest.TestCase):
     def test_context_is_opt_in_redacted_allowlisted_and_bounded(self):
         info = {"appVersion": "0.3.0", "page": "hosting", "hostingState": "needs_attention",
                 "problemCode": "port_in_use", "firewall": "ok", "networkPath": "relay", "map": "TheIsland",
-                "modIds": ["731604991", "C:\\mods", *["123456"] * 80], "unknown": "C:\\Users\\Alex",
+                "modIds": ["731604991", "C:\\mods", *["123456"] * 80], "unknown": "C:\\Users\\Kestrel",
                 "settings": {"XPMultiplier": 2, "ServerAdminPassword": "hunter2secret"},
                 "logTail": "\n".join(SECRETS) + "x" * 20000}
         self.assertIsNone(build_context(info, False, NAMES))
@@ -136,7 +136,7 @@ class RedactionTests(unittest.TestCase):
         log = folder / "connect.jsonl"
         log.write_text("\n".join(json.dumps(line) for line in (
             {"at": "2026-12-05T12:00:00+00:00", "event": "app_started"},
-            {"at": "2026-12-05T12:01:00+00:00", "event": "secret_event", "detail": "C:\\Users\\Alex"},
+            {"at": "2026-12-05T12:01:00+00:00", "event": "secret_event", "detail": "C:\\Users\\Kestrel"},
             {"at": "2026-12-05T12:02:00+00:00", "event": "ark_join", "stage": "connected"})) + "\nnot json\n")
         self.assertEqual(log_tail(log, NAMES), "2026-12-05T12:00:00+00:00 app_started\n"
                                                "2026-12-05T12:02:00+00:00 ark_join connected")
@@ -157,14 +157,14 @@ class HelpPageRedactionTests(unittest.TestCase):
             self.assertFalse(allowed_link(url), url)
 
     def test_scrub_removes_every_identifying_thing(self):
-        text = (r"C:\Users\Alex\AppData\Local\Sharever\Connect\logs and C:\Program Files (x86)\Steam\steamapps "
-                r"and D:/Games/ARK/ShooterGame.exe and \\nas\share\saves\ark.zip and /home/alex/.config/x "
-                "and ~/ark/save mail me at alex.k+ark@example.co.uk, Steam 76561198012345678, "
+        text = (r"C:\Users\Kestrel\AppData\Local\Sharever\Connect\logs and C:\Program Files (x86)\Steam\steamapps "
+                r"and D:/Games/ARK/ShooterGame.exe and \\nas\share\saves\ark.zip and /home/kestrel/.config/x "
+                "and ~/ark/save mail me at kestrel.k+ark@example.co.uk, Steam 76561198012345678, "
                 "lan 192.168.1.20:7777, wan 84.2.3.4, v6 2001:db8:85a3::8a2e:370:7334 and fe80::1%eth0 "
                 "and 2001:0db8:0000:0000:0000:ff00:0042:8329, token shvd_AbCdEf1234567890_xyz, "
-                "header Bearer abc.def.ghi, user ALEX said hi")
+                "header Bearer abc.def.ghi, user KESTREL said hi")
         clean = scrub(text, USER)
-        for leak in ("Users", "Alex", "alex", "ALEX", "Program Files", "steamapps", "ShooterGame", "nas",
+        for leak in ("Users", "Kestrel", "kestrel", "KESTREL", "Program Files", "steamapps", "ShooterGame", "nas",
                      "share", ".config", "example.co.uk", "76561198012345678", "192.168", "84.2.3.4", "2001:",
                      "fe80", "8a2e", "shvd_", "abc.def", "AppData", "D:/Games", "~/ark"):
             self.assertNotIn(leak, clean, leak)
@@ -181,8 +181,8 @@ class HelpPageRedactionTests(unittest.TestCase):
         settings = {"DifficultyOffset": 1.0, "XPMultiplier": 2, "AllowThirdPersonPlayer": True,
                     "ServerAdminPassword": "hunter2", "ServerPassword": "pw", "SpectatorPassword": "pw",
                     "RCONPort": 27020, "RCONEnabled": True, "MyApiKey": "k", "AuthToken": "t", "ClientSecret": "s",
-                    "SessionName": "Alex world", "AltSaveDirectoryName": "x", "SomethingMadeUp": 1,
-                    "HarvestAmountMultiplier": "C:\\Users\\Alex", "MaxPlayers": [1], 5: 1}
+                    "SessionName": "Kestrel world", "AltSaveDirectoryName": "x", "SomethingMadeUp": 1,
+                    "HarvestAmountMultiplier": "C:\\Users\\Kestrel", "MaxPlayers": [1], 5: 1}
         clean = clean_settings(settings, USER)
         self.assertEqual(set(clean), {"DifficultyOffset", "XPMultiplier", "AllowThirdPersonPlayer"})
         # The engine is stricter than the page was: a setting that isn't a plain number or switch is dropped.
@@ -194,9 +194,9 @@ class HelpPageRedactionTests(unittest.TestCase):
                 "problemCode": "hosting_needs_attention", "firewall": "declined", "networkPath": "relay",
                 "map": "TheIsland", "modIds": ["731604991", "evil", "1" * 20] + [str(10 ** 6 + i) for i in range(80)],
                 "settings": {"XPMultiplier": 2, "ServerPassword": "x"},
-                "logTail": "2026-12-05T12:00:00+00:00 app_started C:\\Users\\Alex\\x 10.0.0.2",
-                "worldName": "Alex's base", "username": "Alex", "deviceToken": "shvd_secret123456",
-                "ip": "10.0.0.2", "path": "C:\\Users\\Alex"}
+                "logTail": "2026-12-05T12:00:00+00:00 app_started C:\\Users\\Kestrel\\x 10.0.0.2",
+                "worldName": "Kestrel's base", "username": "Kestrel", "deviceToken": "shvd_secret123456",
+                "ip": "10.0.0.2", "path": "C:\\Users\\Kestrel"}
         self.assertIsNone(build_context(info, False, USER))
         context = build_context(info, True, USER)
         self.assertEqual(set(context), {"appVersion", "page", "hostingState", "problemCode", "firewall",
@@ -206,7 +206,7 @@ class HelpPageRedactionTests(unittest.TestCase):
         self.assertEqual(len(context["world"]["modIds"]), assistant.MOD_LIMIT)
         self.assertNotIn("evil", context["world"]["modIds"])
         dumped = json.dumps(context)
-        for leak in ("Alex", "10.0.0.2", "shvd_", "Users", "base"):
+        for leak in ("Kestrel", "10.0.0.2", "shvd_", "Users", "base"):
             self.assertNotIn(leak, dumped, leak)
         odd = build_context({"appVersion": "evil string", "page": "C:\\x", "hostingState": "hacked",
                              "firewall": "open", "networkPath": "10.0.0.1", "problemCode": "Bad Code!",
@@ -218,7 +218,7 @@ class HelpPageRedactionTests(unittest.TestCase):
             path = Path(folder) / "connect.jsonl"
             lines = [{"at": "2026-12-05T12:00:00+00:00", "event": "app_started"},
                      {"at": "2026-12-05T12:01:00+00:00", "event": "ark_join", "attempt": "ab" * 16, "stage": "checking"},
-                     {"at": "2026-12-05T12:02:00+00:00", "event": "made_up", "detail": "C:\\Users\\Alex"},
+                     {"at": "2026-12-05T12:02:00+00:00", "event": "made_up", "detail": "C:\\Users\\Kestrel"},
                      {"at": "2026-12-05T12:03:00+00:00", "event": "device_connected", "token": "shvd_x1234567890",
                       "ip": "10.1.2.3"},
                      "not json"]
@@ -364,8 +364,8 @@ class HostingJobsAskTests(unittest.TestCase):
         config.mkdir(parents=True)
         (config / "GameUserSettings.ini").write_text(
             "[ServerSettings]\nServerAdminPassword=hunter2\nServerPassword=friends\nRCONPort=27020\n"
-            "XPMultiplier=2.5\nSessionName=Alex world\nDifficultyOffset=1\nDifficultyOffset=2\n"
-            "HarvestAmountMultiplier=C:\\Users\\Alex\n[SessionSettings]\nPort=7777\n", encoding="utf-8")
+            "XPMultiplier=2.5\nSessionName=Kestrel world\nDifficultyOffset=1\nDifficultyOffset=2\n"
+            "HarvestAmountMultiplier=C:\\Users\\Kestrel\n[SessionSettings]\nPort=7777\n", encoding="utf-8")
         (config / "Game.ini").write_bytes(b"\xef\xbb\xbf[/script/shootergame.shootergamemode]\r\n"
                                           b"bAllowCustomRecipes=True\r\n")
         jobs.engine.worlds = {"k": SimpleNamespace(server=install / "server")}

@@ -136,11 +136,10 @@ class PageTests(unittest.TestCase):
         self.addCleanup(self.screens.doCleanups)
         window = self.screens.make(IDLE)
         window.guide.close_guide()
-        from sharever_connect.components import Collapsible
         from sharever_connect.views.common import SETTINGS as page
-        for folded in window.views[page].findChildren(Collapsible):
-            if folded.header.text() == "Help and about":
-                folded.header.setChecked(True)   # the open-source rows sit in Settings › More
+        window.views[page].resize(1200, 3600)
+        for group in window.views[page].groups.values():   # round 2: the groups start closed
+            group.set_expanded(True, animate=False)
         return window
 
     def check(self, page, rows):
@@ -164,7 +163,7 @@ class PageTests(unittest.TestCase):
         page = window.views[SETTINGS]
         titles = [row.title.text() for row in page.findChildren(SettingRow) if row.isVisibleTo(page)]
         start = titles.index("Source code")
-        self.assertEqual(titles[start - 1], "Release notes")
+        self.assertEqual(titles[start - 1], "What's new")   # the last row of App and updates
         self.assertEqual(titles[start:start + 3], TITLES)
 
     def test_about_titles_are_not_repeated(self):

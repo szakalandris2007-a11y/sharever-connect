@@ -1,0 +1,2323 @@
+{
+ "labelsVersion": 1,
+ "source": {
+  "url": "https://ark.wiki.gg/wiki/Server_configuration",
+  "retrieved": "2026-12-03"
+ },
+ "settings": {
+  "AdminLogging": {
+   "label": "Admin Logging",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, logs all admin commands to in-game chat."
+  },
+  "AllowAnyoneBabyImprintCuddle": {
+   "label": "Allow Anyone Baby Imprint Cuddle",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "If `True`, allows anyone to \"take care\" of a baby creatures (cuddle etc.), not just whomever imprinted on it."
+  },
+  "AllowCaveBuildingPvE": {
+   "label": "Allow Cave Building PvE",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, allows building in caves when PvE mode is also enabled. Note: no more working in command-line options before patch 241.5."
+  },
+  "AllowCaveBuildingPvP": {
+   "label": "Allow Cave Building PvP",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `False`, prevents building in caves when PvP mode is also enabled."
+  },
+  "AllowCrateSpawnsOnTopOfStructures": {
+   "label": "Allow Crate Spawns On Top Of Structures",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "If `True`, allows from-the-air Supply Crates to appear on top of Structures, rather than being prevented by Structures."
+  },
+  "AllowFlyerCarryPvE": {
+   "label": "Allow Flyer Carry PvE",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `True`, allows flying creatures to pick up wild creatures in PvE."
+  },
+  "AllowFlyingStaminaRecovery": {
+   "label": "Allow Flying Stamina Recovery",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, allows server to recover Stamina when standing on a Flyer."
+  },
+  "AllowHideDamageSourceFromLogs": {
+   "label": "Allow Hide Damage Source From Logs",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `False`, shows the damage sources in tribe logs."
+  },
+  "AllowHitMarkers": {
+   "label": "Allow Hit Markers",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `False`, disables optional markers for ranged attacks."
+  },
+  "AllowIntegratedSPlusStructures": {
+   "label": "Allow Integrated S Plus Structures",
+   "category": "Structures",
+   "tier": "all",
+   "help": "False`, disables all of the new S+ structures (intended mainly for letting unofficial servers that want to keep using the S+ mod version to keep using that without a ton of extra duplicate structures)."
+  },
+  "AllowMultipleAttachedC4": {
+   "label": "Allow Multiple Attached C4",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, allows to attach more than one C4 per creature."
+  },
+  "AllowRaidDinoFeeding": {
+   "label": "Allow Raid Dino Feeding",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `True`, allows Titanosaurs to be permanently tamed (namely allow them to be fed). Note: in The Island only spawns a maximum of 3 Titanosaurs, so 3 tamed ones should ultimately block any more ones from spawning."
+  },
+  "AllowSharedConnections": {
+   "label": "Allow Shared Connections",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, allows family sharing players to connect to the server."
+  },
+  "AllowTekSuitPowersInGenesis": {
+   "label": "Allow Tek Suit Powers In Genesis",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, enables TEK suit powers in Genesis: Part 1."
+  },
+  "AllowThirdPersonPlayer": {
+   "label": "Allow third person",
+   "category": "Players",
+   "tier": "quick",
+   "help": "If `False`, disables third person camera allowed by default on all dedicated servers."
+  },
+  "AlwaysAllowStructurePickup": {
+   "label": "Always Allow Structure Pickup",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True` disables the timer on the quick pick-up system."
+  },
+  "AlwaysNotifyPlayerLeft": {
+   "label": "Always Notify Player Left",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `True`, players will always get notified if someone leaves the server"
+  },
+  "AutoDestroyDecayedDinos": {
+   "label": "Auto Destroy Decayed Dinos",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, auto-destroys claimable decayed tames on load, rather than have them remain around as claimable. Note: after patch 273.691, in PvE mode the tame auto-unclaim after decay period has been disabled in official PvE."
+  },
+  "AutoDestroyOldStructuresMultiplier": {
+   "label": "Auto Destroy Old Structures Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Allows auto-destruction of structures only after sufficient \"no nearby tribe\" time has passed (defined as a multiplier of the Allow Claim period). To enable it, set it to 1.0. Useful for servers to clear off abandoned structures automati…"
+  },
+  "AutoSavePeriodMinutes": {
+   "label": "Auto Save Period Minutes",
+   "category": "Server",
+   "tier": "all",
+   "help": "Set interval for automatic saves. Setting this to 0 will cause constant saving."
+  },
+  "bForceCanRideFliers": {
+   "label": "Force Can Ride Fliers",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, allows flyers to be used on maps where they normally are disabled. Note: if you set it to `False` it will disable flyers on any map."
+  },
+  "ClampItemSpoilingTimes": {
+   "label": "Clamp Item Spoiling Times",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, clamps all spoiling times to the items' maximum spoiling times. Useful if any infinite-spoiling exploits were used on the server and you wish to clean them up. Could potentially cause issues with mods that alter spoiling time,…"
+  },
+  "ClampItemStats": {
+   "label": "Clamp Item Stats",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, enables stats clamping for items. See ItemStatClamps for more info."
+  },
+  "ClampResourceHarvestDamage": {
+   "label": "Clamp Resource Harvest Damage",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, limit the damage caused by a tame to a resource on harvesting based on resource remaining health. Note: enabling this setting may result in sensible resource harvesting reduction using high damage tools or creatures."
+  },
+  "DayCycleSpeedScale": {
+   "label": "Day cycle speed",
+   "category": "World",
+   "tier": "quick",
+   "help": "Specifies the scaling factor for the passage of time in the ARK, controlling how often day changes to night and night changes to day. The default value `1` provides the same cycle speed as the single player experience (and the official p…",
+   "suggested": [
+    0.1,
+    5,
+    0.05
+   ]
+  },
+  "DayTimeSpeedScale": {
+   "label": "Day Time Speed Scale",
+   "category": "World",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the passage of time in the ARK during the day. This value determines the length of each day, relative to the length of each night (as specified by `NightTimeSpeedScale`). Lowering this value increases the…"
+  },
+  "DestroyUnconnectedWaterPipes": {
+   "label": "Destroy Unconnected Water Pipes",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, after two days real-time the pipes will auto-destroy if unconnected to any non-pipe (directly or indirectly) and no allied player is nearby."
+  },
+  "DifficultyOffset": {
+   "label": "Difficulty offset",
+   "category": "World",
+   "tier": "quick",
+   "help": "Specifies the difficulty level.",
+   "suggested": [
+    0,
+    1,
+    0.05
+   ]
+  },
+  "DinoCharacterFoodDrainMultiplier": {
+   "label": "Dino Character Food Drain Multiplier",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for creatures' food consumption. Higher values increase food consumption (creatures get hungry faster). It also affects the taming-times."
+  },
+  "DinoCharacterHealthRecoveryMultiplier": {
+   "label": "Dino Character Health Recovery Multiplier",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for creatures' health recovery. Higher values increase the recovery rate (creatures heal faster)."
+  },
+  "DinoCharacterStaminaDrainMultiplier": {
+   "label": "Dino Character Stamina Drain Multiplier",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for creatures' stamina consumption. Higher values increase stamina consumption (creatures get tired faster)."
+  },
+  "DinoCountMultiplier": {
+   "label": "Dino Count Multiplier",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for creature spawns. Higher values increase the number of creatures spawned throughout the ARK."
+  },
+  "DinoDamageMultiplier": {
+   "label": "Dino Damage Multiplier",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the damage wild creatures deal with their attacks. The default value `1` provides normal damage. Higher values increase damage. Lower values decrease it."
+  },
+  "DinoResistanceMultiplier": {
+   "label": "Dino Resistance Multiplier",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the resistance to damage wild creatures receive when attacked. The default value `1` provides normal damage. Higher values decrease resistance, increasing damage per attack. Lower values increase it, redu…"
+  },
+  "DisableDinoDecayPvE": {
+   "label": "Disable Dino Decay PvE",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, disables the creature decay in PvE mode. Note: after patch 273.691, in PvE mode the creature auto-unclaim after decay period has been disabled."
+  },
+  "DisableImprintDinoBuff": {
+   "label": "Disable Imprint Dino Buff",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "If `True`, disables the creature imprinting player Stat Bonus. Where whomever specifically imprinted on the creature, and raised it to have an Imprinting Quality, gets extra Damage/Resistance buff."
+  },
+  "DisablePvEGamma": {
+   "label": "Disable PvE Gamma",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, prevents use of console command \"gamma\" in PvE mode."
+  },
+  "DisableStructureDecayPvE": {
+   "label": "Disable Structure Decay PvE",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, disables the gradual auto-decay of player structures."
+  },
+  "DisableWeatherFog": {
+   "label": "Disable Weather Fog",
+   "category": "World",
+   "tier": "all",
+   "help": "If `True`, disables fog."
+  },
+  "DontAlwaysNotifyPlayerJoined": {
+   "label": "Dont Always Notify Player Joined",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `True`, globally disables player joins notifications."
+  },
+  "EnableExtraStructurePreventionVolumes": {
+   "label": "Enable Extra Structure Prevention Volumes",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, disables building in specific resource-rich areas, in particular setup on The Island around the major mountains."
+  },
+  "EnablePvPGamma": {
+   "label": "Enable PvP Gamma",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, allows use of console command \"gamma\" in PvP mode."
+  },
+  "ExtinctionEventTimeInterval": {
+   "label": "Extinction Event Time Interval",
+   "category": "Server",
+   "tier": "advanced",
+   "help": "Used to enable the _extinction mode_ ( ARKpocalypse \"Game Modes\")). The number is the time in seconds. Use 2592000 value for 30 days."
+  },
+  "FastDecayUnsnappedCoreStructures": {
+   "label": "Fast Decay Unsnapped Core Structures",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, unsnapped foundations/pillars/fences/Tek Dedicated Storage will decay after the time stated by `FastDecayInterval` in _Game.ini_ (default is 12 hours). Before 259.0, it set the decay time for such structures straight to 5 time…"
+  },
+  "ForceAllStructureLocking": {
+   "label": "Force All Structure Locking",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, will default lock all structures."
+  },
+  "globalVoiceChat": {
+   "label": "Global Voice Chat",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, voice chat turns global."
+  },
+  "HarvestAmountMultiplier": {
+   "label": "Harvest amount",
+   "category": "Loot & crafting",
+   "tier": "quick",
+   "help": "Specifies the scaling factor for yields from all harvesting activities (chopping down trees, picking berries, carving carcasses, mining rocks, etc.). Higher values increase the amount of materials harvested with each strike.",
+   "suggested": [
+    0.1,
+    20,
+    0.1
+   ]
+  },
+  "HarvestHealthMultiplier": {
+   "label": "Harvest Health Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the \"health\" of items that can be harvested (trees, rocks, carcasses, etc.). Higher values increase the amount of damage (i.e., \"number of strikes\") such objects can withstand before being destroyed, whic…"
+  },
+  "IgnoreLimitMaxStructuresInRangeTypeFlag": {
+   "label": "Ignore Limit Max Structures In Range Type Flag",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, removes the limit of 150 decorative structures (flags, signs, dermis etc.)."
+  },
+  "ItemStackSizeMultiplier": {
+   "label": "Item Stack Size Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Allow increasing or decreasing global item stack size, this means all default stack sizes will be multiplied by the value given (excluding items that have a stack size of 1 by default)."
+  },
+  "KickIdlePlayersPeriod": {
+   "label": "Kick Idle Players Period",
+   "category": "Players",
+   "tier": "all",
+   "help": "Time in seconds after which characters that have not moved or interacted will be kicked (if -EnableIdlePlayerKick as command line parameter is set). Note: although at code level it is defined as a floating-point number, it is suggested t…"
+  },
+  "MaxGateFrameOnSaddles": {
+   "label": "Max Gate Frame On Saddles",
+   "category": "Server",
+   "tier": "all",
+   "help": "Defines the maximum amount of gateways allowed on platform saddles. A value of 2 would prevent players from placing more than 2 gateways on their platform saddles (used in Official PvP servers). This setting is not retroactive, meaning e…"
+  },
+  "MaxHexagonsPerCharacter": {
+   "label": "Max Hexagons Per Character",
+   "category": "Players",
+   "tier": "all",
+   "help": "Sets the max amount of Hexagon a Character can accumulate. Official set it to 2500000."
+  },
+  "MaxPersonalTamedDinos": {
+   "label": "Max Personal Tamed Dinos",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Sets a per-tribe creature tame limit (500 on official PvE servers, 300 in official PvP servers). The default value of 0 disables such limit."
+  },
+  "MaxPlatformSaddleStructureLimit": {
+   "label": "Max Platform Saddle Structure Limit",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Changes the maximum number of platformed-creatures/rafts allowed on the ARK (a potential performance cost). Example: `MaxPlatformSaddleStructureLimit=10` would only allow 10 platform saddles/rafts across the entire ARK."
+  },
+  "MaxTamedDinos": {
+   "label": "Max Tamed Dinos",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Sets the maximum number of tame creatures on a server, this is a global cap. Note: although at code level it is defined as a floating-point number, it is suggested to use an integer instead."
+  },
+  "MaxTributeCharacters": {
+   "label": "Max Tribute Characters",
+   "category": "Players",
+   "tier": "all",
+   "help": "Slots for uploaded characters. Any value less than default will be reverted. Note: rising it may corrupt player/cluster data and lead to lose of all stored characters."
+  },
+  "MaxTributeDinos": {
+   "label": "Max Tribute Dinos",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Slots for uploaded creatures. Any value less than default will be reverted. Note: Some player claimed maximum 273 to be safe cap and more will corrupt profile/cluster and lead to lose of all stored creatures but it need to be checked"
+  },
+  "MaxTributeItems": {
+   "label": "Max Tribute Items",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Slots for uploaded items and resources. Any value less than default will be reverted. Note: Some player claimed maximum 154 to be safe cap and more will corrupt profile/cluster and lead to lose of all stored items and resources but it ne…"
+  },
+  "NightTimeSpeedScale": {
+   "label": "Night Time Speed Scale",
+   "category": "World",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the passage of time in the ARK during night time. This value determines the length of each night, relative to the length of each day (as specified by `DayTimeSpeedScale`) Lowering this value increases the…"
+  },
+  "NonPermanentDiseases": {
+   "label": "Non Permanent Diseases",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, makes permanent diseases not permanent. Players will lose them if on re-spawn."
+  },
+  "NPCNetworkStasisRangeScalePlayerCountStart": {
+   "label": "NPC Network Stasis Range Scale Player Count Start",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "Minimum number of online players when the NPC Network Stasis Range Scale override is enabled (requires inputting into INI, not command line). Used to override the NPC Network Stasis Range Scale (to scale server performance for more playe…"
+  },
+  "NPCNetworkStasisRangeScalePlayerCountEnd": {
+   "label": "NPC Network Stasis Range Scale Player Count End",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "Maximum number of online players when `NPCNetworkStasisRangeScalePercentEnd` is reached (requires inputting into INI, not command line). Used to override the NPC Network Stasis Range Scale (to scale server performance for more player), o…"
+  },
+  "NPCNetworkStasisRangeScalePercentEnd": {
+   "label": "NPC Network Stasis Range Scale Percent End",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "The Maximum scale percentage used when `NPCNetworkStasisRangeScalePlayerCountEnd` is reached (requires inputting into INI, not command line). Used to override the NPC Network Stasis Range Scale (to scale server performance for more playe…"
+  },
+  "OnlyAutoDestroyCoreStructures": {
+   "label": "Only Auto Destroy Core Structures",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, prevents any non-core/non-foundation structures from auto-destroying (however they'll still get auto-destroyed if a floor that they're on gets auto-destroyed). Official PvE Servers used this option."
+  },
+  "OnlyDecayUnsnappedCoreStructures": {
+   "label": "Only Decay Unsnapped Core Structures",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, only unsnapped core structures will decay. Useful for eliminating lone pillar/foundation spam."
+  },
+  "OverrideOfficialDifficulty": {
+   "label": "Override Official Difficulty",
+   "category": "World",
+   "tier": "all",
+   "help": "Allows you to override the default server difficulty level of 4 with 5 to match the new official server difficulty level. Default value of 0.0 disables the override. A value of 5.0 will allow common creatures to spawn up to level 150. Or…"
+  },
+  "OverrideStructurePlatformPrevention": {
+   "label": "Override Structure Platform Prevention",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, turrets becomes be buildable and functional on platform saddles. Since 247.999 applies on spike structure too. Note: despite patch notes, in _ShooterGameServer_ it's coded _OverrideStructurePlatformPrevention_ with two _r_."
+  },
+  "OxygenSwimSpeedStatMultiplier": {
+   "label": "Oxygen Swim Speed Stat Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Use this to set how swim speed is multiplied by level spent in oxygen. The value was reduced by 80% in 256.0."
+  },
+  "PerPlatformMaxStructuresMultiplier": {
+   "label": "Per Platform Max Structures Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Higher value increases (from a percentage scale) max number of items place-able on saddles and rafts."
+  },
+  "PersonalTamedDinosSaddleStructureCost": {
+   "label": "Personal Tamed Dinos Saddle Structure Cost",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Determines the amount of \"tame creature slots\" a platform saddle (with structures) will use towards the tribe tame creature limit."
+  },
+  "PlatformSaddleBuildAreaBoundsMultiplier": {
+   "label": "Platform Saddle Build Area Bounds Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Increasing the number allows structures being placed further away from the platform."
+  },
+  "PlayerCharacterFoodDrainMultiplier": {
+   "label": "Player Character Food Drain Multiplier",
+   "category": "Players",
+   "tier": "all",
+   "help": "Specifies the scaling factor for player characters' food consumption. Higher values increase food consumption (player characters get hungry faster)."
+  },
+  "PlayerCharacterHealthRecoveryMultiplier": {
+   "label": "Player Character Health Recovery Multiplier",
+   "category": "Players",
+   "tier": "all",
+   "help": "Specifies the scaling factor for player characters' health recovery. Higher values increase the recovery rate (player characters heal faster)."
+  },
+  "PlayerCharacterStaminaDrainMultiplier": {
+   "label": "Player Character Stamina Drain Multiplier",
+   "category": "Players",
+   "tier": "all",
+   "help": "Specifies the scaling factor for player characters' stamina consumption. Higher values increase stamina consumption (player characters get tired faster)."
+  },
+  "PlayerCharacterWaterDrainMultiplier": {
+   "label": "Player Character Water Drain Multiplier",
+   "category": "Players",
+   "tier": "all",
+   "help": "Specifies the scaling factor for player characters' water consumption. Higher values increase water consumption (player characters get thirsty faster)."
+  },
+  "PlayerDamageMultiplier": {
+   "label": "Player Damage Multiplier",
+   "category": "Players",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the damage players deal with their attacks. The default value `1` provides normal damage. Higher values increase damage. Lower values decrease it."
+  },
+  "PlayerResistanceMultiplier": {
+   "label": "Player Resistance Multiplier",
+   "category": "Players",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the resistance to damage players receive when attacked. The default value `1` provides normal damage. Higher values decrease resistance, increasing damage per attack. Lower values increase it, reducing da…"
+  },
+  "PreventDiseases": {
+   "label": "Prevent Diseases",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, completely diseases on the server. Thus far just Swamp Fever."
+  },
+  "PreventMateBoost": {
+   "label": "Prevent Mate Boost",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, disables creature mate boosting."
+  },
+  "PreventOfflinePvP": {
+   "label": "Prevent Offline PvP",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, enables the Offline Raiding Prevention (ORP). When all tribe members are logged off, tribe characters, creature and structures become invulnerable. Creature starvation still applies, moreover, characters and creature can still…"
+  },
+  "PreventOfflinePvPInterval": {
+   "label": "Prevent Offline PvP Interval",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "Seconds to wait before a ORP becomes active for tribe/players and relative creatures/structures (10 seconds in official PvE servers). Note: although at code level it is defined as a floating-point number, it is suggested to use an intege…"
+  },
+  "PreventSpawnAnimations": {
+   "label": "Prevent Spawn Animations",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "If `True`, player characters (re)spawn without the wake-up animation."
+  },
+  "PreventTribeAlliances": {
+   "label": "Prevent Tribe Alliances",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `True`, prevents tribes from creating Alliances."
+  },
+  "ProximityChat": {
+   "label": "Proximity Chat",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, only players near each other can see their chat messages"
+  },
+  "PvEAllowStructuresAtSupplyDrops": {
+   "label": "PvE Allow Structures At Supply Drops",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, allows building near supply drop points in PvE mode."
+  },
+  "PvEDinoDecayPeriodMultiplier": {
+   "label": "PvE Dino Decay Period Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Creature PvE auto-decay time multiplier. Requires `DisableDinoDecayPvE=false` in GameUserSettings.ini or `?DisableDinoDecayPvE=false` in command line to work."
+  },
+  "PvEStructureDecayPeriodMultiplier": {
+   "label": "PvE Structure Decay Period Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for structures decay times, e.g.: setting it at 2.0 will double all structure decay times, while setting at 0.5 will halve the timers. Note: despite the name, works in both PvP and PvE modes when structure de…"
+  },
+  "PvPDinoDecay": {
+   "label": "PvP Dino Decay",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, enables creatures' decay in PvP while the Offline Raid Prevention is active."
+  },
+  "PvPStructureDecay": {
+   "label": "PvP Structure Decay",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, enables structures decay on PvP servers while the Offline Raid Prevention is active."
+  },
+  "RaidDinoCharacterFoodDrainMultiplier": {
+   "label": "Raid Dino Character Food Drain Multiplier",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Affects how quickly the food drains on such \"raid dinos\" (e.g.: Titanosaurus)"
+  },
+  "RandomSupplyCratePoints": {
+   "label": "Random Supply Crate Points",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, supply drops are in random locations. Note: This setting is known to cause artifacts becoming inaccessible on Ragnarok if active."
+  },
+  "ResourcesRespawnPeriodMultiplier": {
+   "label": "Resource respawn period",
+   "category": "Loot & crafting",
+   "tier": "quick",
+   "help": "Specifies the scaling factor for the re-spawn rate for resource nodes (trees, rocks, bushes, etc.). Lower values cause nodes to re-spawn more frequently.",
+   "suggested": [
+    0.1,
+    5,
+    0.1
+   ]
+  },
+  "ServerAutoForceRespawnWildDinosInterval": {
+   "label": "Server Auto Force Respawn Wild Dinos Interval",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "Force re-spawn of all wild creatures on server restart afters the value set in seconds. Default value of 0.0 disables it. Useful to prevent certain creature species (like the Basilo and Spino) from becoming depopulated on long running se…"
+  },
+  "ServerCrosshair": {
+   "label": "Show crosshair",
+   "category": "Server",
+   "tier": "quick",
+   "help": "If `False`, disables the Crosshair on your server."
+  },
+  "ServerForceNoHUD": {
+   "label": "Server Force No HUD",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, HUD is always disabled for non-tribe owned NPCs."
+  },
+  "ServerHardcore": {
+   "label": "Server Hardcore",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, enables Hardcore mode (player characters revert to level 1 upon death)"
+  },
+  "serverPVE": {
+   "label": "Player vs environment only",
+   "category": "PvP & rules",
+   "tier": "quick",
+   "help": "If `True`, disables PvP and enables PvE"
+  },
+  "ShowFloatingDamageText": {
+   "label": "Show Floating Damage Text",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, enables RPG-style popup damage text mode."
+  },
+  "ShowMapPlayerLocation": {
+   "label": "Show own location on map",
+   "category": "Players",
+   "tier": "quick",
+   "help": "If `False`, hides each player their own precise position when they view their map."
+  },
+  "StructureDamageMultiplier": {
+   "label": "Structure Damage Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the damage structures deal with their attacks (i.e., spiked walls). Higher values increase damage. Lower values decrease it."
+  },
+  "StructurePickupHoldDuration": {
+   "label": "Structure Pickup Hold Duration",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Specifies the quick pick-up hold duration, a value of `0` results in instant pick-up."
+  },
+  "StructurePickupTimeAfterPlacement": {
+   "label": "Structure Pickup Time After Placement",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Amount of time in seconds after placement that quick pick-up is available."
+  },
+  "StructurePreventResourceRadiusMultiplier": {
+   "label": "Structure Prevent Resource Radius Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Same as `ResourceNoReplenishRadiusStructures` in _Game.ini_. If both settings are set both multiplier will be applied. Can be useful when cannot change the _Game.ini_ file as it works as a command line option too."
+  },
+  "StructureResistanceMultiplier": {
+   "label": "Structure Resistance Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the resistance to damage structures receive when attacked. The default value `1` provides normal damage. Higher values decrease resistance, increasing damage per attack. Lower values increase it, reducing…"
+  },
+  "TamedDinoDamageMultiplier": {
+   "label": "Tamed Dino Damage Multiplier",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the damage tame creatures deal with their attacks. The default value `1` provides normal damage. Higher values increase damage. Lower values decrease it."
+  },
+  "TamedDinoResistanceMultiplier": {
+   "label": "Tamed Dino Resistance Multiplier",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Specifies the scaling factor for the resistance to damage tame creatures receive when attacked. The default value `1` provides normal damage. Higher values decrease resistance, increasing damage per attack. Lower values increase it, redu…"
+  },
+  "TamingSpeedMultiplier": {
+   "label": "Taming speed",
+   "category": "Taming",
+   "tier": "quick",
+   "help": "Specifies the scaling factor for creature taming speed. Higher values make taming faster.",
+   "suggested": [
+    0.1,
+    20,
+    0.1
+   ]
+  },
+  "TheMaxStructuresInRange": {
+   "label": "The Max Structures In Range",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Specifies the maximum number of structures that can be constructed within a certain (currently hard-coded) range. Replaces the old value `NewMaxStructuresInRange`"
+  },
+  "TribeLogDestroyedEnemyStructures": {
+   "label": "Tribe Log Destroyed Enemy Structures",
+   "category": "Structures",
+   "tier": "all",
+   "help": "By default, enemy structure destruction (for the victim tribe) is not displayed in the tribe Logs, set this to true to enable it."
+  },
+  "TribeNameChangeCooldown": {
+   "label": "Tribe Name Change Cooldown",
+   "category": "Players",
+   "tier": "all",
+   "help": "Cool-down, in minutes, in between tribe name changes. Official server use a value of 172800.0 (2 days)."
+  },
+  "UseFjordurTraversalBuff": {
+   "label": "Use Fjordur Traversal Buff",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, enables the biome teleport in Fjordur when holding `R` (enabled in official PvE servers)."
+  },
+  "UseOptimizedHarvestingHealth": {
+   "label": "Use Optimized Harvesting Health",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, enables a server harvesting optimization with high `HarvestAmountMultiplier` (but less rare items). Note: on ARK: Survival Evolved it's suggested to enable this option if harvesting with Tek Stryder causes lag spikes."
+  },
+  "XPMultiplier": {
+   "label": "Experience rate",
+   "category": "Engrams & progression",
+   "tier": "quick",
+   "help": "Specifies the scaling factor for the experience received by players, tribes and tames for various actions. The default value `1` provides the same amounts of experience as in the single player experience (and official public servers). Hi…",
+   "suggested": [
+    0.1,
+    20,
+    0.1
+   ]
+  },
+  "CrossARKAllowForeignDinoDownloads": {
+   "label": "Cross ARK Allow Foreign Dino Downloads",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `True`, enables non-native creatures tribute download on Aberration."
+  },
+  "MinimumDinoReuploadInterval": {
+   "label": "Minimum Dino Reupload Interval",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Number of seconds cool-down between allowed creature re-uploads (43200 on official Servers which is 12 hours)."
+  },
+  "noTributeDownloads": {
+   "label": "No Tribute Downloads",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, prevents CrossArk-data downloads in Cross-ARK Data Transfer."
+  },
+  "PreventDownloadDinos": {
+   "label": "Prevent Download Dinos",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `True`, prevents creatures download from ARK Data in Cross-ARK Data Transfer."
+  },
+  "PreventDownloadItems": {
+   "label": "Prevent Download Items",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, prevents items download from ARK Data in Cross-ARK Data Transfer."
+  },
+  "PreventDownloadSurvivors": {
+   "label": "Prevent Download Survivors",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, prevents survivors download from ARK Data in Cross-ARK Data Transfer."
+  },
+  "PreventUploadDinos": {
+   "label": "Prevent Upload Dinos",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `True`, prevents creatures upload to ARK Data in Cross-ARK Data Transfer."
+  },
+  "PreventUploadItems": {
+   "label": "Prevent Upload Items",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, prevents items upload to ARK Data in Cross-ARK Data Transfer."
+  },
+  "PreventUploadSurvivors": {
+   "label": "Prevent Upload Survivors",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, prevents survivors upload to ARK Data in Cross-ARK Data Transfer."
+  },
+  "TributeCharacterExpirationSeconds": {
+   "label": "Tribute Character Expiration Seconds",
+   "category": "Players",
+   "tier": "all",
+   "help": "Set in seconds the expiration timer for uploaded survivors in ARK Data. With default or negative values there is no expiration time. Check Cross-ARK Data Transfer for more details. Warning: do not set this option to an insane high value,…"
+  },
+  "TributeDinoExpirationSeconds": {
+   "label": "Tribute Dino Expiration Seconds",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Set in seconds the expiration timer for uploaded tames in ARK Data. If set to 0 or less will revert to default. Check Cross-ARK Data Transfer for more details. Warning: do not set this option to an insane high value, like more than 31536…"
+  },
+  "TributeItemExpirationSeconds": {
+   "label": "Tribute Item Expiration Seconds",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Set in seconds the expiration timer for uploaded items in ARK Data. If set to 0 or less will revert to default. Check Cross-ARK Data Transfer for more details. Warning: do not set this option to an insane high value, like more than 31536…"
+  },
+  "CryopodNerfDamageMult": {
+   "label": "Cryopod Nerf Damage Mult",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "Reduces the amount of damage dealt by the creature after it is deployed from the cryopod, as a percentage of total damage output, and for the length of time set by `CryopodNerfDuration`. `CryopodNerfDuration` needs to be set as well. `Cr…"
+  },
+  "CryopodNerfDuration": {
+   "label": "Cryopod Nerf Duration",
+   "category": "Server",
+   "tier": "all",
+   "help": "Amount of time, in seconds, Cryosickness lasts after deploying a creature from a Cryopod. Note: although at code level it is defined as a floating-point number, it is suggested to use an integer instead. On official it is set to 10.0."
+  },
+  "CryopodNerfIncomingDamageMultPercent": {
+   "label": "Cryopod Nerf Incoming Damage Mult Percent",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "Increases the amount of damage taken by the creature after it is deployed from the cryopod, as a percentage of total damage received, and for the length of time set by `CryopodNerfDuration`. `CryopodNerfIncomingDamageMultPercent=0.25` me…"
+  },
+  "EnableCryopodNerf": {
+   "label": "Enable Cryopod Nerf",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, there is no Cryopod cooldown timer, and creatures do not become unconscious. If this option is set, than `EnableCryopodNerf` and `CryopodNerfIncomingDamageMultPercent` must be set as well or they will default to 0."
+  },
+  "EnableCryoSicknessPVE": {
+   "label": "Enable Cryo Sickness PVE",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, enables Cryopod cooldown timer when deploying a creature."
+  },
+  "bFilterCharacterNames": {
+   "label": "Filter Character Names",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `True`, filters out character names based on the bad words/good words list."
+  },
+  "bFilterChat": {
+   "label": "Filter Chat",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, filters out character names based on the bad word/good words list."
+  },
+  "bFilterTribeNames": {
+   "label": "Filter Tribe Names",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `True`, filters out tribe names based on the badwords/goodwords list."
+  },
+  "bAllowFlyerCarryPVE": {
+   "label": "Allow Flyer Carry PVE",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "Use `AllowFlyerCarryPvE`."
+  },
+  "bDisableStructureDecayPvE": {
+   "label": "Disable Structure Decay PvE",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Use `DisableStructureDecayPvE`."
+  },
+  "ChatLogFileSplitIntervalSeconds": {
+   "label": "Chat Log File Split Interval Seconds",
+   "category": "Server",
+   "tier": "all",
+   "help": "Controls how to split the chat log file related to time in seconds. Cannot be set to a value lower than 45 (will default to 45 if the value is lower). Set to 0 only in official. Undocumented by Wildcard."
+  },
+  "ChatLogFlushIntervalSeconds": {
+   "label": "Chat Log Flush Interval Seconds",
+   "category": "Server",
+   "tier": "all",
+   "help": "Controls in how many second the chat log is flushed to log file. Cannot be set to a value lower than 15 (will default to 15 if the value is lower). Set to 0 only in official. Undocumented by Wildcard."
+  },
+  "ChatLogMaxAgeInDays": {
+   "label": "Chat Log Max Age In Days",
+   "category": "World",
+   "tier": "all",
+   "help": "Controls how many days the chat log is long. Set it to a negative value will result it to set at -1 (virtually infinite). Set to 0 only in official. Undocumented by Wildcard."
+  },
+  "DontRestoreBackup": {
+   "label": "Dont Restore Backup",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True` and `-DisableDupeLogDeletes` is present, prevents the server to automatically restore a backup in case of corrupted save. Undocumented by Wildcard."
+  },
+  "EnableAFKKickPlayerCountPercent": {
+   "label": "Enable AFK Kick Player Count Percent",
+   "category": "Players",
+   "tier": "all",
+   "help": "Enables the idle timeout to be applied only if the amount of online players reaches percentage value related to `MaxPlayers` argument. The percentage is expressed as normalised value between 0 and 1.0, where 1.0 means 100%. Official set …"
+  },
+  "EnableMeshBitingProtection": {
+   "label": "Enable Mesh Biting Protection",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `False`, disables mesh biting protection. Undocumented by Wildcard."
+  },
+  "FreezeReaperPregnancy": {
+   "label": "Freeze Reaper Pregnancy",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, freezes the Reaper King pregnancy timer and experience gain. Undocumented by Wildcard."
+  },
+  "LogChatMessages": {
+   "label": "Log Chat Messages",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, enables advanced chat logging. Chat logs will be saved in `ShooterGame/Saved/Logs/ChatLogs/<SessionName>/` in json format. Disabled on official. The file will be split according to `ChatLogFileSplitIntervalSeconds` value and f…"
+  },
+  "MaxStructuresInSmallRadius": {
+   "label": "Max Structures In Small Radius",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Defines the amount of max structures allowed to be placed in a `RadiusStructuresInSmallRadius` from player position. Official set it to 40. Undocumented by Wildcard."
+  },
+  "MaxStructuresToProcess": {
+   "label": "Max Structures To Process",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Controls the max batch size of structures to process (e.g.: culling, building graphs modifications, etc) at each server tick. Leaving at 0 (default behaviour) will force the server to process all structures in queue. It's a trade-off bet…"
+  },
+  "PreventOutOfTribePinCodeUse": {
+   "label": "Prevent Out Of Tribe Pin Code Use",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `True`, prevents out of tribe players to use pins on structures (doors, elevators, storage boxes, etc). Undocumented by Wildcard."
+  },
+  "RadiusStructuresInSmallRadius": {
+   "label": "Radius Structures In Small Radius",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Defines the small radius dimension (in Unreal Units) used by `MaxStructuresInSmallRadius`. Official set it to 225.0. Undocumented by Wildcard."
+  },
+  "ServerEnableMeshChecking": {
+   "label": "Server Enable Mesh Checking",
+   "category": "Server",
+   "tier": "all",
+   "help": "Involved in foliage repopulation. Takes no effect if `-forcedisablemeshchecking` is set. Enabled on official. Undocumented."
+  },
+  "TribeMergeAllowed": {
+   "label": "Tribe Merge Allowed",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `False`, prevents tribe to merge. Undocumented by Wildcard."
+  },
+  "TribeMergeCooldown": {
+   "label": "Tribe Merge Cooldown",
+   "category": "Players",
+   "tier": "all",
+   "help": "Tribe merge cool-down in seconds. Official uses 86400.0. Undocumented by Wildcard."
+  },
+  "UpdateAllowedCheatersInterval": {
+   "label": "Update Allowed Cheaters Interval",
+   "category": "Server",
+   "tier": "all",
+   "help": "Times in seconds at which the remote admin list linked by `AllowedCheatersURL` is queried for updates. Any value less than 3.0 will be reverted to 3.0. Undocumented by Wildcard."
+  },
+  "UseExclusiveList": {
+   "label": "Use Exclusive List",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, allows same behaviour as `-exclusivejoin`. Undocumented by Wildcard."
+  },
+  "ListenServerTetherDistanceMultiplier": {
+   "label": "Listen Server Tether Distance Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Scales the tether distance between host and other players on non-dedicated sessions only. Note: despite being readable from command line, this option affects non-dedicated sessions only, thus it has to be set in the _GameUserSettings.ini…"
+  },
+  "SessionName": {
+   "label": "Session Name",
+   "category": "Server",
+   "tier": "advanced",
+   "help": "Specifies the Server name advertised in the Game Server Browser as well in Steam Server browser. If no name is provide, the default name will be _ARK #_ followed by a random 6 digit number. Note: Name must not be typed between quotes unl…"
+  },
+  "MaxPlayers": {
+   "label": "Max players",
+   "category": "Players",
+   "tier": "quick",
+   "help": "Specifies the maximum number of players that can play on the server simultaneously. ASA: This setting is replaced with `-WinLiveMaxPlayers` in the command line options, as otherwise, it will force it back to the default value.",
+   "suggested": [
+    1,
+    70,
+    1
+   ]
+  },
+  "AllowMultipleTamedUnicorns": {
+   "label": "Allow Multiple Tamed Unicorns",
+   "category": "Taming",
+   "tier": "all",
+   "help": "False` = one unicorn on the map at a time, `True` = one wild and unlimited tamed Unicorns on the map."
+  },
+  "EnableVolcano": {
+   "label": "Enable Volcano",
+   "category": "World",
+   "tier": "all",
+   "help": "False` = disabled (the volcano will not become active), `True` = enabled"
+  },
+  "UnicornSpawnInterval": {
+   "label": "Unicorn Spawn Interval",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "How long in hours the game should wait before spawning a new Unicorn if the wild one is killed (or tamed, if `AllowMultipleTamedUnicorns` is enabled). This value sets the minimum amount of time (in hours), and the maximum is equal to 2x …"
+  },
+  "VolcanoIntensity": {
+   "label": "Volcano Intensity",
+   "category": "World",
+   "tier": "all",
+   "help": "The lower the value, the more intense the volcano's eruption will be. Recommended to leave at 1. The minimum value is 0.25, and for multiplayer games, it should not go below 0.5. Very high numbers will basically disable the flaming rocks…"
+  },
+  "VolcanoInterval": {
+   "label": "Volcano Interval",
+   "category": "World",
+   "tier": "all",
+   "help": "Any number above 0 acts as a multiplier, with a minimum value of .1"
+  },
+  "Duration": {
+   "label": "Duration",
+   "category": "Server",
+   "tier": "all",
+   "help": "Specifies in seconds the duration of the displayed message on player log-in."
+  },
+  "Message": {
+   "label": "Message",
+   "category": "Server",
+   "tier": "advanced",
+   "help": "A single line string for a message displayed to played once logged-in. No quotes needed. Use `n` to start a new line in the message."
+  },
+  "AutoPvEStartTimeSeconds": {
+   "label": "Auto PvE Start Time Seconds",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "States when the PvE mode should start in a PvPvE server. Valid values are from 0 to 86400. Options `bAutoPvETimer`, `bAutoPvEUseSystemTime` and `AutoPvEStopTimeSeconds` must also be set. Note: although at code level it is defined as a fl…",
+   "engineRange": [
+    0.0,
+    86400.0
+   ]
+  },
+  "AutoPvEStopTimeSeconds": {
+   "label": "Auto PvE Stop Time Seconds",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "States when the PvE mode should end in a PvPvE server. Valid values are from 0 to 86400. Options `bAutoPvETimer`, `bAutoPvEUseSystemTime` and `AutoPvEStopTimeSeconds` must also be set. Note: although at code level it is defined as a floa…",
+   "engineRange": [
+    0.0,
+    86400.0
+   ]
+  },
+  "BabyCuddleGracePeriodMultiplier": {
+   "label": "Baby Cuddle Grace Period Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales how long after delaying cuddling with the Baby before Imprinting Quality starts to decrease."
+  },
+  "BabyCuddleIntervalMultiplier": {
+   "label": "Baby Cuddle Interval Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales how often babies needs attention for imprinting. More often means you'll need to cuddle with them more frequently to gain Imprinting Quality. Scales always according to default `BabyMatureSpeedMultiplier` value: set at 1.0 the imp…"
+  },
+  "BabyCuddleLoseImprintQualitySpeedMultiplier": {
+   "label": "Baby Cuddle Lose Imprint Quality Speed Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales how fast Imprinting Quality decreases after the grace period if you haven't yet cuddled with the Baby."
+  },
+  "BabyFoodConsumptionSpeedMultiplier": {
+   "label": "Baby Food Consumption Speed Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales the speed that baby tames eat their food. A lower value decreases (by percentage) the food eaten by babies."
+  },
+  "BabyImprintAmountMultiplier": {
+   "label": "Baby Imprint Amount Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales the percentage each imprint provides. A higher value, will rise the amount of imprinting % at each baby care/cuddle, a lower value will decrease it. This multiplier is global, meaning it will affect the imprinting progression of e…"
+  },
+  "BabyImprintingStatScaleMultiplier": {
+   "label": "Baby Imprinting Stat Scale Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales how much of an effect on stats the Imprinting Quality has. Set it to 0 to effectively disable the system."
+  },
+  "BabyMatureSpeedMultiplier": {
+   "label": "Baby maturation speed",
+   "category": "Breeding",
+   "tier": "quick",
+   "help": "Scales the maturation speed of babies. A higher number decreases (by percentage) time needed for baby tames to mature. See Times for Breeding tables for values at 1.0, see The Imprinting formula how it affects the imprinting amount at ea…",
+   "suggested": [
+    0.1,
+    50,
+    0.1
+   ]
+  },
+  "bAllowUnclaimDinos": {
+   "label": "Allow Unclaim Dinos",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `False`, prevents players to unclaim tame creatures."
+  },
+  "bAllowCustomRecipes": {
+   "label": "Allow Custom Recipes",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `False`, disabled custom RP-oriented Recipe/Cooking System (including Skill-Based results)."
+  },
+  "bAllowFlyerSpeedLeveling": {
+   "label": "Allow Flyer Speed Leveling",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "Specifies whether flyer creatures can have their Movement Speed levelled up. In ARK: Survival Ascended, setting this to `True` only works if `bAllowSpeedLeveling` is also `True`."
+  },
+  "bAllowPlatformSaddleMultiFloors": {
+   "label": "Allow Platform Saddle Multi Floors",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, allows multiple platform floors."
+  },
+  "bAllowUnlimitedRespecs": {
+   "label": "Allow Unlimited Respecs",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, allows more than one usage of Mindwipe Tonic without 24 hours cooldown."
+  },
+  "BaseTemperatureMultiplier": {
+   "label": "Base Temperature Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Specifies the map base temperature scaling factor: lower value makes the environment colder, higher value makes the environment hotter."
+  },
+  "bAutoPvETimer": {
+   "label": "Auto PvE Timer",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, enabled PvE mode in a PvPvE server at pre-specified times. The option `bAutoPvEUseSystemTime` determinates what kind of time to use, while `AutoPvEStartTimeSeconds` and `AutoPvEStopTimeSeconds` set the begin and end time of Pv…"
+  },
+  "bAutoPvEUseSystemTime": {
+   "label": "Auto PvE Use System Time",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, PvE mode begin and end times in a PvPvE server will refer to the server system time instead of in-game world time. Options `bAutoPvETimer`, `AutoPvEStartTimeSeconds` and `AutoPvEStopTimeSeconds` must also be set."
+  },
+  "bAutoUnlockAllEngrams": {
+   "label": "Auto Unlock All Engrams",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "If `True`, unlocks all Engrams available. Ignores OverrideEngramEntries and OverrideNamedEngramEntries entries."
+  },
+  "bDisableDinoBreeding": {
+   "label": "Disable Dino Breeding",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "If `True`, prevents tames to be bred."
+  },
+  "bDisableDinoRiding": {
+   "label": "Disable Dino Riding",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `True`, prevents players to ride tames."
+  },
+  "bDisableDinoTaming": {
+   "label": "Disable Dino Taming",
+   "category": "Taming",
+   "tier": "all",
+   "help": "If `True`, prevents players to tame wild creatures."
+  },
+  "bDisableFriendlyFire": {
+   "label": "Disable Friendly Fire",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, prevents Friendly-Fire (among tribe mates/tames/structures)."
+  },
+  "bDisableLootCrates": {
+   "label": "Disable Loot Crates",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, prevents spawning of Loot crates (artifact creates will still spawn)."
+  },
+  "bDisableStructurePlacementCollision": {
+   "label": "Disable Structure Placement Collision",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, allows for structures to clip into the terrain."
+  },
+  "bFlyerPlatformAllowUnalignedDinoBasing": {
+   "label": "Flyer Platform Allow Unaligned Dino Basing",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, Quetz platforms will allow any non-allied tame to base on them when they are flying."
+  },
+  "bIgnoreStructuresPreventionVolumes": {
+   "label": "Ignore Structures Prevention Volumes",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, enables building areas where normally it's not allowed, such around some maps' Obelisks, in the Aberration Portal \"The Ancient Device (Aberration)\") and in Mission Volumes areas on Genesis: Part 1. Note: in Genesis: Part 1 thi…"
+  },
+  "bIncreasePvPRespawnInterval": {
+   "label": "Increase PvP Respawn Interval",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `False`, disables PvP additional re-spawn time (`IncreasePvPRespawnIntervalBaseAmount`) that scales (`IncreasePvPRespawnIntervalMultiplier`) when a player is killed by a team within a certain amount of time (`IncreasePvPRespawnInterva…"
+  },
+  "bOnlyAllowSpecifiedEngrams": {
+   "label": "Only Allow Specified Engrams",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "If `True`, any Engram not explicitly specified by `OverrideEngramEntries` or `OverrideNamedEngramEntries` list will be hidden. All Items and Blueprints based on hidden Engrams will be removed."
+  },
+  "bPassiveDefensesDamageRiderlessDinos": {
+   "label": "Passive Defenses Damage Riderless Dinos",
+   "category": "Creatures",
+   "tier": "all",
+   "help": "If `True`, allows spike walls to damage wild/riderless creatures."
+  },
+  "bPvEAllowTribeWar": {
+   "label": "PvE Allow Tribe War",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `False`, disables capability for Tribes to officially declare war on each other for mutually-agreed-upon period of time."
+  },
+  "bPvEAllowTribeWarCancel": {
+   "label": "PvE Allow Tribe War Cancel",
+   "category": "Players",
+   "tier": "all",
+   "help": "If `True`, allows cancellation of an agreed-upon war before it has actually started."
+  },
+  "bPvEDisableFriendlyFire": {
+   "label": "PvE Disable Friendly Fire",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `True`, disabled Friendly-Fire (among tribe mates/tames/structures) in PvE servers."
+  },
+  "bShowCreativeMode": {
+   "label": "Show Creative Mode",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, adds a button to the pause menu to enable/disable creative mode."
+  },
+  "bUseCorpseLocator": {
+   "label": "Use Corpse Locator",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `False`, prevents survivors to see a green light beam at the location of their dead body."
+  },
+  "bUseDinoLevelUpAnimations": {
+   "label": "Use Dino Level Up Animations",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "If `False`, tame creatures on level-up will not perform the related animation."
+  },
+  "bUseSingleplayerSettings": {
+   "label": "Use Singleplayer Settings",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, all game settings will be more balanced for an individual player experience. Useful for dedicated server with a very small amount of players. See Single Player Settings section for more details."
+  },
+  "bUseTameLimitForStructuresOnly": {
+   "label": "Use Tame Limit For Structures Only",
+   "category": "Taming",
+   "tier": "all",
+   "help": "If `True` will make Tame Units only be applied and used for Platforms with Structures and Rafts effectively disabling Tame Units for tames without Platform Structures."
+  },
+  "ConfigAddNPCSpawnEntriesContainer": {
+   "label": "Config Add NPC Spawn Entries Container",
+   "category": "Spawns",
+   "tier": "advanced",
+   "help": "Adds specific creatures in spawn areas. See Creature Spawn related section for more detail."
+  },
+  "ConfigOverrideItemCraftingCosts": {
+   "label": "Config Override Item Crafting Costs",
+   "category": "Loot & crafting",
+   "tier": "advanced",
+   "help": "Overrides items crafting resource requirements. See Item related section for more details."
+  },
+  "ConfigOverrideItemMaxQuantity": {
+   "label": "Config Override Item Max Quantity",
+   "category": "Loot & crafting",
+   "tier": "advanced",
+   "help": "Overrides items stack size on a per-item basis. See Item related section for more details."
+  },
+  "ConfigOverrideNPCSpawnEntriesContainer": {
+   "label": "Config Override NPC Spawn Entries Container",
+   "category": "Spawns",
+   "tier": "advanced",
+   "help": "Overrides specific creatures in spawn areas. See Creature Spawn related section for more details."
+  },
+  "ConfigOverrideSupplyCrateItems": {
+   "label": "Config Override Supply Crate Items",
+   "category": "Loot & crafting",
+   "tier": "advanced",
+   "help": "Overrides items contained in loot crates. See Items related section for more details."
+  },
+  "ConfigSubtractNPCSpawnEntriesContainer": {
+   "label": "Config Subtract NPC Spawn Entries Container",
+   "category": "Spawns",
+   "tier": "advanced",
+   "help": "Removes specific creatures in spawn areas. See Creature Spawn related section for more detail."
+  },
+  "CraftingSkillBonusMultiplier": {
+   "label": "Crafting Skill Bonus Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Scales the bonus received from upgrading the Crafting Skill."
+  },
+  "CraftXPMultiplier": {
+   "label": "Craft XP Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Scales the amount of XP earned for crafting."
+  },
+  "CropDecaySpeedMultiplier": {
+   "label": "Crop Decay Speed Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Scales the speed of crop decay in plots. A higher value decrease (by percentage) speed of crop decay in plots."
+  },
+  "CropGrowthSpeedMultiplier": {
+   "label": "Crop Growth Speed Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Scales the speed of crop growth in plots. A higher value increases (by percentage) speed of crop growth."
+  },
+  "CustomRecipeEffectivenessMultiplier": {
+   "label": "Custom Recipe Effectiveness Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Scales the effectiveness of custom recipes. A higher value increases (by percentage) their effectiveness."
+  },
+  "CustomRecipeSkillMultiplier": {
+   "label": "Custom Recipe Skill Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Scales the effect of the players crafting speed level that is used as a base for the formula in creating a custom recipe. A higher number increases (by percentage) the effect."
+  },
+  "DestroyTamesOverLevelClamp": {
+   "label": "Destroy Tames Over Level Clamp",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Tames that exceed that level will be deleted on server start. Official servers have it set to `450`."
+  },
+  "DinoClassDamageMultipliers": {
+   "label": "Dino Class Damage Multipliers",
+   "category": "Creatures",
+   "tier": "advanced",
+   "help": "Globally overrides wild creatures damages. See Creature Stats related section for more detail."
+  },
+  "DinoClassResistanceMultipliers": {
+   "label": "Dino Class Resistance Multipliers",
+   "category": "Creatures",
+   "tier": "advanced",
+   "help": "Globally overrides wild creatures resistance. See Creature Stats related section for more detail."
+  },
+  "DinoHarvestingDamageMultiplier": {
+   "label": "Dino Harvesting Damage Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Scales the damage done to a harvestable item/entity by a tame. A higher number increases (by percentage) the speed of harvesting."
+  },
+  "DinoSpawnWeightMultipliers": {
+   "label": "Dino Spawn Weight Multipliers",
+   "category": "Spawns",
+   "tier": "advanced",
+   "help": "Globally overrides creatures spawns likelihood. See Creature Spawn related section for more detail."
+  },
+  "DinoTurretDamageMultiplier": {
+   "label": "Dino Turret Damage Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Scales the damage done by Turrets towards a creature. A higher values increases it (by percentage)."
+  },
+  "EggHatchSpeedMultiplier": {
+   "label": "Egg hatch speed",
+   "category": "Breeding",
+   "tier": "quick",
+   "help": "Scales the time needed for a fertilised egg to hatch. A higher value decreases (by percentage) that time.",
+   "suggested": [
+    0.1,
+    50,
+    0.1
+   ]
+  },
+  "EngramEntryAutoUnlocks": {
+   "label": "Engram Entry Auto Unlocks",
+   "category": "Engrams & progression",
+   "tier": "advanced",
+   "help": "Automatically unlocks the specified Engram when reaching the level specified. See Engram Entries related section for more detail."
+  },
+  "ExcludeItemIndices": {
+   "label": "Exclude Item Indices",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Excludes an item from supply crates specifying its Item ID. You can have multiple lines of this option."
+  },
+  "FastDecayInterval": {
+   "label": "Fast Decay Interval",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Specifies the decay period for \"Fast Decay\" structures (such as pillars or lone foundations). Value is in seconds. `FastDecayUnsnappedCoreStructures` in _GameUserSettings.ini_ must be set to `True` as well to take any effect."
+  },
+  "FishingLootQualityMultiplier": {
+   "label": "Fishing Loot Quality Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Sets the quality of items that have a quality when fishing. Valid values are from 1.0 to 5.0.",
+   "engineRange": [
+    1.0,
+    5.0
+   ]
+  },
+  "FuelConsumptionIntervalMultiplier": {
+   "label": "Fuel Consumption Interval Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Defines the interval of fuel consumption."
+  },
+  "GenericXPMultiplier": {
+   "label": "Generic XP Multiplier",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "Scales the amount of XP earned for generic XP (automatic over time)."
+  },
+  "GlobalCorpseDecompositionTimeMultiplier": {
+   "label": "Global Corpse Decomposition Time Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Scales the decomposition time of corpses, (player and creature), globally. Higher values prolong the time."
+  },
+  "GlobalItemDecompositionTimeMultiplier": {
+   "label": "Global Item Decomposition Time Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Scales the decomposition time of dropped items, loot bags etc. globally. Higher values prolong the time."
+  },
+  "GlobalPoweredBatteryDurabilityDecreasePerSecond": {
+   "label": "Global Powered Battery Durability Decrease Per Second",
+   "category": "Server",
+   "tier": "all",
+   "help": "Specifies the rate at which charge batteries are used in electrical objects."
+  },
+  "GlobalSpoilingTimeMultiplier": {
+   "label": "Global Spoiling Time Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Scales the spoiling time of perishables globally. Higher values prolong the time."
+  },
+  "HairGrowthSpeedMultiplier": {
+   "label": "Hair Growth Speed Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Scales the hair growth. Higher values increase speed of growth."
+  },
+  "HarvestResourceItemAmountClassMultipliers": {
+   "label": "Harvest Resource Item Amount Class Multipliers",
+   "category": "Loot & crafting",
+   "tier": "advanced",
+   "help": "Scales on a per-resource type basis, the amount of resources harvested. See Items related section for more details."
+  },
+  "HarvestXPMultiplier": {
+   "label": "Harvest XP Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Scales the amount of XP earned for harvesting."
+  },
+  "IncreasePvPRespawnIntervalBaseAmount": {
+   "label": "Increase PvP Respawn Interval Base Amount",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `bIncreasePvPRespawnInterval` is `True`, sets the additional PvP re-spawn time in seconds that scales (`IncreasePvPRespawnIntervalMultiplier`) when a player is killed by a team within a certain amount of time (`IncreasePvPRespawnInter…"
+  },
+  "IncreasePvPRespawnIntervalCheckPeriod": {
+   "label": "Increase PvP Respawn Interval Check Period",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `bIncreasePvPRespawnInterval` is `True`, sets the amount of time in seconds within a player re-spawn time increases (`IncreasePvPRespawnIntervalBaseAmount`) and scales (`IncreasePvPRespawnIntervalMultiplier`) when it is killed by a te…"
+  },
+  "IncreasePvPRespawnIntervalMultiplier": {
+   "label": "Increase PvP Respawn Interval Multiplier",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "If `bIncreasePvPRespawnInterval` is `True`, scales the PvP additional re-spawn time (`IncreasePvPRespawnIntervalBaseAmount`) when a player is killed by a team within a certain amount of time (`IncreasePvPRespawnIntervalCheckPeriod`)."
+  },
+  "ItemStatClamps[<attribute>]": {
+   "label": "Item Stat Clamps[<attribute>]",
+   "category": "Loot & crafting",
+   "tier": "advanced",
+   "help": "Globally clamps item stats. See Items related section for more details. Requires `?ClampItemStats=true` option in the command line."
+  },
+  "KillXPMultiplier": {
+   "label": "Kill XP Multiplier",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "Scale the amount of XP earned for a kill."
+  },
+  "LayEggIntervalMultiplier": {
+   "label": "Lay Egg Interval Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales the time between eggs are spawning / being laid. Higher number increases it (by percentage)."
+  },
+  "LevelExperienceRampOverrides": {
+   "label": "Level Experience Ramp Overrides",
+   "category": "Engrams & progression",
+   "tier": "advanced",
+   "help": "Configures the total number of levels available to players and tame creatures and the experience points required to reach each level. See Players and tames levels override section for more details."
+  },
+  "LimitNonPlayerDroppedItemsCount": {
+   "label": "Limit Non Player Dropped Items Count",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Limits the number of dropped items in the area defined by `LimitNonPlayerDroppedItemsRange`. Official servers have it set to `600`."
+  },
+  "LimitNonPlayerDroppedItemsRange": {
+   "label": "Limit Non Player Dropped Items Range",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Sets the area range (in Unreal Units) in which the option `LimitNonPlayerDroppedItemsCount` applies. Official servers have it set to `1600`."
+  },
+  "MatingIntervalMultiplier": {
+   "label": "Mating interval",
+   "category": "Breeding",
+   "tier": "quick",
+   "help": "Scales the interval between tames can mate. A lower value decreases it (on a percentage scale). Example: a value of 0.5 would allow tames to mate 50% sooner.",
+   "suggested": [
+    0.01,
+    5,
+    0.01
+   ]
+  },
+  "MatingSpeedMultiplier": {
+   "label": "Mating Speed Multiplier",
+   "category": "Breeding",
+   "tier": "all",
+   "help": "Scales the speed at which tames mate with each other. A higher value increases it (by percentage). Example: MatingSpeedMultiplier=2.0 would cause tames to complete mating in half the normal time."
+  },
+  "MaxAlliancesPerTribe": {
+   "label": "Max Alliances Per Tribe",
+   "category": "Players",
+   "tier": "all",
+   "help": "If set, defines the maximum alliances a tribe can form or be part of."
+  },
+  "MaxNumberOfPlayersInTribe": {
+   "label": "Max Number Of Players In Tribe",
+   "category": "Players",
+   "tier": "all",
+   "help": "Sets the maximum survivors allowed in a tribe. A value of 1 effectively disables tribes. The default value of 0 means there is no limit about how many survivors can be in a tribe."
+  },
+  "MaxTribeLogs": {
+   "label": "Max Tribe Logs",
+   "category": "Players",
+   "tier": "all",
+   "help": "Sets how many Tribe log entries are displayed for each tribe."
+  },
+  "MaxTribesPerAlliance": {
+   "label": "Max Tribes Per Alliance",
+   "category": "Players",
+   "tier": "all",
+   "help": "If set, defines the maximum of tribes in an alliance."
+  },
+  "NPCReplacements": {
+   "label": "NPC Replacements",
+   "category": "Spawns",
+   "tier": "advanced",
+   "help": "Globally replaces specific creatures with another using class names. See Creature Spawn related section for more detail."
+  },
+  "OverrideMaxExperiencePointsDino": {
+   "label": "Override Max Experience Points Dino",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "Overrides the max XP cap of tame characters by exact specified amount."
+  },
+  "OverrideMaxExperiencePointsPlayer": {
+   "label": "Override Max Experience Points Player",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "Overrides the max XP cap of players characters by exact specified amount."
+  },
+  "OverrideEngramEntries": {
+   "label": "Override Engram Entries",
+   "category": "Engrams & progression",
+   "tier": "advanced",
+   "help": "Configures the status and requirements for learning an engram, specified by its index. See Engram Entries related section for more detail."
+  },
+  "OverrideNamedEngramEntries": {
+   "label": "Override Named Engram Entries",
+   "category": "Engrams & progression",
+   "tier": "advanced",
+   "help": "Configures the status and requirements for learning an engram, specified by its name. See Engram Entries related section for more detail."
+  },
+  "OverridePlayerLevelEngramPoints": {
+   "label": "Override Player Level Engram Points",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "Configures the number of engram points granted to players for each level gained. This option must be repeated for each player level set on the server, e.g.: if there are 65 player levels available this option should appear 65 times, with…"
+  },
+  "PassiveTameIntervalMultiplier": {
+   "label": "Passive Tame Interval Multiplier",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Scales how often a survivor get tame requests for passive tame creatures."
+  },
+  "PerLevelStatsMultiplier_Player[0]": {
+   "label": "Per-level Player: Health",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[1]": {
+   "label": "Per-level Player: Stamina",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[2]": {
+   "label": "Per-level Player: Torpidity",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[3]": {
+   "label": "Per-level Player: Oxygen",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[4]": {
+   "label": "Per-level Player: Food",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[5]": {
+   "label": "Per-level Player: Water",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[6]": {
+   "label": "Per-level Player: Temperature",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[7]": {
+   "label": "Per-level Player: Weight",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[8]": {
+   "label": "Per-level Player: Melee damage",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[9]": {
+   "label": "Per-level Player: Movement speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[10]": {
+   "label": "Per-level Player: Fortitude",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_Player[11]": {
+   "label": "Per-level Player: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales Player stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[0]": {
+   "label": "Per-level Dino Tamed: Health",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[1]": {
+   "label": "Per-level Dino Tamed: Stamina",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[2]": {
+   "label": "Per-level Dino Tamed: Torpidity",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[3]": {
+   "label": "Per-level Dino Tamed: Oxygen",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[4]": {
+   "label": "Per-level Dino Tamed: Food",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[5]": {
+   "label": "Per-level Dino Tamed: Water",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[6]": {
+   "label": "Per-level Dino Tamed: Temperature",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[7]": {
+   "label": "Per-level Dino Tamed: Weight",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[8]": {
+   "label": "Per-level Dino Tamed: Melee damage",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[9]": {
+   "label": "Per-level Dino Tamed: Movement speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[10]": {
+   "label": "Per-level Dino Tamed: Fortitude",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[11]": {
+   "label": "Per-level Dino Tamed: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[0]": {
+   "label": "Per-level Dino Tamed Add: Health",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[1]": {
+   "label": "Per-level Dino Tamed Add: Stamina",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[2]": {
+   "label": "Per-level Dino Tamed Add: Torpidity",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[3]": {
+   "label": "Per-level Dino Tamed Add: Oxygen",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[4]": {
+   "label": "Per-level Dino Tamed Add: Food",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[5]": {
+   "label": "Per-level Dino Tamed Add: Water",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[6]": {
+   "label": "Per-level Dino Tamed Add: Temperature",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[7]": {
+   "label": "Per-level Dino Tamed Add: Weight",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[8]": {
+   "label": "Per-level Dino Tamed Add: Melee damage",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[9]": {
+   "label": "Per-level Dino Tamed Add: Movement speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[10]": {
+   "label": "Per-level Dino Tamed Add: Fortitude",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[11]": {
+   "label": "Per-level Dino Tamed Add: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[0]": {
+   "label": "Per-level Dino Tamed Affinity: Health",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[1]": {
+   "label": "Per-level Dino Tamed Affinity: Stamina",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[2]": {
+   "label": "Per-level Dino Tamed Affinity: Torpidity",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[3]": {
+   "label": "Per-level Dino Tamed Affinity: Oxygen",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[4]": {
+   "label": "Per-level Dino Tamed Affinity: Food",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[5]": {
+   "label": "Per-level Dino Tamed Affinity: Water",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[6]": {
+   "label": "Per-level Dino Tamed Affinity: Temperature",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[7]": {
+   "label": "Per-level Dino Tamed Affinity: Weight",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[8]": {
+   "label": "Per-level Dino Tamed Affinity: Melee damage",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[9]": {
+   "label": "Per-level Dino Tamed Affinity: Movement speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[10]": {
+   "label": "Per-level Dino Tamed Affinity: Fortitude",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[11]": {
+   "label": "Per-level Dino Tamed Affinity: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales tamed creature stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[0]": {
+   "label": "Per-level Dino Wild: Health",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[1]": {
+   "label": "Per-level Dino Wild: Stamina",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[2]": {
+   "label": "Per-level Dino Wild: Torpidity",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[3]": {
+   "label": "Per-level Dino Wild: Oxygen",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[4]": {
+   "label": "Per-level Dino Wild: Food",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[5]": {
+   "label": "Per-level Dino Wild: Water",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[6]": {
+   "label": "Per-level Dino Wild: Temperature",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[7]": {
+   "label": "Per-level Dino Wild: Weight",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[8]": {
+   "label": "Per-level Dino Wild: Melee damage",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[9]": {
+   "label": "Per-level Dino Wild: Movement speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[10]": {
+   "label": "Per-level Dino Wild: Fortitude",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PerLevelStatsMultiplier_DinoWild[11]": {
+   "label": "Per-level Dino Wild: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Scales wild creatures stats. See Level stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[0]": {
+   "label": "Player Base Stat Multipliers: Health",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[1]": {
+   "label": "Player Base Stat Multipliers: Stamina",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[2]": {
+   "label": "Player Base Stat Multipliers: Torpidity",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[3]": {
+   "label": "Player Base Stat Multipliers: Oxygen",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[4]": {
+   "label": "Player Base Stat Multipliers: Food",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[5]": {
+   "label": "Player Base Stat Multipliers: Water",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[6]": {
+   "label": "Player Base Stat Multipliers: Temperature",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[7]": {
+   "label": "Player Base Stat Multipliers: Weight",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[8]": {
+   "label": "Player Base Stat Multipliers: Melee damage",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[9]": {
+   "label": "Player Base Stat Multipliers: Movement speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[10]": {
+   "label": "Player Base Stat Multipliers: Fortitude",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerBaseStatMultipliers[11]": {
+   "label": "Player Base Stat Multipliers: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced",
+   "help": "Changes the base stats of a player by multiplying with the default value. Meaning the start stats of a new spawned character. See Stats related section for more detail. Setting 0 makes the game use 1.0; use 0.01 to nearly disable."
+  },
+  "PlayerHarvestingDamageMultiplier": {
+   "label": "Player Harvesting Damage Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Scales the damage done to a harvestable item/entity by a Player. A higher value increases it (by percentage): the higher number, the faster the survivors collects."
+  },
+  "PoopIntervalMultiplier": {
+   "label": "Poop Interval Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Scales how frequently survivors can poop. Higher value decreases it (by percentage)"
+  },
+  "PreventBreedingForClassNames": {
+   "label": "Prevent Breeding For Class Names",
+   "category": "Breeding",
+   "tier": "advanced",
+   "help": "Prevents breeding of specific creatures via classname. E.g. `PreventBreedingForClassNames=\"Argent_Character_BP_C\"`. Creature classnames can be found on the Creature IDs page."
+  },
+  "PreventDinoTameClassNames": {
+   "label": "Prevent Dino Tame Class Names",
+   "category": "Taming",
+   "tier": "advanced",
+   "help": "Prevents taming of specific dinosaurs via classname. E.g. `PreventDinoTameClassNames=\"Argent_Character_BP_C\"`. Dino classnames can be found on the Creature IDs page."
+  },
+  "PreventOfflinePvPConnectionInvincibleInterval": {
+   "label": "Prevent Offline PvP Connection Invincible Interval",
+   "category": "PvP & rules",
+   "tier": "all",
+   "help": "Specifies the time in seconds a player cannot take damages after logged-in."
+  },
+  "PreventTransferForClassNames": {
+   "label": "Prevent Transfer For Class Names",
+   "category": "Server",
+   "tier": "advanced",
+   "help": "Prevents transfer of specific creatures via classname. E.g. `PreventTransferForClassNames=\"Argent_Character_BP_C\"`Creature classnames can be found on the Creature IDs page."
+  },
+  "PvPZoneStructureDamageMultiplier": {
+   "label": "PvP Zone Structure Damage Multiplier",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Specifies the scaling factor for damage structures take within caves. The lower the value, the less damage the structure takes (i.e. setting to 1.0 will make structure built in or near a cave receive the same amount of damage as those bu…"
+  },
+  "ResourceNoReplenishRadiusPlayers": {
+   "label": "Resource No Replenish Radius Players",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Controls how resources regrow closer or farther away from players. Values higher than 1.0 increase the distance around players where resources are not allowed to grow back. Values between 0 and 1.0 will reduce it."
+  },
+  "ResourceNoReplenishRadiusStructures": {
+   "label": "Resource No Replenish Radius Structures",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Controls how resources regrow closer or farther away from structures Values higher than 1.0 increase the distance around structures where resources are not allowed to grow back. Values between 0 and 1.0 will reduce it."
+  },
+  "SpecialXPMultiplier": {
+   "label": "Special XP Multiplier",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "Scale the amount of XP earned for SpecialEvent."
+  },
+  "StructureDamageRepairCooldown": {
+   "label": "Structure Damage Repair Cooldown",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Option for cooldown period on structure repair from the last time damaged. Set to 180 seconds by default, 0 to disable it."
+  },
+  "SupplyCrateLootQualityMultiplier": {
+   "label": "Supply Crate Loot Quality Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "Increases the quality of items that have a quality in the supply crates. Valid values are from 1.0 to 5.0. The quality also depends on the Difficulty Offset.",
+   "engineRange": [
+    1.0,
+    5.0
+   ]
+  },
+  "TamedDinoCharacterFoodDrainMultiplier": {
+   "label": "Tamed Dino Character Food Drain Multiplier",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Scales how fast tame creatures consume food."
+  },
+  "TamedDinoClassDamageMultipliers": {
+   "label": "Tamed Dino Class Damage Multipliers",
+   "category": "Taming",
+   "tier": "advanced",
+   "help": "Globally overrides tamed creatures damages. See Creature Stats related section for more details."
+  },
+  "TamedDinoClassResistanceMultipliers": {
+   "label": "Tamed Dino Class Resistance Multipliers",
+   "category": "Taming",
+   "tier": "advanced",
+   "help": "Globally overrides tamed creatures resistance. See Creature Stats related section for more details."
+  },
+  "TamedDinoTorporDrainMultiplier": {
+   "label": "Tamed Dino Torpor Drain Multiplier",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Scales how fast tamed creatures lose torpor."
+  },
+  "TribeSlotReuseCooldown": {
+   "label": "Tribe Slot Reuse Cooldown",
+   "category": "Players",
+   "tier": "all",
+   "help": "Locks a tribe slot for the value in seconds, e.g.: a value of 3600 would mean that if a survivor leaves the tribe, their place cannot be taken by another survivor (or re-join) for 1 hour. Used on Official Small Tribes Servers."
+  },
+  "UseCorpseLifeSpanMultiplier": {
+   "label": "Use Corpse Life Span Multiplier",
+   "category": "Server",
+   "tier": "all",
+   "help": "Modifies corpse and dropped box lifespan."
+  },
+  "WildDinoCharacterFoodDrainMultiplier": {
+   "label": "Wild Dino Character Food Drain Multiplier",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "Scales how fast wild creatures consume food."
+  },
+  "WildDinoTorporDrainMultiplier": {
+   "label": "Wild Dino Torpor Drain Multiplier",
+   "category": "Taming",
+   "tier": "all",
+   "help": "Scales how fast wild creatures lose torpor."
+  },
+  "bHardLimitTurretsInRange": {
+   "label": "Hard Limit Turrets In Range",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, enables the retroactive turret hard limit (100 turrets within a 10k unit radius)."
+  },
+  "bLimitTurretsInRange": {
+   "label": "Limit Turrets In Range",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `False`, doesn't limit the maximum allowed automated turrets (including Plant Species X) in a certain range."
+  },
+  "LimitTurretsNum": {
+   "label": "Limit Turrets Num",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Determines the maximum number of turrets that are allowed in the area."
+  },
+  "LimitTurretsRange": {
+   "label": "Limit Turrets Range",
+   "category": "Structures",
+   "tier": "all",
+   "help": "Determines the area in Unreal Unit in which turrets are added towards the limit."
+  },
+  "AdjustableMutagenSpawnDelayMultiplier": {
+   "label": "Adjustable Mutagen Spawn Delay Multiplier",
+   "category": "Spawns",
+   "tier": "all",
+   "help": "Scales the Mutagen spawn rates. By default, The game attempts to spawn them every 8 hours on dedicated servers, and every hour on non-dedicated servers and single-player. Rising this value will rise the re-spawn interval, lowering will m…"
+  },
+  "BaseHexagonRewardMultiplier": {
+   "label": "Base Hexagon Reward Multiplier",
+   "category": "World",
+   "tier": "all",
+   "help": "Scales the missions score hexagon rewards. Also scales token rewards in Club Ark (ASA)."
+  },
+  "bDisableHexagonStore": {
+   "label": "Disable Hexagon Store",
+   "category": "World",
+   "tier": "all",
+   "help": "If `True`, disables the Hexagon store"
+  },
+  "bDisableDefaultMapItemSets": {
+   "label": "Disable Default Map Item Sets",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "help": "If `True`, disables Genesis 2 Tek Suit on Spawn."
+  },
+  "bDisableGenesisMissions": {
+   "label": "Disable Genesis Missions",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, disables missions on Genesis."
+  },
+  "bDisableWorldBuffs": {
+   "label": "Disable World Buffs",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, disables world effects from Missions (Genesis: Part 2) \"Missions (Genesis: Part 2)\") altogether. To disable specific world buffs, see `DisableWorldBuffs` of #DynamicConfig."
+  },
+  "bEnableWorldBuffScaling": {
+   "label": "Enable World Buff Scaling",
+   "category": "Server",
+   "tier": "all",
+   "help": "If `True`, makes world effects from Missions (Genesis: Part 2) \"Missions (Genesis: Part 2)\") scale from server settings, rather than add/subtract a flat amount to the value at runtime."
+  },
+  "bGenesisUseStructuresPreventionVolumes": {
+   "label": "Genesis Use Structures Prevention Volumes",
+   "category": "Structures",
+   "tier": "all",
+   "help": "If `True`, disables building in mission areas on Genesis: Part 1."
+  },
+  "bHexStoreAllowOnlyEngramTradeOption": {
+   "label": "Hex Store Allow Only Engram Trade Option",
+   "category": "Engrams & progression",
+   "tier": "all",
+   "help": "If `True`, allows only Engrams to be sold on the Hex Store, disables everything else."
+  },
+  "HexagonCostMultiplier": {
+   "label": "Hexagon Cost Multiplier",
+   "category": "World",
+   "tier": "all",
+   "help": "Scales the hexagon cost of items in the Hexagon store. Also scales token cost of items in Club Ark (ASA)."
+  },
+  "MutagenLevelBoost[<Stat_ID>]": {
+   "label": "Mutagen Level Boost[<Stat ID>]",
+   "category": "Engrams & progression",
+   "tier": "advanced",
+   "help": "States the number of levels Mutagen adds to tames with wild ancestry. See Stats related section for more details."
+  },
+  "MutagenLevelBoost_Bred[<Stat_ID>]": {
+   "label": "Mutagen Level Boost Bred[<Stat ID>]",
+   "category": "Engrams & progression",
+   "tier": "advanced",
+   "help": "Alike as `MutagenLevelBoost`, but for bred tames. See Stats related section for more details."
+  },
+  "WorldBuffScalingEfficacy": {
+   "label": "World Buff Scaling Efficacy",
+   "category": "Server",
+   "tier": "all",
+   "help": "Makes world effects from Missions (Genesis: Part 2) \"Missions (Genesis: Part 2)\") scaling more or less effective when setting `bEnableWorldBuffScaling=True`. 1 would be default, 0.5 would be 50% less effective, 100 would be 100x more eff…"
+  }
+ },
+ "launchFlags": {
+  "-ForceAllowCaveFlyers": {
+   "label": "Allow flyers in caves",
+   "help": "Force flyer creatures to be allowed into caves (Flyers able to go into caves by default on custom maps)."
+  },
+  "-AllowFlyerSpeedLeveling": {
+   "label": "Allow flyer speed levelling",
+   "help": "Enables Level Up for Flyer Movement Speed. Note: alternatively, it can be enabled adding `bAllowFlyerSpeedLeveling=True` to the _Game.ini_ file."
+  },
+  "-NoBattlEye": {
+   "label": "Run without BattlEye",
+   "help": "Run server without BattleEye."
+  },
+  "-servergamelog": {
+   "label": "Server admin game log",
+   "help": "Enable server admin logs (including support in the RCON). Use RCON command `getgamelog` to print 100 entries at a time. Also, outputs to dated file in `Logs`, adjust max length of the RCON buffer w…"
+  },
+  "-NoTransferFromFiltering": {
+   "label": "Block transfers from unclustered servers",
+   "help": "Prevents ARK Data usage between single player and servers who do not have a cluster ID. Even with a cluster id set, it is suggested to keep this option to completely disable code path allowing it."
+  },
+  "-EnableIdlePlayerKick": {
+   "label": "Kick idle players",
+   "help": "Cause characters that have not moved or interacted within the `KickIdlePlayersPeriod` ( GameUserSettings.ini) to be kicked."
+  },
+  "-DisableRailgunPVP": {
+   "label": "Disable Tek Railgun in PvP",
+   "help": "Disables the Tek Railgun \"Tek Railgun (Aberration)\") on PvP servers (on official servers this argument is not added to the command line)."
+  },
+  "-pvedisallowtribewar": {
+   "label": "Disallow tribe wars in PvE",
+   "help": "Prevents tribes in PvE mode to officially declare war on each other for mutually-agreed-upon period of time. Alternatively, it is possible to use the _Game.ini_`bPvEAllowTribeWar`."
+  },
+  "-structurememopts": {
+   "label": "Structure memory optimisations",
+   "help": "Enables structure memory optimizations. Note: avoid using it when running structure-related mods (until they get updated) as it can break the snap points of these mod structures."
+  },
+  "-UseStructureStasisGrid": {
+   "label": "Structure stasis grid",
+   "help": "Enables the structure stasis grid to improve server performance on large bases with lots of players[[1]](https://ark.wiki.gg/wiki/Server_configuration#cite_note-life_tuning_system-1)."
+  },
+  "-StasisKeepControllers": {
+   "label": "Keep AI controllers in stasis",
+   "help": "If enabled, the server will keep Unreal Engine actors (e.g.: creatures) AI controller objects in memory when actors go in stasis. This favours performance when a portion of a map is rendered by a p…"
+  },
+  "-NoHangDetection": {
+   "label": "Disable start-up hang detection",
+   "help": "Prevents the server from shutdown if its start-time takes more than 2700 seconds (45 minutes). Useful for servers with big saves or very slow machines. Note: this will disabled further server hangs…"
+  },
+  "-NoDinos": {
+   "label": "No wild creatures",
+   "help": "Prevents wild creatures from being spawned. In ARK: Survival Ascended enabling this option will make the following options unusable: `-NoDinosExceptForcedSpawn`, `-NoDinosExceptStreamingSpawn`, `-N…"
+  },
+  "-UseItemDupeCheck": {
+   "label": "Extra item dupe protection",
+   "help": "Enables additional dupe protection. Note: this could have an impact on mods, so use with caution."
+  },
+  "-UseSecureSpawnRules": {
+   "label": "Secure spawn rules",
+   "help": "Enables an additional protection for items and creatures spawning. Note: This protection is disabled by default since version 349.27, due to server crashes caused by certain mods. The mods in quest…"
+  },
+  "-AutoDestroyStructures": {
+   "label": "Auto-destroy old structures",
+   "help": "Enables auto destruction of old structures. Timer can be adjusted with option `AutoDestroyOldStructuresMultiplier` in GameUserSettings.ini under `[ServerSettings]` section."
+  },
+  "-DisableCustomFoldersInTributeInventories": {
+   "label": "No folders in tribute inventories",
+   "help": "Disables creation of folders in Tribute inventories."
+  }
+ }
+}

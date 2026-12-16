@@ -1,4 +1,6 @@
-"""Help: quick answers from the help pages first, then Sharever Help for whatever's left.
+"""Help (round 2): "How can I help?", a search field, six popular topics, three short guides, and a card for
+when you're still stuck (Discord, Report a problem, Sharever Help). Quick answers come from the help pages
+first, then Sharever Help for whatever's left.
 
 The page talks only to a help_api.HelpBackend. Answers are plain text: paragraphs and "- " bullets
 become labels, links become buttons (sharever.app and discord.gg only). World info is sent only when
@@ -9,22 +11,58 @@ import re
 
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from ..components import Activity, button, card, divider, icon, label, line_edit, reduces_motion, reveal as open_section, show_if
+from ..components import (Activity, Emblem, HoverFill, IconTile, MOTION, button, card, divider, icon, label,
+                          line_edit, reduces_motion, reveal as open_section, show_if)
 from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
-from ..pages import header, page
+from ..pages import CardGrid, header, page
 from . import help_api
 from .common import HOME, HOSTING, SETTINGS, WORLDS, DIAGNOSTICS, SUPPORT
 from .help_api import BROWSE_URL, COMING_SOON, QUERY_MAX, QUERY_MIN, QUESTION_MAX, allowed_link, text_blocks
 
-TITLE = "Help"
-SUBTITLE = "Quick answers first. Ask if you’re stuck."
-SEARCH_HINT = "Search Connect and help, like “friends can’t join” (Ctrl+K)"
+TITLE = "How can I help?"
+SUBTITLE = "Quick answers first. Ask me if you’re stuck."
+SEARCH_HINT = "Search Connect and help, like “friends can’t join”"
 NO_MATCHES = "No matches. Try other words, or ask below."
 BROWSE = "Browse help on sharever.app"
-ASK_OPEN = "Still stuck? Ask Sharever Help"
+ASK_OPEN = "Ask a question"
+UNLINKED_LINE = "Sign in to ask a question here."
+STUCK_TITLE = "Still stuck? Ask me."
+STUCK_TEXT = "Message me on Discord or report a problem, and I'll take a look."
+GUIDE_TAG = "Guide · 2 min"
+# Three short guides: each opens the setup guide at its step. Pictures: an icon on the warm ground (game-general).
+GUIDES = (
+    ("icon:compass", "Replay the welcome tour", "Every first-run screen again, from the start.", "tour"),
+    ("icon:rocket", "Set up this PC", "Sign in and get the files.", "link"),
+    ("icon:swap", "Start your first world", "Pick a world and press Start.", "world"),
+    ("icon:puzzle", "Invite your friends", "Send a friend an invite.", "invite"),
+)
+# The answers, folded into three groups (round 2: no loose lists). Each lists IN_APP titles.
+ANSWER_GROUPS = (
+    ("Play", "Playing and hosting", "Start, stop and host worlds",
+     ("Start, stop or save a world", "Get this PC ready to host", "Don’t host on my PCs")),
+    ("Users", "Friends and saves", "Friends, crew worlds and backups",
+     ("Friends and invites", "Continue your crew’s world here", "Restore a backup", "Appear offline")),
+    ("wrench", "The app and problems", "Updates, problems and support",
+     ("Check for updates", "Find out what’s wrong", "Support Sharever")),
+)
+# The popular topics are signposts: a title that never wraps and a one-line caption; the steps live in the
+# answers. (title, caption, page, icon)
+TOPICS = (
+    ("Check for updates", "Get the newest Connect.", SETTINGS, "update"),
+    ("Start, stop or save a world", "What each button does.", WORLDS, "Play"),
+    ("Continue a crew world here", "Start here gets the latest save.", WORLDS, "Users"),
+    ("Restore a backup", "Put an earlier save back.", WORLDS, "history"),
+    ("Friends and invites", "Add people and share a world.", WORLDS, "userplus"),
+    ("Appear offline", "Hide that you are online.", HOME, "moon"),
+)
+TOPIC_HEIGHT = 78
+# An answer's button names where it goes.
+PLACE_NAMES = {HOME: "Home", WORLDS: "Worlds", SETTINGS: "Settings", HOSTING: "setup", DIAGNOSTICS: "Diagnostics",
+               SUPPORT: "Support"}
+GUIDE_HEIGHT = 110
 ASK_TITLE = "Ask Sharever Help"
 FOLLOW_UP = "Ask a follow-up"
 ASK_HINT = "What’s going on? The more you say, the better the answer."
@@ -33,12 +71,12 @@ INCLUDE_TIP = ("Off by default. When on, your question also includes the app ver
                "IDs, safe world settings and recent Connect events, so the answer fits your setup. Passwords, file "
                "paths, names and addresses are removed first.")
 THINKING = "Thinking…"
-UNLINKED = "Link this PC to ask Sharever Help."
+UNLINKED = "Sign in to ask Sharever Help."
 HELPFUL = "Was this helpful?"
 THANKS = "Thanks for telling me."
 DEBOUNCE_MS = 300
 REVEAL_MARGIN = 24   # space kept around a card scrolled into view
-SCROLL_MS = 150
+SCROLL_MS = MOTION["quick"]
 
 HOSTING_STATES = {"Stopped": "stopped", "Checking": "checking", "Preparing": "preparing", "Starting": "starting",
                   "Hosting": "hosting", "Saving": "saving", "Stopping": "stopping",
@@ -55,9 +93,9 @@ IN_APP = (
     (("crew", "start here", "copy", "copies", "save copies", "continue", "handover", "host pc offline"), "Continue your crew’s world here",
      "Worlds: Start here continues a crew world from the latest save.", WORLDS),
     (("backup", "backups", "restore", "rollback", "lost"), "Restore a backup",
-     "Worlds → More → Backups: put an earlier save back.", WORLDS),
+     "A world’s page → Saves → Backups: put an earlier save back.", WORLDS),
     (("friend", "friends", "add", "handle", "invite", "join", "cant join", "can’t join"), "Friends and invites",
-     "Worlds shows friends’ worlds with Join. Add friends and invite them on sharever.app.", WORLDS),
+     "Worlds shows friends’ worlds with Join. Add friends on Friends, then invite them to a world from their card.", WORLDS),
     (("offline", "invisible", "appear offline", "hide"), "Appear offline",
      "Click your name at the bottom of the sidebar and choose Appear offline.", HOME),
     (("opt out", "dont host", "don’t host", "hosting off", "my pcs"), "Don’t host on my PCs",
@@ -65,7 +103,7 @@ IN_APP = (
     (("hosting", "server", "files", "download", "install", "ark", "prepare", "ready"), "Get this PC ready to host",
      "Home → Get this PC ready: download the ARK server files and check this PC.", HOSTING),
     (("slow", "lag", "error", "problem", "crash", "log", "logs", "diagnostics"), "Find out what’s wrong",
-     "Help & more → Diagnostics: check this PC for problems and get logs to share with support.", DIAGNOSTICS),
+     "☰ → Save diagnostics: check this PC for problems and save logs to share with support.", DIAGNOSTICS),
     (("support", "donate", "help us", "fund"), "Support Sharever",
      "Sharever is free. Support keeps it running.", SUPPORT),
 )
@@ -102,6 +140,118 @@ def scroll_area_of(widget):
 def open_link(url):
     if allowed_link(url):
         QDesktopServices.openUrl(QUrl(url))
+
+
+class TopicCard(QWidget):
+    """One of Help's popular topics: a card that opens the place in Connect it is about. A clickable card
+    rather than a QPushButton, so its two lines set its height (a push button keeps its own one-line height)."""
+
+    def __init__(self, title, line, run, glyph=None):
+        super().__init__()
+        self.run = run
+        self.setObjectName("topic")
+        HoverFill(self)   # its fill fades on hover; the border and size never change
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(line)
+        self.setFixedHeight(TOPIC_HEIGHT)   # round 2: every signpost the same height, one line each
+        row = QHBoxLayout(self)
+        row.setContentsMargins(16, 0, 16, 0)
+        row.setSpacing(14)
+        self.tile = None
+        if glyph:
+            self.tile = IconTile(glyph, 44)
+            self.tile.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            row.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignVCenter)
+        column = QVBoxLayout()
+        column.setSpacing(2)
+        column.addStretch()
+        self.words = []
+        for text, role in ((title, "row-title"), (line, "small")):
+            item = Elided(text, role)
+            item.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            column.addWidget(item)
+            self.words.append(item)
+        column.addStretch()
+        row.addLayout(column, 1)
+
+    def click(self):
+        self.run()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.click()
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+
+class GuideCard(TopicCard):
+    """One of Help's short guides: a picture band, the "Guide · 2 min" tag, a title and a line. It opens the
+    setup guide at its step."""
+
+    def __init__(self, emblem, title, line, run):
+        QWidget.__init__(self)
+        self.run = run
+        self.setObjectName("topic")
+        HoverFill(self)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(f"Guide: {title}")
+        self.setAccessibleDescription(line)
+        self.setFixedHeight(GUIDE_HEIGHT)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(20, 0, 20, 0)
+        row.setSpacing(18)
+        # The picture: an 88 x 68 tile on the warm glow with a 60 px emblem.
+        self.picture = Emblem("", radius=12, emblem=emblem)
+        self.picture.art_size = 60
+        self.picture.setFixedSize(88, 68)
+        self.picture.setAccessibleName(title)
+        self.picture.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        row.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignVCenter)
+        column = QVBoxLayout()
+        column.setSpacing(4)
+        column.addStretch()
+        self.tag = label(GUIDE_TAG, "guide-tag")
+        tag_line = QHBoxLayout()
+        tag_line.addWidget(self.tag)
+        tag_line.addStretch(1)
+        column.addLayout(tag_line)
+        self.title = Elided(title, "support-title")
+        self.caption = Elided(line, "small")
+        for item in (self.tag, self.title, self.caption):
+            item.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        column.addWidget(self.title)
+        column.addWidget(self.caption)
+        column.addStretch()
+        row.addLayout(column, 1)
+
+
+class Elided(QLabel):
+    """One line of words that never wraps: when there's no room it ends in "…" and the whole text is the
+    tooltip."""
+
+    def __init__(self, text, role):
+        super().__init__()
+        self.full = text
+        self.setProperty("role", role)
+        self.setAccessibleName(text)
+        from PySide6.QtWidgets import QSizePolicy
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setText(text)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        shown = self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, self.width())
+        if shown != self.text():
+            self.setText(shown)
+        self.setToolTip("" if shown == self.full else self.full)
 
 
 class ResultRow(QWidget):
@@ -219,7 +369,7 @@ class NoticeCard(QWidget):
             layout.addWidget(label(question, "caption", wrap=True))
         self.text = label(error.message, "body", wrap=True)
         layout.addWidget(self.text)
-        self.relink = button("Link this PC again", relink, "secondary", "Link")
+        self.relink = button("Sign in again", relink, "secondary", "Link")
         show_if(self.relink, error.relink)
         layout.addWidget(self.relink, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -239,7 +389,7 @@ class HelpView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        header(layout, TITLE, SUBTITLE)
+        self.heading, self.subtitle, _ = header(layout, TITLE, SUBTITLE, eyebrow="Help")
 
         # Search ----------------------------------------------------------------------------
         self.search = line_edit(SEARCH_HINT)
@@ -265,19 +415,91 @@ class HelpView(QWidget):
         self.results_card.hide()
         layout.addWidget(self.results_card)
         self.result_rows = []
-        self.browse = button(BROWSE, lambda: open_link(BROWSE_URL), "link", "External")
-        self.browse.setToolTip("Opens sharever.app/help in your browser")
-        self.browse.hide()
-        layout.addWidget(self.browse, 0, Qt.AlignmentFlag.AlignLeft)
+        # Help comes into Connect (build12, András): no "Browse help on sharever.app" link out.
+
+        # Popular topics: Connect's own places as cards, two or three a line (Mossort step 4).
+        self.topics_title = label("Popular topics", "card-title")
+        layout.addWidget(self.topics_title)
+        self.topics = CardGrid(spacing=16, wide=900)   # three a line from a normal window up (round 2)
+        for title, caption, page_index, glyph in TOPICS:
+            self.topics.add(TopicCard(title, caption, lambda p=page_index: self.ctx.open_view(p), glyph))
+        layout.addWidget(self.topics)
+
+        # Guides: three picture cards, each opens the setup guide at its step.
+        self.guides_title = label("Guides", "card-title")
+        layout.addWidget(self.guides_title)
+        # Four guides since build13 (the welcome tour first): two a line, so no card is left alone on a row.
+        self.guides = CardGrid(spacing=16, wide=10 ** 6)
+        self.guide_cards = []
+        for emblem, title, line, step in GUIDES:
+            guide = GuideCard(emblem, title, line, lambda s=step: self.open_guide(s))
+            self.guide_cards.append(guide)
+            self.guides.add(guide)
+        from PySide6.QtWidgets import QSizePolicy
+        for grid in (self.topics, self.guides):   # fixed-height cards: the grid never grows past them
+            grid.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        layout.addWidget(self.guides)
+
+        # Answers: three folding groups, each a one-line summary; a row opens its place in Connect.
+        from ..components import FoldCard, SettingRow
+        self.answers_title = label("Answers", "card-title")
+        layout.addWidget(self.answers_title)
+        by_title = {title: (line, place) for _, title, line, place in IN_APP}
+        self.answer_groups = []
+        answers = QVBoxLayout()
+        answers.setSpacing(12)
+        for glyph, title, summary, titles in ANSWER_GROUPS:
+            rows = []
+            for answer in titles:
+                line, place = by_title[answer]
+                go = button(f"Open {PLACE_NAMES.get(place, 'page')}", lambda _=False, p=place: self.ctx.open_view(p),
+                            "secondary")
+                go.setAccessibleName(f"Open: {answer}")
+                rows.append(SettingRow(answer, line, go))
+            group = FoldCard(glyph, title, f"{summary} · {len(titles)} answers", rows=rows)
+            self.answer_groups.append(group)
+            answers.addWidget(group)
+        layout.addLayout(answers)
+
+        # Still stuck: Discord, a report, or Sharever Help.
+        from .support import discord_button
+        self.stuck, stuck_layout = card(spacing=14, margins=(20, 18, 20, 18))
+        stuck_row = QHBoxLayout()
+        stuck_row.setSpacing(18)
+        stuck_row.addWidget(IconTile("chat", 52), 0, Qt.AlignmentFlag.AlignVCenter)
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        words.addWidget(label(STUCK_TITLE, "support-title"))
+        words.addWidget(label(STUCK_TEXT, "muted", wrap=True))
+        stuck_row.addLayout(words, 1)
+        # The buttons sit on the right; in a narrow window they move under the words.
+        self.stuck_actions = QWidget()
+        actions_row = QHBoxLayout(self.stuck_actions)
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(10)
+        self.discord = discord_button(self.stuck_actions)
+        actions_row.addWidget(self.discord)
+        self.ask_open = button(ASK_OPEN, self.open_ask, "secondary", "Help")
+        actions_row.addWidget(self.ask_open)
+        self.report = button("Report a problem", self.report_problem, "primary", "bug")
+        actions_row.addWidget(self.report)
+        actions_row.addStretch(0)
+        stuck_row.addWidget(self.stuck_actions, 0, Qt.AlignmentFlag.AlignVCenter)
+        stuck_layout.addLayout(stuck_row)
+        # Not linked: one quiet line in the same card (yellow is only for real warnings).
+        self.unlinked = QWidget()
+        unlinked_row = QHBoxLayout(self.unlinked)
+        unlinked_row.setContentsMargins(70, 0, 0, 0)   # under the words, past the 52 px tile
+        unlinked_row.setSpacing(8)
+        unlinked_row.addWidget(label(UNLINKED_LINE, "muted"))
+        self.link = button("Sign in", self.open_link_step, "link")
+        unlinked_row.addWidget(self.link)
+        unlinked_row.addStretch(1)
+        stuck_layout.addWidget(self.unlinked)
+        self.stuck_row, self.stuck_layout = stuck_row, stuck_layout
+        layout.addWidget(self.stuck)
 
         # Ask -------------------------------------------------------------------------------
-        self.ask_open = button(ASK_OPEN, self.open_ask, "secondary", "Help")
-        layout.addWidget(self.ask_open, 0, Qt.AlignmentFlag.AlignLeft)
-        self.unlinked, unlinked_layout = card(kind="notice", spacing=8, margins=(18, 12, 18, 12))
-        unlinked_layout.addWidget(label(UNLINKED, "body", wrap=True))
-        self.link = button("Link this PC", self.open_link_step, "secondary", "Link")
-        unlinked_layout.addWidget(self.link, 0, Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(self.unlinked)
         self.coming_soon = label(COMING_SOON, "muted", wrap=True)
         layout.addWidget(self.coming_soon)
 
@@ -366,7 +588,6 @@ class HelpView(QWidget):
                 item.widget().deleteLater()
         if hidden:
             self.results_card.hide()
-            self.browse.hide()
             return
         places = in_app(self.search.text())
         rows = [PlaceRow(title, line, lambda checked=False, page=page: self.ctx.open_view(page))
@@ -377,15 +598,71 @@ class HelpView(QWidget):
                 self.results.addWidget(divider())
             self.result_rows.append(row)
             self.results.addWidget(row)
-        if results is None and not rows:  # search unavailable: the help site still works
+        if results is None and not rows:  # search unavailable
             self.results_card.hide()
-            self.browse.show()
             return
         self.empty.setVisible(not rows)
         self.results_card.show()
-        self.browse.setVisible(not results)
 
     # Ask ---------------------------------------------------------------------------------------
+    STUCK_SIDE_BY_SIDE = 900   # the Still stuck card's buttons sit beside its words from this width up
+
+    def room(self):
+        parent = self.parentWidget()
+        while parent is not None and not parent.isWindow():
+            if parent.objectName() == "qt_scrollarea_viewport":
+                return min(self.width(), parent.width())
+            parent = parent.parentWidget()
+        return self.width()
+
+    def arrange(self):
+        beside = self.room() >= self.STUCK_SIDE_BY_SIDE
+        inside_row = self.stuck_row.indexOf(self.stuck_actions) >= 0
+        if beside != inside_row:
+            (self.stuck_layout if beside else self.stuck_row).removeWidget(self.stuck_actions)
+            if beside:
+                self.stuck_row.addWidget(self.stuck_actions, 0, Qt.AlignmentFlag.AlignVCenter)
+            else:
+                self.stuck_layout.insertWidget(1, self.stuck_actions, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        while parent is not None and not parent.isWindow():
+            if parent.objectName() == "qt_scrollarea_viewport":
+                if getattr(self, "_watched", None) is not parent:
+                    parent.installEventFilter(self)
+                    self._watched = parent
+                break
+            parent = parent.parentWidget()
+        self.arrange()
+
+    def eventFilter(self, watched, event):
+        from PySide6.QtCore import QEvent
+        if event.type() == QEvent.Type.Resize and watched.objectName() == "qt_scrollarea_viewport":
+            self.arrange()
+        return super().eventFilter(watched, event)
+
+    def open_guide(self, step):
+        window = getattr(self.ctx, "window", None) or self.window()
+        if step == "tour":   # the whole welcome tour, a walk-through that changes nothing (build13)
+            guide = getattr(window, "guide", None)
+            if guide is not None and hasattr(guide, "open_replay"):
+                guide.open_replay()
+            return
+        if hasattr(window, "open_guide"):
+            from .guide import STEPS
+            window.open_guide(STEPS.index(step))
+
+    def report_problem(self):
+        window = getattr(self.ctx, "window", None) or self.window()
+        if hasattr(window, "report_problem"):
+            window.report_problem()
+
     @property
     def linked(self):
         device = self.ctx.device
@@ -436,6 +713,9 @@ class HelpView(QWidget):
         QTimer.singleShot(0, widget, lambda: self.reveal(widget))
 
     def open_link_step(self):
+        signin = getattr(self.ctx.window, "request_signin", None)
+        if callable(signin) and signin():
+            return
         guide = getattr(self.ctx.window, "open_guide", None)
         if callable(guide):
             guide(0)
@@ -547,7 +827,7 @@ class HelpView(QWidget):
         self.coming_soon.setVisible(self.dark)
         self.ask_open.setVisible(not self.dark and not open_)
         self.ask_open.setEnabled(linked)
-        self.ask_open.setToolTip("" if linked else UNLINKED)
+        self.ask_open.setToolTip("" if linked else UNLINKED_LINE)
         self.unlinked.setVisible(not linked and not self.dark)
         if self.dark or not linked:
             open_section(self.ask_box, False, animate=False)

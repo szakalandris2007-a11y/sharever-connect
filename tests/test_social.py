@@ -322,7 +322,7 @@ class ModelTests(QtCase):
         model.session.site_minor = 4
         self.assertEqual(model.gate(), "")
         model.session.connection = Connection(ConnectionState.LOST, "")
-        self.assertIn("Link this PC", model.gate())
+        self.assertIn("Sign in", model.gate())
         self.assertFalse(model.refresh())
         self.assertEqual(self.fake.calls, [])
         self.assertIn("not available", SocialModel(None, session()).gate().replace("aren’t", "not"))
@@ -361,7 +361,7 @@ class ModelTests(QtCase):
         model.refresh()
         self.settle(model)
         unauthorized.assert_called_once_with()
-        self.assertIn("isn’t linked", model.error)
+        self.assertIn("signed out of sharever.app", model.error)
 
     def test_actions_report_back_and_refresh(self):
         model = self.make()
@@ -439,7 +439,10 @@ class ScreenTests(QtCase):
         return self.window
 
     def buttons(self, widget, text):
-        return [item for item in widget.findChildren(QPushButton) if item.text() == text and item.isVisibleTo(widget)]
+        # A world card's "…" button has no words, only its name ("More for …", Mossort step 4).
+        return [item for item in widget.findChildren(QPushButton) if item.isVisibleTo(widget) and (
+            item.text() == text or (text == "More" and not item.text()
+                                    and item.accessibleName().startswith("More for ")))]
 
     def web_starts(self, widget):
         """Start buttons of sharever.app rows (a world kept on this PC has its own Start too)."""
@@ -449,16 +452,22 @@ class ScreenTests(QtCase):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         self.app.processEvents()
 
-    def test_friends_and_crews_are_managed_on_the_site(self):
+    def test_friends_has_a_page_and_games_comes_later(self):
         from sharever_connect.views import common
 
         window = self.make()
-        for gone in ("FRIENDS", "GAMES", "NEWS"):
+        for gone in ("GAMES", "NEWS"):
             self.assertFalse(hasattr(common, gone), gone)
-        self.assertEqual([control.text() for control in window.nav.values() if not control.isHidden()],
-                         ["Home", "Worlds", "Settings"])
-        self.assertEqual([action.text() for action in window.more_menu.actions() if action.text()],
-                         ["Help", "Diagnostics", "Report a problem", "Support Sharever", "Open sharever.app"])
+        shown = [control for control in window.nav.values() if not control.isHidden()]
+        self.assertEqual([control.text() for control in sorted(shown, key=lambda c: c.y())],
+                         ["Home", "Worlds", "Friends", "Help", "Support", "Settings"])   # Mossort's order
+        # Games is shown greyed, for later: no page behind it yet (Friends has one since round 3 step one).
+        self.assertEqual([item.text() for item in window.later], ["Games"])
+        self.assertFalse(any(item.isEnabled() for item in window.later))
+        window.update_more_menu()
+        self.assertEqual([action.text() for action in window.more_menu.actions() if action.text() and action.isVisible()],
+                         ["Check for updates", "What's new", "Report a problem", "Save diagnostics", "Activity log",
+                          "Open logs folder", "About", "Quit Sharever"])   # Mossort step 4
 
     def test_a_web_world_starts_from_connect_on_a_2_6_site(self):
         window = self.make(minor=6)
@@ -531,7 +540,7 @@ class ScreenTests(QtCase):
         return [call[1:] for call in self.fake.calls if call[0] == "parity"]
 
     def test_web_worlds_join_the_one_list_and_are_managed_on_the_site(self):
-        from sharever_connect.views import web_worlds
+        from sharever_connect.views import common as common_views, web_worlds
 
         window = self.parity_window()
         summary = {"worldId": WORLD, "name": "Crew Ragnarok", "mapId": "Ragnarok", "status": "running",
@@ -549,33 +558,29 @@ class ScreenTests(QtCase):
         self.assertIn("Running on Anna’s PC", texts)
         more = [b for b in self.buttons(view, "More") if b.accessibleName() == "More for Crew Ragnarok"][0]
         # Running on Anna's PC: Join is the row's action; the owner can still stop it from More.
-        self.assertEqual([action.text() for action in more.menu().actions()],
-                         ["Manage on sharever.app", "Stop Crew Ragnarok…"])
+        self.assertEqual([action.text() for action in more.popup_menu.actions()],
+                         ["Change picture…", "Stop Crew Ragnarok…"])   # no links out to sharever.app (build12, András)
         self.assertEqual(len(self.buttons(view, "Join")), 1)
         self.assertEqual(self.buttons(view, "Stop"), [])
-        for word in ("Settings…", "New world", "New web world", "Delete", "Members…"):
+        for word in ("Settings…", "New web world", "Delete", "Members…"):
             self.assertEqual(self.buttons(view, word), [])
-        opened = []
-        view.ctx.open_web = opened.append
-        more.menu().actions()[0].trigger()
-        self.assertEqual(opened, [f"/app/worlds/{WORLD}"])
-        # Details open in place, read only, with straight links to each part of the world's page.
-        details = [b for b in view.findChildren(QPushButton) if b.accessibleName() == "Details" and b.isVisibleTo(view)]
-        self.assertTrue(details)
-        for toggle in details:
-            toggle.click()
+        # Worlds step 2: one New world, in the header, made in Connect; nothing per row.
+        self.assertEqual([b.accessibleName() for b in self.buttons(view, "New world")], ["New world"])
+        # The card opens the world's page (Mossort step 4): Overview. No links out to the world's page on
+        # sharever.app any more (build12, András): its parts come into Connect.
+        key = next(k for k in view.rows_by_key() if k[0] == "web")
+        view.select(key)
         self.app.processEvents()
-        members = [b for b in view.findChildren(QPushButton) if b.accessibleName() == "Members on sharever.app"]
-        members[0].click()
-        self.assertEqual(opened[-1], f"/app/worlds/{WORLD}#members")
-        self.assertIn("Running on Anna’s PC", [item.text() for item in view.findChildren(QLabel)])
+        page = window.views[common_views.HOSTING]
+        self.assertEqual([b for b in page.findChildren(QPushButton) if "sharever.app" in b.accessibleName()], [])
+        self.assertIn("Running on Anna’s PC", [item.text() for item in page.findChildren(QLabel)])
         self.model.session.app_parity = False
         view.refresh()
         self.drain()
         self.assertNotIn("Crew Ragnarok", [item.text() for item in view.findChildren(QLabel) if item.isVisibleTo(view)])
 
     def test_settings_link_to_the_account_and_pcs_on_the_site(self):
-        from sharever_connect.components import Collapsible
+        from sharever_connect.components import AccordionRow
         from sharever_connect.views.common import SETTINGS
 
         window = self.parity_window()
@@ -583,15 +588,16 @@ class ScreenTests(QtCase):
         self.drain()
         page = window.views[SETTINGS]
         self.assertFalse(hasattr(page, "account_card"))
-        self.assertEqual([fold.header.text() for fold in page.findChildren(Collapsible)][:5],
-                         ["General", "Hosting", "Files on this PC", "ARK mods", "Help and about"])
-        for folded in page.findChildren(Collapsible):
-            folded.header.setChecked(True)
+        # Round 2: one column of folding groups; Account and PCs holds the link to the site.
+        self.assertEqual(page.findChildren(AccordionRow), [])
+        self.assertIn("Account and PCs", page.groups)
+        page.groups["Account and PCs"].set_expanded(True, animate=False)
+        page.groups["About and removal"].set_expanded(True, animate=False)
         opened = []
         page.ctx.open_web = opened.append
-        self.buttons(page, "Account on sharever.app")[0].click()
-        self.buttons(page, "Your PCs on sharever.app")[0].click()   # one way there, on the account card
-        self.assertEqual(opened, ["/app/settings", "/app/devices"])
+        [b for b in page.findChildren(QPushButton) if b.accessibleName() == "Account on sharever.app"][0].click()
+        self.assertEqual(self.buttons(page, "Your PCs on sharever.app"), [])   # PCs come into Connect (build12)
+        self.assertEqual(opened, ["/app/settings"])
         self.assertEqual(len(self.buttons(page, "Remove Sharever Connect…")), 1)
         self.assertNotIn("account/profile", [path for path, _ in self.parity_calls()])
 
@@ -605,7 +611,7 @@ class ScreenTests(QtCase):
         window.update_account()
         self.assertTrue(window.presence_usable())
         self.assertTrue(window.offline_action.isChecked())
-        self.assertEqual(window.account_detail.text(), "Appearing offline")
+        self.assertEqual(window.account_detail.text(), "Appear offline")   # Mossort's footer words
         self.assertEqual(window.account_dot.tone, "neutral")   # no green dot while offline
         self.assertIn("can’t join", window.presence_text.text())
         window.online_action.trigger()                        # back to online
@@ -615,7 +621,7 @@ class ScreenTests(QtCase):
         self.assertIs(self.model.session.appear_offline, False)
         self.assertTrue(window.online_action.isChecked())
         self.assertTrue(window.online_action.isEnabled())
-        self.assertNotEqual(window.account_detail.text(), "Appearing offline")
+        self.assertNotEqual(window.account_detail.text(), "Appear offline")
         self.assertEqual(window.presence_text.text(), window_module().ONLINE_TEXT)
 
     def test_a_kept_web_world_has_no_invite_and_links_to_the_site(self):
@@ -628,11 +634,11 @@ class ScreenTests(QtCase):
         self.screens.hosting.web_worlds = (web,)
         self.screens.hosting.deleted_worlds = MagicMock(return_value=[])
         view = self.screens.worlds_with(window)
-        menus = [item.menu() for item in view.findChildren(QPushButton) if item.text() == "More"]
+        menus = [item.popup_menu for item in self.buttons(view, "More")]
         names = [action.text() for menu in menus for action in menu.actions()]
         self.assertNotIn("Invite friends…", names)
         self.assertNotIn("World settings…", names)
-        self.assertIn("Manage on sharever.app", names)
+        self.assertNotIn("Manage on sharever.app", names)   # no links out to sharever.app (build12, András)
         self.assertIn("Server password and players…", names)
 
 if __name__ == "__main__":

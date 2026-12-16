@@ -1684,10 +1684,8 @@ class WelcomeCardTests(unittest.TestCase):
         card.refresh()
         self.assertIn("message me on Discord (someone)", card.text.text())
         self.assertFalse(card.isHidden())
-        card.copy.click()
-        from PySide6.QtGui import QGuiApplication
-        self.assertEqual(QGuiApplication.clipboard().text(), "someone")
-        self.assertEqual(card.copy.text(), "Copied")
+        self.assertFalse(hasattr(card, "copy"))   # Mossort review: just the × (the words stay selectable)
+        self.assertEqual(card.close.accessibleName(), "Close the welcome message")
         card.close.click()
         self.assertEqual(ui.holiday_dismissed, (welcome.welcome_key(),))
         self.assertTrue(welcome.WelcomeCard(NS(ui=ui)).isHidden())

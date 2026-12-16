@@ -10,7 +10,7 @@ from datetime import date
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from ..components import button, card, label, show_if
+from ..components import IconButton, button, card, label, show_if
 
 DROP_PATH = "/#holiday-drop"     # the Holiday Drop section on sharever.app
 TEASER = ("🎄 Happy holidays, adventurers. I’m preparing a little something for you. ✨", "See what’s coming")
@@ -56,8 +56,7 @@ class HolidayCard(QWidget):
         self.link = button("", lambda checked=False: ctx.open_web(DROP_PATH), "link", "External")
         self.link.setToolTip("Opens the Holiday Drop on sharever.app")
         line.addWidget(self.link, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.close = button("Close", self.dismiss, "ghost")
-        self.close.setAccessibleName("Close the holiday message")
+        self.close = IconButton("Close", "Close the holiday message", self.dismiss)
         line.addWidget(self.close, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
         self.key = None

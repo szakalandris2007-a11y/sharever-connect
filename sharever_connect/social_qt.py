@@ -150,7 +150,7 @@ class SocialModel(QObject):
         if self.client is None:
             return "Friends aren’t available in this build."
         if not self.linked:
-            return "Link this PC to your Sharever account to see your friends and crews."
+            return "Sign in to your Sharever account to see your friends and crews."
         if not self.supported:
             return ("Friends in Connect need a newer sharever.app. The website is being updated: "
                     "until then, use Friends on sharever.app.")
@@ -355,7 +355,7 @@ class SocialModel(QObject):
         def claim():
             if not self._submit(lambda: self.client.claim_host(
                     world_id, key, continue_from_last, **({"holds": holds} if holds else {})), done):
-                callback(None, "Link this PC to your Sharever account first.", "unlinked", None)
+                callback(None, "Sign in to your Sharever account first.", "unlinked", None)
 
         heartbeat = getattr(self.session, "heartbeat_then", None)
         if not callable(heartbeat):

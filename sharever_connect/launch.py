@@ -1,6 +1,8 @@
 """A calm launch (0.4.8): a dark splash at once, the main window fades in only once it has painted and its
 first state has settled, and Windows draws dark title bars. No white frames, no layout jumping in view."""
 
+import logging
+import sys
 import time
 
 from PySide6.QtCore import QElapsedTimer, QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer
@@ -8,11 +10,12 @@ from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QWidget
 
-from .components import ASSETS, COLORS, dark_title_bar, reduces_motion
+from . import brand
+from .components import ASSETS, COLORS, MOTION, dark_title_bar, reduces_motion
 
 SETTLE_MIN_MS = 350     # the window is laid out and painted at least this long before it shows
 SETTLE_MAX_MS = 1500    # never wait longer than this for the first state
-FADE_MS = 180
+FADE_MS = MOTION["fade"]
 
 
 class Splash(QWidget):
@@ -27,7 +30,8 @@ class Splash(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setFixedSize(*self.SIZE)
         self.setWindowTitle("Sharever Connect")
-        self.mark = QSvgRenderer(str(ASSETS / "sharever-mark.svg"))
+        self.mark = QSvgRenderer(str(ASSETS / "sharever-icon.svg"))
+        self.icon = brand.render(52, self.devicePixelRatioF() or 2.0)   # A, cut to its tile (brand.render)
         self.clock = QElapsedTimer()
         self.clock.start()
         self.timer = QTimer(self)
@@ -66,7 +70,7 @@ class Splash(QWidget):
         painter.setPen(QPen(QColor(COLORS["border"]), 1))
         painter.drawPath(path)
         if self.mark.isValid():
-            self.mark.render(painter, QRectF(self.width() / 2 - 26, 44, 52, 52))
+            painter.drawImage(QRectF(self.width() / 2 - 26, 44, 52, 52), self.icon)
         painter.setPen(QColor(COLORS["text"]))
         title = QFont(self.font())
         title.setPixelSize(17)
@@ -94,6 +98,31 @@ class Splash(QWidget):
         glow.setColorAt(1, clear)
         painter.setBrush(glow)
         painter.drawRoundedRect(track, 1.5, 1.5)
+
+
+log = logging.getLogger("sharever_connect.launch")
+IMPORTED = time.monotonic()   # fallback start mark where the process's creation time can't be read
+
+
+def process_age_ms(now=None):
+    """Milliseconds since this process was created (Windows: GetProcessTimes, so the installer's unpacking and
+    Python's start count too); elsewhere since this module was imported."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.windll.kernel32
+            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+            current = wintypes.FILETIME()
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            if kernel32.GetProcessTimes(kernel32.GetCurrentProcess(), ctypes.byref(created), ctypes.byref(exited),
+                                        ctypes.byref(kernel), ctypes.byref(user)):
+                kernel32.GetSystemTimeAsFileTime(ctypes.byref(current))
+                ticks = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime   # noqa: E731 - 100 ns units
+                return max(0, (ticks(current) - ticks(created)) // 10_000)
+        except Exception:   # noqa: BLE001 - a measurement never stops the start
+            pass
+    return int(((time.monotonic() if now is None else now) - IMPORTED) * 1000)
 
 
 class Reveal:
@@ -132,6 +161,11 @@ class Reveal:
             return
         self.done = True
         self.timer.stop()
+        waited = int((self.clock() - self.started) * 1000) if self.started is not None else -1
+        # Cold-start budget (redesign plan §8: usable UI <= 3 s): the window takes clicks from here on.
+        log.info("ui_usable %d ms after the process started (window shown %d ms after layout began, %s) "
+                 "(code U00)", process_age_ms(), waited,
+                 "first state settled" if waited < SETTLE_MAX_MS else "settle limit reached")
         self.animation = QPropertyAnimation(self.window, b"windowOpacity", self.window)
         self.animation.setDuration(FADE_MS)
         self.animation.setStartValue(0.0)

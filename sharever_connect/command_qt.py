@@ -8,7 +8,7 @@ import time
 import uuid
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDialog
 
 from .command_execution import ALREADY_STOPPED, INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
 from .command_journal import CommandJournal
@@ -371,7 +371,9 @@ class CommandJobs(QObject):
         self.worker.tick()
         if not self.worker.closed:
             self.watchdog.tick()
-        self._report_changes()
+        # It reads the world's saves on disk (up to 90 ms): it waits for any motion on screen to end.
+        from .frame_clock import when_idle
+        when_idle(("report changes", id(self)), self._report_changes)
         evidence = getattr(self.hosting, "evidence", None)
         if evidence is not None and evidence.phase in (Phase.READY, Phase.PLAYING) and not self.worker.closed:
             self._settle_started()
@@ -475,14 +477,16 @@ class CommandJobs(QObject):
             self.window.restore_window()
             self.window.open_view(2)
             work.lease.progress("Waiting for you to approve the ARK server download in Connect")
-            prompt = QMessageBox(
-                QMessageBox.Icon.Question, "Download the ARK server files?",
+            # Styled like every other dialog (redesign phase 5); Enter doesn't start a 36 GB download.
+            from .components import Dialog
+            prompt = Dialog(
+                self.window, "Download the ARK server files?",
                 f"Connect needs to download the official ARK server files from Steam. This usually takes 10–15 "
                 f"minutes and needs at least {MIN_FREE // GIB} GB of free space. Your Steam games and saves aren’t "
-                f"touched.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self.window,
-            )
-            prompt.setDefaultButton(QMessageBox.StandardButton.No)
+                f"touched.", confirm="Download", cancel="Not now")
+            prompt.confirm_button.setDefault(False)
+            prompt.confirm_button.setAutoDefault(False)
+            prompt.cancel_button.setDefault(True)
             self.install_prompt = (prompt, work)
             self.prompt_opened = time.monotonic()
             prompt.finished.connect(lambda answer: self._installation_answer(work, root, manual, answer))
@@ -499,7 +503,7 @@ class CommandJobs(QObject):
         if work.lease.is_set() or self.worker.device.command_identity != work.device:
             self._finish(work, Outcome("rejected", "The request timed out. Press Start in Connect to try "
                                                    "again."))
-        elif answer != QMessageBox.StandardButton.Yes.value:
+        elif answer != QDialog.DialogCode.Accepted.value:
             late = time.monotonic() - getattr(self, "prompt_opened", time.monotonic()) > PROMPT_LIMIT
             self._finish(work, Outcome("rejected", "Nobody approved the ARK server download on this PC in time. "
                                                    "Press Start again when you’re at it." if late else

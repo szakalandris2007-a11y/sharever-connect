@@ -1,4 +1,4 @@
-"""The early-test welcome at the top of Home, and Help & more → Report a problem.
+"""The early-test welcome at the top of Home (round 2: the hero card), and ☰ → Report a problem.
 
 Closing the welcome hides it until the next app update. Report a problem never sends anything: it copies
 the note to the clipboard or saves it with the diagnostics on this PC.
@@ -6,18 +6,18 @@ the note to the clipboard or saves it with the diagnostics on this PC.
 
 import platform
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
 
-from ..components import Dialog, button, card, label, show_if
+from ..components import Dialog, Emblem, IconButton, button, card, label, show_if
 from ..device_protocol import AGENT_VERSION
 
 DISCORD = "uborka.a"     # where testers reach the maker; "" hides the name and its Copy button
-WELCOME = ("Hey, welcome to Sharever! 👋 This is an early test version, built by one person and tested by a few "
-           "brave friends. Things might break, dinos might misbehave. If something goes wrong, message me on "
-           "Discord ({discord}) or use Help & more → Report a problem. We're building this together. Have fun, "
-           "and don't get eaten!")
+WELCOME = ("Hey, welcome to Sharever! 🦖 This is an early test version, built by one person and tested by a few "
+           "brave friends. Things might break. If something goes wrong, message me on "
+           "Discord ({discord}) or use ☰ → Report a problem. I'm building this with you. Have fun out there!")
 WELCOME_NO_DISCORD = WELCOME.replace("message me on Discord ({discord}) or use", "use")
 
 
@@ -32,7 +32,7 @@ def welcome_text(discord=DISCORD):
 
 
 class WelcomeCard(QWidget):
-    """A small, warm card at the top of Home, with Copy for the Discord name and Close."""
+    """A small, warm card at the top of Home, with an × to close it."""
 
     def __init__(self, ctx, discord=DISCORD):
         super().__init__()
@@ -45,17 +45,12 @@ class WelcomeCard(QWidget):
         line.setSpacing(10)
         self.text = label(welcome_text(discord), "body", wrap=True)
         font = self.text.font()
-        font.setFamilies([*font.families(), "Segoe UI Emoji"])   # the wave, not a box
+        font.setFamilies([*font.families(), "Segoe UI Emoji"])   # the dinosaur in colour, not a box
         self.text.setFont(font)
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         line.addWidget(self.text, 1)
-        self.copy = button("Copy", self.copy_name, "ghost", "Copy")
-        self.copy.setToolTip(f"Copies the Discord name {discord}" if discord else "")
-        self.copy.setAccessibleName("Copy the Discord name")
-        show_if(self.copy, bool(discord))   # not a window of its own before it sits in the card
-        line.addWidget(self.copy, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.close = button("Close", self.dismiss, "ghost")
-        self.close.setAccessibleName("Close the welcome message")
+        # Mossort review: an × on the right, no Copy (the words stay selectable, the Discord name with them).
+        self.close = IconButton("Close", "Close the welcome message", self.dismiss)
         line.addWidget(self.close, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
         self.refresh()
@@ -63,11 +58,6 @@ class WelcomeCard(QWidget):
     def refresh(self):
         ui = getattr(self.ctx, "ui", None)
         show_if(self, ui is not None and welcome_key() not in tuple(ui.holiday_dismissed))
-
-    def copy_name(self):
-        QGuiApplication.clipboard().setText(self.discord)
-        self.copy.setText("Copied")
-        QTimer.singleShot(1500, self, lambda: self.copy.setText("Copy"))
 
     def dismiss(self):
         ui = getattr(self.ctx, "ui", None)
@@ -77,6 +67,173 @@ class WelcomeCard(QWidget):
         self.setVisible(False)
 
 
+# Round 2's hero card on Home: András's own words (the copy rule's "I").
+HERO_EYEBROW = "Early test"
+HERO_TITLE = "Hey, welcome to Sharever 🦖"   # a T. rex: not a wave (build12), not the four-legged sauropod (build13)
+HERO_LINE = "Play with your friends on your own PCs. No rented servers."
+HERO_NOTE = ("I'm building Sharever alone, so things might break. When they do, tell me and I'll fix it. Have fun "
+             "out there!")
+
+# art-hero-scene (560 x 232, "Hills at sunset"): a sun and three ranges of hills, drawn from these paths.
+SCENE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 232" width="560" height="232">
+<defs><radialGradient id="sun" cx=".5" cy=".5" r=".5">
+<stop offset="0" stop-color="#E5202E" stop-opacity=".55"/><stop offset=".6" stop-color="#E5202E" stop-opacity=".16"/>
+<stop offset="1" stop-color="#E5202E" stop-opacity="0"/></radialGradient></defs>
+<circle cx="330" cy="96" r="150" fill="url(#sun)"/>
+<circle cx="330" cy="96" r="44" fill="#E5202E" opacity=".5"/>
+<path d="M40 232 150 132 214 178 290 96 372 170 436 120 560 208V232z" fill="#3A0D12"/>
+<path d="M0 232 96 176 190 204 300 158 420 200 560 150V232z" fill="#24080B"/>
+<path d="M0 232 140 212 300 224 460 204 560 216V232z" fill="#140506"/>
+</svg>"""
+SCENE_SIZE = (560, 232)
+# Where the dinos stand, from the card's bottom-right corner (design review): the rex 214 px at right 36,
+# bottom -6 (its feet just past the edge); the bronto 104 px at right 250, bottom 34.
+REX = (36, -6, 214)       # right, bottom, size
+BRONTO = (250, 34, 104)
+SHADE = "#2A0A0E"         # the soft dark red across the card's right half
+ART_ROOM = 820            # narrower than this, the words get the whole card and the hills step aside
+ART_KEEPS = 400           # the card's right side the words leave to the dinos (the bronto starts 354 px in)
+WORDS_MIN = 470
+TEXT_RIGHT = 532        # the words' right edge on the card, for their scrim (design call, round 3)
+WORDS_MAX = 560          # round 3 art: the words' column never grows past this
+
+
+class HeroCard(QFrame):
+    """The hero card itself: its words on the left, and behind them on the right a soft red shade, the
+    sunset hills (560 px wide, full height, on the bottom edge) and a bronto and a rex. The picture is
+    drawn once per size, 1:1 in device pixels, like the emblems."""
+
+    _pictures = {}
+    _scene = None
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("hero")
+        self.setAccessibleName("Hills at sunset")
+        self.art_shown = True
+        from .. import hero_art
+        if hero_art.ART != "current":
+            self.setMinimumHeight(232)   # round 3: at least as tall as the art, otherwise as tall as the words
+
+    @classmethod
+    def scene(cls):
+        if cls._scene is None:
+            cls._scene = QSvgRenderer(QByteArray(SCENE_SVG.encode("utf-8")))
+        return cls._scene
+
+    def picture(self):
+        ratio = self.devicePixelRatioF()
+        key = (self.width(), self.height(), ratio)
+        picture = self._pictures.get(key)
+        if picture is None:
+            if len(self._pictures) > 16:
+                self._pictures.clear()
+            picture = QPixmap(self.size() * ratio)
+            picture.setDevicePixelRatio(ratio)
+            picture.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(picture)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self.draw(painter)
+            painter.end()
+            self._pictures[key] = picture
+        return picture
+
+    def draw(self, painter):
+        width, height = self.width(), self.height()
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 15, 15)
+        painter.setClipPath(shape)
+        # The card's own colour to dark red across the right half, dithered so it shows no stripes.
+        from ..theme import dithered_gradient
+        from ..components import SURFACES
+        ratio = painter.device().devicePixelRatioF()
+        half_w, full_h = round(width / 2 * ratio), round(height * ratio)
+        shade = dithered_gradient(half_w, full_h, QPointF(0, 0), QPointF(half_w, 0),
+                                  ((0, SURFACES["hero"]), (1, SHADE)))
+        shade.setDevicePixelRatio(ratio)
+        painter.drawImage(QPointF(width / 2, 0), shade)
+        scene_w, scene_h = SCENE_SIZE
+        self.scene().render(painter, QRectF(width - scene_w, height - scene_h, scene_w, scene_h))
+        for emblem, (right, bottom, size) in (("bronto", BRONTO), ("rex", REX)):
+            box = QRectF(width - right - size, height - bottom - size, size, size)
+            Emblem.renderer(emblem, False).render(painter, box)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)   # the card's own background and border
+        if self.art_shown:
+            from .. import hero_art
+            from ..theme import blit
+            if hero_art.ART == "current":
+                blit(QPainter(self), self.picture())
+                return
+            art = hero_art.picture(hero_art.ART, "home", self.width(), self.height(), self.devicePixelRatioF(),
+                                   TEXT_RIGHT)
+            if art is not None:
+                blit(QPainter(self), art)
+
+
+class WelcomeHero(QWidget):
+    """Home's hero card: an eyebrow, the welcome, one line on what Sharever is, András's note, Start a world and
+    Report a problem, with the hills on the right."""
+
+    def __init__(self, ctx, start, report):
+        super().__init__()
+        self.ctx = ctx
+        self.card = HeroCard()
+        self.art = self.card   # the picture lives in the card's own painting
+        layout = QHBoxLayout(self.card)
+        layout.setContentsMargins(32, 24, 32, 24)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.card)
+        self.words_box = QWidget()
+        words = QVBoxLayout(self.words_box)
+        words.setContentsMargins(0, 0, 0, 0)
+        words.setSpacing(8)
+        self.eyebrow = label(HERO_EYEBROW.upper(), "eyebrow")
+        self.eyebrow.setObjectName("eyebrow")
+        words.addWidget(self.eyebrow)
+        self.title = label(HERO_TITLE, "hero-title", wrap=True)
+        font = self.title.font()
+        font.setFamilies([*font.families(), "Segoe UI Emoji"])   # the dinosaur in colour, not a box
+        self.title.setFont(font)
+        words.addWidget(self.title)
+        self.line = label(HERO_LINE, "page-subtitle", wrap=True)
+        words.addWidget(self.line)
+        self.note = label(HERO_NOTE, "muted", wrap=True)
+        self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        words.addWidget(self.note)
+        words.addSpacing(10)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        self.start = button("Start a world", start, "primary", "Play")
+        self.report = button("Report a problem", report, "secondary", "bug")
+        for big in (self.start, self.report):
+            big.setProperty("scale", "hero")   # 44 px, 15 px semibold (design review)
+        buttons.addWidget(self.start)
+        buttons.addWidget(self.report)
+        buttons.addStretch(1)
+        words.addLayout(buttons)
+        layout.addWidget(self.words_box, 1)
+        layout.addStretch(0)
+
+    def art_visible(self):
+        return self.card.art_shown
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        shown = self.width() >= ART_ROOM
+        from .. import hero_art
+        if hero_art.ART != "current":
+            words = WORDS_MAX if shown else 16_777_215   # round 3: the words keep their width, the art goes under
+        else:
+            words = max(WORDS_MIN, self.width() - ART_KEEPS) if shown else 16_777_215
+        self.words_box.setMaximumWidth(words)
+        if shown != self.card.art_shown:
+            self.card.art_shown = shown
+            self.card.update()
+
+
 def report_text(note):
     """What Copy puts on the clipboard: the player's words and the app and Windows versions, nothing else."""
     return (f"{note.strip() or '(no description)'}\n\n— Sharever Connect {AGENT_VERSION} · "
@@ -84,7 +241,7 @@ def report_text(note):
 
 
 class ReportDialog(Dialog):
-    """Help & more → Report a problem: a short note to copy, plus Save diagnostics. Nothing is sent."""
+    """☰ → Report a problem: a short note to copy, plus Save diagnostics. Nothing is sent."""
 
     def __init__(self, parent, save_diagnostics=None, discord=DISCORD):
         super().__init__(parent, "Report a problem",

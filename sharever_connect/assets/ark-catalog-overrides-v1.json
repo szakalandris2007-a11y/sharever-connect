@@ -1,0 +1,1529 @@
+{
+ "version": 1,
+ "source": "web src/lib/ark/catalog.data.ts (ark.wiki.gg, retrieved 2026-12-03)",
+ "note": "Labels and help override the catalog. Help never names a default when the wiki documents none.",
+ "settings": {
+  "AdminLogging": {
+   "label": "Log admin commands in chat",
+   "help": "Off by default. When on, every admin command is shown in the in-game chat."
+  },
+  "AllowAnyoneBabyImprintCuddle": {
+   "label": "Anyone can cuddle babies",
+   "help": "Off by default. When on, anyone can care for a baby creature, not only the player who imprints it."
+  },
+  "AllowCaveBuildingPvE": {
+   "label": "Building in caves (PvE)",
+   "help": "Off by default. When on, players can build inside caves on a PvE world."
+  },
+  "AllowCaveBuildingPvP": {
+   "label": "Building in caves (PvP)",
+   "help": "On by default. When off, players can't build inside caves on a PvP world."
+  },
+  "AllowCrateSpawnsOnTopOfStructures": {
+   "label": "Supply drops on buildings",
+   "help": "Off by default. When on, supply drops can land on top of buildings."
+  },
+  "AllowFlyerCarryPvE": {
+   "label": "Flyers carry wild creatures (PvE)",
+   "help": "Off by default. When on, flying creatures can pick up wild creatures on a PvE world."
+  },
+  "AllowFlyingStaminaRecovery": {
+   "label": "Regain stamina on a flyer",
+   "help": "Off by default. When on, players regain stamina while standing on a flying creature."
+  },
+  "AllowHideDamageSourceFromLogs": {
+   "label": "Hide who caused damage in tribe logs",
+   "help": "On by default. When off, tribe logs show what caused the damage."
+  },
+  "AllowHitMarkers": {
+   "label": "Hit markers",
+   "help": "On by default. When off, ranged attacks show no hit markers."
+  },
+  "AllowIntegratedSPlusStructures": {
+   "label": "S+ building parts",
+   "help": "On by default. When off, the built-in S+ building parts are turned off. Only useful if you run the S+ mod instead."
+  },
+  "AllowMultipleAttachedC4": {
+   "label": "More than one C4 per creature",
+   "help": "Off by default. When on, players can stick more than one C4 on a creature."
+  },
+  "AllowRaidDinoFeeding": {
+   "label": "Titanosaurs can be kept",
+   "help": "Off by default. When on, tamed Titanosaurs can be fed and kept for good."
+  },
+  "AllowSharedConnections": {
+   "label": "Steam Family Sharing players",
+   "help": "Off by default. When on, players using Steam Family Sharing can join."
+  },
+  "AllowTekSuitPowersInGenesis": {
+   "label": "Tek suit powers on Genesis 1",
+   "help": "Off by default. When on, Tek suit powers work on Genesis: Part 1."
+  },
+  "AllowThirdPersonPlayer": {
+   "label": "Third-person view",
+   "help": "On by default. When off, players can only use first-person view."
+  },
+  "AlwaysAllowStructurePickup": {
+   "label": "Pick up buildings any time",
+   "help": "Off by default. When on, buildings can be picked up at any time, not only right after placing them."
+  },
+  "AlwaysNotifyPlayerLeft": {
+   "label": "Tell everyone when someone leaves",
+   "help": "Off by default. When on, everyone sees a message when a player leaves."
+  },
+  "AutoDestroyDecayedDinos": {
+   "label": "Remove decayed tames",
+   "help": "Off by default. When on, tames that decayed are removed when the world loads, instead of staying claimable."
+  },
+  "AutoDestroyOldStructuresMultiplier": {
+   "label": "Old buildings removal time",
+   "help": "How long abandoned buildings stay before they are removed. Needs \"Auto-destroy old structures\" under Advanced. Default: 0.0."
+  },
+  "AutoSavePeriodMinutes": {
+   "label": "Autosave every (minutes)",
+   "help": "How often the world saves itself. 0 saves all the time and can cause lag. Default: 15.0."
+  },
+  "bForceCanRideFliers": {
+   "label": "Flyers on every map",
+   "help": "When on, flying creatures can be ridden on maps that normally don't allow it."
+  },
+  "ClampItemSpoilingTimes": {
+   "label": "Cap spoiling times",
+   "help": "Off by default. When on, spoiling times can't go past each item's maximum."
+  },
+  "ClampItemStats": {
+   "label": "Cap item stats",
+   "help": "Off by default. When on, item stats are capped by the item stat limits."
+  },
+  "ClampResourceHarvestDamage": {
+   "label": "Cap tame harvesting damage",
+   "help": "Off by default. When on, tames can't overkill a resource while harvesting it."
+  },
+  "DayCycleSpeedScale": {
+   "label": "Day and night speed",
+   "help": "How fast a full day passes. Higher is faster. Default: 1.0."
+  },
+  "DayTimeSpeedScale": {
+   "label": "Daytime speed",
+   "help": "How fast daytime passes. Higher is a shorter day. Default: 1.0."
+  },
+  "DestroyUnconnectedWaterPipes": {
+   "label": "Remove unconnected pipes",
+   "help": "Off by default. When on, water pipes not connected to anything disappear after two real days."
+  },
+  "DifficultyOffset": {
+   "label": "Difficulty",
+   "help": "Sets how hard the world is and how high wild creature levels go. Default: 1.0."
+  },
+  "DinoCharacterFoodDrainMultiplier": {
+   "label": "Creature hunger",
+   "help": "How fast creatures get hungry. Higher is faster. Default: 1.0."
+  },
+  "DinoCharacterHealthRecoveryMultiplier": {
+   "label": "Creature healing speed",
+   "help": "How fast creatures heal. Higher is faster. Default: 1.0."
+  },
+  "DinoCharacterStaminaDrainMultiplier": {
+   "label": "Creature stamina use",
+   "help": "How fast creatures use stamina. Higher is faster. Default: 1.0."
+  },
+  "DinoCountMultiplier": {
+   "label": "Number of wild creatures",
+   "help": "How many wild creatures spawn. Higher means more. Default: 1.0."
+  },
+  "DinoDamageMultiplier": {
+   "label": "Wild creature damage",
+   "help": "How hard wild creatures hit. Higher is harder. Default: 1.0."
+  },
+  "DinoResistanceMultiplier": {
+   "label": "Wild creature toughness",
+   "help": "How much damage wild creatures take. Higher means they take less. Default: 1.0."
+  },
+  "DisableDinoDecayPvE": {
+   "label": "No tame decay (PvE)",
+   "help": "Off by default. When on, tames on a PvE world never become claimable by others over time."
+  },
+  "DisableImprintDinoBuff": {
+   "label": "No imprint bonus",
+   "help": "Off by default. When on, riding a creature you imprinted gives no extra stats."
+  },
+  "DisablePvEGamma": {
+   "label": "Block gamma command (PvE)",
+   "help": "Off by default. When on, the gamma console command can't be used on a PvE world."
+  },
+  "DisableStructureDecayPvE": {
+   "label": "No building decay (PvE)",
+   "help": "Off by default. When on, buildings on a PvE world never decay."
+  },
+  "DisableWeatherFog": {
+   "label": "No fog",
+   "help": "Off by default. When on, there is no fog."
+  },
+  "DontAlwaysNotifyPlayerJoined": {
+   "label": "Hide join messages",
+   "help": "Off by default. When on, nobody sees a message when a player joins."
+  },
+  "EnableExtraStructurePreventionVolumes": {
+   "label": "No building in rich areas",
+   "help": "Off by default. When on, building is blocked in some resource-rich areas, like around The Island's big mountains."
+  },
+  "EnablePvPGamma": {
+   "label": "Allow gamma command (PvP)",
+   "help": "Off by default. When on, the gamma console command can be used on a PvP world."
+  },
+  "ExtinctionEventTimeInterval": {
+   "label": "Extinction event every (seconds)",
+   "help": "Turns on the world reset event: everything is wiped at this interval. Leave empty to keep it off."
+  },
+  "FastDecayUnsnappedCoreStructures": {
+   "label": "Lone foundations decay fast",
+   "help": "Off by default. When on, foundations, pillars and fences not attached to anything decay quickly."
+  },
+  "ForceAllStructureLocking": {
+   "label": "Lock all buildings",
+   "help": "Off by default. When on, every new building part starts locked."
+  },
+  "globalVoiceChat": {
+   "label": "Voice chat for everyone",
+   "help": "Off by default. When on, everyone hears everyone, not just people nearby."
+  },
+  "HarvestAmountMultiplier": {
+   "label": "Harvest amount",
+   "help": "How much you get from trees, rocks and bodies. Higher is more. Default: 1.0."
+  },
+  "HarvestHealthMultiplier": {
+   "label": "Resource toughness",
+   "help": "How many hits trees, rocks and bodies take. Higher is more hits. Default: 1.0."
+  },
+  "IgnoreLimitMaxStructuresInRangeTypeFlag": {
+   "label": "No limit on flags and signs",
+   "help": "Off by default. When on, there is no limit of 150 flags, signs and similar decorations."
+  },
+  "ItemStackSizeMultiplier": {
+   "label": "Stack size",
+   "help": "How many items fit in one stack. Higher is more. Default: 1.0."
+  },
+  "KickIdlePlayersPeriod": {
+   "label": "Kick idle players after (seconds)",
+   "help": "How long a player may stand still before being kicked. Needs \"Kick idle players\" under Advanced. Default: 3600.0."
+  },
+  "MaxGateFrameOnSaddles": {
+   "label": "Gateways on platform saddles",
+   "help": "How many gateways can be placed on one platform saddle. Default: 0."
+  },
+  "MaxHexagonsPerCharacter": {
+   "label": "Most hexagons per player",
+   "help": "The most hexagons one player can collect on Genesis maps. Default: 2000000000."
+  },
+  "MaxPersonalTamedDinos": {
+   "label": "Tames per tribe",
+   "help": "The most tames one tribe can have. 0 means no tribe limit. Default: 0."
+  },
+  "MaxPlatformSaddleStructureLimit": {
+   "label": "Platform saddles and rafts",
+   "help": "The most platform saddles and rafts the world can have. Default: 75."
+  },
+  "MaxTamedDinos": {
+   "label": "Tames on the world",
+   "help": "The most tames the whole world can have. Default: 5000.0."
+  },
+  "MaxTributeCharacters": {
+   "label": "Uploaded survivor slots",
+   "help": "How many survivors can be uploaded. Raising it can damage player data. Default: 10."
+  },
+  "MaxTributeDinos": {
+   "label": "Uploaded creature slots",
+   "help": "How many creatures can be uploaded. Default: 20."
+  },
+  "MaxTributeItems": {
+   "label": "Uploaded item slots",
+   "help": "How many items can be uploaded. Default: 50."
+  },
+  "NightTimeSpeedScale": {
+   "label": "Night-time speed",
+   "help": "How fast night passes. Higher is a shorter night. Default: 1.0."
+  },
+  "NonPermanentDiseases": {
+   "label": "Diseases end on respawn",
+   "help": "Off by default. When on, diseases go away when a player respawns."
+  },
+  "NPCNetworkStasisRangeScalePlayerCountStart": {
+   "label": "Creature range: players at start",
+   "help": "Advanced performance setting. Leave it as it is unless you know you need it. Default: 0."
+  },
+  "NPCNetworkStasisRangeScalePlayerCountEnd": {
+   "label": "Creature range: players at end",
+   "help": "Advanced performance setting. Leave it as it is unless you know you need it. Default: 0."
+  },
+  "NPCNetworkStasisRangeScalePercentEnd": {
+   "label": "Creature range: smallest scale",
+   "help": "Advanced performance setting. Leave it as it is unless you know you need it. Default: 0.55000001."
+  },
+  "OnlyAutoDestroyCoreStructures": {
+   "label": "Only remove foundations",
+   "help": "Off by default. When on, only foundations and core parts are removed by auto-destroy."
+  },
+  "OnlyDecayUnsnappedCoreStructures": {
+   "label": "Only lone foundations decay",
+   "help": "Off by default. When on, only foundations and pillars not attached to anything decay."
+  },
+  "OverrideOfficialDifficulty": {
+   "label": "Highest creature level",
+   "help": "Sets the highest wild creature level. 5 gives levels up to 150, like official servers. Default: 0.0."
+  },
+  "OverrideStructurePlatformPrevention": {
+   "label": "Turrets on platform saddles",
+   "help": "Off by default. When on, turrets and spikes can be built and work on platform saddles."
+  },
+  "OxygenSwimSpeedStatMultiplier": {
+   "label": "Swim speed from oxygen",
+   "help": "How much each oxygen level adds to swimming speed. Default: 1.0."
+  },
+  "PerPlatformMaxStructuresMultiplier": {
+   "label": "Parts per platform saddle",
+   "help": "How many building parts fit on a saddle or raft. Higher is more. Default: 1.0."
+  },
+  "PersonalTamedDinosSaddleStructureCost": {
+   "label": "Tame slots per platform saddle",
+   "help": "How many tame slots a platform saddle with buildings uses. Default: 0."
+  },
+  "PlatformSaddleBuildAreaBoundsMultiplier": {
+   "label": "Platform saddle build area",
+   "help": "How far from a platform saddle you can build. Higher is farther. Default: 1.0."
+  },
+  "PlayerCharacterFoodDrainMultiplier": {
+   "label": "Player hunger",
+   "help": "How fast players get hungry. Higher is faster. Default: 1.0."
+  },
+  "PlayerCharacterHealthRecoveryMultiplier": {
+   "label": "Player healing speed",
+   "help": "How fast players heal. Higher is faster. Default: 1.0."
+  },
+  "PlayerCharacterStaminaDrainMultiplier": {
+   "label": "Player stamina use",
+   "help": "How fast players use stamina. Higher is faster. Default: 1.0."
+  },
+  "PlayerCharacterWaterDrainMultiplier": {
+   "label": "Player thirst",
+   "help": "How fast players get thirsty. Higher is faster. Default: 1.0."
+  },
+  "PlayerDamageMultiplier": {
+   "label": "Player damage",
+   "help": "How hard players hit. Higher is harder. Default: 1.0."
+  },
+  "PlayerResistanceMultiplier": {
+   "label": "Player toughness",
+   "help": "How much damage players take. Higher means they take less. Default: 1.0."
+  },
+  "PreventDiseases": {
+   "label": "No diseases",
+   "help": "Off by default. When on, there are no diseases, like Swamp Fever."
+  },
+  "PreventMateBoost": {
+   "label": "No mate boost",
+   "help": "Off by default. When on, creatures get no bonus from having a mate nearby."
+  },
+  "PreventOfflinePvP": {
+   "label": "Protect offline tribes",
+   "help": "Off by default. When on, a tribe's bases and tames can't be hurt while all its members are offline."
+  },
+  "PreventOfflinePvPInterval": {
+   "label": "Offline protection starts after (seconds)",
+   "help": "How long after a tribe's last member leaves before the protection starts. Default: 0.0."
+  },
+  "PreventSpawnAnimations": {
+   "label": "No wake-up animation",
+   "help": "Off by default. When on, players spawn without the wake-up animation."
+  },
+  "PreventTribeAlliances": {
+   "label": "No tribe alliances",
+   "help": "Off by default. When on, tribes can't form alliances."
+  },
+  "ProximityChat": {
+   "label": "Chat only nearby",
+   "help": "Off by default. When on, chat messages only reach players nearby."
+  },
+  "PvEAllowStructuresAtSupplyDrops": {
+   "label": "Build near supply drops (PvE)",
+   "help": "Off by default. When on, players can build near supply drop points on a PvE world."
+  },
+  "PvEDinoDecayPeriodMultiplier": {
+   "label": "Tame decay time (PvE)",
+   "help": "How long before tames on a PvE world become claimable. Higher is longer. Default: 1.0."
+  },
+  "PvEStructureDecayPeriodMultiplier": {
+   "label": "Building decay time (PvE)",
+   "help": "How long buildings on a PvE world last before decaying. Higher is longer. Default: 1.0."
+  },
+  "PvPDinoDecay": {
+   "label": "Tame decay while protected (PvP)",
+   "help": "Off by default. When on, tames still decay while offline protection is active."
+  },
+  "PvPStructureDecay": {
+   "label": "Building decay while protected (PvP)",
+   "help": "Off by default. When on, buildings still decay while offline protection is active."
+  },
+  "RaidDinoCharacterFoodDrainMultiplier": {
+   "label": "Titanosaur hunger",
+   "help": "How fast big raid creatures like the Titanosaur get hungry. Default: 1.0."
+  },
+  "RandomSupplyCratePoints": {
+   "label": "Random supply drop places",
+   "help": "Off by default. When on, supply drops land in random places. Can make some artifacts hard to reach."
+  },
+  "ResourcesRespawnPeriodMultiplier": {
+   "label": "Resource regrowth time",
+   "help": "How long trees, rocks and bushes take to grow back. Lower is faster. Default: 1.0."
+  },
+  "ServerAutoForceRespawnWildDinosInterval": {
+   "label": "Respawn wild creatures after (seconds)",
+   "help": "Wild creatures are all respawned at the next start after this time. 0 turns it off. Default: 0.0."
+  },
+  "ServerCrosshair": {
+   "label": "Crosshair",
+   "help": "On by default. When off, players have no crosshair."
+  },
+  "ServerForceNoHUD": {
+   "label": "Hide creature info",
+   "help": "Off by default. When on, players can't see the health bar and name of creatures that aren't theirs."
+  },
+  "ServerHardcore": {
+   "label": "Hardcore",
+   "help": "Off by default. When on, a player who dies starts again from level 1."
+  },
+  "serverPVE": {
+   "label": "PvE",
+   "help": "Off by default. When on, players can't hurt each other or each other's bases."
+  },
+  "ShowFloatingDamageText": {
+   "label": "Damage numbers",
+   "help": "Off by default. When on, damage shows as numbers that pop up."
+  },
+  "ShowMapPlayerLocation": {
+   "label": "Your position on the map",
+   "help": "On by default. When off, players don't see where they are on the map."
+  },
+  "StructureDamageMultiplier": {
+   "label": "Building damage",
+   "help": "How much damage buildings like spike walls deal. Higher is more. Default: 1.0."
+  },
+  "StructurePickupHoldDuration": {
+   "label": "Pick-up hold time (seconds)",
+   "help": "How long you hold the key to pick up a building part. 0 is instant. Default: 0.5."
+  },
+  "StructurePickupTimeAfterPlacement": {
+   "label": "Pick-up time after placing (seconds)",
+   "help": "How long after placing a part you can still pick it up. Default: 30.0."
+  },
+  "StructurePreventResourceRadiusMultiplier": {
+   "label": "Resource-free radius around buildings",
+   "help": "How far from buildings resources won't grow back. Higher is farther. Default: 1.0."
+  },
+  "StructureResistanceMultiplier": {
+   "label": "Building toughness",
+   "help": "How much damage buildings take. Higher means they take less. Default: 1.0."
+  },
+  "TamedDinoDamageMultiplier": {
+   "label": "Tame damage",
+   "help": "How hard tames hit. Higher is harder. Default: 1.0."
+  },
+  "TamedDinoResistanceMultiplier": {
+   "label": "Tame toughness",
+   "help": "How much damage tames take. Higher means they take less. Default: 1.0."
+  },
+  "TamingSpeedMultiplier": {
+   "label": "Taming speed",
+   "help": "How fast taming goes. Higher is faster. Default: 1.0."
+  },
+  "TheMaxStructuresInRange": {
+   "label": "Building parts in one area",
+   "help": "The most building parts allowed in one area. Default: 10500."
+  },
+  "TribeLogDestroyedEnemyStructures": {
+   "label": "Log destroyed enemy buildings",
+   "help": "Off by default. When on, tribe logs also show enemy buildings you destroyed."
+  },
+  "TribeNameChangeCooldown": {
+   "label": "Tribe rename wait (minutes)",
+   "help": "How long a tribe must wait between name changes. Default: 15.0."
+  },
+  "UseFjordurTraversalBuff": {
+   "label": "Fjordur biome teleport",
+   "help": "Off by default. When on, players on Fjordur can teleport between biomes by holding R."
+  },
+  "UseOptimizedHarvestingHealth": {
+   "label": "Faster harvesting with high rates",
+   "help": "Off by default. When on, harvesting runs lighter with high harvest rates, but gives fewer rare items."
+  },
+  "XPMultiplier": {
+   "label": "Experience",
+   "help": "How much experience everyone gets. Higher is more. Default: 1.0."
+  },
+  "CrossARKAllowForeignDinoDownloads": {
+   "label": "Bring creatures to Aberration",
+   "help": "Off by default. When on, creatures from other maps can be downloaded on Aberration."
+  },
+  "MinimumDinoReuploadInterval": {
+   "label": "Creature re-upload wait (seconds)",
+   "help": "How long before an uploaded creature can be uploaded again. Default: 0.0."
+  },
+  "noTributeDownloads": {
+   "label": "No downloads from ARK Data",
+   "help": "Off by default. When on, nothing can be downloaded from ARK Data."
+  },
+  "PreventDownloadDinos": {
+   "label": "No creature downloads",
+   "help": "Off by default. When on, creatures can't be downloaded from ARK Data."
+  },
+  "PreventDownloadItems": {
+   "label": "No item downloads",
+   "help": "Off by default. When on, items can't be downloaded from ARK Data."
+  },
+  "PreventDownloadSurvivors": {
+   "label": "No survivor downloads",
+   "help": "Off by default. When on, survivors can't be downloaded from ARK Data."
+  },
+  "PreventUploadDinos": {
+   "label": "No creature uploads",
+   "help": "Off by default. When on, creatures can't be uploaded to ARK Data."
+  },
+  "PreventUploadItems": {
+   "label": "No item uploads",
+   "help": "Off by default. When on, items can't be uploaded to ARK Data."
+  },
+  "PreventUploadSurvivors": {
+   "label": "No survivor uploads",
+   "help": "Off by default. When on, survivors can't be uploaded to ARK Data."
+  },
+  "TributeCharacterExpirationSeconds": {
+   "label": "Uploaded survivors expire after (seconds)",
+   "help": "How long uploaded survivors stay in ARK Data. Default: 0."
+  },
+  "TributeDinoExpirationSeconds": {
+   "label": "Uploaded creatures expire after (seconds)",
+   "help": "How long uploaded creatures stay in ARK Data. Default: 86400."
+  },
+  "TributeItemExpirationSeconds": {
+   "label": "Uploaded items expire after (seconds)",
+   "help": "How long uploaded items stay in ARK Data. Default: 86400."
+  },
+  "CryopodNerfDamageMult": {
+   "label": "Cryosickness damage drop",
+   "help": "How much less damage a creature deals right after leaving a cryopod. Default: 0.0099999998."
+  },
+  "CryopodNerfDuration": {
+   "label": "Cryosickness time (seconds)",
+   "help": "How long cryosickness lasts after a creature leaves a cryopod. Default: 0.0."
+  },
+  "CryopodNerfIncomingDamageMultPercent": {
+   "label": "Cryosickness extra damage taken",
+   "help": "How much more damage a creature takes right after leaving a cryopod. Default: 0.0."
+  },
+  "EnableCryopodNerf": {
+   "label": "Cryosickness",
+   "help": "Off by default. When on, creatures are weaker for a while after leaving a cryopod."
+  },
+  "EnableCryoSicknessPVE": {
+   "label": "Cryosickness (PvE)",
+   "help": "Off by default. When on, cryosickness also applies on a PvE world."
+  },
+  "bFilterCharacterNames": {
+   "label": "Filter player names",
+   "help": "Off by default. When on, rude player names are filtered."
+  },
+  "bFilterChat": {
+   "label": "Filter chat",
+   "help": "Off by default. When on, rude words in chat are filtered."
+  },
+  "bFilterTribeNames": {
+   "label": "Filter tribe names",
+   "help": "Off by default. When on, rude tribe names are filtered."
+  },
+  "bAllowFlyerCarryPVE": {
+   "label": "Flyers carry wild creatures (PvE, old name)",
+   "help": "Off by default. Old name of \"Flyers carry wild creatures (PvE)\". Use that one instead."
+  },
+  "bDisableStructureDecayPvE": {
+   "label": "No building decay (PvE, old name)",
+   "help": "Off by default. Old name of \"No building decay (PvE)\". Use that one instead."
+  },
+  "ChatLogFileSplitIntervalSeconds": {
+   "label": "Chat log: new file every (seconds)",
+   "help": "How often the chat log starts a new file. Only with chat logging on. Default: 86400."
+  },
+  "ChatLogFlushIntervalSeconds": {
+   "label": "Chat log: write every (seconds)",
+   "help": "How often the chat log is written to disk. Default: 86400."
+  },
+  "ChatLogMaxAgeInDays": {
+   "label": "Chat log: keep (days)",
+   "help": "How many days of chat log are kept. Default: 5."
+  },
+  "DontRestoreBackup": {
+   "label": "Don't restore backups by itself",
+   "help": "Off by default. When on, the server doesn't restore a backup by itself after a problem. Advanced."
+  },
+  "EnableAFKKickPlayerCountPercent": {
+   "label": "Kick idle players only when busy",
+   "help": "Idle players are only kicked once this share of player slots is full. Default: 0.0."
+  },
+  "EnableMeshBitingProtection": {
+   "label": "Mesh biting protection",
+   "help": "On by default. When off, the protection against biting through walls is turned off."
+  },
+  "FreezeReaperPregnancy": {
+   "label": "Pause Reaper pregnancy",
+   "help": "Off by default. When on, a Reaper King pregnancy doesn't progress."
+  },
+  "LogChatMessages": {
+   "label": "Chat log",
+   "help": "Off by default. When on, all chat is saved to a log file on the host PC."
+  },
+  "MaxStructuresInSmallRadius": {
+   "label": "Parts in a small radius",
+   "help": "The most building parts allowed close together. Default: 0."
+  },
+  "MaxStructuresToProcess": {
+   "label": "Building parts handled at once",
+   "help": "Advanced performance setting. Leave it as it is unless you know you need it. Default: 0."
+  },
+  "PreventOutOfTribePinCodeUse": {
+   "label": "Pin codes only for the tribe",
+   "help": "Off by default. When on, only tribe members can use pin codes on doors and boxes."
+  },
+  "RadiusStructuresInSmallRadius": {
+   "label": "Small radius size",
+   "help": "The size of the small radius used by \"Parts in a small radius\". Default: 0.0."
+  },
+  "ServerEnableMeshChecking": {
+   "label": "Plant regrowth checks",
+   "help": "Off by default. Helps plants and trees grow back in the right places. Advanced."
+  },
+  "TribeMergeAllowed": {
+   "label": "Tribe merging",
+   "help": "On by default. When off, tribes can't merge."
+  },
+  "TribeMergeCooldown": {
+   "label": "Tribe merge wait (seconds)",
+   "help": "How long between tribe merges. Default: 0.0."
+  },
+  "UpdateAllowedCheatersInterval": {
+   "label": "Admin list refresh (seconds)",
+   "help": "How often the online admin list is read. Not used by Sharever. Default: 600.0."
+  },
+  "UseExclusiveList": {
+   "label": "Allow-list only",
+   "help": "Off by default. When on, only players on the server's allow list can join. Sharever already limits who can join."
+  },
+  "ListenServerTetherDistanceMultiplier": {
+   "label": "Tether distance (non-dedicated)",
+   "help": "Only for non-dedicated play. Has no effect on Sharever worlds. Default: 1.0."
+  },
+  "SessionName": {
+   "label": "Server name in ARK",
+   "help": "The name of the server inside ARK. Players join from Connect, so they rarely see it. Default: ARK #123456."
+  },
+  "MaxPlayers": {
+   "label": "Max players",
+   "help": "The most players at the same time. Default: 70."
+  },
+  "AllowMultipleTamedUnicorns": {
+   "label": "Many tamed unicorns",
+   "help": "Off by default. When on, tamed unicorns have no limit; only one wild one exists at a time."
+  },
+  "EnableVolcano": {
+   "label": "Volcano",
+   "help": "On by default. When on, the volcano erupts from time to time."
+  },
+  "UnicornSpawnInterval": {
+   "label": "New unicorn after (hours)",
+   "help": "How long before a new wild unicorn appears. Default: 24."
+  },
+  "VolcanoIntensity": {
+   "label": "Volcano strength",
+   "help": "How strong eruptions are. Lower is stronger. 1 is normal. Default: 1."
+  },
+  "VolcanoInterval": {
+   "label": "Volcano frequency",
+   "help": "How often the volcano erupts. Higher is less often. Default: 0."
+  },
+  "Duration": {
+   "label": "Welcome message time (seconds)",
+   "help": "How long the welcome message stays on screen. Default: 20."
+  },
+  "Message": {
+   "label": "Welcome message",
+   "help": "A message players see when they join."
+  },
+  "AutoPvEStartTimeSeconds": {
+   "label": "PvE time starts at (seconds of day)",
+   "help": "When PvE time starts each day, from 0 to 86400. Default: 0.0."
+  },
+  "AutoPvEStopTimeSeconds": {
+   "label": "PvE time ends at (seconds of day)",
+   "help": "When PvE time ends each day, from 0 to 86400. Default: 0.0."
+  },
+  "BabyCuddleGracePeriodMultiplier": {
+   "label": "Cuddle grace time",
+   "help": "How long you can be late to a cuddle before imprinting drops. Higher is longer. Default: 1.0."
+  },
+  "BabyCuddleIntervalMultiplier": {
+   "label": "Time between cuddles",
+   "help": "How often babies want attention. Lower is more often. Default: 1.0."
+  },
+  "BabyCuddleLoseImprintQualitySpeedMultiplier": {
+   "label": "Imprint loss speed",
+   "help": "How fast imprinting drops after a missed cuddle. Higher is faster. Default: 1.0."
+  },
+  "BabyFoodConsumptionSpeedMultiplier": {
+   "label": "Baby hunger",
+   "help": "How fast babies eat. Lower means they eat less. Default: 1.0."
+  },
+  "BabyImprintAmountMultiplier": {
+   "label": "Imprint per cuddle",
+   "help": "How much each cuddle adds to imprinting. Higher is more. Default: 1.0."
+  },
+  "BabyImprintingStatScaleMultiplier": {
+   "label": "Imprint stat bonus",
+   "help": "How much imprinting improves stats. 0 turns imprinting off. Default: 1.0."
+  },
+  "BabyMatureSpeedMultiplier": {
+   "label": "Baby growth speed",
+   "help": "How fast babies grow up. Higher is faster. Default: 1.0."
+  },
+  "bAllowUnclaimDinos": {
+   "label": "Unclaim tames",
+   "help": "On by default. When off, players can't unclaim their tames."
+  },
+  "bAllowCustomRecipes": {
+   "label": "Custom recipes",
+   "help": "On by default. When off, custom cooking recipes are turned off."
+  },
+  "bAllowFlyerSpeedLeveling": {
+   "label": "Flyer speed levels",
+   "help": "Off by default. When on, flying creatures can level up movement speed."
+  },
+  "bAllowPlatformSaddleMultiFloors": {
+   "label": "Several floors on platform saddles",
+   "help": "Off by default. When on, platform saddles can have more than one floor."
+  },
+  "bAllowUnlimitedRespecs": {
+   "label": "Mindwipe without waiting",
+   "help": "Off by default. When on, Mindwipe Tonic can be used again without the 24-hour wait."
+  },
+  "BaseTemperatureMultiplier": {
+   "label": "Base temperature",
+   "help": "How warm the map is. Lower is colder. Default: 1.0."
+  },
+  "bAutoPvETimer": {
+   "label": "PvE at set times",
+   "help": "Off by default. When on, a PvP world becomes PvE during the hours set below."
+  },
+  "bAutoPvEUseSystemTime": {
+   "label": "PvE times use real time",
+   "help": "Off by default. When on, PvE times follow the host PC's clock instead of in-game time."
+  },
+  "bAutoUnlockAllEngrams": {
+   "label": "Unlock all engrams",
+   "help": "Off by default. When on, every engram is unlocked from the start."
+  },
+  "bDisableDinoBreeding": {
+   "label": "No breeding",
+   "help": "Off by default. When on, tames can't be bred."
+  },
+  "bDisableDinoRiding": {
+   "label": "No riding",
+   "help": "Off by default. When on, players can't ride tames."
+  },
+  "bDisableDinoTaming": {
+   "label": "No taming",
+   "help": "Off by default. When on, players can't tame wild creatures."
+  },
+  "bDisableFriendlyFire": {
+   "label": "No friendly fire",
+   "help": "Off by default. When on, tribe members can't hurt each other, their tames or their buildings."
+  },
+  "bDisableLootCrates": {
+   "label": "No loot crates",
+   "help": "Off by default. When on, loot crates don't spawn. Artifact crates still do."
+  },
+  "bDisableStructurePlacementCollision": {
+   "label": "Build into terrain",
+   "help": "Off by default. When on, building parts can sink into the ground and rocks."
+  },
+  "bFlyerPlatformAllowUnalignedDinoBasing": {
+   "label": "Anyone on flying Quetzal platforms",
+   "help": "Off by default. When on, any tame can stand on a flying Quetzal platform."
+  },
+  "bIgnoreStructuresPreventionVolumes": {
+   "label": "Build in blocked areas",
+   "help": "Off by default. When on, players can build where it's normally blocked, like near obelisks."
+  },
+  "bIncreasePvPRespawnInterval": {
+   "label": "Longer respawn after PvP deaths",
+   "help": "On by default. When off, players who die in PvP respawn without extra waiting."
+  },
+  "bOnlyAllowSpecifiedEngrams": {
+   "label": "Only listed engrams",
+   "help": "Off by default. When on, only engrams on the engram list can be learned."
+  },
+  "bPassiveDefensesDamageRiderlessDinos": {
+   "label": "Spikes hurt creatures without riders",
+   "help": "Off by default. When on, spike walls hurt wild and riderless creatures."
+  },
+  "bPvEAllowTribeWar": {
+   "label": "Tribe wars (PvE)",
+   "help": "On by default. When off, tribes on a PvE world can't declare war on each other."
+  },
+  "bPvEAllowTribeWarCancel": {
+   "label": "Cancel tribe wars",
+   "help": "Off by default. When on, a war can be cancelled before it starts."
+  },
+  "bPvEDisableFriendlyFire": {
+   "label": "No friendly fire (PvE)",
+   "help": "Off by default. When on, tribe members on a PvE world can't hurt each other."
+  },
+  "bShowCreativeMode": {
+   "label": "Creative mode button",
+   "help": "Off by default. When on, the pause menu has a button for creative mode."
+  },
+  "bUseCorpseLocator": {
+   "label": "Body locator beam",
+   "help": "On by default. When off, players don't see a light beam where they died."
+  },
+  "bUseDinoLevelUpAnimations": {
+   "label": "Level-up animation",
+   "help": "On by default. When off, tames don't play an animation when they level up."
+  },
+  "bUseSingleplayerSettings": {
+   "label": "Single-player balance",
+   "help": "Off by default. When on, the game is balanced for one player."
+  },
+  "bUseTameLimitForStructuresOnly": {
+   "label": "Tame limit only for platforms",
+   "help": "Off by default. When on, the tame limit only counts platform saddles with buildings and rafts."
+  },
+  "ConfigAddNPCSpawnEntriesContainer": {
+   "label": "Add creature spawns",
+   "help": "Adds creatures to spawn areas. Advanced: uses ARK's own format."
+  },
+  "ConfigOverrideItemCraftingCosts": {
+   "label": "Crafting costs",
+   "help": "Changes what items cost to craft. Advanced: uses ARK's own format."
+  },
+  "ConfigOverrideItemMaxQuantity": {
+   "label": "Stack size per item",
+   "help": "Changes stack sizes item by item. Advanced: uses ARK's own format."
+  },
+  "ConfigOverrideNPCSpawnEntriesContainer": {
+   "label": "Replace creature spawns",
+   "help": "Replaces which creatures spawn in an area. Advanced: uses ARK's own format."
+  },
+  "ConfigOverrideSupplyCrateItems": {
+   "label": "Loot crate contents",
+   "help": "Changes what loot crates contain. Advanced: uses ARK's own format."
+  },
+  "ConfigSubtractNPCSpawnEntriesContainer": {
+   "label": "Remove creature spawns",
+   "help": "Removes creatures from spawn areas. Advanced: uses ARK's own format."
+  },
+  "CraftingSkillBonusMultiplier": {
+   "label": "Crafting skill bonus",
+   "help": "How much the crafting skill improves items. Higher is more. Default: 1.0."
+  },
+  "CraftXPMultiplier": {
+   "label": "Crafting experience",
+   "help": "How much experience crafting gives. Higher is more. Default: 1.0."
+  },
+  "CropDecaySpeedMultiplier": {
+   "label": "Crop decay",
+   "help": "How fast crops rot in plots. Higher is slower. Default: 1.0."
+  },
+  "CropGrowthSpeedMultiplier": {
+   "label": "Crop growth speed",
+   "help": "How fast crops grow. Higher is faster. Default: 1.0."
+  },
+  "CustomRecipeEffectivenessMultiplier": {
+   "label": "Custom recipe strength",
+   "help": "How strong custom recipes are. Higher is stronger. Default: 1.0."
+  },
+  "CustomRecipeSkillMultiplier": {
+   "label": "Crafting skill in recipes",
+   "help": "How much crafting skill counts in custom recipes. Default: 1.0."
+  },
+  "DestroyTamesOverLevelClamp": {
+   "label": "Remove tames above level",
+   "help": "Tames above this level are removed when the world starts. 0 turns it off. Default: 0."
+  },
+  "DinoClassDamageMultipliers": {
+   "label": "Damage per wild creature",
+   "help": "Changes damage creature by creature. Advanced: uses ARK's own format."
+  },
+  "DinoClassResistanceMultipliers": {
+   "label": "Toughness per wild creature",
+   "help": "Changes toughness creature by creature. Advanced: uses ARK's own format."
+  },
+  "DinoHarvestingDamageMultiplier": {
+   "label": "Tame harvesting speed",
+   "help": "How fast tames break down resources. Higher is faster. Default: 3.2."
+  },
+  "DinoSpawnWeightMultipliers": {
+   "label": "Creature spawn chances",
+   "help": "Changes how likely each creature is to spawn. Advanced: uses ARK's own format."
+  },
+  "DinoTurretDamageMultiplier": {
+   "label": "Turret damage to creatures",
+   "help": "How much damage turrets deal to creatures. Higher is more. Default: 1.0."
+  },
+  "EggHatchSpeedMultiplier": {
+   "label": "Egg hatching speed",
+   "help": "How fast eggs hatch. Higher is faster. Default: 1.0."
+  },
+  "EngramEntryAutoUnlocks": {
+   "label": "Auto-unlock engrams",
+   "help": "Unlocks chosen engrams at chosen levels. Advanced: uses ARK's own format."
+  },
+  "ExcludeItemIndices": {
+   "label": "Remove items from crates",
+   "help": "Item IDs that never appear in supply crates. One per line."
+  },
+  "FastDecayInterval": {
+   "label": "Fast decay time (seconds)",
+   "help": "How long lone foundations and pillars last when fast decay is on. Default: 43200."
+  },
+  "FishingLootQualityMultiplier": {
+   "label": "Fishing loot quality",
+   "help": "How good fishing loot is, from 1 to 5. Default: 1.0."
+  },
+  "FuelConsumptionIntervalMultiplier": {
+   "label": "Fuel lasts",
+   "help": "How long fuel lasts. Higher is longer. Default: 1.0."
+  },
+  "GenericXPMultiplier": {
+   "label": "Experience over time",
+   "help": "How much experience players get just by playing. Higher is more. Default: 1.0."
+  },
+  "GlobalCorpseDecompositionTimeMultiplier": {
+   "label": "Bodies last",
+   "help": "How long dead bodies stay. Higher is longer. Default: 1.0."
+  },
+  "GlobalItemDecompositionTimeMultiplier": {
+   "label": "Dropped items last",
+   "help": "How long dropped items and bags stay. Higher is longer. Default: 1.0."
+  },
+  "GlobalPoweredBatteryDurabilityDecreasePerSecond": {
+   "label": "Battery drain",
+   "help": "How fast batteries run down in powered items. Default: 3.0."
+  },
+  "GlobalSpoilingTimeMultiplier": {
+   "label": "Spoiling time",
+   "help": "How long food and other items take to spoil. Higher is longer. Default: 1.0."
+  },
+  "HairGrowthSpeedMultiplier": {
+   "label": "Hair growth",
+   "help": "How fast hair grows. Higher is faster. Default: 1.0 (ASE), 0 (ASA)."
+  },
+  "HarvestResourceItemAmountClassMultipliers": {
+   "label": "Harvest amount per resource",
+   "help": "Changes harvest amounts resource by resource. Advanced: uses ARK's own format."
+  },
+  "HarvestXPMultiplier": {
+   "label": "Harvesting experience",
+   "help": "How much experience harvesting gives. Higher is more. Default: 1.0."
+  },
+  "IncreasePvPRespawnIntervalBaseAmount": {
+   "label": "Extra PvP respawn time (seconds)",
+   "help": "Extra waiting time after a PvP death. Default: 60.0."
+  },
+  "IncreasePvPRespawnIntervalCheckPeriod": {
+   "label": "PvP respawn check time (seconds)",
+   "help": "Deaths within this time make the next respawn wait longer. Default: 300.0."
+  },
+  "IncreasePvPRespawnIntervalMultiplier": {
+   "label": "PvP respawn time growth",
+   "help": "How much longer each repeated PvP death makes the wait. Default: 2.0."
+  },
+  "ItemStatClamps[<attribute>]": {
+   "label": "Item stat limits",
+   "help": "Caps item stats. Needs \"Cap item stats\". Advanced: uses ARK's own format."
+  },
+  "KillXPMultiplier": {
+   "label": "Kill experience",
+   "help": "How much experience a kill gives. Higher is more. Default: 1.0."
+  },
+  "LayEggIntervalMultiplier": {
+   "label": "Time between eggs",
+   "help": "How often creatures lay eggs. Higher is less often. Default: 1.0."
+  },
+  "LevelExperienceRampOverrides": {
+   "label": "Levels and experience",
+   "help": "Sets how many levels there are and how much experience each needs. Advanced: uses ARK's own format."
+  },
+  "LimitNonPlayerDroppedItemsCount": {
+   "label": "Dropped items in one area",
+   "help": "The most dropped items allowed in one area. Default: 0."
+  },
+  "LimitNonPlayerDroppedItemsRange": {
+   "label": "Dropped items area size",
+   "help": "The size of the area for \"Dropped items in one area\". Default: 0."
+  },
+  "MatingIntervalMultiplier": {
+   "label": "Time between matings",
+   "help": "How long before creatures can mate again. Lower is shorter. Default: 1.0."
+  },
+  "MatingSpeedMultiplier": {
+   "label": "Mating speed",
+   "help": "How fast creatures mate. Higher is faster. Default: 1.0."
+  },
+  "MaxAlliancesPerTribe": {
+   "label": "Alliances per tribe",
+   "help": "The most alliances one tribe can be in."
+  },
+  "MaxNumberOfPlayersInTribe": {
+   "label": "Players per tribe",
+   "help": "The most players in one tribe. 1 turns tribes off. Default: 0."
+  },
+  "MaxTribeLogs": {
+   "label": "Tribe log entries",
+   "help": "How many entries the tribe log keeps. Default: 400."
+  },
+  "MaxTribesPerAlliance": {
+   "label": "Tribes per alliance",
+   "help": "The most tribes in one alliance."
+  },
+  "NPCReplacements": {
+   "label": "Swap creatures",
+   "help": "Replaces one creature with another everywhere. Advanced: uses ARK's own format."
+  },
+  "OverrideMaxExperiencePointsDino": {
+   "label": "Tame experience cap",
+   "help": "The most experience a tame can have."
+  },
+  "OverrideMaxExperiencePointsPlayer": {
+   "label": "Player experience cap",
+   "help": "The most experience a player can have."
+  },
+  "OverrideEngramEntries": {
+   "label": "Engram rules by number",
+   "help": "Changes engram costs and levels. Advanced: uses ARK's own format."
+  },
+  "OverrideNamedEngramEntries": {
+   "label": "Engram rules by name",
+   "help": "Changes engram costs and levels. Advanced: uses ARK's own format."
+  },
+  "OverridePlayerLevelEngramPoints": {
+   "label": "Engram points per level",
+   "help": "How many engram points each level gives. One line per level."
+  },
+  "PassiveTameIntervalMultiplier": {
+   "label": "Passive taming requests",
+   "help": "How often passive-tame creatures ask for food. Higher is less often. Default: 1.0."
+  },
+  "PerLevelStatsMultiplier_Player[0]": {
+   "label": "Player level-up: Health",
+   "help": "How much each player level adds to health. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[1]": {
+   "label": "Player level-up: Stamina",
+   "help": "How much each player level adds to stamina. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[2]": {
+   "label": "Player level-up: Torpor",
+   "help": "How much each player level adds to torpor. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[3]": {
+   "label": "Player level-up: Oxygen",
+   "help": "How much each player level adds to oxygen. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[4]": {
+   "label": "Player level-up: Food",
+   "help": "How much each player level adds to food. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[5]": {
+   "label": "Player level-up: Water",
+   "help": "How much each player level adds to water. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[6]": {
+   "label": "Player level-up: Temperature",
+   "help": "How much each player level adds to temperature. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[7]": {
+   "label": "Player level-up: Weight",
+   "help": "How much each player level adds to weight. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[8]": {
+   "label": "Player level-up: Melee damage",
+   "help": "How much each player level adds to melee damage. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[9]": {
+   "label": "Player level-up: Movement speed",
+   "help": "How much each player level adds to movement speed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[10]": {
+   "label": "Player level-up: Fortitude",
+   "help": "How much each player level adds to fortitude. Higher is more."
+  },
+  "PerLevelStatsMultiplier_Player[11]": {
+   "label": "Player level-up: Crafting skill",
+   "help": "How much each player level adds to crafting skill. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[0]": {
+   "label": "Tame level-up: Health",
+   "help": "How much each level a tame gains after taming adds to health. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[1]": {
+   "label": "Tame level-up: Stamina",
+   "help": "How much each level a tame gains after taming adds to stamina. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[2]": {
+   "label": "Tame level-up: Torpor",
+   "help": "How much each level a tame gains after taming adds to torpor. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[3]": {
+   "label": "Tame level-up: Oxygen",
+   "help": "How much each level a tame gains after taming adds to oxygen. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[4]": {
+   "label": "Tame level-up: Food",
+   "help": "How much each level a tame gains after taming adds to food. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[5]": {
+   "label": "Tame level-up: Water",
+   "help": "How much each level a tame gains after taming adds to water. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[6]": {
+   "label": "Tame level-up: Temperature",
+   "help": "How much each level a tame gains after taming adds to temperature. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[7]": {
+   "label": "Tame level-up: Weight",
+   "help": "How much each level a tame gains after taming adds to weight. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[8]": {
+   "label": "Tame level-up: Melee damage",
+   "help": "How much each level a tame gains after taming adds to melee damage. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[9]": {
+   "label": "Tame level-up: Movement speed",
+   "help": "How much each level a tame gains after taming adds to movement speed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[10]": {
+   "label": "Tame level-up: Fortitude",
+   "help": "How much each level a tame gains after taming adds to fortitude. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed[11]": {
+   "label": "Tame level-up: Crafting skill",
+   "help": "How much each level a tame gains after taming adds to crafting skill. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[0]": {
+   "label": "Taming bonus: Health",
+   "help": "The flat health bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[1]": {
+   "label": "Taming bonus: Stamina",
+   "help": "The flat stamina bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[2]": {
+   "label": "Taming bonus: Torpor",
+   "help": "The flat torpor bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[3]": {
+   "label": "Taming bonus: Oxygen",
+   "help": "The flat oxygen bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[4]": {
+   "label": "Taming bonus: Food",
+   "help": "The flat food bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[5]": {
+   "label": "Taming bonus: Water",
+   "help": "The flat water bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[6]": {
+   "label": "Taming bonus: Temperature",
+   "help": "The flat temperature bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[7]": {
+   "label": "Taming bonus: Weight",
+   "help": "The flat weight bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[8]": {
+   "label": "Taming bonus: Melee damage",
+   "help": "The flat melee damage bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[9]": {
+   "label": "Taming bonus: Movement speed",
+   "help": "The flat movement speed bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[10]": {
+   "label": "Taming bonus: Fortitude",
+   "help": "The flat fortitude bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[11]": {
+   "label": "Taming bonus: Crafting skill",
+   "help": "The flat crafting skill bonus a creature gets when tamed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[0]": {
+   "label": "Taming effectiveness bonus: Health",
+   "help": "How much good taming adds to health. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[1]": {
+   "label": "Taming effectiveness bonus: Stamina",
+   "help": "How much good taming adds to stamina. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[2]": {
+   "label": "Taming effectiveness bonus: Torpor",
+   "help": "How much good taming adds to torpor. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[3]": {
+   "label": "Taming effectiveness bonus: Oxygen",
+   "help": "How much good taming adds to oxygen. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[4]": {
+   "label": "Taming effectiveness bonus: Food",
+   "help": "How much good taming adds to food. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[5]": {
+   "label": "Taming effectiveness bonus: Water",
+   "help": "How much good taming adds to water. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[6]": {
+   "label": "Taming effectiveness bonus: Temperature",
+   "help": "How much good taming adds to temperature. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[7]": {
+   "label": "Taming effectiveness bonus: Weight",
+   "help": "How much good taming adds to weight. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[8]": {
+   "label": "Taming effectiveness bonus: Melee damage",
+   "help": "How much good taming adds to melee damage. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[9]": {
+   "label": "Taming effectiveness bonus: Movement speed",
+   "help": "How much good taming adds to movement speed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[10]": {
+   "label": "Taming effectiveness bonus: Fortitude",
+   "help": "How much good taming adds to fortitude. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[11]": {
+   "label": "Taming effectiveness bonus: Crafting skill",
+   "help": "How much good taming adds to crafting skill. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[0]": {
+   "label": "Wild creature levels: Health",
+   "help": "How much each wild level adds to health. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[1]": {
+   "label": "Wild creature levels: Stamina",
+   "help": "How much each wild level adds to stamina. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[2]": {
+   "label": "Wild creature levels: Torpor",
+   "help": "How much each wild level adds to torpor. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[3]": {
+   "label": "Wild creature levels: Oxygen",
+   "help": "How much each wild level adds to oxygen. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[4]": {
+   "label": "Wild creature levels: Food",
+   "help": "How much each wild level adds to food. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[5]": {
+   "label": "Wild creature levels: Water",
+   "help": "How much each wild level adds to water. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[6]": {
+   "label": "Wild creature levels: Temperature",
+   "help": "How much each wild level adds to temperature. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[7]": {
+   "label": "Wild creature levels: Weight",
+   "help": "How much each wild level adds to weight. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[8]": {
+   "label": "Wild creature levels: Melee damage",
+   "help": "How much each wild level adds to melee damage. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[9]": {
+   "label": "Wild creature levels: Movement speed",
+   "help": "How much each wild level adds to movement speed. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[10]": {
+   "label": "Wild creature levels: Fortitude",
+   "help": "How much each wild level adds to fortitude. Higher is more."
+  },
+  "PerLevelStatsMultiplier_DinoWild[11]": {
+   "label": "Wild creature levels: Crafting skill",
+   "help": "How much each wild level adds to crafting skill. Higher is more."
+  },
+  "PlayerBaseStatMultipliers[0]": {
+   "label": "Player starting Health",
+   "help": "A new player's starting health, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[1]": {
+   "label": "Player starting Stamina",
+   "help": "A new player's starting stamina, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[2]": {
+   "label": "Player starting Torpor",
+   "help": "A new player's starting torpor, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[3]": {
+   "label": "Player starting Oxygen",
+   "help": "A new player's starting oxygen, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[4]": {
+   "label": "Player starting Food",
+   "help": "A new player's starting food, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[5]": {
+   "label": "Player starting Water",
+   "help": "A new player's starting water, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[6]": {
+   "label": "Player starting Temperature",
+   "help": "A new player's starting temperature, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[7]": {
+   "label": "Player starting Weight",
+   "help": "A new player's starting weight, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[8]": {
+   "label": "Player starting Melee damage",
+   "help": "A new player's starting melee damage, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[9]": {
+   "label": "Player starting Movement speed",
+   "help": "A new player's starting movement speed, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[10]": {
+   "label": "Player starting Fortitude",
+   "help": "A new player's starting fortitude, as a multiple of normal."
+  },
+  "PlayerBaseStatMultipliers[11]": {
+   "label": "Player starting Crafting skill",
+   "help": "A new player's starting crafting skill, as a multiple of normal."
+  },
+  "PlayerHarvestingDamageMultiplier": {
+   "label": "Player harvesting speed",
+   "help": "How fast players break down resources. Higher is faster. Default: 1.0."
+  },
+  "PoopIntervalMultiplier": {
+   "label": "Time between poops",
+   "help": "How often players can poop. Higher is less often. Default: 1.0."
+  },
+  "PreventBreedingForClassNames": {
+   "label": "Block breeding of creatures",
+   "help": "Creatures that can't be bred, by class name."
+  },
+  "PreventDinoTameClassNames": {
+   "label": "Block taming of creatures",
+   "help": "Creatures that can't be tamed, by class name."
+  },
+  "PreventOfflinePvPConnectionInvincibleInterval": {
+   "label": "Safe time after joining (seconds)",
+   "help": "How long a player can't be hurt after joining. Default: 5.0."
+  },
+  "PreventTransferForClassNames": {
+   "label": "Block transfer of creatures",
+   "help": "Creatures that can't be uploaded, by class name."
+  },
+  "PvPZoneStructureDamageMultiplier": {
+   "label": "Damage to buildings in caves",
+   "help": "How much damage buildings in caves take. Lower is less. Default: 6.0."
+  },
+  "ResourceNoReplenishRadiusPlayers": {
+   "label": "Resource-free radius around players",
+   "help": "How far from players resources won't grow back. Higher is farther. Default: 1.0."
+  },
+  "ResourceNoReplenishRadiusStructures": {
+   "label": "Resource-free radius around buildings (game)",
+   "help": "How far from buildings resources won't grow back. Higher is farther. Default: 1.0."
+  },
+  "SpecialXPMultiplier": {
+   "label": "Event experience",
+   "help": "How much experience special events give. Higher is more. Default: 1.0."
+  },
+  "StructureDamageRepairCooldown": {
+   "label": "Repair wait after damage (seconds)",
+   "help": "How long after damage a building can be repaired. 0 means no wait. Default: 180."
+  },
+  "SupplyCrateLootQualityMultiplier": {
+   "label": "Supply crate loot quality",
+   "help": "How good supply crate loot is, from 1 to 5. Default: 1.0."
+  },
+  "TamedDinoCharacterFoodDrainMultiplier": {
+   "label": "Tame hunger",
+   "help": "How fast tames get hungry. Higher is faster. Default: 1.0."
+  },
+  "TamedDinoClassDamageMultipliers": {
+   "label": "Damage per tame type",
+   "help": "Changes tame damage creature by creature. Advanced: uses ARK's own format."
+  },
+  "TamedDinoClassResistanceMultipliers": {
+   "label": "Toughness per tame type",
+   "help": "Changes tame toughness creature by creature. Advanced: uses ARK's own format."
+  },
+  "TamedDinoTorporDrainMultiplier": {
+   "label": "Tame wake-up speed",
+   "help": "How fast knocked-out tames wake up. Higher is faster. Default: 1.0."
+  },
+  "TribeSlotReuseCooldown": {
+   "label": "Tribe slot wait (seconds)",
+   "help": "How long a free tribe slot stays locked after someone leaves. Default: 0.0."
+  },
+  "UseCorpseLifeSpanMultiplier": {
+   "label": "Bodies and death bags last",
+   "help": "How long bodies and death bags stay. Higher is longer. Default: 1.0."
+  },
+  "WildDinoCharacterFoodDrainMultiplier": {
+   "label": "Wild creature hunger",
+   "help": "How fast wild creatures get hungry. Higher is faster. Default: 1.0."
+  },
+  "WildDinoTorporDrainMultiplier": {
+   "label": "Wild creature wake-up speed",
+   "help": "How fast knocked-out wild creatures wake up. Higher is faster. Default: 1.0."
+  },
+  "bHardLimitTurretsInRange": {
+   "label": "Strict turret limit",
+   "help": "Off by default. When on, the turret limit also applies to turrets already built."
+  },
+  "bLimitTurretsInRange": {
+   "label": "Turret limit",
+   "help": "On by default. When off, there is no limit on turrets in one area."
+  },
+  "LimitTurretsNum": {
+   "label": "Turrets in one area",
+   "help": "The most turrets allowed in one area. Default: 100."
+  },
+  "LimitTurretsRange": {
+   "label": "Turret area size",
+   "help": "The size of the area for the turret limit. Default: 10000.0."
+  },
+  "AdjustableMutagenSpawnDelayMultiplier": {
+   "label": "Mutagen spawn time",
+   "help": "How often mutagen appears. Higher is less often. Default: 1.0."
+  },
+  "BaseHexagonRewardMultiplier": {
+   "label": "Hexagon rewards",
+   "help": "How many hexagons missions give. Higher is more. Default: 1.0."
+  },
+  "bDisableHexagonStore": {
+   "label": "No Hexagon store",
+   "help": "Off by default. When on, the Hexagon store is closed."
+  },
+  "bDisableDefaultMapItemSets": {
+   "label": "No Tek suit at spawn (Genesis 2)",
+   "help": "Off by default. When on, players on Genesis: Part 2 don't start with a Tek suit."
+  },
+  "bDisableGenesisMissions": {
+   "label": "No Genesis missions",
+   "help": "Off by default. When on, missions on Genesis are turned off."
+  },
+  "bDisableWorldBuffs": {
+   "label": "No mission world effects",
+   "help": "Off by default. When on, Genesis: Part 2 mission world effects are turned off."
+  },
+  "bEnableWorldBuffScaling": {
+   "label": "Scale mission world effects",
+   "help": "Off by default. When on, Genesis: Part 2 world effects follow your world's rates."
+  },
+  "bGenesisUseStructuresPreventionVolumes": {
+   "label": "No building in mission areas",
+   "help": "Off by default. When on, building is blocked in mission areas on Genesis: Part 1."
+  },
+  "bHexStoreAllowOnlyEngramTradeOption": {
+   "label": "Hexagon store sells engrams only",
+   "help": "Off by default. When on, the Hexagon store only sells engrams."
+  },
+  "HexagonCostMultiplier": {
+   "label": "Hexagon store prices",
+   "help": "How much items cost in the Hexagon store. Higher is more. Default: 1.0."
+  },
+  "MutagenLevelBoost[<Stat_ID>]": {
+   "label": "Mutagen levels (wild-born)",
+   "help": "Levels mutagen adds to tames caught from the wild. Advanced: uses ARK's own format."
+  },
+  "MutagenLevelBoost_Bred[<Stat_ID>]": {
+   "label": "Mutagen levels (bred)",
+   "help": "Levels mutagen adds to bred tames. Advanced: uses ARK's own format."
+  },
+  "WorldBuffScalingEfficacy": {
+   "label": "Mission world effect strength",
+   "help": "How strongly world effects follow your rates. Default: 1.0."
+  }
+ },
+ "launchFlags": {
+  "-ForceAllowCaveFlyers": {
+   "label": "Flyers in caves",
+   "help": "When on, flying creatures can enter caves."
+  },
+  "-AllowFlyerSpeedLeveling": {
+   "label": "Flyer speed levels",
+   "help": "When on, flying creatures can level up movement speed."
+  },
+  "-NoBattlEye": {
+   "label": "Run without BattlEye",
+   "help": "When on, the server runs without BattlEye anti-cheat."
+  },
+  "-servergamelog": {
+   "label": "Admin game log",
+   "help": "When on, the server keeps a log of admin and game events."
+  },
+  "-NoTransferFromFiltering": {
+   "label": "Block transfers from other servers",
+   "help": "When on, ARK Data can't be used to bring things from single player or unlinked servers."
+  },
+  "-EnableIdlePlayerKick": {
+   "label": "Kick idle players",
+   "help": "When on, players who don't move for a while are kicked. Set the time under All settings."
+  },
+  "-DisableRailgunPVP": {
+   "label": "No Tek Railgun in PvP",
+   "help": "When on, the Tek Railgun can't be used on a PvP world."
+  },
+  "-pvedisallowtribewar": {
+   "label": "No tribe wars in PvE",
+   "help": "When on, tribes on a PvE world can't declare war."
+  },
+  "-structurememopts": {
+   "label": "Building memory savings",
+   "help": "When on, buildings use less memory. Can break building mods."
+  },
+  "-UseStructureStasisGrid": {
+   "label": "Building stasis grid",
+   "help": "When on, large bases run lighter on the host PC."
+  },
+  "-StasisKeepControllers": {
+   "label": "Keep creature AI in memory",
+   "help": "When on, the server uses more memory but less processing when players move around."
+  },
+  "-NoHangDetection": {
+   "label": "No start-up time limit",
+   "help": "When on, a slow start isn't stopped after 45 minutes. For very big saves or slow PCs."
+  },
+  "-NoDinos": {
+   "label": "No wild creatures",
+   "help": "When on, no wild creatures spawn."
+  },
+  "-UseItemDupeCheck": {
+   "label": "Extra item duplication checks",
+   "help": "When on, the server checks harder for duplicated items. Can affect mods."
+  },
+  "-UseSecureSpawnRules": {
+   "label": "Secure spawn rules",
+   "help": "When on, item and creature spawning is checked more strictly. Some mods crash with it."
+  },
+  "-AutoDestroyStructures": {
+   "label": "Auto-destroy old buildings",
+   "help": "When on, abandoned buildings are removed after a while. Set the time under All settings."
+  },
+  "-DisableCustomFoldersInTributeInventories": {
+   "label": "No folders in upload inventories",
+   "help": "When on, players can't make folders in upload inventories."
+  }
+ }
+}

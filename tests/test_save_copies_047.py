@@ -29,23 +29,19 @@ class SaveLineTests(unittest.TestCase):
     def crew(self, text=NO_COPY):
         return SimpleNamespace(available=True, status=lambda world_id: text)
 
-    def test_the_line_itself_opens_save_copies(self):
-        from sharever_connect.components import LinkLine
+    def test_the_line_is_plain_words_that_open_nothing(self):
+        """András (build12): the card's save line only says where the save is. No link look, no chevron, no
+        hand; a click on it is a click on the card. The saves themselves are on the world page."""
+        from sharever_connect.components import HintedText, LinkLine
         from sharever_connect.views.worlds import crew_line
-        opened = []
-        line, = widgets(crew_line(SimpleNamespace(crew=self.crew()), "W", lambda: opened.append(True)))
-        self.assertIsInstance(line, LinkLine)
+        line, = widgets(crew_line(SimpleNamespace(crew=self.crew()), "W"))
+        self.assertNotIsInstance(line, (LinkLine, HintedText))
         self.assertEqual(line.text(), NO_COPY)
-        self.assertEqual(LinkLine.__mro__[1].text(line), NO_COPY + " ›", "a chevron ends the line")
-        self.assertEqual(line.cursor().shape(), Qt.CursorShape.PointingHandCursor)
-        self.assertEqual(line.accessibleName(), NO_COPY)
-        line.resize(line.sizeHint())
-        at = QPointF(5, 5)
-        for kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
-            QApplication.sendEvent(line, QMouseEvent(kind, at, at, Qt.MouseButton.LeftButton,
-                                                     Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
-        self.assertEqual(opened, [True])
-        self.assertEqual(line.focusPolicy(), Qt.FocusPolicy.NoFocus, "mouse only, like every button")
+        self.assertNotIn("›", line.text())
+        self.assertNotEqual(line.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+        self.assertFalse(line.font().underline())
+        self.assertTrue(line.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents), "the card takes the click")
+        self.assertEqual(line.textInteractionFlags(), Qt.TextInteractionFlag.NoTextInteraction)
 
     def test_hover_underlines_the_words(self):
         from sharever_connect.components import LinkLine
@@ -59,7 +55,7 @@ class SaveLineTests(unittest.TestCase):
     def test_no_separate_handover_button(self):
         from PySide6.QtWidgets import QAbstractButton
         from sharever_connect.views.worlds import crew_line
-        layout = crew_line(SimpleNamespace(crew=self.crew()), "W", lambda: None)
+        layout = crew_line(SimpleNamespace(crew=self.crew()), "W")
         self.assertFalse([w for w in widgets(layout) if isinstance(w, QAbstractButton)])
 
     def test_the_whole_line_shows_when_there_is_room(self):

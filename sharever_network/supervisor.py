@@ -2,7 +2,7 @@
 
 Typical use from Connect::
 
-    net = NetworkSupervisor(backend=HttpBackend(SITE, device_token), name="Zoë")
+    net = NetworkSupervisor(backend=HttpBackend(SITE, device_token), name="András")
     net.start(world_id, "host", ports=[7777, 7778, 27015])      # world went Live
     net.start(world_id, "guest", ports=[], port_map=None)        # Join
     net.status()                                                 # for the UI

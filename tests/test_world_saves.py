@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -121,6 +122,48 @@ class SnapshotTests(Base):
         data["world"] = "b" * 32
         manifest.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(world_saves.snapshots(self.world), [])
+
+    def test_a_listed_snapshot_is_not_parsed_again_but_a_changed_manifest_is(self):
+        snapshot, _ = world_saves.take(self.world, "manual")
+        self.assertEqual([s.seq for s in world_saves.snapshots(self.world)], [1])
+        with patch.object(world_saves.json, "loads", side_effect=AssertionError("parsed again")):
+            self.assertEqual([s.seq for s in world_saves.snapshots(self.world)], [1])
+        manifest = snapshot.path / "manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["world"] = "b" * 32
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(world_saves.snapshots(self.world), [])
+
+    def test_a_manifest_changed_in_size_or_time_alone_is_read_and_checked_again(self):
+        import os
+        snapshot, _ = world_saves.take(self.world, "manual")
+        manifest = snapshot.path / "manifest.json"
+        self.assertEqual(len(world_saves.snapshots(self.world)), 1)
+        original = manifest.read_bytes()
+        info = manifest.stat()
+        data = json.loads(original)
+        # Same size, new time: a tampered field of equal length.
+        data["world"] = "b" * 32
+        tampered = json.dumps(data).encode()
+        tampered = tampered + b" " * (len(original) - len(tampered)) if len(tampered) < len(original) else tampered
+        manifest.write_bytes(tampered[:len(original)] if len(tampered) > len(original) else tampered)
+        os.utime(manifest, ns=(info.st_atime_ns, info.st_mtime_ns + 10_000_000))
+        self.assertEqual(manifest.stat().st_size, info.st_size)
+        self.assertEqual(world_saves.snapshots(self.world), [])
+        # Same time, new size.
+        manifest.write_bytes(original + b" ")
+        os.utime(manifest, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertEqual(manifest.stat().st_mtime_ns, info.st_mtime_ns)
+        with patch.object(world_saves.json, "loads", wraps=world_saves.json.loads) as loads:
+            self.assertEqual([s.seq for s in world_saves.snapshots(self.world)], [1])
+            self.assertEqual(loads.call_count, 1, "read again")
+
+    def test_a_damaged_save_file_is_still_refused_when_restored(self):
+        snapshot, _ = world_saves.take(self.world, "manual")
+        world_saves.snapshots(self.world)   # its manifest is now known
+        (snapshot.path / "TheIsland.ark").write_bytes(b"map-XX")   # same size, other bytes
+        with self.assertRaises(Exception):
+            world_saves.verify(snapshot)
 
 
 def fake(seq, reason, created, size=1):

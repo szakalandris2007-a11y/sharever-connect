@@ -114,6 +114,16 @@ class DeleteWorldTests(Engine):
         with self.assertRaisesRegex(PrepareError, "Couldn’t find"):
             self.host.restore_deleted(str(self.install), self.world.key)
 
+    def test_listing_deleted_worlds_checks_the_folders_above_them_once(self):
+        self.host.delete_world(self.world.key)
+        for n in range(20):   # other worlds' folders, not deleted
+            (self.install / "worlds" / f"{n:032x}").mkdir(parents=True, exist_ok=True)
+        from sharever_connect import server_preparation
+        with patch.object(server_preparation, "_check_path", wraps=server_preparation._check_path) as check:
+            deleted = self.host.deleted_worlds([str(self.install)])
+        self.assertEqual([world.key for world, _, _ in deleted], [self.world.key])
+        self.assertEqual(check.call_count, 1, "the worlds folder and its parents, once")
+
 
 class WebWorldTests(Engine):
     def test_a_world_the_site_prepares_here_is_listed_before_its_first_start(self):

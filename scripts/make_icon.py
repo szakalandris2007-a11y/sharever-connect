@@ -1,42 +1,29 @@
-"""Regenerate sharever_connect/assets/sharever.ico from the official Sharever mark.
+"""Regenerate sharever_connect/assets/sharever.ico from the Sharever icon drawings (Mossort step 6).
 
 Run from the repository root:  .venv\\Scripts\\python.exe scripts\\make_icon.py
 
-Source: assets/sharever-mark.svg (the website's brand mark: obsidian rounded tile,
-crimson stacked layers). At 24 px and below the stroke is thickened so the three
-layers stay distinct.
+Every size is rendered from the drawing made for it, never by scaling one drawing (sharever_connect.brand):
+16, 20 and 24 px from sharever-icon-tiny.svg; 32 and 40 px from sharever-icon-small.svg; 48, 64, 128 and
+256 px from sharever-icon.svg. The window, taskbar, tray, installer, Start menu and desktop shortcut all use
+this .ico.
 """
 
 import struct
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
-from PySide6.QtGui import QGuiApplication, QImage, QPainter
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+from PySide6.QtGui import QGuiApplication, QImage
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "sharever_connect/assets/sharever-mark.svg"
+sys.path.insert(0, str(ROOT))
+from sharever_connect.brand import ICO_SIZES as SIZES, drawing_for, render as render_icon  # noqa: E402
+
 TARGET = ROOT / "sharever_connect/assets/sharever.ico"
-SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
-SMALL_STROKE = "2.6"
-
-
-def mark_svg(size):
-    svg = SOURCE.read_text(encoding="utf-8")
-    if size <= 24:
-        svg = svg.replace('stroke-width="2.2"', f'stroke-width="{SMALL_STROKE}"')
-    return svg.encode("utf-8")
 
 
 def render(size):
-    image = QImage(size, size, QImage.Format.Format_ARGB32)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    QSvgRenderer(QByteArray(mark_svg(size))).render(painter, QRectF(0, 0, size, size))
-    painter.end()
-    return image
+    return render_icon(size).convertToFormat(QImage.Format.Format_ARGB32)
 
 
 def png_bytes(image):
@@ -75,7 +62,7 @@ def build_icon():
 def main():
     QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
     TARGET.write_bytes(build_icon())
-    print(f"Wrote {TARGET.relative_to(ROOT)} with sizes {', '.join(map(str, SIZES))}")
+    print(f"Wrote {TARGET.relative_to(ROOT)}: " + ", ".join(f"{size} ({drawing_for(size)})" for size in SIZES))
 
 
 if __name__ == "__main__":

@@ -90,7 +90,7 @@ def _latest(page, world_id, then):
     from .web_worlds import newest_save
     social = page.web.social
     if social is None:
-        then(None, "Link this PC to your Sharever account first.")
+        then(None, "Sign in to your Sharever account first.")
         return
 
     def listed(reply, error, code):

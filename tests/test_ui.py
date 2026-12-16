@@ -209,7 +209,9 @@ class ScreenTests(unittest.TestCase):
         self.app.processEvents()
 
     def buttons(self, widget, text):
-        return [item for item in widget.findChildren(QPushButton) if item.text() == text]
+        # A world card's "…" button has no words, only its name ("More for …", Mossort step 4).
+        return [item for item in widget.findChildren(QPushButton) if item.text() == text
+                or (text == "More" and not item.text() and item.accessibleName().startswith("More for "))]
 
     def offer_update(self, window, state="available", popup=False):
         from sharever_connect.updates import Update
@@ -260,7 +262,7 @@ class ScreenTests(unittest.TestCase):
         window = self.make(LIVE)
         updates = self.offer_update(window)
         settings = window.views[3]
-        self.assertIn("9.0.0 is available", settings.version_row.title.text())
+        self.assertIn("Update available (9.0.0)", settings.groups["App and updates"].summary.text())
         update = self.buttons(settings, "Update now")
         self.assertEqual(len(update), 1)
         with patch.object(Dialog, "exec") as shown, patch.object(updates, "start_download") as download:
@@ -280,13 +282,13 @@ class ScreenTests(unittest.TestCase):
             check[0].click()
         asked.assert_called_once()
         updates._checked_as("current")
-        self.assertEqual(settings.version_row.detail.text(), "You’re up to date.")
+        self.assertTrue(settings.groups["App and updates"].summary.text().endswith(" · Up to date"))
         updates._checked_as("checking")
         self.assertFalse(check[0].isEnabled())
         updates._checked_as("unpublished")
         self.assertTrue(check[0].isEnabled())
         self.offer_update(window)
-        self.assertFalse(check[0].isVisibleTo(settings))   # "Update now" takes its place
+        self.assertTrue(check[0].isVisibleTo(settings))   # round 2: it stays on the group's header row
 
     def test_an_update_closes_connect_and_installs(self):
         window = self.make(IDLE)
@@ -339,11 +341,12 @@ class ScreenTests(unittest.TestCase):
     def test_live_world_is_summarized_everywhere(self):
         window = self.make(LIVE)
         home = window.views[0]
-        self.assertEqual(home.world_title.text(), "Island Crew")
-        self.assertEqual(home.pill.text.text(), "Hosting")
-        self.assertEqual(home.stat_values["Players"].text(), "3")
+        self.assertEqual(home.world_title.text(), "Island Crew is running")   # design review: one line
+        self.assertEqual(home.pill.text.text(), "Running")   # the facts line says who is playing
+        self.assertTrue(home.world_meta.text().startswith("The Island · 3 playing · saved "))
         self.assertIn("Hosting Island Crew · 3 players", window.tray_status.text())
-        self.assertIn("Live", window.nav[HOSTING].text())
+        self.assertEqual(window.nav[WORLDS].tag_text(), "Live")   # Worlds wears "Live" (no Hosting item: Mossort plan)
+        self.assertNotIn(HOSTING, window.nav)
         hosting = window.views[HOSTING]
         self.assertEqual(hosting.players.text(), "3")
         self.assertEqual(hosting.detail_values["Game port"].text(), "7777 UDP")
@@ -410,29 +413,44 @@ class ScreenTests(unittest.TestCase):
         home.setup.hide_button.click()
         home.refresh()
         self.assertTrue(home.link_card.isVisibleTo(home))
-        self.assertEqual(window.account_detail.text(), "Not linked")
+        self.assertEqual(home.connection.text.text(), "Not signed in")   # the link's state: Home's header pill
+        self.assertEqual(window.account_detail.text(), "Offline")
         home.link_card.link.click()
         window.ctx.device.session.begin_pairing.assert_called_once()
 
     def test_linked_account_name_is_shown_as_plain_text(self):
-        window = self.make(IDLE, account="Zoë")
-        self.assertEqual(window.account_title.text(), "Zoë")
-        self.assertIn("Signed in as Zoë", window.views[0].account.detail.text())
-        self.assertIn("Signed in as Zoë", window.views[0].link_card.detail.text())
+        window = self.make(IDLE, account="András")
+        self.assertEqual(window.account_title.text(), "András")
+        self.assertIn("Signed in as András", window.views[0].account.detail.text())
+        self.assertIn("Signed in as András", window.views[0].link_card.detail.text())
         plain = self.make(IDLE)
-        self.assertEqual(plain.account_title.text(), "TEST-PC")
+        self.assertEqual(plain.account_title.text(), "Sharever account")   # never the PC's name (Mossort plan)
         self.assertNotIn("Signed in", plain.views[0].account.detail.text())
 
     def test_sidebar_and_pages_draw_cleanly(self):
         window = self.make(IDLE, account="Tester")
-        # "&" is a shortcut marker on a button: the label must say "Help & more", not "Help _more".
-        self.assertEqual(window.more_button.text(), "Help && more")
+        # The top bar's ☰ button (Mossort step 4: the menu Help's words point to as "☰").
+        self.assertEqual(window.more_button.accessibleName(), "Menu")
         # The account chip has room for both lines, so the name and the status never overlap.
         self.assertGreaterEqual(window.account.minimumHeight(),
                                 window.account_title.sizeHint().height() + window.account_detail.sizeHint().height())
-        # Every page lets the backdrop show through: no black page, no stale streaks.
+        # 240 Hz scrolling (András, 16 Dec): every page is opaque plain canvas, the same colour the backdrop
+        # paints under the page stack, so Qt scrolls it by moving pixels and no seam or streak shows.
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QColor, QPalette
+        canvas = QColor("#09090B")
         for index in range(window.stack.count()):
-            self.assertFalse(window.stack.widget(index).widget().autoFillBackground(), index)
+            page = window.stack.widget(index).widget()
+            self.assertTrue(page.autoFillBackground(), index)
+            self.assertEqual(page.palette().color(QPalette.ColorRole.Window), canvas, index)
+        root = window.root
+        picture = root.render_background().toImage()
+        ratio = picture.devicePixelRatio()
+        inside = window.stack.mapTo(root, QPoint(window.stack.width() // 2, window.stack.height() // 2))
+        self.assertEqual(picture.pixelColor(round(inside.x() * ratio), round(inside.y() * ratio)), canvas)
+        corner = window.sidebar.mapTo(root, QPoint(4, 4))
+        self.assertNotEqual(picture.pixelColor(round(corner.x() * ratio), round(corner.y() * ratio)), canvas,
+                            "the glow stays in the sidebar")
 
     def test_a_clicked_button_never_keeps_focus(self):
         from PySide6.QtTest import QTest
@@ -628,15 +646,15 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.notes[0].body, "ARK closed.")
         self.notes.clear()
         self.observe(LIVE)
-        with patch("sharever_connect.views.home.confirm", return_value=True):
-            window.views[HOME].stop.click()
+        with patch("sharever_connect.views.hosting.confirm", return_value=True):
+            window.views[HOSTING].stop.click()   # Save and stop lives on the world's Live tab (Mossort review)
         self.hosting.save.assert_called_once_with(stop=True)
         self.observe(IDLE)
         self.assertNotIn("crashed", self.kinds())
 
     def test_save_now_shows_saving_then_saved(self):
         window = self.make(LIVE)
-        window.views[HOME].save.click()
+        window.views[HOSTING].save.click()
         self.assertEqual(self.kinds(), ["saving"])
         self.hosting.completed.emit(WORLD_LIST, "", True)
         self.hosting.completed.emit(WORLD_LIST, "", True)
@@ -650,7 +668,7 @@ class ScreenTests(unittest.TestCase):
     def test_save_feedback_ignores_the_switch_but_events_do_not(self):
         window = self.make(LIVE)
         window.ui.set(notifications=False)
-        window.views[HOME].save.click()
+        window.views[HOSTING].save.click()
         self.hosting.completed.emit(WORLD_LIST, "", True)
         self.assertEqual(self.kinds(), ["saving", "saved"])
 
@@ -674,7 +692,8 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(window.toasts.toasts[0].title.text(), "Your world is ready")
         window.tray.showMessage.assert_not_called()
         with patch.object(window, "in_front", return_value=False), \
-                patch.object(window, "tray_available", return_value=True):
+                patch.object(window, "tray_available", return_value=True), \
+                patch("sharever_connect.window.game_in_front", return_value=False):
             self.observe(replace(IDLE, phase=Phase.CRASHED))
         window.tray.showMessage.assert_called_once()
         self.assertEqual(window.tray.showMessage.call_args[0][0], "Server stopped unexpectedly")
@@ -794,7 +813,10 @@ class ScreenTests(unittest.TestCase):
         home = window.views[HOME]
         home.refresh()
         self.assertTrue(home.setup.isVisibleTo(home))
-        self.assertEqual(home.setup.title.text(), "Get set up · 1 of 5")
+        self.assertEqual(home.setup.title.text(), "Get ready to play")
+        done = sum(1 for *_, finished in home.setup.checklist() if finished)
+        self.assertEqual(home.setup.count.text(), f"{done} of 4 done")
+        self.assertLess(done, 4)
         home.setup.resume.click()
         self.assertTrue(window.guide.isVisible())
         self.assertEqual(window.guide.key, "welcome")
@@ -822,13 +844,12 @@ class ScreenTests(unittest.TestCase):
                                                  "github": "https://github.com/sponsors/szakalandris2007-a11y"})
         window = self.make(IDLE)
         window.guide.close_guide()
-        support = next(action for action in window.more_menu.actions() if action.text() == "Support Sharever")
-        support.trigger()
+        window.nav[common.SUPPORT].click()   # the sidebar's Support Sharever (the ☰ menu has no Support any more)
         self.assertEqual(window.stack.currentIndex(), common.SUPPORT)
-        self.assertTrue(window.more_button.isChecked())
-        self.assertFalse(any(control.isChecked() for control in window.nav.values()))
+        self.assertTrue(window.nav[common.SUPPORT].isChecked())   # Support has its own sidebar item now
+        self.assertEqual([key for key, control in window.nav.items() if control.isChecked()], [common.SUPPORT])
         window.open_view(HOSTING)
-        self.assertFalse(window.more_button.isChecked())
+        self.assertFalse(window.nav[common.SUPPORT].isChecked())
 
     def test_support_buttons_open_the_right_pages(self):
         window = self.make(IDLE)
@@ -836,33 +857,32 @@ class ScreenTests(unittest.TestCase):
         with patch("sharever_connect.views.support.QDesktopServices.openUrl", return_value=True) as opened:
             page.options["patreon"].button.click()
             page.options["coffee"].button.click()
-            page.options["github"].button.click()
-            page.source_button.click()
         self.assertEqual([call.args[0].toString() for call in opened.call_args_list],
-                         ["https://www.patreon.com/cw/sharever", "https://buymeacoffee.com/sharever",
-                          "https://github.com/sponsors/szakalandris2007-a11y",
-                          "https://github.com/szakalandris2007-a11y/sharever-connect"])
+                         ["https://www.patreon.com/cw/sharever", "https://buymeacoffee.com/sharever"])
+        self.assertFalse(hasattr(page, "source_button"))   # the open-source line is in ☰ → About now
 
-    def test_support_motion_runs_only_when_allowed_and_visible(self):
+    def test_behind_the_machine_moves_only_when_allowed_and_visible(self):
+        from sharever_connect.views.support import BehindTheMachine
         window = self.make(IDLE)
         window.guide.close_guide()
-        page = window.views[5]
+        self.assertFalse(hasattr(window.views[5], "orbit"))   # Mossort review: it lives in ☰ → About now
         self.app.setProperty("reduceMotion", True)
         self.addCleanup(self.app.setProperty, "reduceMotion", False)
-        window.open_view(5)
+        behind = BehindTheMachine()
+        self.addCleanup(behind.deleteLater)
+        behind.show()
         self.app.processEvents()
-        self.assertFalse(page.heart.timer.isActive())
-        self.assertFalse(page.orbit.timer.isActive())
-        window.open_view(HOME)
+        self.assertFalse(behind.orbit.timer.isActive())
+        behind.hide()
         self.app.setProperty("reduceMotion", False)
         with patch("sharever_connect.components.reduces_motion", return_value=False), \
                 patch("sharever_connect.views.support.reduces_motion", return_value=False):
-            window.open_view(5)
+            behind.show()
             self.app.processEvents()
-            self.assertTrue(page.orbit.timer.isActive())
-            window.open_view(HOME)
+            self.assertTrue(behind.orbit.timer.isActive())
+            behind.hide()
             self.app.processEvents()
-            self.assertFalse(page.orbit.timer.isActive())
+            self.assertFalse(behind.orbit.timer.isActive())
 
     # Idle tracking ---------------------------------------------------------------------------
     def tracker(self, evidence, folder=None, now=(1000.0, 1_700_000_000.0)):
@@ -1005,26 +1025,6 @@ class ScreenTests(unittest.TestCase):
                 checked += 1
         self.assertGreaterEqual(checked, 4)
 
-    def test_a_moving_section_keeps_its_header_still_and_its_card_tight(self):
-        from sharever_connect.components import Collapsible
-        from PySide6.QtTest import QTest
-        window = self.make(IDLE)
-        window.resize(1200, 770)
-        window.stack.setCurrentIndex(3)
-        QTest.qWait(50)
-        section = [s for s in window.views[3].findChildren(Collapsible) if s.header.text() == "General"][0]
-        for _ in range(2):          # close, then open again
-            frames = []
-            section.header.click()
-            section.motion.animation.valueChanged.connect(
-                lambda _v: frames.append((section.header.y(), section.height(), section.body.y(), section.body.height())))
-            QTest.qWait(400)
-            self.assertGreater(len(frames), 3)
-            for header_y, card, body_y, body in frames:
-                self.assertEqual(header_y, frames[0][0])                    # the header never bobs
-                self.assertEqual(body_y, header_y + section.header.height())  # the body hangs right under it
-                self.assertLessEqual(card - (body_y + body), 2, frames)     # no spare room inside the card
-
     # Shut down after auto-stop ---------------------------------------------------------------
     def test_shutdown_switch_waits_for_the_auto_stop(self):
         window = self.make(IDLE)
@@ -1134,7 +1134,7 @@ class ScreenTests(unittest.TestCase):
             self.assertIn("Stop the world first", button.toolTip())
         dialog.restore(6)
         self.hosting.restore.assert_not_called()
-        menus = [button.menu() for button in self.buttons(window.views[WORLDS], "More")]
+        menus = [button.popup_menu for button in self.buttons(window.views[WORLDS], "More")]
         self.assertEqual(len(menus), 2)
         for menu in menus:
             self.assertIn("Backups…", [action.text() for action in menu.actions()])
@@ -1149,7 +1149,9 @@ class ScreenTests(unittest.TestCase):
         window = self.make(IDLE)
         window.hide()
         before = len(SYSTEM_NOTIFICATIONS)
-        with patch.object(window, "tray_available", return_value=True):
+        # Not over a full-screen game: this PC's own state (a game or presentation in front) stays out of it.
+        with patch.object(window, "tray_available", return_value=True), \
+                patch("sharever_connect.window.game_in_front", return_value=False):
             window.deliver(Note("left", "A player left", "Island Crew", "info"))
         self.assertEqual(QSystemTrayIcon.showMessage.__name__, "_recorded")
         self.assertEqual(SYSTEM_NOTIFICATIONS[before:], [("A player left", "Island Crew")])
@@ -1172,7 +1174,7 @@ class ScreenTests(unittest.TestCase):
         window = self.make(IDLE)
         view = self.worlds_with(window, delete_world=MagicMock(return_value=True),
                                 deleted_worlds=MagicMock(return_value=[]), restore_deleted=MagicMock())
-        menu = self.buttons(view, "More")[1].menu()
+        menu = self.buttons(view, "More")[1].popup_menu
         delete = next(action for action in menu.actions() if action.text() == "Remove from this PC…")
         self.assertTrue(delete.isEnabled())
         with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Rejected):
@@ -1189,7 +1191,7 @@ class ScreenTests(unittest.TestCase):
     def test_the_running_world_cannot_be_deleted(self):
         window = self.make(LIVE)
         view = self.worlds_with(window, delete_world=MagicMock(), deleted_worlds=MagicMock(return_value=[]))
-        menu = self.buttons(view, "More")[0].menu()
+        menu = self.buttons(view, "More")[0].popup_menu
         delete = next(action for action in menu.actions() if action.text() == "Remove from this PC…")
         self.assertFalse(delete.isEnabled())
         self.assertIn("Stop this world first", delete.toolTip())
@@ -1234,7 +1236,7 @@ class ScreenTests(unittest.TestCase):
         self.assertNotIn("From sharever.app", line)
         self.assertEqual(self.buttons(view, "Start on website"), [])
         self.assertEqual(len(self.buttons(view, "Backups")), 1)
-        menu = self.buttons(view, "More")[-1].menu()
+        menu = self.buttons(view, "More")[-1].popup_menu
         self.assertNotIn("Invite friends…", [action.text() for action in menu.actions()])
         dialog = DeleteWorldDialog(window, gone, True)
         self.addCleanup(dialog.deleteLater)
@@ -1316,7 +1318,7 @@ class ScreenTests(unittest.TestCase):
         from PySide6.QtCore import Qt
 
         window = self.make(IDLE)
-        control = self.buttons(window.views[WORLDS], "Manage on sharever.app")[0]
+        control = self.buttons(window.views[WORLDS], "Refresh")[0]
         control.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
         control.hide()
         self.app.processEvents()
@@ -1768,7 +1770,7 @@ class ScreenTests(unittest.TestCase):
         self.assertAlmostEqual(page.meter.value, 0.42)
         self.handovers(window, HandoverStatus("h1", OWN_WORLD, "target", "ready", message="Ready"))
         self.assertEqual(page.title.text(), "Ready. This PC can host it now")
-        self.assertFalse(page.open.isHidden())
+        self.assertTrue(page.open.isHidden())   # no links out to sharever.app (build12, András)
         self.handovers(window, HandoverStatus("h1", OWN_WORLD, "source", "failed", error="Couldn’t send the world."))
         self.assertEqual(page.title.text(), "The host change didn’t finish")
         self.assertEqual(page.detail.text(), "Couldn’t send the world.")

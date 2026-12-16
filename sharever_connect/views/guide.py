@@ -13,15 +13,17 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget,
 )
 
+from ..theme import Select
 from ..components import (
-    COLORS, Activity, CheckCircle, Meter, button, icon, label, mark_pixmap, reduces_motion, repolish, reveal,
+    MOTION,
+    COLORS, Activity, CheckCircle, Meter, button, divider, icon, label, mark_pixmap, reduces_motion, repolish, reveal,
 )
 from ..device_session import ConnectionState
 from .state import map_name
 
 STEPS = ("welcome", "link", "ark", "files", "world", "invite")
 CHECKLIST = {
-    "link": "Link this PC",
+    "link": "Sign in",
     "ark": "ARK found",
     "files": "Server files",
     "world": "First world",
@@ -177,6 +179,7 @@ class SetupGuide(QWidget):
         self.progress = SetupProgress(ctx, ui)
         self.on_close = on_close
         self.index = 0
+        self.replay = False   # the welcome tour again, from Help: shows every screen, does nothing for real
         self.was_done = None
         self.transition = None
         self.pulse = None
@@ -300,7 +303,7 @@ class SetupGuide(QWidget):
         layout.addWidget(self.files_amount)
 
         layout = page("world")
-        self.choices = QComboBox()
+        self.choices = Select()
         self.choices.setAccessibleName("World to start")
         self.choice_signature = None
         layout.addWidget(self.choices)
@@ -330,7 +333,25 @@ class SetupGuide(QWidget):
     def animated(self):
         return not reduces_motion()
 
+    def open_replay(self):
+        """The whole first-run guide again from its first screen (build13, András: from Help, all of it). A
+        walk-through: every screen in order, its button only moves on. Nothing links, downloads, starts, copies
+        or remembers anything, and closing it leaves the guide's own progress as it was."""
+        self.replay = True
+        self.close_button.setToolTip("Close the tour")
+        self.close_button.setAccessibleName("Close the welcome tour")
+        self.index = 0
+        self.was_done = None
+        self.cover()
+        self.show()
+        self.raise_()
+        self.show_step(animate=False)
+        self.primary.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def open(self, index=None):
+        self.replay = False
+        self.close_button.setToolTip("Close the setup guide. You can continue later from Home.")
+        self.close_button.setAccessibleName("Close setup guide")
         if index is None:
             index = self.ui.guide_step
             first = self.progress.next_open(0)
@@ -356,10 +377,17 @@ class SetupGuide(QWidget):
     def go_to(self, index, direction=1):
         self.pending.stop()
         self.index = index
-        self.ui.set(guide_step=index)
+        if not self.replay:
+            self.ui.set(guide_step=index)
         self.show_step(animate=True, direction=direction)
 
     def go_next(self):
+        if self.replay:   # every screen, in order
+            if self.index + 1 >= len(STEPS):
+                self.close_guide(finished=True)
+            else:
+                self.go_to(self.index + 1)
+            return
         following = self.progress.next_open(self.index + 1)
         if following is None:
             self.finish()
@@ -382,14 +410,18 @@ class SetupGuide(QWidget):
             self.go_to(following)
 
     def finish(self):
+        if self.replay:
+            self.close_guide(finished=True)
+            return
         self.ui.set(guide_closed=True, guide_step=0)
         self.close_guide(finished=True)
 
     def close_guide(self, finished=False):
         self.pending.stop()
         self._stop_pulse()
-        if not finished:
+        if not finished and not self.replay:
             self.ui.set(guide_step=self.index)
+        self.replay = False
         self.hide()
         self.on_close()
 
@@ -424,12 +456,12 @@ class SetupGuide(QWidget):
         end = self.page.pos()
         group = QParallelAnimationGroup(self)
         fade = QPropertyAnimation(effect, b"opacity", group)
-        fade.setDuration(230)
+        fade.setDuration(MOTION["step"])
         fade.setStartValue(0.0)
         fade.setEndValue(1.0)
         fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         slide = QPropertyAnimation(self.page, b"pos", group)
-        slide.setDuration(230)
+        slide.setDuration(MOTION["step"])
         slide.setStartValue(end + QPoint(28 * direction, 0))
         slide.setEndValue(end)
         slide.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -446,7 +478,7 @@ class SetupGuide(QWidget):
                 effect = QGraphicsOpacityEffect(self.primary)
                 self.primary.setGraphicsEffect(effect)
                 pulse = QVariantAnimation(self)
-                pulse.setDuration(1400)
+                pulse.setDuration(MOTION["pulse"])
                 pulse.setKeyValueAt(0.0, 1.0)
                 pulse.setKeyValueAt(0.5, 0.62)
                 pulse.setKeyValueAt(1.0, 1.0)
@@ -484,6 +516,18 @@ class SetupGuide(QWidget):
             widget.setVisible(name == key)
         self.check.setVisible(done and key != "welcome")
         getattr(self, f"_refresh_{key}")(done)
+        if self.replay:
+            # A walk-through: the screen as it is (done steps say so), its button only moves on, and nothing on
+            # it acts: no code to approve, no scan, no map to pick, no skip.
+            last = self.index == len(STEPS) - 1
+            self._primary("Finish the tour" if last else "Next")
+            for widget in (getattr(self, "code", None), getattr(self, "link_web", None), getattr(self, "rescan", None),
+                           getattr(self, "choices", None)):
+                if widget is not None:
+                    widget.hide()   # each step's refresh sets these again when the real guide opens
+            self.skip.hide()
+            self._set_waiting(False)
+            return
         waiting = self.primary.property("waiting") is True
         self.skip.setVisible(not done and key != "welcome")
         self._set_waiting(waiting)
@@ -519,13 +563,13 @@ class SetupGuide(QWidget):
                               "after you do.")
             self._primary("Waiting for approval…", enabled=False, waiting=True)
         elif state is ConnectionState.LOST:
-            self.title.setText("Link this PC")
+            self.title.setText("Sign in")
             self.text.setText("Reconnecting to Sharever. This usually takes a few seconds.")
             self._primary("Reconnecting…", enabled=False, waiting=True)
         else:
-            self.title.setText("Link this PC")
-            self.text.setText("Link this PC to your Sharever account so the worlds you create there can run here.")
-            self._primary("Link this PC again" if state is ConnectionState.RECONNECT else "Link this PC")
+            self.title.setText("Sign in")
+            self.text.setText("Sign in to your Sharever account so the worlds you create there can run here.")
+            self._primary("Sign in again" if state is ConnectionState.RECONNECT else "Sign in")
 
     def _refresh_ark(self, done):
         prep = self.ctx.preparation
@@ -545,7 +589,7 @@ class SetupGuide(QWidget):
             self.text.setText("Checking Steam and your game folders.")
             self._primary("Checking…", enabled=False, waiting=True)
         else:
-            self.title.setText("Find ARK")
+            self.title.setText("Find your game on this PC")
             self.text.setText("Couldn’t find ARK: Survival Evolved. Install it in Steam, or show Connect where "
                               "it’s installed.")
             self._primary("Locate ARK…")
@@ -637,13 +681,18 @@ class SetupGuide(QWidget):
     # Actions --------------------------------------------------------------------------------
     def primary_action(self):
         ctx, key = self.ctx, self.key
+        if self.replay:
+            self.go_next()
+            return
         if key == "welcome":
             self.ui.set(welcomed=True)
             self.go_next()
         elif self.progress.done(key) and key != "invite":
             self.go_next()
         elif key == "link":
-            ctx.device.session.begin_pairing()
+            signin = getattr(ctx.window, "request_signin", None)
+            if not (callable(signin) and signin()):
+                ctx.device.session.begin_pairing()
         elif key == "ark":
             ctx.preparation.choose_installation(self.window())
         elif key == "files":
@@ -673,12 +722,25 @@ class SetupGuide(QWidget):
             self.refresh()
 
     def auto_advance(self):
-        if self.isVisible() and self.progress.done(self.key):
+        if self.isVisible() and not self.replay and self.progress.done(self.key):
             self.go_next()
 
 
+# Round 2: Home's "Get ready to play" lists four of the guide's steps; the first world isn't a chore to tick.
+READY_STEPS = ("link", "ark", "files", "invite")
+ROW_HEIGHT = 36
+READY_ACTIONS = {   # the current step's button: its words, its icon and what a screen reader says
+    "link": ("Link", "Link", "Sign in"),
+    "ark": ("Find", "Folder", "Find your game on this PC"),
+    "files": ("Download", "Download", "Get the server files"),
+    "invite": ("Invite", "Users", "Invite a friend"),
+}
+READY_WORDS = {"link": "Sign in", "ark": "Find your game on this PC", "files": "Get the server files", "invite": "Invite a friend"}
+
+
 class SetupCard(QFrame):
-    """Compact "Get set up · 2 of 5" card on Home with a button back into the guide."""
+    """Home's "Get ready to play" (round 2): a checklist of four steps with a progress bar and "N of 4 done".
+    Invite a friend has its own Invite button. Once all four are done it goes for good."""
 
     def __init__(self, ctx, ui, open_guide):
         super().__init__()
@@ -687,35 +749,52 @@ class SetupCard(QFrame):
         self.ui = ui
         self.progress = SetupProgress(ctx, ui)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
+        self.setObjectName("card")
+        layout.setContentsMargins(26, 20, 26, 16)
         top = QHBoxLayout()
-        self.title = label("Get set up", "section")
+        self.title = label("Get ready to play", "card-title")
         top.addWidget(self.title)
         top.addStretch()
+        self.count = label("", "small")
+        top.addWidget(self.count)
         self.hide_button = button("Hide", self.dismiss, "link")
         self.hide_button.setToolTip("Hide this card. You can still open the setup guide from Settings.")
         top.addWidget(self.hide_button)
         layout.addLayout(top)
-        self.meter = Meter()
+        self.meter = Meter(tone="accent")
         self.meter.setAccessibleName("Setup progress")
         layout.addWidget(self.meter)
-        steps = QHBoxLayout()
-        steps.setSpacing(18)
         self.items = {}
-        for key, text, _ in self.progress.checklist():
-            item = QHBoxLayout()
-            item.setSpacing(7)
-            mark = CheckCircle(16)
-            name = label(text, "step")
+        self.actions = {}
+        self.rows = []
+        rows = QVBoxLayout()
+        rows.setSpacing(0)
+        for key in READY_STEPS:
+            line = QWidget()
+            line.setFixedHeight(ROW_HEIGHT)   # 36 px rows, no lines between them (design review)
+            item = QHBoxLayout(line)
+            item.setContentsMargins(0, 0, 0, 0)
+            item.setSpacing(12)
+            self.rows.append(line)
+            mark = CheckCircle(20, filled=True)
+            name = label(READY_WORDS[key], "row-heading")
             item.addWidget(mark)
-            item.addWidget(name)
-            steps.addLayout(item)
+            item.addWidget(name, 1)
+            # The current step's own button sits on its row; the others have none (design review).
+            text, glyph, spoken = READY_ACTIONS[key]
+            action = button(text, lambda _=False, k=key: open_guide(STEPS.index(k)), "secondary", glyph)
+            action.setAccessibleName(spoken)
+            action.setProperty("scale", "small")   # 30 px in a 36 px row: nothing cut
+            item.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.actions[key] = action
+            if key == "invite":
+                self.invite = action
+            rows.addWidget(line)
             self.items[key] = (mark, name)
-        steps.addStretch()
-        layout.addLayout(steps)
+        layout.addLayout(rows)
         self.next_text = label("", "small", wrap=True)
-        self.resume = button("Continue setup", open_guide, "primary")
+        self.resume = button("Open the setup guide", open_guide, "link")
         layout.addLayout(_row(self.next_text, self.resume))
         self.hide()  # Home.refresh shows it once it sits in the page
 
@@ -723,28 +802,40 @@ class SetupCard(QFrame):
         reveal(self, False)  # folds away instead of vanishing; before the save, whose refresh would snap it shut
         self.ui.set(setup_hidden=True)
 
+    def checklist(self):
+        return [(key, READY_WORDS[key], self.progress.done(key)) for key in READY_STEPS]
+
+    def remaining(self):
+        return sum(1 for *_, finished in self.checklist() if not finished)
+
     @property
     def wanted(self):
-        return not self.ui.setup_hidden and self.progress.remaining() > 0
+        return not self.ui.setup_hidden and not getattr(self.ui, "ready_done", False) and self.remaining() > 0
 
     def refresh(self):
-        items = self.progress.checklist()
+        items = self.checklist()
         total = len(items)
         done = sum(1 for *_, finished in items if finished)
+        if done == total and not getattr(self.ui, "ready_done", False):
+            try:
+                self.ui.set(ready_done=True)   # all four done once: the card goes for good
+            except ValueError:
+                pass
         current = next((key for key, _, finished in items if not finished), None)
-        self.title.setText(f"Get set up · {done} of {total}")
-        self.setAccessibleName(f"Get set up, {done} of {total} done")
+        self.count.setText(f"{done} of {total} done")
+        self.setAccessibleName(f"Get ready to play, {done} of {total} done")
         self.meter.set_value(done / total if total else 1)
         for key, _, finished in items:
             mark, name = self.items[key]
             mark.set_state(finished, key == current, animate=self.isVisible())
             name.setProperty("current", key == current)
+            name.setProperty("done", finished)   # done rows go quiet
             repolish(name)
+            self.actions[key].setVisible(key == current)
         hints = {
-            "link": "Next: link this PC to your Sharever account.",
+            "link": "Next: sign in to your Sharever account.",
             "ark": "Next: show Connect where ARK is installed.",
             "files": "Next: download the ARK server files.",
-            "world": "Next: start your first world.",
             "invite": "Next: invite your friends to your world.",
         }
         self.next_text.setText(hints.get(current, ""))

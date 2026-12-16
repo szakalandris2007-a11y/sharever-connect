@@ -124,21 +124,21 @@ class DeviceTests(unittest.TestCase):
         self.assertIsNone(self.session.account_display_name)
         self.f.advance(5)
         before = len(changes)
-        self.heartbeat(5, account={"displayName": "  Zoë  ", "handle": "alex"})
-        self.assertEqual(self.session.account_display_name, "Zoë")
+        self.heartbeat(5, account={"displayName": "  András  ", "handle": "andras"})
+        self.assertEqual(self.session.account_display_name, "András")
         self.assertEqual(len(changes), before + 1)  # views refresh when the name changes
-        self.assertNotIn("Zoë", repr(self.f.credential))  # never persisted with the credential
+        self.assertNotIn("András", repr(self.f.credential))  # never persisted with the credential
         for invalid in ({"displayName": "x" * 41, "handle": None}, {"displayName": 7}, {"displayName": "   "},
                         {"displayName": "a\nb"}, {"displayName": "me@example.com"},
-                        {"handle": "alex"}, "Zoë", None):
+                        {"handle": "andras"}, "András", None):
             with self.subTest(invalid=invalid):
                 self.f.advance(5)
                 self.heartbeat(5, account=invalid)
                 self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
                 self.assertIsNone(self.session.account_display_name)
                 self.f.advance(5)
-                self.heartbeat(5, account={"displayName": "Zoë", "handle": None})
-                self.assertEqual(self.session.account_display_name, "Zoë")
+                self.heartbeat(5, account={"displayName": "András", "handle": None})
+                self.assertEqual(self.session.account_display_name, "András")
         self.f.advance(5)
         self.reply("heartbeat", 401, {"error": "unauthorized"})  # revoked on the website
         self.assertIsNone(self.session.account_display_name)
@@ -159,7 +159,7 @@ class DeviceTests(unittest.TestCase):
         self.f.advance(0)
         self.reply("heartbeat", 401, {"error": "unauthorized"})
         self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
-        self.assertIn("unlinked on sharever.app", self.session.connection.detail)
+        self.assertIn("signed out on sharever.app", self.session.connection.detail)
         self.assertFalse(self.session.check_now())  # nothing to check without a link
 
     def test_a_refused_credential_says_why_and_an_expired_one_renews_quietly(self):
@@ -287,7 +287,7 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(sent()["capabilities"]["contractMinor"], 7)
         self.assertIn("crewReplicas", sent()["capabilities"]["features"])
 
-    def test_the_full_list_is_offered_a_second_after_the_site_says_it_takes_it(self):
+    def test_the_full_list_is_offered_at_once_after_the_site_says_it_takes_it(self):
         def sent():
             return self.f.requests[-1][1]["reported"]
 
@@ -297,7 +297,7 @@ class DeviceTests(unittest.TestCase):
         count = len(self.f.requests)
         self.heartbeat(60, minor=13)            # the first answer: a 2.13 site, the next beat in 60 s
         self.assertTrue(self.session.parity_pending())
-        self.f.advance(1)                        # offered again a second later, not after 60 s
+        self.f.advance(0)                        # offered again at once, not after 60 s (the window waits)
         self.assertGreater(len(self.f.requests), count + 0)
         self.assertIn("appParity", sent()["capabilities"]["features"])
         self.assertTrue(self.session.app_parity)
@@ -631,11 +631,12 @@ class WindowsConnectionUiTests(unittest.TestCase):
         window.open_view(3)
         app.processEvents()
         settings = window.views[3]
-        status = window.account_detail
+        settings.groups["Account and PCs"].set_expanded(True, animate=False)
+        status = window.views[0].connection.text   # the link's state: Home's header pill (Mossort plan)
         code = next(item for item in settings.findChildren(QLabel) if item.accessibleName() == "Pairing code")
         buttons = settings.findChildren(QPushButton)
-        self.assertEqual(status.text(), "Not linked")
-        next(item for item in buttons if item.text() == "Link this PC").click()
+        self.assertEqual(status.text(), "Not signed in")
+        next(item for item in buttons if item.text() == "Sign in").click()
         fixture.requests[-1][3](wire("pair/start", 200, {
             "pairingId": PAIR_ID, "userCode": "ABCD-2345", "expiresAt": stamp(TIME + 600),
             "pollIntervalSec": 5,
@@ -643,6 +644,6 @@ class WindowsConnectionUiTests(unittest.TestCase):
         self.assertEqual(status.text(), "Waiting for approval")
         self.assertEqual(code.text(), "ABCD-2345")
         next(item for item in buttons if item.text() == "Cancel" and item.isVisible()).click()
-        self.assertEqual(status.text(), "Not linked")
+        self.assertEqual(status.text(), "Not signed in")
         self.assertEqual(code.text(), "")
         self.assertIsNone(fixture.timer)

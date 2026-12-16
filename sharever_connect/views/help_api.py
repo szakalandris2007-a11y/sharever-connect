@@ -29,7 +29,7 @@ SNIPPET_MAX = 240
 # Words the page shows. Friendly, short, plain.
 OFFLINE = "Can’t reach Sharever right now. Check your internet and try again."
 COMING_SOON = "Sharever Help is coming soon."
-RELINK = "Link this PC again to ask Sharever Help."
+RELINK = "Sign in again to ask Sharever Help."
 FALLBACKS = {
     "daily_limit": "You’ve used today’s help questions. They reset {when}. The help pages are always free.",
     "monthly_limit": "Sharever Help’s free monthly budget is used up. It’s back next month. Until then, search the "

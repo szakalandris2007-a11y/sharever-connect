@@ -105,7 +105,7 @@ class SocialError(Exception):
 
 
 MESSAGES = {
-    "unauthorized": "This PC isn’t linked to sharever.app any more. Press Link this PC again in Settings.",
+    "unauthorized": "This PC is signed out of sharever.app. Sign in again.",
     "already_friends": "You’re already friends.",
     "not_found": "Nobody on Sharever has that handle.",
     "forbidden": "Set a handle on sharever.app first, then friends can find you and you can add them.",
@@ -397,9 +397,24 @@ class SocialClient:
                 if value is not None or (path, key) == ("worlds/steam-id", "steamId")}   # null clears it
         if isinstance(body.get("settings"), dict):
             body["settings"] = {key: value for key, value in body["settings"].items() if key not in SECRET_KEYS}
+            # The site takes typed values only, keys it knows only (build13: "True" as text was a 400).
+            from .ark_catalog import typed_settings
+            body["settings"], problems = typed_settings(body["settings"])
+            if problems:
+                log.info("%s: settings the site would refuse, not sent: %s", path,
+                         ", ".join(f"{key} ({reason})" for key, reason in sorted(problems.items())))
+                raise SocialError("invalid_request")
         if isinstance(body.get("worldId"), str):
             body["worldId"] = body["worldId"].lower()
-        return self._post(path, body)
+        try:
+            return self._post(path, body)
+        except SocialError as error:
+            if error.code == "invalid_request":   # what was sent, by shape only: keys and value types, no values
+                shape = {key: type(value).__name__ for key, value in body.items() if key != "settings"}
+                kinds = sorted({type(value).__name__ for value in (body.get("settings") or {}).values()})
+                log.info("%s refused: body %s, settings %d (%s)", path, shape, len(body.get("settings") or {}),
+                         "/".join(kinds))
+            raise
 
     def members(self, world_id):
         if not isinstance(world_id, str) or not _UUID.fullmatch(world_id):
