@@ -55,7 +55,7 @@ jobs:
           python scripts/release_gate.py --leave-out tests.test_cadence tests.test_controls_motion `
             tests.test_feel tests.test_fold_close_scrolled tests.test_fold_shot tests.test_map_art_frames `
             tests.test_motion tests.test_motion_frames tests.test_round2_frames tests.test_shell_motion `
-            tests.test_signin_frames tests.test_startup_budget 2>&1 | Tee-Object -Variable out
+            tests.test_signin_frames tests.test_startup_budget tests.test_gradient_speed tests.test_receive_latency 2>&1 | Tee-Object -Variable out
           $code = $LASTEXITCODE
           # GitHub shows at most 10 annotations of a kind per step: every failure and its reason go in one.
           $lines = $out | Select-String -Pattern '^\s*(FAIL|ERROR): ', '^\s*\w*(Error|Exception): ', '^\[FAILED', 'timed out after' |
@@ -132,7 +132,7 @@ jobs:
           python -X faulthandler -m unittest tests.test_cadence tests.test_controls_motion tests.test_feel `
             tests.test_fold_close_scrolled tests.test_fold_shot tests.test_map_art_frames tests.test_motion `
             tests.test_motion_frames tests.test_round2_frames tests.test_shell_motion tests.test_signin_frames `
-            tests.test_startup_budget 2>&1 | Tee-Object -Variable out
+            tests.test_startup_budget tests.test_gradient_speed tests.test_receive_latency 2>&1 | Tee-Object -Variable out
           $code = $LASTEXITCODE
           $out | Select-String -Pattern '^(FAIL|ERROR): ', '^AssertionError: ', '^Ran ', '^FAILED' |
             ForEach-Object { "::warning title=Frame timing::$($_.Line.Trim())" }

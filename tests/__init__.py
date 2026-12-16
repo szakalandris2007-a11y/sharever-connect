@@ -31,3 +31,10 @@ _ark_hosting.memory_precheck = lambda memory=None: _memory_precheck(memory) if m
 from sharever_connect import map_access as _map_access  # noqa: E402
 
 _map_access.find_client = lambda: (None, None)
+
+# Motion: the tests decide it, not the PC they run on. Windows' "Show animations" setting is off on GitHub's
+# runners (and on some PCs), which made every animation finish at once there and the motion tests fail. A test
+# that checks reduced motion says so itself (the app's reduceMotion property, or by patching this function).
+import sharever_connect.platform as _platform  # noqa: E402
+
+_platform.system_reduces_motion = lambda: False

@@ -1,7 +1,6 @@
 """The window's backdrop and the heroes' dark-red shade are dithered: no stripes of one colour along the
 gradient (a plain 8-bit gradient steps one level every ~90 px on a 2560 px card)."""
 
-import time
 import unittest
 
 from PySide6.QtCore import QPointF
@@ -43,12 +42,10 @@ class GradientDitherTests(unittest.TestCase):
         reds = [image.pixelColor(x, y).red() for x in range(0, 400, 3) for y in range(0, 64, 3)]
         self.assertAlmostEqual(sum(reds) / len(reds), 0x17, delta=0.15)
 
-    def test_the_backdrop_renders_fast_once_per_size(self):
-        started = time.perf_counter()
+    def test_the_4k_backdrop_has_no_stripes(self):
+        # How fast it renders is a measure of this PC: tests/test_gradient_speed.py (with the frame tests).
         stops = ((0, "#1A0A0C"), (0.55, "#09090B"), (1, "#09090B"))
         image = dithered_gradient(3840, 2160, QPointF(0, 0), QPointF(3840, 2160), stops)
-        took = (time.perf_counter() - started) * 1000
-        self.assertLess(took, 60, f"{took:.0f} ms at 3840 x 2160 (2560 at 150 %)")
         found = sorted(runs(image, 400)[:200])   # the dark part, along the gradient
         self.assertLessEqual(found[int(len(found) * 0.99)], 6)
 

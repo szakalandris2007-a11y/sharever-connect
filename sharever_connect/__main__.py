@@ -159,6 +159,7 @@ def main():
                             device_session=device, preparation=preparation, hosting=hosting, social=social,
                             signin_auth=AuthClient())
         marks.append(("window", process_age_ms()))
+        window.keep_opening_size_as_minimum()
         commands = CommandJobs(paths.state / "commands-v2.sqlite3", device, hosting, preparation, window,
                                transport=handover_transport(hosting))
         preparation.can_prepare = lambda: hosting.active() is False and not commands.reserving_host()

@@ -83,6 +83,18 @@ class SidebarFoldTests(unittest.TestCase):
         self.assertNotIn("Ctrl+B", keys)
         self.assertNotIn("Ctrl+B", self.window.fold_button.toolTip())
 
+    def test_the_window_never_gets_smaller_than_it_opens(self):
+        window = self.window
+        window.lock_minimum((0, 0, 2560, 1400))
+        self.assertEqual((window.minimumWidth(), window.minimumHeight()), (1360, 900))
+        window.resize(1000, 700)
+        self.assertEqual((window.width(), window.height()), (1360, 900))
+        window.lock_minimum((0, 0, 1366, 728))   # a small laptop: its work area is the floor
+        self.assertEqual((window.minimumWidth(), window.minimumHeight()), (1360, 728))
+        window.lock_minimum((0, 0, 1024, 600))   # never below the old floor, 800 x 600
+        self.assertEqual((window.minimumWidth(), window.minimumHeight()), (1024, 600))
+        window.setMinimumSize(800, 600)
+
     def test_a_folded_item_glides_its_icon_to_the_middle(self):
         button = self.window.nav[WORLDS]
         button.set_fold(0.5)

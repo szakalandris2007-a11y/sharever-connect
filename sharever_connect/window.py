@@ -1529,6 +1529,24 @@ class MainWindow(QMainWindow):
         self.setGeometry(*opening_geometry(tuple(settings["defaultWindow"]), tuple(settings["minimumWindow"]),
                                            area))
 
+    def keep_opening_size_as_minimum(self):
+        """build13 (András): the window can't be made smaller than the size it opens at: 1360 x 900, or the
+        screen's work area where that is smaller. Minimize, maximize and close work as always. Called by the app's
+        start (tests size their windows freely); a move to another screen sets it again for that screen."""
+        self.lock_minimum()
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.screenChanged.connect(lambda _screen: self.lock_minimum())
+
+    def lock_minimum(self, area=None):
+        settings = TOKENS["desktop"]
+        if area is None:
+            screen = self.screen()
+            area = screen.availableGeometry().getRect() if screen is not None else None
+        _, _, width, height = opening_geometry(tuple(settings["defaultWindow"]), tuple(settings["minimumWindow"]),
+                                               area)
+        self.setMinimumSize(width, height)
+
     # Notification area -----------------------------------------------------------------------
     def setup_tray(self):
         self.tray = QSystemTrayIcon(self.app_icon, self)

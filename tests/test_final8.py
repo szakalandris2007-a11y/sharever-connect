@@ -1429,10 +1429,13 @@ class JoinNeverDeadTests(unittest.TestCase):
         from types import SimpleNamespace as NS
         jobs.__dict__["changed"] = NS(emit=lambda: flips.append(1))
         self.assertFalse(jobs.ark_client_open)
-        jobs._client_now(ClientState.OPEN)
-        self.assertTrue(jobs.ark_client_open)
-        jobs._client_now(ClientState.OPEN)
-        jobs._client_now(ClientState.CLOSED)
+        # Each change is told at once here, not after a motion another test left running (when_idle).
+        from unittest.mock import patch
+        with patch("sharever_connect.frame_clock.when_idle", lambda key, work: work()):
+            jobs._client_now(ClientState.OPEN)
+            self.assertTrue(jobs.ark_client_open)
+            jobs._client_now(ClientState.OPEN)
+            jobs._client_now(ClientState.CLOSED)
         self.assertFalse(jobs.ark_client_open)
         self.assertEqual(len(flips), 2)
 
