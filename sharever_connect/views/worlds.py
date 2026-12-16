@@ -2072,8 +2072,11 @@ class WorldsView(QWidget):
             band.radius = 16
             band.art_size = 84   # the chosen emblem big and centred in the band (round 2, step 9)
             band.band_follows_width = True   # its height follows its width (the picture's own shape)
-            band.setMinimumSize(0, CARD_BAND)
-            band.setMaximumSize(16777215, CARD_BAND)
+            band.setMinimumSize(0, 0)
+            band.setMaximumSize(16777215, 16777215)
+            policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            policy.setHeightForWidth(True)
+            band.setSizePolicy(policy)
         words = box.itemAt(1).layout() if box.count() > 1 else None
         if words is not None:
             words.setContentsMargins(20, 0, 20, 0)

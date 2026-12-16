@@ -11,12 +11,12 @@ ip link add h0 netns host type veth peer name l0 netns rhost
 ip link add p0 netns player type veth peer name l0 netns rplayer
 ip link add w0 netns rhost type veth peer name a0 netns inet
 ip link add w0 netns rplayer type veth peer name b0 netns inet
-ip -n host addr add 192.168.1.149/24 dev h0; ip -n rhost addr add 192.168.1.1/24 dev l0
+ip -n host addr add 192.0.2.149/24 dev h0; ip -n rhost addr add 192.0.2.1/24 dev l0
 ip -n player addr add 192.168.43.20/24 dev p0; ip -n rplayer addr add 192.168.43.1/24 dev l0
 ip -n rhost addr add 203.0.113.1/24 dev w0; ip -n inet addr add 203.0.113.254/24 dev a0
 ip -n rplayer addr add 198.51.100.1/24 dev w0; ip -n inet addr add 198.51.100.254/24 dev b0
 for spec in host:h0 player:p0 rhost:l0 rhost:w0 rplayer:l0 rplayer:w0 inet:a0 inet:b0; do ip -n ${spec%%:*} link set ${spec##*:} up; done
-ip -n host route add default via 192.168.1.1; ip -n player route add default via 192.168.43.1
+ip -n host route add default via 192.0.2.1; ip -n player route add default via 192.168.43.1
 ip -n rhost route add default via 203.0.113.254; ip -n rplayer route add default via 198.51.100.254
 for r in rhost rplayer inet; do ip netns exec $r sysctl -qw net.ipv4.ip_forward=1; done
 for r in rhost rplayer; do

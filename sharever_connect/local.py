@@ -66,6 +66,7 @@ class Preferences:
     idle_since: float | None = None
     auto_shutdown_pc: bool = False    # after an idle auto-stop: shut this PC down (power.py, HostingJobs)
     server_window: bool = False       # start ARK with its window shown instead of hidden (0.4.8)
+    sidebar_collapsed: bool = False   # the sidebar shows icons only (build13, András), kept across restarts
     # "Keep running when the lid is closed while hosting" (keep_awake.LidWhileHosting): "ask" until the
     # player answered the one-time tip, then "yes" or "no". lid_restore holds the plan's own (AC, DC) lid
     # action while Connect changed it, so it comes back even after a crash.

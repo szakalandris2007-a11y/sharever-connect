@@ -75,6 +75,7 @@ class Draft:
     crew_id: str = ""
     crew_name: str = ""           # a crew made with the world (no crew yet)
     edits: tuple = ()             # ((key, typed value), ...): settings moved away from the preset
+    mods: tuple = ()              # ((workshop id, name, enabled), ...) in load order
 
     def touched(self):
         return self != Draft()
@@ -138,9 +139,14 @@ def who_words(draft, crews=()):
 def preview_lines(draft, crews=()):
     """The preview card's four lines: map, play style, who plays, where it runs."""
     return [("Worlds", draft.map_name),
-            ("Rocket", f"{'PvE' if draft.pve else 'PvP'} · {play_words(draft)}"),
+            ("Rocket", f"{'PvE' if draft.pve else 'PvP'} · {play_words(draft)}" + mods_tail(draft.mods)),
             ("Users", who_words(draft, crews)),
             ("Pcs", "Hosted on this PC")]
+
+
+def mods_tail(mods):
+    used = sum(1 for _id, _title, on in mods if on)
+    return f" · {used} mod" + ("" if used == 1 else "s") if used else ""
 
 
 def request_body(draft, crew_id=None):
@@ -155,9 +161,21 @@ def request_body(draft, crew_id=None):
     body = {"name": clean_name(draft.name), "mapId": map_id(draft.map_name),
             "privacy": PRIVACY.get(draft.who, "invite"), "preset": "custom",   # the site's word for "values sent"
             "settings": settings, "hostThisDevice": True}
+    if draft.mods:
+        body["mods"] = [{"id": mod_id, "label": clean_name(title)[:80], "enabled": bool(on)} if clean_name(title)
+                        else {"id": mod_id, "enabled": bool(on)} for mod_id, title, on in draft.mods]
     if draft.who == "crew" and crew_id:
         body["crewId"] = crew_id
     return body
+
+
+def mods_words(mods):
+    used = sum(1 for _id, _title, on in mods if on)
+    if not mods:
+        return "None. Add Workshop mods by ID or link"
+    words = f"{used} mod" + ("" if used == 1 else "s")
+    off = len(mods) - used
+    return words + (f", {off} off" if off else "")
 
 
 def appears_offline(ctx):
@@ -304,9 +322,10 @@ class Steps(QWidget):
         self.index = 0
 
     def addWidget(self, widget):   # noqa: N802
-        widget.setVisible(not self.steps)
+        self.box.addWidget(widget)   # parented first: shown before, the step opened as a window of its own
+        if self.steps:
+            widget.hide()
         self.steps.append(widget)
-        self.box.addWidget(widget)
 
     def count(self):
         return len(self.steps)
@@ -544,6 +563,13 @@ class CreateWorldView(QWidget):
         self.adjust = FoldCard("gear", ADJUST_TITLE, "Every setting, starting from Game defaults", rows=[self.adjust_body])
         self.adjust.toggled.connect(lambda on: on and self.ensure_editor())
         box.addWidget(self.adjust)
+        # Steam Workshop mods, in load order (build13, András: "adding mods wasn't in the flow").
+        from .mod_picker import ModPicker
+        self.mod_picker = ModPicker()
+        self.mod_picker.changed.connect(lambda mods: (self.change(mods=mods),
+                                                      self.mods_card.set_summary(mods_words(mods))))
+        self.mods_card = FoldCard("puzzle", "Mods", mods_words(()), rows=[self.mod_picker])
+        box.addWidget(self.mods_card)
         box.addWidget(label(LATER_TEXT, "small", wrap=True))
         box.addStretch()
         return step
@@ -823,6 +849,9 @@ class CreateWorldView(QWidget):
             self.editor.restart({}, map_id("The Island"))
         if self.adjust.expanded:
             self.adjust.set_expanded(False, animate=False)
+        self.mod_picker.set_mods(())
+        if self.mods_card.expanded:
+            self.mods_card.set_expanded(False, animate=False)
         self.pve.setChecked(True)
         self.family.setChecked(True)
         self.friends_card.setChecked(True)

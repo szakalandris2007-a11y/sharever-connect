@@ -85,9 +85,14 @@ class ReadingPagesTests(test_layout_048.Scenes):
         window.guide.close_guide()
         self.at(window, 1920, 1080, HELP)
         self.assertEqual(window.views[HELP].topics.columns, 3)
-        self.at(window, 1920, 1080, SUPPORT)   # step 6b: full-width rows, one under the other
+        self.at(window, 1920, 1080, SUPPORT)
         page = window.views[SUPPORT]
-        self.assertEqual({card.width() for card in page.cards}, {page.hero.width()})
+        # build13: support so far and the ways to help share one line as wide as the hero; the folds below
+        # are full width, one under the other.
+        self.assertEqual({fold.width() for fold in page.folds}, {page.hero.width()})
+        pair = (page.report_card, page.help_card)
+        self.assertEqual(len({card.y() for card in pair}), 1)
+        self.assertEqual(sum(card.width() for card in pair) + page.top.spacing(), page.hero.width())
 
     def test_diagnostics_marks_are_icons(self):
         from sharever_connect.views.diagnostics import CheckRow

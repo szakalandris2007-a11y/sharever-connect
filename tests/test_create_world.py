@@ -389,3 +389,65 @@ class CreationFitsTests(unittest.TestCase):
         self.assertEqual(preview_layout(800), (False, PREVIEW_WIDE))
         self.assertEqual(preview_layout(1000), (True, PREVIEW_NARROW))
         self.assertEqual(preview_layout(1600), (True, PREVIEW_WIDE))
+
+
+class ModsStepTests(unittest.TestCase):
+    """build13 (András): mods belong in the creation flow. Pasted IDs and links, load order, names from Steam."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_ids_from_links_and_numbers(self):
+        from sharever_connect.views.mod_picker import workshop_ids
+        text = ("https://steamcommunity.com/sharedfiles/filedetails/?id=731604991, 1404697612\n"
+                "steamcommunity.com/workshop/filedetails/?l=en&id=889745138 731604991 12 abc")
+        self.assertEqual(workshop_ids(text), ["731604991", "889745138", "1404697612"])
+        self.assertEqual(workshop_ids("nothing here 1234"), [])
+
+    def test_add_order_toggle_remove(self):
+        from sharever_connect.views.mod_picker import ModPicker, NOTHING_FOUND
+        asked = []
+        picker = ModPicker(lookup=lambda ids: asked.append(ids) or {"731604991": "Structures Plus (S+)"})
+        seen = []
+        picker.changed.connect(seen.append)
+        picker.field.setText("731604991 889745138")
+        picker.add_pasted()
+        self.assertEqual(asked, [["731604991", "889745138"]])
+        self.assertEqual(picker.value(), (("731604991", "Structures Plus (S+)", True), ("889745138", "", True)))
+        picker.field.setText("731604991")
+        picker.add_pasted()
+        self.assertEqual(len(picker.value()), 2, "no repeats")
+        picker.move("889745138", -1)
+        self.assertEqual([m[0] for m in picker.value()], ["889745138", "731604991"])
+        picker.toggle("889745138", False)
+        self.assertFalse(picker.value()[0][2])
+        picker.remove("731604991")
+        self.assertEqual(picker.value(), (("889745138", "", False),))
+        picker.field.setText("not a mod")
+        picker.add_pasted()
+        self.assertEqual(picker.problem.text(), NOTHING_FOUND)
+        self.assertTrue(seen)
+        picker.deleteLater()
+
+    def test_limit_of_200(self):
+        from sharever_connect.views.mod_picker import FULL, MOD_LIMIT, ModPicker
+        picker = ModPicker(lookup=lambda ids: {})
+        picker.field.setText(" ".join(str(100000 + n) for n in range(MOD_LIMIT + 5)))
+        picker.add_pasted()
+        self.assertEqual(len(picker.value()), MOD_LIMIT)
+        self.assertEqual(picker.problem.text(), FULL)
+        picker.deleteLater()
+
+    def test_the_body_carries_mods_in_order_and_fits_the_contract(self):
+        from sharever_connect.views.create_world import Draft, preview_lines, request_body
+        draft = Draft(name="Rex", mods=(("889745138", "Awesome SpyGlass!", True), ("731604991", "", False)))
+        body = request_body(draft)
+        self.assertEqual(body["mods"], [{"id": "889745138", "label": "Awesome SpyGlass!", "enabled": True},
+                                        {"id": "731604991", "enabled": False}])
+        self.assertIn("1 mod", preview_lines(draft)[1][1])
+        self.assertNotIn("mods", request_body(Draft(name="Rex")))
+        from sharever_connect import parity
+        import jsonschema
+        jsonschema.validate(body["mods"], parity.MODS)

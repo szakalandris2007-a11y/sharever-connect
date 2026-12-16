@@ -8,6 +8,8 @@
 # - frames: the frame-timing tests again, on their own. Their budgets are measured on a real 240 Hz PC; a
 #   shared runner has no GPU and no steady clock, so this job only informs and never fails the run. The
 #   same tests still decide the release gate on the PC.
+# Each failing test also becomes an annotation (::error / ::warning), which anyone can read without signing in;
+# the full logs need a GitHub account.
 name: CI
 
 on:
@@ -29,15 +31,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements.txt
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: sharever_network/netd/go.mod
           cache-dependency-path: sharever_network/netd/go.sum
@@ -47,7 +49,17 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONIOENCODING: utf-8
-        run: python scripts/release_gate.py
+        shell: pwsh
+        run: |
+          # The frame-timing modules run in the informational job below instead (budgets of the 240 Hz PC).
+          python scripts/release_gate.py --leave-out tests.test_cadence tests.test_controls_motion `
+            tests.test_feel tests.test_fold_close_scrolled tests.test_fold_shot tests.test_map_art_frames `
+            tests.test_motion tests.test_motion_frames tests.test_round2_frames tests.test_shell_motion `
+            tests.test_signin_frames tests.test_startup_budget 2>&1 | Tee-Object -Variable out
+          $code = $LASTEXITCODE
+          $out | Select-String -Pattern '^\s*(FAIL|ERROR): ', '^\[FAILED', 'timed out after' |
+            ForEach-Object { "::error title=Release gate::$($_.Line.Trim())" }
+          exit $code
 
   layout:
     name: Layout ${{ matrix.scale }}x
@@ -58,10 +70,10 @@ jobs:
       matrix:
         scale: ["1", "1.25", "1.5", "2"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -76,10 +88,16 @@ jobs:
           LAYOUT_SHOTS: layout-shots
           PYTHONIOENCODING: utf-8
           PYTHONPATH: .
-        run: python -X faulthandler -m unittest -v tests.test_layout_fit
+        shell: pwsh
+        run: |
+          python -X faulthandler -m unittest -v tests.test_layout_fit 2>&1 | Tee-Object -Variable out
+          $code = $LASTEXITCODE
+          $out | Select-String -Pattern ' at \d+x\d+ @' |
+            ForEach-Object { "::error title=Layout ${{ matrix.scale }}x::$($_.Line.Trim())" }
+          exit $code
       - name: Pictures of the pages that failed
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: layout-shots-${{ matrix.scale }}
           path: layout-shots
@@ -92,10 +110,10 @@ jobs:
     timeout-minutes: 30
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -107,8 +125,13 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONIOENCODING: utf-8
           PYTHONPATH: .
-        run: >-
-          python -X faulthandler -m unittest tests.test_cadence tests.test_controls_motion tests.test_feel
-          tests.test_fold_close_scrolled tests.test_fold_shot tests.test_map_art_frames tests.test_motion
-          tests.test_motion_frames tests.test_round2_frames tests.test_shell_motion tests.test_signin_frames
-          tests.test_startup_budget
+        shell: pwsh
+        run: |
+          python -X faulthandler -m unittest tests.test_cadence tests.test_controls_motion tests.test_feel `
+            tests.test_fold_close_scrolled tests.test_fold_shot tests.test_map_art_frames tests.test_motion `
+            tests.test_motion_frames tests.test_round2_frames tests.test_shell_motion tests.test_signin_frames `
+            tests.test_startup_budget 2>&1 | Tee-Object -Variable out
+          $code = $LASTEXITCODE
+          $out | Select-String -Pattern '^(FAIL|ERROR): ', '^AssertionError: ', '^Ran ', '^FAILED' |
+            ForEach-Object { "::warning title=Frame timing::$($_.Line.Trim())" }
+          exit $code

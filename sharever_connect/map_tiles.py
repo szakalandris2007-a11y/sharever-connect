@@ -284,29 +284,9 @@ class MapGrid(QWidget):
             QTimer.singleShot(0, self, self.refit_parents)
 
     def refit_parents(self):
-        """Its height changed with its width: every layout above it forgets the heights it measured for its
-        width (box layouts keep them per width while wrapped lines are about) and lays out again, so the card
-        holding the grid grows with it (build13 check: 6 px past its card at 800x600)."""
-        def forget(layout):
-            layout.invalidate()
-            for index in range(layout.count()):
-                inner = layout.itemAt(index).layout()
-                if inner is not None:
-                    forget(inner)
-
-        chain, widget = [], self.parentWidget()
-        while widget is not None and not widget.isWindow():
-            chain.append(widget)
-            if widget.inherits("QAbstractScrollArea"):
-                break
-            widget = widget.parentWidget()
-        for widget in chain:
-            if widget.layout() is not None:
-                forget(widget.layout())
-            widget.updateGeometry()
-        for widget in chain:
-            if widget.layout() is not None:
-                widget.layout().activate()
+        """(build13 check: the grid 6 px past its card at 800x600.)"""
+        from .components import refit_parents
+        refit_parents(self)
 
 
 def map_names():

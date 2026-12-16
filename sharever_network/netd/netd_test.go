@@ -117,7 +117,7 @@ func TestOverlayAddressStableAndInRange(t *testing.T) {
 
 func TestInviteRoundTrip(t *testing.T) {
 	k, _ := NewPrivateKey()
-	inv := Invite{Version: 1, Name: "Laptop", PublicKey: k.Public().String(), Endpoints: []string{"192.168.1.175:51888", "84.1.2.3:51888"}}
+	inv := Invite{Version: 1, Name: "Laptop", PublicKey: k.Public().String(), Endpoints: []string{"192.0.2.175:51888", "84.1.2.3:51888"}}
 	got, key, err := DecodeInvite("  " + inv.Encode() + "\r\n")
 	if err != nil || key != k.Public() || got.Name != "Laptop" || len(got.Endpoints) != 2 {
 		t.Fatal(got, err)

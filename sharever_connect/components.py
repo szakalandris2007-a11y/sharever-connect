@@ -527,6 +527,7 @@ class NavButton(QPushButton):
         self.label = label or name
         self.icon_name = NAV_ICONS.get(name, name)
         self.compact = False
+        self.fold = 0.0   # 0 the full item, 1 the icon only; in between while the sidebar folds (Window.apply_fold)
         self.tag = None
         self.setProperty("kind", "nav")
         self.setCheckable(action is not None)
@@ -627,8 +628,14 @@ class NavButton(QPushButton):
         return self.tag[0] if self.tag else ""
 
     def set_compact(self, compact):
-        if compact != self.compact:
-            self.compact = compact
+        self.set_fold(1.0 if compact else 0.0)
+
+    def set_fold(self, fold):
+        """Part of the way to icon only: the icon slides to the middle and the name fades out under the edge."""
+        fold = min(1.0, max(0.0, float(fold)))
+        compact = fold >= 1.0
+        if fold != self.fold or compact != self.compact:
+            self.fold, self.compact = fold, compact
             self.update()
 
     def enterEvent(self, event):
@@ -666,7 +673,7 @@ class NavButton(QPushButton):
         else:
             tone = icon_tone = QColor(NAV_TAG_COLORS["later"])
         size = self.ICON
-        centre = rect.width() / 2 if self.compact else 29
+        centre = 29 + (rect.width() / 2 - 29) * self.fold if self.fold < 1.0 else rect.width() / 2
         pixmap = glyph_pixmap(self.icon_name, icon_tone, size)
         if pixmap is None:
             pixmap = _render_svg(_icon_svg(NAV_ICONS.get(self.name, self.name) if self.name in ICON_PATHS
@@ -696,6 +703,15 @@ class NavButton(QPushButton):
         font = QFont(self.font())
         font.setPixelSize(16)
         font.setWeight(QFont.Weight.Medium)   # the same weight selected or not: the name never changes width
+        if self.fold > 0.0:
+            # Folding: the whole name, cut by the narrowing edge rather than re-elided each frame, fading out
+            # over the first 60 % of the way; no tag or count until it rests.
+            painter.setOpacity(max(0.0, 1.0 - self.fold / 0.6))
+            painter.setFont(font)
+            painter.setPen(tone)
+            painter.drawText(QRectF(61 - (29 - centre), 0, 256, rect.height()),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.label)
+            return
         right = rect.width() - 12
         if self.pop.value > 0.001:
             right = self.paint_count(painter, rect, right, selected) - 8
@@ -1041,13 +1057,26 @@ class Emblem(QWidget):
         from .map_art import card_key
         return ("card", card_key(self.map_name), self.width(), self.height(), round(self.devicePixelRatioF(), 3))
 
+    def hasHeightForWidth(self):   # noqa: N802
+        return self.band and getattr(self, "band_follows_width", False)
+
+    def heightForWidth(self, width):   # noqa: N802
+        """A card's band is the map's whole picture at its own shape: its height follows its width, through
+        the layouts' own height-for-width (setting a fixed height from resizeEvent left the card's grid with
+        the old height: a wider window put the taller picture under the card's words, build13 sidebar fold)."""
+        if not self.hasHeightForWidth():
+            return super().heightForWidth(width)
+        from .map_art import card_height
+        return card_height(width)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self.band and getattr(self, "band_follows_width", False):
+        if self.hasHeightForWidth():
+            # The box it sits in takes heights from minimums, the grid above from heightForWidth: both agree.
             from .map_art import card_height
-            height = card_height(self.width())   # the map's whole picture, at its own shape
-            if self.minimumHeight() != height or self.maximumHeight() != height:
-                self.setFixedHeight(height)
+            height = card_height(self.width())
+            if self.minimumHeight() != height:
+                self.setMinimumHeight(height)
         if self.band and self.width() > 0 and self.height() > 0:
             self.band_art()   # asked for at its size, before it is scrolled to: nothing decodes while scrolling
 
@@ -2390,6 +2419,8 @@ class Backdrop(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.cache = QPixmap()
+        self.base = None    # the gradient alone (QImage, holes nudged): made once per size, the slow part
+        self.base_picture = QPixmap()
         self.plain = None   # the widget whose area is plain canvas (the window's page stack)
 
     def keep_plain(self, widget):
@@ -2414,30 +2445,61 @@ class Backdrop(QWidget):
         super().resizeEvent(event)
         self.cache = QPixmap()
 
-    def render_background(self):
-        from .theme import dithered_gradient
-        ratio = self.devicePixelRatioF()
-        size = self.size() * ratio
-        # Dithered, so the long dark run from #1A0A0C to the canvas shows no steps.
-        image = dithered_gradient(size.width(), size.height(), QPointF(0, 0), QPointF(size.width(), size.height()),
-                                  self.STOPS)
-        image.setDevicePixelRatio(ratio)
-        area = self.plain_rect()
-        if area is not None:
-            self.paint_plain(image, area)   # before the holes: its fade crosses that colour too
+    def nudge_holes(self, image):
         holes = image.createMaskFromColor(self.HOLE, Qt.MaskMode.MaskOutColor)
         if holes.size().isValid():
+            ratio = image.devicePixelRatio()
             image.setDevicePixelRatio(1)           # mask and fill in plain device pixels
             painter = QPainter(image)
             painter.setClipRegion(QRegion(QBitmap.fromImage(holes)))
             painter.fillRect(image.rect(), QColor(self.NUDGED))
             painter.end()
             image.setDevicePixelRatio(ratio)
-        return QPixmap.fromImage(image)
 
-    def paint_plain(self, image, area):
+    def render_background(self):
+        """The whole picture. The gradient is made once per size (about 12 ms at 2560 x 1440); when only the
+        pages' area moved (the sidebar folding, build13) the picture is that gradient copied, with the plain
+        area and its feathered edges painted on: their bands are small, so the holes are looked for there only."""
+        from .theme import blit, color, dithered_gradient
+        ratio = self.devicePixelRatioF()
+        size = self.size() * ratio
+        if self.base is None or self.base.size() != size or self.base.devicePixelRatio() != ratio:
+            # Dithered, so the long dark run from #1A0A0C to the canvas shows no steps.
+            image = dithered_gradient(size.width(), size.height(), QPointF(0, 0),
+                                      QPointF(size.width(), size.height()), self.STOPS)
+            image.setDevicePixelRatio(ratio)
+            self.nudge_holes(image)
+            self.base = image
+            self.base_picture = QPixmap.fromImage(image)
+        area = self.plain_rect()
+        if area is None:
+            return self.base_picture
+        picture = self.base_picture.copy()
+        picture.setDevicePixelRatio(ratio)
+        painter = QPainter(picture)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.fillRect(QRectF(area), color("canvas"))
+        side, top = self.FEATHER_SIDE, self.FEATHER_TOP
+        for band in (QRectF(area.left() - side, area.top() - top, area.width() + side, top),
+                     QRectF(area.left() - side, area.top(), side, area.height())):
+            device = QRect(math.floor(band.left() * ratio), math.floor(band.top() * ratio), 0, 0)
+            device.setRight(math.ceil(band.right() * ratio) - 1)
+            device.setBottom(math.ceil(band.bottom() * ratio) - 1)
+            device = device.intersected(self.base.rect())
+            if device.isEmpty():
+                continue
+            piece = self.base.copy(device)
+            piece.setDevicePixelRatio(ratio)
+            self.paint_plain(piece, area, QPointF(device.x() / ratio, device.y() / ratio))
+            self.nudge_holes(piece)   # after the fade: it crosses that colour too
+            blit(painter, piece, device.x() / ratio, device.y() / ratio)
+        painter.end()
+        return picture
+
+    def paint_plain(self, image, area, origin=QPointF(0, 0)):
         """The pages' area in plain canvas, and the glow fading into it: a soft band left of it (the sidebar's
-        edge) and above it (under the top bar's line), and a quarter circle where the two meet."""
+        edge) and above it (under the top bar's line), and a quarter circle where the two meet. ``image`` starts
+        at ``origin`` (logical pixels)."""
         from .theme import color
         canvas = color("canvas")
 
@@ -2450,6 +2512,7 @@ class Backdrop(QWidget):
             return gradient
 
         painter = QPainter(image)
+        painter.translate(-origin)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.fillRect(QRectF(area), canvas)
         side, top = self.FEATHER_SIDE, self.FEATHER_TOP
@@ -2472,6 +2535,66 @@ class Backdrop(QWidget):
         # on some PCs, and even the whole picture through the painter's scale was three times slower.
         from .theme import blit
         blit(QPainter(self), self.cache)
+
+
+def refit_parents(child):
+    """``child``'s height changed with its width (inside its resizeEvent): every layout above it forgets the
+    heights it measured for its width (box layouts keep them per width while wrapped lines are about) and lays
+    out again, up to the scroll area, so what holds it grows or shrinks with it."""
+    if not shiboken6.isValid(child):
+        return
+
+    def forget(layout):
+        layout.invalidate()
+        for index in range(layout.count()):
+            inner = layout.itemAt(index).layout()
+            if inner is not None:
+                forget(inner)
+
+    chain, widget = [], child.parentWidget()
+    while widget is not None and not widget.isWindow():
+        chain.append(widget)
+        if widget.inherits("QAbstractScrollArea"):
+            break
+        widget = widget.parentWidget()
+    for widget in chain:
+        if widget.layout() is not None:
+            forget(widget.layout())
+        widget.updateGeometry()
+    for widget in chain:
+        if widget.layout() is not None:
+            widget.layout().activate()
+
+
+class FoldCover(QWidget):
+    """A still picture of ``widget`` laid over the room ``place()`` gives (in ``parent``): the part the picture
+    doesn't reach is plain canvas. The window's sidebar fold uses it for the open page (Window.start_fold_cover)."""
+
+    def __init__(self, widget, parent, place):
+        super().__init__(parent)
+        self.widget = widget
+        self.place = place
+        self.picture = widget.grab()
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.follow()
+        self.show()
+        self.raise_()
+
+    def follow(self):
+        room = self.place()
+        if room != self.geometry():
+            self.setGeometry(room)
+
+    def paintEvent(self, event):
+        from .theme import blit, color
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), color("canvas"))
+        blit(painter, self.picture)
+
+    def close_cover(self):
+        self.hide()
+        self.deleteLater()
 
 
 class HoverFill(QObject):

@@ -129,3 +129,27 @@ class EveryRefreshTests(unittest.TestCase):
         source = inspect.getsource(SmoothScroll.glide)
         self.assertIn("ClockAnimation(self)", source)
         self.assertNotIn("big=True", source)
+
+
+class EndOfPageTests(SmoothScrollTests):
+    """build13 (András: fast scrolling jumps): a notch at the end while a glide still heads there went on to
+    Qt's own wheel scrolling, which put the bar at the end, and the glide's next step pulled it back."""
+
+    def test_a_notch_at_the_end_during_a_glide_is_kept(self):
+        self.bar.setValue(self.bar.maximum() - 100)
+        self.scroll.stop()
+        self.assertTrue(notch(self.area.viewport(), 3))   # heads for the end (clamped)
+        self.assertEqual(self.scroll.target, float(self.bar.maximum()))
+        before = self.bar.value()
+        self.assertTrue(notch(self.area.viewport()), "kept: the glide is still going")
+        self.assertEqual(self.bar.value(), before, "nothing jumped ahead of the glide")
+
+    def test_at_rest_at_the_end_a_notch_goes_on(self):
+        self.bar.setValue(self.bar.maximum())
+        self.scroll.stop()
+        self.assertFalse(self.scroll.eventFilter(self.area.viewport(), self.wheel()))
+
+    def wheel(self):
+        point = QPointF(10, 10)
+        return QWheelEvent(point, point, QPoint(0, 0), QPoint(0, -120), Qt.MouseButton.NoButton,
+                           Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)

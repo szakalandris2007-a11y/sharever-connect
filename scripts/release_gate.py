@@ -1,6 +1,6 @@
 """The release gate: a Connect build ships only when every step here passes.
 
-    python scripts/release_gate.py [--allow-no-go]
+    python scripts/release_gate.py [--allow-no-go] [--leave-out tests.test_x ...]
 
 Steps, in order (all run, so one report lists every problem):
 
@@ -9,6 +9,10 @@ Steps, in order (all run, so one report lists every problem):
 3. Python: the whole unittest suite, offscreen.
 4. Go: ``go test ./...`` for Sharever Network's netd (read-only: it builds nothing that ships).
    Without a Go toolchain this step fails, unless --allow-no-go says to skip it (it is reported).
+
+--leave-out runs the suite without the named test modules (and lists them as left out). Only the GitHub
+checks use it, for the frame-timing tests: their budgets are measured on the 240 Hz PC, so on a shared runner
+they run in a job of their own that only informs. A release is gated on the PC, with every module.
 
 Exit code 0 when the gate passes, 1 otherwise.
 """
@@ -102,8 +106,16 @@ def contract_tests():
     return _python(["tests.test_contract_pin"], "contract", 300)
 
 
-def python_tests():
-    return _python(["discover", "-s", "tests", "-t", "."], "python", 1800)
+def python_tests(leave_out=()):
+    if not leave_out:
+        return _python(["discover", "-s", "tests", "-t", "."], "python", 1800)
+    modules = sorted(f"tests.{path.stem}" for path in (ROOT / "tests").glob("test*.py"))
+    unknown = sorted(set(leave_out) - set(modules))
+    if unknown:
+        return Result("python", "failed", "No such test modules to leave out: " + ", ".join(unknown))
+    result = _python([module for module in modules if module not in leave_out], "python", 1800)
+    note = "left out: " + ", ".join(sorted(leave_out))
+    return Result(result.name, result.state, (result.detail + "\n" + note).strip())
 
 
 def go_tests(*, find=shutil.which, allow_missing=False):
@@ -128,8 +140,10 @@ def run(steps):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--allow-no-go", action="store_true", help="skip netd's Go tests when Go isn't installed")
+    parser.add_argument("--leave-out", nargs="*", default=(), metavar="MODULE",
+                        help="test modules to leave out (the GitHub checks' frame-timing tests)")
     args = parser.parse_args(argv)
-    results, passed = run([version_check, contract_tests, python_tests,
+    results, passed = run([version_check, contract_tests, lambda: python_tests(tuple(args.leave_out)),
                            lambda: go_tests(allow_missing=args.allow_no_go)])
     for result in results:
         print(f"[{result.state.upper():7}] {result.name}")

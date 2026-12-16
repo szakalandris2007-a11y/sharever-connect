@@ -148,7 +148,10 @@ class ReviewTests(test_ui.ScreenTests):
         self.assertIn("Off by default", settings.auto_stop.toolTip())
 
     # Support Sharever ---------------------------------------------------------------------------
-    def test_support_fits_a_normal_window_without_scrolling(self):
+    def test_support_shows_its_promise_and_the_ways_to_help_in_a_normal_window(self):
+        """build13 (András: free forever, 10% for good): the hero, then support so far beside the ways to help,
+        then the folded details. In a 1360 x 900 window the hero and both cards show whole without scrolling;
+        the folds below may need a scroll (the round 2 page had no folds and fitted whole)."""
         window = self.window(test_ui.IDLE)
         window.show()
         self.addCleanup(window.hide)
@@ -160,15 +163,15 @@ class ReviewTests(test_ui.ScreenTests):
         self.assertEqual(eyebrows[0], "SUPPORT SHAREVER")
         scroll = page.parentWidget().parentWidget()
         self.assertIsInstance(scroll, QScrollArea)
-        self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
-        # Round 2: one clear button, the other two pages as quiet links beside it.
-        self.assertEqual(page.become.text(), "Become a supporter")
-        self.assertEqual(page.become.property("kind"), "primary")
-        others = [page.options[key].button for key in ("coffee", "github")]
-        self.assertEqual(len({b.y() for b in others}), 1, "the two quiet links on one line")
-        self.assertEqual([b.text() for b in others], ["Buy Me a Coffee", "GitHub Sponsors"])
-        self.assertEqual({b.property("kind") for b in others}, {"link"})
-
+        self.assertEqual(scroll.verticalScrollBar().value(), 0)
+        visible = scroll.viewport().height()
+        for part in (page.hero, page.report_card, page.help_card):
+            bottom = part.mapTo(scroll.viewport(), part.rect().bottomLeft()).y()
+            self.assertLessEqual(bottom, visible, f"{part.objectName() or type(part).__name__} shows whole")
+        # One crimson button (the first way to chip in), the other quiet; both on one line.
+        buttons = [page.options[key].button for key in ("patreon", "coffee")]
+        self.assertEqual([b.property("kind") for b in buttons], ["primary", "secondary"])
+        self.assertEqual(len({b.y() for b in buttons}), 1, "the two ways to chip in on one line")
 
 for _name in dir(test_ui.ScreenTests):
     if _name.startswith("test_") and _name not in ReviewTests.__dict__:

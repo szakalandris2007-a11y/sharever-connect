@@ -265,7 +265,7 @@ def font(role, base=None):
 GLYPHS = {name: chr(point) for name, point in {
     "Back": 0xE72B,
     "Home": 0xE80F, "Worlds": 0xE774, "Hosting": 0xE968, "Settings": 0xE713, "Diagnostics": 0xE9D9,
-    "External": 0xE8A7, "More": 0xE712, "Expand": 0xE70D, "Collapse": 0xE70E, "Chevron": 0xE76C, "Play": 0xE768, "Plus": 0xE710,
+    "External": 0xE8A7, "More": 0xE712, "Expand": 0xE70D, "Collapse": 0xE70E, "ClosePane": 0xE89F, "OpenPane": 0xE8A0, "Chevron": 0xE76C, "Play": 0xE768, "Plus": 0xE710,
     "Check": 0xE73E, "Alert": 0xE7BA, "Copy": 0xE8C8, "Folder": 0xE8B7, "Refresh": 0xE72C, "Link": 0xE71B,
     "Storage": 0xEDA2, "Info": 0xE946, "Close": 0xE711, "Friends": 0xE716, "Users": 0xE716, "Download": 0xE896,
     "Upload": 0xE898, "Help": 0xE897, "Search": 0xE721, "Menu": 0xE700, "Save": 0xE74E, "Stop": 0xE71A,
@@ -1240,7 +1240,10 @@ class SmoothScroll(QObject):
         distance = steps * self.LINES * max(bar.singleStep(), 20)
         target = max(bar.minimum(), min(bar.maximum(), start - distance))
         if target == start:
-            return False   # at an end: let the event go on (a parent may scroll)
+            # At an end. While a glide still heads there the notch is ours: let through, Qt's own wheel
+            # scrolling jumped the bar to the end and the glide's next step pulled it back, a jump backwards
+            # under fast scrolling (build13, András: "it jumps on fast scrolling"). At rest, a parent may scroll.
+            return self.running
         self.glide(target)
         return True
 

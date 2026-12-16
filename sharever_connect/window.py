@@ -1011,6 +1011,19 @@ class MainWindow(QMainWindow):
         self.offline_action.triggered.connect(lambda: self.change_appear_offline(True))
         self.account.clicked.connect(self.show_account_menu)
         self.offline_busy = False
+        # Fold the sidebar to icons and back (build13, András: like Mossort, animated); remembered. Ctrl+B too.
+        self.fold_button = NavButton("OpenPane", self.toggle_sidebar, label="Collapse")
+        self.fold_button.setCheckable(False)
+        self.fold_button.setToolTip("Collapse the sidebar · Ctrl+B")
+        side.addWidget(self.fold_button)
+        fold_keys = QShortcut(QKeySequence("Ctrl+B"), self)
+        fold_keys.activated.connect(self.toggle_sidebar)
+        self.shortcuts.append(fold_keys)
+        from .theme import Tween
+        self.fold = Tween(self, 0.0, big=True)   # the whole window moves: the clock's big-motion cadence
+        self.fold.changed.connect(self.apply_fold)
+        self.fold.finished.connect(self.end_fold_cover)
+        self.fold_cover = None
         side.addWidget(self.account)
         self.fit_account()
         return sidebar
@@ -1266,26 +1279,96 @@ class MainWindow(QMainWindow):
         control.setChecked(getattr(self.preferences, key))
         control.blockSignals(previous)
 
-    def update_layout(self):
+    FOLD_MS = 240
+
+    def update_layout(self, animate=False):
+        """Icons only when the window is narrow or the player folded the sidebar. The player's fold glides over
+        240 ms on the frame clock; a window resized past the breakpoint changes at once, with the resize."""
         settings = TOKENS["desktop"]
-        compact = self.width() < settings["compactBreakpoint"]
+        narrow = self.width() < settings["compactBreakpoint"]
+        if self.fold_button.isHidden() != narrow:
+            self.fold_button.setVisible(not narrow)
+        compact = narrow or bool(getattr(self.preferences, "sidebar_collapsed", False))
         if self.compact == compact:
             return
+        first = self.compact is None
         self.compact = compact
-        self.sidebar.setFixedWidth(settings["compactSidebar" if compact else "sidebar"])
-        top = TOKENS["season"]["layout"]["sidebarTop"]
-        self.sidebar.layout().setContentsMargins(*((9, top, 9, 16) if compact else (12, top, 12, 16)))
-        self.badge.setVisible(not compact)
-        self.search_field.set_compact(compact)
-        for control in [*self.nav.values(), *self.later]:
-            control.set_compact(compact)
-        for later in self.later:
-            later.setVisible(not compact)
-        self.account_title.setVisible(not compact)
-        self.account_detail.setVisible(not compact)
-        self.update_offline()
-        self.update_live()
+        animate = animate and not first and self.isVisible()
+        if animate:
+            self.start_fold_cover()
+        self.fold.to(1.0 if compact else 0.0, animate=animate, name=self.FOLD_MS)
+        if first:
+            self.apply_fold(self.fold.value, force=True)
+
+    def apply_fold(self, fold, force=False):
+        settings = TOKENS["desktop"]
+        wide, slim = settings["sidebar"], settings["compactSidebar"]
+        width = round(wide + (slim - wide) * fold)
+        if width != self.sidebar.width() or force:
+            self.sidebar.setFixedWidth(width)
+            top = TOKENS["season"]["layout"]["sidebarTop"]
+            side = round(12 - 3 * fold)
+            self.sidebar.layout().setContentsMargins(side, top, side, 16)
+        for control in [*self.nav.values(), *self.later, self.fold_button]:
+            control.set_fold(fold)
+        icons = fold >= 0.5   # the words beside the sidebar switch half-way, while they are already faint
+        if force or icons != getattr(self, "folded_words", None):
+            self.folded_words = icons
+            self.badge.setVisible(not icons)
+            self.search_field.set_compact(icons)
+            self.account_title.setVisible(not icons)
+            self.account_detail.setVisible(not icons)
+            self.fold_button.icon_name = "ClosePane" if icons else "OpenPane"
+            self.fold_button.label = "Expand" if icons else "Collapse"
+            self.fold_button.setAccessibleName("Expand the sidebar" if icons else "Collapse the sidebar")
+            self.fold_button.setToolTip(("Expand" if icons else "Collapse") + " the sidebar · Ctrl+B")
+            self.update_offline()
+            self.update_live()
         self.pill.follow()
+        if self.fold_cover is not None:
+            self.main_area.layout().activate()   # the sidebar's new width, now
+            self.fold_cover.follow()
+
+    def start_fold_cover(self):
+        """While the sidebar folds, the open page is a picture that slides with the pages' edge instead of laying
+        itself out and painting at every width (Home: 24 ms a frame at 150 %); it lays out once, at the end."""
+        if self.fold_cover is not None or self.stack.isHidden() or self.page_enter.isVisible():
+            return
+        from .components import FoldCover
+        stack = self.stack
+        top_left = stack.mapTo(self.main_area, QPoint(0, 0))
+        gap = top_left.x() - self.sidebar.geometry().right() - 1
+        height = stack.height()
+
+        def room():   # right of the sidebar, to the window's edge
+            left = self.sidebar.geometry().right() + 1 + gap
+            return QRect(left, top_left.y(), self.main_area.width() - left, height)
+
+        self.fold_cover = FoldCover(stack, self.main_area, room)
+        # The page keeps its width until the fold ends: no layout or painting at every step.
+        self.fold_limits = (stack.minimumWidth(), stack.maximumWidth())
+        stack.setFixedWidth(stack.width())
+        stack.setUpdatesEnabled(False)
+
+    def end_fold_cover(self):
+        cover, self.fold_cover = self.fold_cover, None
+        if cover is not None:
+            self.stack.setMinimumWidth(self.fold_limits[0])
+            self.stack.setMaximumWidth(self.fold_limits[1])
+            self.stack.setUpdatesEnabled(True)
+            cover.close_cover()
+
+    def toggle_sidebar(self):
+        if self.width() < TOKENS["desktop"]["compactBreakpoint"]:
+            return   # the window is too narrow for names: it stays icons only
+        updated = replace(self.preferences, sidebar_collapsed=not self.preferences.sidebar_collapsed)
+        if self.can_save:
+            try:
+                self.store.save(updated)
+            except StateError:
+                self.diagnostics.record(Event.STATE_WRITE_FAILED)   # still folds; only not remembered
+        self.ui.preferences = updated
+        self.update_layout(animate=True)
 
     def use_custom_title_bar(self):
         self.caption_buttons = title_bar.CaptionButtons(self)
