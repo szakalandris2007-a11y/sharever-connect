@@ -602,7 +602,7 @@ class VisitCard(QWidget):
 
 
 # Crew worlds ---------------------------------------------------------------------------------
-CREW_EMPTY = "No crew worlds yet. When a friend shares a world with you, it shows up here."
+CREW_EMPTY = "Nothing shared with you yet. When a friend invites you, their world shows up here."
 NOT_RUNNING = "Not running right now"
 CREW_ERROR = "Couldn’t refresh your crew’s worlds."
 

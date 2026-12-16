@@ -77,6 +77,12 @@ class SidebarFoldTests(unittest.TestCase):
         window.toggle_sidebar()
         self.assertFalse(window.preferences.sidebar_collapsed, "nothing to fold in a narrow window")
 
+    def test_there_is_no_fold_shortcut(self):
+        from PySide6.QtGui import QShortcut
+        keys = {shortcut.key().toString() for shortcut in self.window.findChildren(QShortcut)}
+        self.assertNotIn("Ctrl+B", keys)
+        self.assertNotIn("Ctrl+B", self.window.fold_button.toolTip())
+
     def test_a_folded_item_glides_its_icon_to_the_middle(self):
         button = self.window.nav[WORLDS]
         button.set_fold(0.5)

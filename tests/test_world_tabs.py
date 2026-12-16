@@ -73,7 +73,7 @@ class PureTests(unittest.TestCase):
 
     def test_the_read_only_notes_say_so_plainly(self):
         for text in (world_tabs.SETTINGS_READ_ONLY, world_tabs.MODS_READ_ONLY, world_tabs.PEOPLE_READ_ONLY):
-            self.assertIn("can’t be changed from Connect yet", text)
+            self.assertIn("from Connect yet", text)
 
 
 if __name__ == "__main__":

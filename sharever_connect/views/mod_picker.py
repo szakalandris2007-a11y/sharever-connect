@@ -20,11 +20,10 @@ MOD_LIMIT = 200
 LINK = re.compile(r"(?:[?&]id=)(\d{5,12})")
 NUMBER = re.compile(r"(?<![\d])(\d{5,12})(?![\d])")
 ADD_HINT = "Workshop IDs or links, one or several"
-INTRO = ("Mods load in this order. Paste Steam Workshop IDs or links and press Add. You can change mods any "
-         "time later, too.")
+INTRO = "Paste Steam Workshop IDs or links, then Add. Mods load top to bottom."
 NOTHING_FOUND = "That doesn’t look like a Workshop ID or link."
 FULL = f"A world takes up to {MOD_LIMIT} mods."
-NO_MODS = "No mods. The world plays like the base game."
+NO_MODS = "No mods. Plain ARK."
 
 
 def workshop_ids(text):

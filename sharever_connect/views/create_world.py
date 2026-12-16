@@ -33,33 +33,32 @@ STILL_WORKING_MS = 10_000
 SEARCH_FROM = 8             # more friends than this: a search field over the list
 
 STEPS = ("Name and map", "How it plays", "Who plays")
-PAID_NOTE = "Everyone who joins needs this expansion in ARK. Sharever doesn’t unlock it."
-MAP_NOTE = "The map can’t be changed after the first start."
+PAID_NOTE = "Everyone who joins needs to own this map."
+MAP_NOTE = "You can’t change the map after the first start."
 NAME_MISSING = "Give your world a name."
 # build13 (András): three ways to play. Each is only a starting point: Adjust settings opens every setting.
-STYLES = (("defaults", "Game defaults", "Vanilla ARK, just like out of the box.", "Worlds", "1× experience, taming and harvest"),
+STYLES = (("defaults", "Game defaults", "ARK as it comes. Nothing changed.", "Worlds", "1× experience, taming and harvest"),
           ("pvp1000", "1000x PvP", "Everything 1000× faster, PvP on, wild dinos up to level 300.", "Rocket",
            "1000× experience, taming and harvest"),
-          ("custom", "Custom", "Start from the game’s defaults and set every setting yourself.", "gear", "Every setting open, from the start"))
+          ("custom", "Custom", "Start from the defaults and set everything yourself.", "gear", "Every setting open, from the start"))
 STYLE_PVE = {"defaults": True, "pvp1000": False, "custom": True}   # where PvE starts for each
 ADJUST_TITLE = "Adjust settings"
-PVE_TEXT = "On by default. Players can’t damage each other’s dinos and buildings. Turn off for PvP."
-FAMILY_TEXT = "On by default. Friends who borrow the game through Family Sharing can join."
-LATER_TEXT = "You can change all of this later in Settings."
+PVE_TEXT = "Players can’t hurt each other’s dinos or buildings. Turn off for PvP."
+FAMILY_TEXT = "Friends playing through Steam Family Sharing can join."
+LATER_TEXT = ""   # build13: back once world editing lands
 # build13 (András): three choices, one at a time. Only the crew gets the save.
-SOLO_CHOICE = ("Only me", "Just you. Nobody else can see or join it. It runs on your PC.")
+SOLO_CHOICE = ("Only me", "Just you. Nobody else can see or join. Runs on your PC.")
 FRIENDS_CHOICE = ("Me and friends I invite",
-                  "Friends you invite can join and play. The save stays with you, and it runs on your PC.")
+                  "Friends you invite can join. It runs on your PC and the save stays with you.")
 PRIVACY = {"solo": "private", "friends": "invite", "crew": "crew"}
 CREW_CHOICE = "My crew"
-CREW_TEXT = "Everyone in {crew} can play. Any crew PC can host it and continue from the newest save."
-PICK_FRIENDS = "Pick friends now, or invite them later on the People tab."
-NO_FRIENDS = "No friends yet. You can invite people later from the world’s People tab."
-OFFLINE_TEXT = ("You appear offline, and a PC that appears offline can’t host. Go online to create this "
-                "world.")
-PREVIEW_NOTE = "This is how it shows up in Worlds, for you and for the people you pick."
-CREATED_LINE = "World created. One more step before you can play."
-FULL_TEXT = "You have 50 worlds, the most one account can have. Delete one to make room."
+CREW_TEXT = "Everyone in {crew} can play. Any crew PC can host and carry on from the newest save."
+PICK_FRIENDS = "Pick friends now."
+NO_FRIENDS = "No friends yet."
+OFFLINE_TEXT = "You’re set to appear offline, and an offline PC can’t host. Go online to create this world."
+PREVIEW_NOTE = "This is how it looks in Worlds, for you and everyone you pick."
+CREATED_LINE = "World created. One more step, then you can play."
+FULL_TEXT = "You’ve hit 50 worlds, the most an account can have. Delete one to make room."
 
 
 # What is being made ------------------------------------------------------------------------------------
@@ -172,7 +171,7 @@ def request_body(draft, crew_id=None):
 def mods_words(mods):
     used = sum(1 for _id, _title, on in mods if on)
     if not mods:
-        return "None. Add Workshop mods by ID or link"
+        return "None yet. Paste a Workshop ID or link"
     words = f"{used} mod" + ("" if used == 1 else "s")
     off = len(mods) - used
     return words + (f", {off} off" if off else "")
@@ -570,7 +569,8 @@ class CreateWorldView(QWidget):
                                                       self.mods_card.set_summary(mods_words(mods))))
         self.mods_card = FoldCard("puzzle", "Mods", mods_words(()), rows=[self.mod_picker])
         box.addWidget(self.mods_card)
-        box.addWidget(label(LATER_TEXT, "small", wrap=True))
+        if LATER_TEXT:
+            box.addWidget(label(LATER_TEXT, "small", wrap=True))
         box.addStretch()
         return step
 

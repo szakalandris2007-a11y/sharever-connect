@@ -148,7 +148,7 @@ class SocialModel(QObject):
     def gate(self):
         """Why the Friends page can't load right now ("" when it can)."""
         if self.client is None:
-            return "Friends aren’t available in this build."
+            return "Friends aren’t in this build yet."
         if not self.linked:
             return "Sign in to your Sharever account to see your friends and crews."
         if not self.supported:

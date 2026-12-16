@@ -291,7 +291,7 @@ class HostingView(QWidget):
         self.join.setToolTip(JOIN_TIP)
         # While ARK still loads, Save and stop can't work yet (ARK takes no save command before it is
         # ready): this ends the start. Nothing was played, so nothing is lost.
-        self.stop_start = button("Stop starting…", self.stop_starting, "secondary")
+        self.stop_start = button("Cancel start", self.stop_starting, "secondary")
         self.stop_start.setToolTip("End this start. The world’s last save stays as it is.")
         for control in (self.save, self.stop, self.stop_start, self.join):
             actions.addWidget(control)
@@ -594,7 +594,7 @@ class HostingView(QWidget):
 
     def stop_starting(self):
         title = self.ctx.view.world_title() or "this world"
-        if confirm(self.window(), f"Stop starting {title}?", STOP_STARTING, "Stop starting", destructive=True):
+        if confirm(self.window(), f"Cancel starting {title}?", STOP_STARTING, "Cancel start", destructive=True):
             if self.ctx.notifier is not None:
                 self.ctx.notifier.expect_stop()
             self.act(self.ctx.hosting.stop_starting)

@@ -923,20 +923,13 @@ class MainWindow(QMainWindow):
             control = NavButton(name, lambda checked=False, i=index: self.open_view(i), label=words)
             self.nav[index] = control
             side.addWidget(control)
-            if position is not None:
-                control.setToolTip(f"{words or name} · Ctrl+{position}")
-                shortcut = QShortcut(QKeySequence(f"Ctrl+{position}"), self)
-                shortcut.activated.connect(lambda i=index: self.open_view(i, focus_nav=True))
-                self.shortcuts.append(shortcut)
+            control.setToolTip(words or name)
 
         main = [item for item in NAVIGATION if item[0] not in (SETTINGS, HOSTING)]
         for index, name in main:
             add(index, name, nav_position(index))
-        # Hosting opens from Home and the running world's row (Ctrl+3 still works); while it is open, Worlds
-        # stays selected in the sidebar.
-        live_view = QShortcut(QKeySequence(f"Ctrl+{nav_position(HOSTING)}"), self)
-        live_view.activated.connect(lambda: self.open_view(HOSTING))
-        self.shortcuts.append(live_view)
+        # Hosting opens from Home and the running world's row; while it is open, Worlds stays selected.
+        # build13 (András): no keyboard shortcuts beyond typing, Enter, Esc, Ctrl+K and the clipboard.
         # Games is on its way: shown so the sidebar keeps its shape, but it does nothing yet.
         self.later = []
         for name in LATER:
@@ -962,11 +955,6 @@ class MainWindow(QMainWindow):
         find = QShortcut(QKeySequence("Ctrl+K"), self)
         find.activated.connect(self.open_search)
         self.shortcuts.append(find)
-        # Ctrl+R and F5: read the open page again (Worlds asks sharever.app, like its Refresh button).
-        for keys in ("Ctrl+R", "F5"):
-            again = QShortcut(QKeySequence(keys), self)
-            again.activated.connect(self.refresh_page)
-            self.shortcuts.append(again)
         side.addStretch()
 
         self.account = QPushButton()
@@ -1011,14 +999,11 @@ class MainWindow(QMainWindow):
         self.offline_action.triggered.connect(lambda: self.change_appear_offline(True))
         self.account.clicked.connect(self.show_account_menu)
         self.offline_busy = False
-        # Fold the sidebar to icons and back (build13, András: like Mossort, animated); remembered. Ctrl+B too.
+        # Fold the sidebar to icons and back (build13, András: like Mossort, animated); remembered. No shortcut (András: none beyond typing, Enter, Esc, Ctrl+K and clipboard).
         self.fold_button = NavButton("OpenPane", self.toggle_sidebar, label="Collapse")
         self.fold_button.setCheckable(False)
-        self.fold_button.setToolTip("Collapse the sidebar · Ctrl+B")
+        self.fold_button.setToolTip("Collapse the sidebar")
         side.addWidget(self.fold_button)
-        fold_keys = QShortcut(QKeySequence("Ctrl+B"), self)
-        fold_keys.activated.connect(self.toggle_sidebar)
-        self.shortcuts.append(fold_keys)
         from .theme import Tween
         self.fold = Tween(self, 0.0, big=True)   # the whole window moves: the clock's big-motion cadence
         self.fold.changed.connect(self.apply_fold)
@@ -1140,8 +1125,8 @@ class MainWindow(QMainWindow):
         worlds_nav = self.nav[WORLDS]
         short = NAV_WORDS.get(word, word)   # the tag is small: "Attention", not a cut-off line
         worlds_nav.set_tag(("Live" if word == "Hosting" else short, tone) if live else None)
-        worlds_nav.setToolTip(f"Worlds · {word} on this PC · Ctrl+{nav_position(WORLDS)}" if live
-                              else f"Worlds · Ctrl+{nav_position(WORLDS)}")
+        worlds_nav.setToolTip(f"Worlds · {word} on this PC" if live
+                              else "Worlds")
         self.update_tray(word, tone, live)
 
     # Navigation ------------------------------------------------------------------------------
@@ -1210,7 +1195,7 @@ class MainWindow(QMainWindow):
         self.page_focus.pop(index, None)
 
     def refresh_page(self):
-        """Ctrl+R / F5: what the open page's Refresh does, or read its state again when it has none."""
+        """What the open page's Refresh does, or read its state again when it has none."""
         view = self.views[self.stack.currentIndex()] if hasattr(self, "views") else None
         reload = getattr(view, "reload", None)
         if reload is not None and reload.isVisible() and reload.isEnabled():
@@ -1321,7 +1306,7 @@ class MainWindow(QMainWindow):
             self.fold_button.icon_name = "ClosePane" if icons else "OpenPane"
             self.fold_button.label = "Expand" if icons else "Collapse"
             self.fold_button.setAccessibleName("Expand the sidebar" if icons else "Collapse the sidebar")
-            self.fold_button.setToolTip(("Expand" if icons else "Collapse") + " the sidebar · Ctrl+B")
+            self.fold_button.setToolTip(("Expand" if icons else "Collapse") + " the sidebar")
             self.update_offline()
             self.update_live()
         self.pill.follow()

@@ -13,11 +13,11 @@ from ..ark_catalog import catalog, same_value, shown_value
 from ..components import button, card, divider, label
 
 MULTIPLIER = ("Multiplier", "Scale")
-SETTINGS_READ_ONLY = "Settings can’t be changed from Connect yet. These are the values on this PC."
-SETTINGS_UNKNOWN = ("This world’s settings aren’t on this PC yet. They show here once this PC has hosted it.")
+SETTINGS_READ_ONLY = "You can’t change settings from Connect yet. These are the values on this PC."
+SETTINGS_UNKNOWN = "This PC hasn’t hosted this world yet. Its settings show up after the first start here."
 MODS_READ_ONLY = "Mods can’t be changed from Connect yet."
 PEOPLE_READ_ONLY = "Invites and roles can’t be changed from Connect yet."
-LOCAL_PEOPLE = "This world is only on this PC. It has no list of people on sharever.app."
+LOCAL_PEOPLE = "This world lives only on this PC, so it has no player list."
 ROLES = {"owner": "Owner", "admin": "Admin", "player": "Player", "viewer": "Viewer"}
 
 
@@ -176,7 +176,7 @@ def fill_mods(layout, rows, count=0):
         body.addWidget(label("Their names show here once this PC has got the world ready.", "small", wrap=True))
     else:
         body.addWidget(label("No mods", "card-title"))
-        body.addWidget(label("This world plays ARK as it comes.", "small", wrap=True))
+        body.addWidget(label("Plain ARK, no mods.", "small", wrap=True))
     layout.addWidget(frame)
     _note(layout, MODS_READ_ONLY)
 
@@ -193,10 +193,4 @@ def fill_people(layout, source, open_web=None):
     layout.addWidget(frame)
     if source[0] == "web":
         _note(layout, PEOPLE_READ_ONLY)
-        if open_web is not None:
-            holder = QWidget()
-            line = QHBoxLayout(holder)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.addWidget(button("Manage people on sharever.app", open_web, "secondary", "External"))
-            line.addStretch(1)
-            layout.addWidget(holder)
+        # build13 (András): no link out to sharever.app; inviting comes with the People tab (world editing).

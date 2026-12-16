@@ -35,8 +35,7 @@ STEPS = (
                           "world takes longest."),
     ("Ready to join", "Your friends can join now: they press Join on this world in Sharever Connect."),
 )
-TOTAL_TEXT = ("The first start on this PC takes longest. Connect learns how long each step takes here and shows "
-              "it next time.")
+TOTAL_TEXT = "The first start takes longest. After that, Connect knows how long each step takes on this PC."
 FILES, MODS, SETTINGS, SERVER, ANSWER, JOINABLE = range(len(STEPS))
 ASKING = "Asking sharever.app to start it…"
 KIND_STEPS = {"world.prepare": FILES, "world.applyConfig": SETTINGS, "world.start": SERVER}
@@ -282,7 +281,7 @@ class StartSteps:
         self.more = button("Details", self._details, "secondary")
         self.close = button("Close", self._close, "ghost")
         # Stop starting (0.4.8): at every step of a start, so a stuck start never has to be waited out.
-        self.stop = button("Stop starting…", self._stop, "secondary")
+        self.stop = button("Cancel start", self._stop, "secondary")
         self.stop.setToolTip("End this start. The world’s last save stays as it is.")
         actions.addWidget(self.stop)
         # 0.4.8: a hidden ARK that writes nothing for minutes: start it again the way a hand start worked.

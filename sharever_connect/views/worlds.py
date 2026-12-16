@@ -1020,7 +1020,7 @@ class WorldsView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        heading, _, actions = header(layout, "Worlds", eyebrow="Your worlds", subtitle="Start, stop and join your worlds here, or make a new one.")
+        heading, _, actions = header(layout, "Worlds", eyebrow="Your worlds", subtitle="Start a world, jump in, or make a new one.")
         self.eyebrow = heading.eyebrow   # "5 WORLDS" once the list is known (design review 16)
         self.web = WebWorlds(ctx, self)
         self.web.changed.connect(self.web_changed)
@@ -1033,7 +1033,7 @@ class WorldsView(QWidget):
         if getattr(ctx, "client_mods", None) is not None:
             ctx.client_mods.changed.connect(self.refresh_mods)
         # A load that takes more than a second says so in the header, calmly, instead of anything flashing.
-        self.sync_note = label("Syncing with sharever.app…", "small")
+        self.sync_note = label("Getting your worlds…", "small")
         self.sync_note.hide()
         actions.addWidget(self.sync_note)
         self.sync_delay = QTimer(self)
@@ -1042,7 +1042,7 @@ class WorldsView(QWidget):
         self.sync_delay.timeout.connect(lambda: self.sync_note.setVisible(self.web.loading))
         self.reload = button("Refresh", lambda: self.refreshing.start(lambda: self.reread_mods() or self.web.load()
                                                                        or self.web.loading), "ghost", "Refresh")
-        self.reload.setToolTip("Read the list from sharever.app again · Ctrl+R")
+        self.reload.setToolTip("Check for new worlds")
         from .refresh_feedback import RefreshFeedback
         self.refreshing = RefreshFeedback(self.reload, code="L01")
         actions.addWidget(self.reload)
@@ -1154,10 +1154,9 @@ class WorldsView(QWidget):
         # Crew worlds this PC keeps a copy of (contract 2.7). With the sharever.app list (2.8) they are
         # rows of the one list; on an older site they keep their own card.
         self.crew_card, crew_layout = card(spacing=0, margins=(18, 12, 18, 12))
-        crew_layout.addWidget(label("Your crew’s worlds", "row-title"))
-        crew_layout.addWidget(label("This PC keeps a copy of each world’s latest save. When nobody is "
-                                    "hosting, you can start it here and continue where it left off. Only one "
-                                    "PC hosts a world at a time.", "small", wrap=True))
+        crew_layout.addWidget(label("Crew worlds", "row-title"))
+        crew_layout.addWidget(label("Every crew PC keeps the newest save. Whoever starts it carries on where you "
+                                    "left off. One PC hosts at a time.", "small", wrap=True))
         self.crew_rows = QVBoxLayout()
         self.crew_rows.setSpacing(0)
         crew_layout.addLayout(self.crew_rows)
@@ -1196,8 +1195,8 @@ class WorldsView(QWidget):
         deleted_body = QWidget()
         deleted_layout = QVBoxLayout(deleted_body)
         deleted_layout.setSpacing(0)
-        deleted_layout.addWidget(label("A backup of each deleted world stays on this PC until you uninstall "
-                                       "Connect and choose to delete its saves.", "small", wrap=True))
+        deleted_layout.addWidget(label("Deleted worlds keep a backup on this PC until you uninstall Connect.",
+                                       "small", wrap=True))
         self.deleted_rows = QVBoxLayout()
         self.deleted_rows.setSpacing(0)
         deleted_layout.addLayout(self.deleted_rows)
@@ -1385,7 +1384,7 @@ class WorldsView(QWidget):
         hosting = self.ctx.hosting
         if hosting is None or not hasattr(hosting, "stop_starting"):
             return
-        if confirm(self.window(), "Stop starting this world?", STOP_STARTING, "Stop starting", destructive=True):
+        if confirm(self.window(), "Cancel this start?", STOP_STARTING, "Cancel start", destructive=True):
             if getattr(self.ctx, "notifier", None) is not None:
                 self.ctx.notifier.expect_stop()
             hosting.stop_starting()
@@ -1534,13 +1533,13 @@ class WorldsView(QWidget):
                 self.files_text.setText("Downloading ARK server files…")
                 self.files_action.setText("View progress")
             else:
-                self.files_text.setText("To host, download the ARK server files once: about 36 GB, usually 10–15 minutes.")
+                self.files_text.setText("To host, this PC needs the ARK server files once. About 36 GB, usually 10–15 minutes.")
                 self.files_action.setText("Get this PC ready")
             self.files.setVisible(not prep.ready or prep.busy)
         else:
             self.files.hide()
         self.empty_text.setText(
-            "Make one with New world. It shows up here, ready to start."
+            "Make your first one. It takes about a minute."
             if prep is None or prep.ready else
             "Download the ARK server files first (about 36 GB). Then start a world and invite your friends.")
         first_load = (web and (self.web.loading or not self.web.loaded_at) and not self.web.worlds

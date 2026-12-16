@@ -2,9 +2,9 @@
 Setting up this PC, the ten-PC limit, Choose your username and Finish in your browser (Google), drawn from
 SignInFlow.
 
-The window keeps its top bar and background; the sidebar and search are away while these show. The form sits
-on the left, the art on the right. A step change fades the form only (70 ms out, 150 ms in, nothing slides);
-the art stays and is not drawn again. A wrong password shakes its field (260 ms, 6/4/2 px), then the error line
+The window keeps its top bar; the sidebar and search are away while these show. build13 (András: "centered,
+simple black background, professional"): one column in the middle of a plain near-black page, with "Early test
+· version · Need help?" at its foot. A step change fades the form only (70 ms out, 150 ms in, nothing slides). A wrong password shakes its field (260 ms, 6/4/2 px), then the error line
 opens (200 ms). The setup rows tick in 160 ms and each shows at least 400 ms (SignInFlow times them)."""
 
 from __future__ import annotations
@@ -27,6 +27,9 @@ from ..signin_errors import NBH
 from ..theme import Tween, soft_ease
 
 FORM_WIDTH = 384
+WELCOME_TITLE = "Play together."
+WELCOME_TEXT = "Your worlds, your PCs, your friends. No rented servers."
+PAGE_COLOUR = "#0A0909"   # plain near-black under the column (build13)
 OUT_MS, IN_MS = 70, 150          # the form's fade-through
 SHAKE_MS = 260
 ERROR_OPEN_MS = 200
@@ -106,7 +109,9 @@ QWidget#signin QPushButton[scale="signin"] {{ min-height: 46px; max-height: 46px
   font-size: 15px; font-weight: 600; padding: 0 18px; }}
 QWidget#signin QPushButton[kind="secondary"][scale="signin"] {{ background: #151213;
   border: 1px solid rgba(255, 255, 255, 0.12); }}
-QWidget#signin QPushButton[kind="secondary"][scale="signin"]:hover {{ background: #1F1A1B; }}
+QWidget#signin QPushButton[kind="secondary"][scale="signin"]:hover {{ background: #1B1718;
+  border: 1px solid rgba(255, 255, 255, 0.20); }}
+QWidget#signin QPushButton[kind="secondary"][scale="signin"]:pressed {{ background: #120F10; }}
 QWidget#signin QPushButton[kind="accent-link"] {{ color: #FF5A5F; background: transparent; border: 0; padding: 0;
   min-height: 0; font-size: 14px; font-weight: 600; text-align: left; }}
 QWidget#signin QPushButton[kind="accent-link"]:hover {{ color: #FF8A8E; }}
@@ -802,8 +807,6 @@ class SignInScreen(QWidget):
         self.cover = None
         self.fade = None
         self.pending = None
-        from .signin_scene import Scene
-        self.art = Scene(self)   # under the form column, filling everything right of it (sign-in art v2)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -833,14 +836,13 @@ class SignInScreen(QWidget):
         foot.setContentsMargins(0, 0, 0, 0)
         foot.setSpacing(4)
         foot.addStretch(1)
-        self.version = text(f"Sharever Connect {version} ·", "signin-small", wrap=False)
+        self.version = text(f"Early test · v{version} ·", "signin-small", wrap=False)
         foot.addWidget(self.version)
         self.help = link("Need help?", self.help_requested.emit, "quiet-link")
         foot.addWidget(self.help)
         foot.addStretch(1)
         left.addLayout(foot)
-        outer.addWidget(self.left)
-        outer.addStretch(1)
+        outer.addWidget(self.left, 1)
 
         self.pages = {}
         self.build_welcome()
@@ -878,21 +880,22 @@ class SignInScreen(QWidget):
 
     def build_welcome(self):
         page, column = self.page("welcome")
+        centre = Qt.AlignmentFlag.AlignHCenter
         logo = QLabel()
-        logo.setFixedSize(68, 68)
-        logo.setPixmap(_render_svg((ASSETS / "sharever-icon.svg").read_text(encoding="utf-8"), 68))
+        logo.setFixedSize(64, 64)
+        logo.setPixmap(_render_svg((ASSETS / "sharever-icon.svg").read_text(encoding="utf-8"), 64))
         logo.setAccessibleName("Sharever")
-        column.addWidget(logo)
-        column.addSpacing(24)
-        column.addWidget(text("EARLY TEST", "signin-eyebrow", wrap=False))
-        column.addSpacing(6)
-        title = text("Welcome to Sharever", "signin-title")
-        title.setAccessibleName("Welcome to Sharever")
+        column.addWidget(logo, 0, centre)
+        column.addSpacing(28)
+        title = text(WELCOME_TITLE, "signin-title")
+        title.setAlignment(centre)
+        title.setAccessibleName(WELCOME_TITLE)
         column.addWidget(title)
         column.addSpacing(12)
-        column.addWidget(text("Host game worlds with your friends, on your own PCs. One account works on every PC "
-                              "you play on.", "signin-sub"))
-        column.addSpacing(24)
+        sub = text(WELCOME_TEXT.replace(". No", ".\nNo"), "signin-sub", name=WELCOME_TEXT)   # two even lines
+        sub.setAlignment(centre)
+        column.addWidget(sub)
+        column.addSpacing(32)
         self.welcome_buttons = QWidget()
         buttons = QVBoxLayout(self.welcome_buttons)
         buttons.setContentsMargins(0, 0, 0, 0)
@@ -909,8 +912,6 @@ class SignInScreen(QWidget):
         self.welcome_google = google_button(self.flow.google_route)
         google.addWidget(self.welcome_google)
         buttons.addWidget(self.welcome_google_part)
-        buttons.addSpacing(16)
-        buttons.addWidget(text("Free to play together. It stays free.", "signin-small"))
         column.addWidget(self.welcome_buttons)
 
         self.offline = QWidget()
@@ -926,9 +927,9 @@ class SignInScreen(QWidget):
         words = QVBoxLayout()
         words.setSpacing(4)
         reach = error_registry.entry("SV-AUTH-030")
-        words.addWidget(text(curly(reach.title.rstrip(".")), "signin-card-title"))
-        words.addWidget(text(keep_code(f"{curly(reach.body)} Connect tries again by itself every 10 seconds. "
-                                       f"({reach.code})"), "signin-small"))
+        words.addWidget(text("Can’t reach Sharever right now", "signin-card-title"))
+        words.addWidget(text(keep_code(f"Check your internet. Connect tries again every 10 seconds. ({reach.code})"),
+                             "signin-small"))
         inner.addLayout(words, 1)
         offline.addWidget(card)
         self.offline_retry = big_button("Try again", self.flow.check, "secondary")
@@ -963,7 +964,7 @@ class SignInScreen(QWidget):
         column.addWidget(self.banner_gap)
         column.addWidget(text("Welcome back", "signin-title"))
         column.addSpacing(10)
-        column.addWidget(text("Sign in once. This PC remembers you until you sign out.", "signin-sub"))
+        column.addWidget(text("Sign in once and this PC remembers you.", "signin-sub"))
         column.addSpacing(22)
         column.addWidget(text("E-mail", "signin-label", wrap=False))
         column.addSpacing(8)
@@ -1007,7 +1008,7 @@ class SignInScreen(QWidget):
         page, column = self.page("create")
         column.addWidget(text("Create your account", "signin-title"))
         column.addSpacing(10)
-        column.addWidget(text("It takes a minute. Then this PC is ready to play.", "signin-sub"))
+        column.addWidget(text("One minute, then you’re ready to play.", "signin-sub"))
         column.addSpacing(20)
         self.create_google_part = QWidget()
         google = QVBoxLayout(self.create_google_part)
@@ -1178,7 +1179,7 @@ class SignInScreen(QWidget):
         page, column = self.page("username")
         column.addWidget(tile(AT))
         column.addSpacing(24)
-        column.addWidget(text("Choose your username", "signin-title"))
+        column.addWidget(text("Pick a username", "signin-title"))
         column.addSpacing(10)
         column.addWidget(text("Friends find you by this name. You can change it later.", "signin-sub"))
         column.addSpacing(22)
@@ -1266,7 +1267,7 @@ class SignInScreen(QWidget):
         self.setup_title = text("Setting up this PC…", "signin-title")
         column.addWidget(self.setup_title)
         column.addSpacing(10)
-        self.setup_sub = text("This takes a few seconds. Nothing for you to do.", "signin-sub")
+        self.setup_sub = text("A few seconds. Nothing to do here.", "signin-sub")
         column.addWidget(self.setup_sub)
         column.addSpacing(22)
         self.rows = SetupRows()
@@ -1330,8 +1331,8 @@ class SignInScreen(QWidget):
         page, column = self.page("browser")
         column.addWidget(text("Finish in your browser", "signin-title"))
         column.addSpacing(10)
-        column.addWidget(text("A Sharever page is open in your browser. Three steps there, then Connect continues by "
-                              "itself.", "signin-sub"))
+        column.addWidget(text("Three quick steps on the page that just opened, then Connect carries on.",
+                              "signin-sub"))
         column.addSpacing(20)
 
         def step(number, words):
@@ -1496,7 +1497,7 @@ class SignInScreen(QWidget):
                                      f"<span style='color:{COLORS['text']}'>{escape(flow.email)}</span>.")
         else:
             self.check_words.setText(f"A link is on its way to <span style='color:{COLORS['text']}'>"
-                                     f"{escape(flow.email)}</span>. Open it on any device. This window continues "
+                                     f"{escape(flow.email)}</span>. Open it on any device and Connect carries on "
                                      "by itself.")
         self.check_words.setAccessibleName(self.check_words.text().replace(
             f"<span style='color:{COLORS['text']}'>", "").replace("</span>", ""))
@@ -1562,7 +1563,7 @@ class SignInScreen(QWidget):
         failed = flow.setup_error is not None
         self.setup_title.setText("Setting up this PC" if failed else "Setting up this PC…")
         self.setup_sub.setText("One step didn’t work. Your sign-in is fine." if failed
-                               else "This takes a few seconds. Nothing for you to do.")
+                               else "A few seconds. Nothing to do here.")
         self.rows.show_state(self.device_name, flow.rows, failed, animate)
         self.slow.setVisible(flow.slow and not failed and flow.rows < 3)
         self.setup_failed.setVisible(failed)
@@ -1847,14 +1848,13 @@ class SignInScreen(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        width = max(500, min(820, round(self.width() * 560 / 1360)))
-        self.left.setFixedWidth(width)
-        from .signin_scene import OVERLAP
-        from PySide6.QtCore import QRect
-        start = width - OVERLAP
-        self.art.place(QRect(start, 0, max(0, self.width() - start), self.height()), OVERLAP + 60)
         if self.cover is not None:
             self.cover.follow()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(PAGE_COLOUR))
+        painter.end()
 
     def hideEvent(self, event):
         self.password.conceal()

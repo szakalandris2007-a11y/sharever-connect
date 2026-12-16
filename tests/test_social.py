@@ -325,7 +325,7 @@ class ModelTests(QtCase):
         self.assertIn("Sign in", model.gate())
         self.assertFalse(model.refresh())
         self.assertEqual(self.fake.calls, [])
-        self.assertIn("not available", SocialModel(None, session()).gate().replace("aren’t", "not"))
+        self.assertIn("not in this build", SocialModel(None, session()).gate().replace("aren’t", "not"))
 
     def test_removing_connect_also_removes_this_pc_from_the_account(self):
         from sharever_connect.uninstall import DEVICE_FORGOTTEN

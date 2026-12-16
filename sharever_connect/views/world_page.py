@@ -135,7 +135,7 @@ class BannerCard(QFrame):
 TABS = (("overview", "Overview"), ("settings", "Settings"), ("mods", "Mods"), ("people", "People"),
         ("saves", "Saves"), ("live", "Live"))
 WORLD_TABS = ("overview", "settings", "mods", "people", "saves")   # every world's page (plan rev35); Live: running here
-NO_SAVES = "Connect has no copies of this world’s save on this PC yet."
+NO_SAVES = "No saves on this PC yet."
 
 
 def short_date(text):
@@ -417,8 +417,8 @@ class WorldPage(QWidget):
                 self.card.build_details(self.overview_layout)
             except Exception:   # noqa: BLE001 - one world's details never break the page
                 log.exception("World details couldn’t be shown")
-                self.overview_layout.addWidget(label("Connect couldn’t show this world’s details. Refresh Worlds to "
-                                                     "try again.", "small", wrap=True))
+                self.overview_layout.addWidget(label("Couldn’t load this world. Refresh Worlds and try again.", "small",
+                                                     wrap=True))
         if "saves" in shown and not self.card.saves:
             self.saves_layout.addWidget(label(NO_SAVES, "small", wrap=True))
         if "saves" in shown:

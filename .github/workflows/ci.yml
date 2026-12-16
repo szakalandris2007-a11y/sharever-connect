@@ -57,8 +57,10 @@ jobs:
             tests.test_motion tests.test_motion_frames tests.test_round2_frames tests.test_shell_motion `
             tests.test_signin_frames tests.test_startup_budget 2>&1 | Tee-Object -Variable out
           $code = $LASTEXITCODE
-          $out | Select-String -Pattern '^\s*(FAIL|ERROR): ', '^\[FAILED', 'timed out after' |
-            ForEach-Object { "::error title=Release gate::$($_.Line.Trim())" }
+          # GitHub shows at most 10 annotations of a kind per step: every failure and its reason go in one.
+          $lines = $out | Select-String -Pattern '^\s*(FAIL|ERROR): ', '^\s*\w*(Error|Exception): ', '^\[FAILED', 'timed out after' |
+            ForEach-Object { $_.Line.Trim() }
+          if ($lines) { "::error title=Release gate::$(($lines | Select-Object -First 300) -join '%0A')" }
           exit $code
 
   layout:

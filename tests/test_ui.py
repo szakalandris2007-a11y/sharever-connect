@@ -1600,7 +1600,7 @@ class ScreenTests(unittest.TestCase):
         window = self.make(IDLE)
         card = window.views[WORLDS].friends
         self.assertFalse(card.empty.isHidden())
-        self.assertIn("No crew worlds yet", card.empty_text.text())
+        self.assertIn("Nothing shared with you yet", card.empty_text.text())
         with patch.object(window.ctx, "open_web") as web:
             card.web.click()
         web.assert_called_once()

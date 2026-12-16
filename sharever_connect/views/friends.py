@@ -24,7 +24,7 @@ from ..theme import TabStrip, Tween
 
 log = logging.getLogger("sharever.friends")
 
-SUBTITLE = "Friends can play. Crew members can also host."
+SUBTITLE = "Friends join your worlds. Your crew can host them too."
 AVATAR_TONES = ("#8E2A35", "#5A3A78", "#2E5E66", "#6B5A28", "#3A4E7A", "#2F6A4A", "#7A3A5C", "#4E4A46")
 DOT_MS = 200          # the presence dot's colour cross-fades
 MOVE_MS = 240         # a card that changes group moves
@@ -535,7 +535,7 @@ class FriendsView(QWidget):
         self.age.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         bar.addWidget(self.age, 1, Qt.AlignmentFlag.AlignVCenter)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Find a friend")
+        self.filter.setPlaceholderText("Find a friend by username")
         self.filter.setAccessibleName("Find a friend")
         self.filter.setClearButtonEnabled(True)
         self.filter.addAction(icon("Search", "secondary", 16), QLineEdit.ActionPosition.LeadingPosition)
@@ -739,7 +739,7 @@ class FriendsView(QWidget):
 
     def render(self, force=False):
         feed = self.feed
-        gate = "Friends aren’t available in this build." if feed is None else feed.gate()
+        gate = "Friends aren’t in this build yet." if feed is None else feed.gate()
         people = tuple(feed.friends.friends) if feed is not None else ()
         incoming = tuple(feed.friends.incoming) if feed is not None else ()
         handle = feed.my_handle() if feed is not None else ""

@@ -28,8 +28,8 @@ GAP = 28   # Mossort: the space between cards
 PAIR_GAP = 16   # between cards that sit side by side (design review)
 HOW_IT_WORKS = (
     ("globe", "Pick a world", "Choose one of your worlds, or one a friend shared with you."),
-    ("start", "Press Start", "Connect runs the game server on your PC. Nothing to set up."),
-    ("friends", "Friends join", "Your friends press Join in Connect and play together."),
+    ("start", "Press Start", "Your PC runs the server. Nothing to set up."),
+    ("friends", "Friends join", "Friends press Join and you’re playing together."),
 )
 
 

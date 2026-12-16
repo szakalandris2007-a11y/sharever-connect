@@ -1,4 +1,5 @@
-"""The app shell (redesign phase 2): Ctrl+R / F5 refresh the open page, and a page keeps its scroll position
+"""The app shell (redesign phase 2): the only shortcut is Ctrl+K (build13, András: none beyond typing, Enter, Esc,
+Ctrl+K and the clipboard), and a page keeps its scroll position
 and its focused control while another page is open."""
 from unittest.mock import patch
 
@@ -20,20 +21,15 @@ class ShellTests(test_layout_048.Scenes):
         self.at(window, 1280, 820, WORLDS)
         return window, view
 
-    def test_ctrl_r_and_f5_are_the_pages_refresh(self):
+    def test_ctrl_k_is_the_only_shortcut(self):
+        from PySide6.QtGui import QShortcut
         window, view = self.shell()
-        keys = {shortcut.key().toString() for shortcut in window.shortcuts}
-        self.assertTrue({"Ctrl+R", "F5", "Ctrl+K", "Ctrl+1"} <= keys, keys)
-        with patch.object(view.reload, "click") as click:
-            window.refresh_page()
-        self.assertEqual(click.call_count, 1)   # Worlds: the same as its Refresh button
-        self.assertIn("Ctrl+R", view.reload.toolTip())
-        window.open_view(SETTINGS)
-        self.pump()
-        settings = window.views[SETTINGS]
-        with patch.object(settings, "refresh") as refresh:
-            window.refresh_page()
-        self.assertEqual(refresh.call_count, 1)   # a page without a Refresh button reads its state again
+        keys = {shortcut.key().toString() for shortcut in window.findChildren(QShortcut)}
+        self.assertEqual(keys & {"Ctrl+R", "F5", "Ctrl+B"} | {k for k in keys if k[:5] == "Ctrl+" and k[5:].isdigit()},
+                         set(), keys)
+        self.assertIn("Ctrl+K", keys)
+        self.assertNotIn("Ctrl+", view.reload.toolTip())
+        self.assertFalse([b.toolTip() for b in window.nav.values() if "Ctrl+" in b.toolTip()])
 
     def test_a_page_keeps_its_scroll_position(self):
         window, view = self.shell()
