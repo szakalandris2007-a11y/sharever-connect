@@ -1016,7 +1016,7 @@ class WorldsView(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
-        widget, layout = page()
+        widget, layout = page(roomy=True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
@@ -1781,10 +1781,10 @@ class WorldsView(QWidget):
             self.place_rows(self.row_cache, self.row_cache, self.row_order, False)
 
     def grid_columns(self):
-        """Cards per line: three from the default 1360 up (round 2: the content column stops at 1180, so a wide
-        window centres three cards instead of adding a fourth), two in a small window, one when narrow."""
+        """Cards per line: three from the default 1360 up, four once a big screen's roomy column passes 1500
+        (build13), two in a small window, one when narrow."""
         width = self.list_card.width() if self.list_card.width() > 100 else self.width() - 96
-        return 3 if width >= 900 else 2 if width >= 600 else 1
+        return 4 if width >= 1500 else 3 if width >= 900 else 2 if width >= 600 else 1
 
     def rows_by_key(self):
         rows = {}

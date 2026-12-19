@@ -223,7 +223,7 @@ class HomeView(QWidget):
         super().__init__()
         self.ctx = ctx
         self.setObjectName("page")
-        widget, layout = page()
+        widget, layout = page(roomy=True)
         margins = layout.contentsMargins()   # a welcome that fits one screen: a little less room below
         layout.setContentsMargins(margins.left(), margins.top(), margins.right(), 24)
         layout.setSpacing(20)

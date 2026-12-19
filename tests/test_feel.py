@@ -39,7 +39,8 @@ class FeelTests(test_shell_motion.ShellMotionTests):
         window.nav[SETTINGS].click()
         self.assertTrue(enter.isVisible())
         self.assertIsNotNone(enter.old)
-        self.assertLessEqual(enter.width(), 1180 + 2 * theme.COLUMN_PAD, "the content column only")
+        from sharever_connect.pages import ROOMY_MAX   # build13: Home's column grows on a big screen
+        self.assertLessEqual(enter.width(), ROOMY_MAX + 2 * theme.COLUMN_PAD, "the content column only")
         seen, slowest = self.column_run(enter)
         self.fade_through(seen, "fade-through")
         self.assertFalse(enter.isVisible())

@@ -16,6 +16,19 @@ MAX_CONTENT = TOKENS["desktop"]["maxContent"]   # in a very wide window the card
 FORM_PAGE = TOKENS["desktop"]["formPage"]   # a page of settings: switches stay near the words they belong to
 # Round 2: every page's content is one column at most this wide, centred in a wide window; cards hug it.
 CONTENT_COLUMN = TOKENS["desktop"]["contentColumn"]
+# build13 (András: use the whole screen on a big display): a roomy page (Home, Worlds, Friends) lets its column
+# grow past CONTENT_COLUMN once the page is wider than ROOMY_FROM, pixel for pixel, up to ROOMY_MAX: a
+# maximized 2560-wide window shows four world cards instead of three in the middle. Reading pages keep their
+# column, so lines stay readable.
+ROOMY_FROM = 1700
+ROOMY_MAX = 1760
+
+
+def column_width(page_width, max_width, roomy):
+    """The content column of a page ``page_width`` wide."""
+    if not roomy or max_width != CONTENT_COLUMN:
+        return max_width
+    return min(ROOMY_MAX, CONTENT_COLUMN + max(0, page_width - ROOMY_FROM))
 
 
 class Page(QWidget):
@@ -23,6 +36,7 @@ class Page(QWidget):
     ``max_width``) and sits centred in a wider window."""
 
     max_width = CONTENT_COLUMN
+    roomy = False   # the column grows on a big screen (column_width)
     flush = False   # a page inside another page (a world page's Live tab): no margins of its own
 
     def content_minimum(self):
@@ -45,7 +59,8 @@ class Page(QWidget):
         layout = self.layout()
         if layout is not None and not self.flush:
             least = PAGE_SIDE if self.width() >= NARROW_PAGE else NARROW_SIDE
-            limit = max(self.max_width or self.width(), self.content_minimum())   # content wider than its column still fits
+            column = column_width(self.width(), self.max_width, self.roomy) if self.max_width else self.width()
+            limit = max(column, self.content_minimum())   # content wider than its column still fits
             side = max(least, (self.width() - limit) // 2)
             right = max(side, self.width() - limit - side)   # an odd pixel goes right, not into the page
             margins = layout.contentsMargins()
@@ -53,9 +68,10 @@ class Page(QWidget):
                 layout.setContentsMargins(side, margins.top(), right, margins.bottom())
 
 
-def page(max_width=None):
+def page(max_width=None, roomy=False):
     widget = Page()
     widget.max_width = max_width or CONTENT_COLUMN
+    widget.roomy = roomy
     widget.setObjectName("page")
     layout = QVBoxLayout(widget)
     layout.setContentsMargins(PAGE_SIDE, 32, PAGE_SIDE, 48)   # Mossort: 32 top, 48 bottom

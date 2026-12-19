@@ -100,7 +100,8 @@ class StepFourTests(test_ui.ScreenTests):
         window = self.window()
         view = window.views[WORLDS]
         window.open_view(WORLDS)
-        for width, columns in ((1360, 3), (1707, 3), (2560, 3)):   # round 2: the 1180 px column holds three
+        # build13 (András: use the whole screen): the 1180 px column holds three; a 2560 window's roomy column, four.
+        for width, columns in ((1360, 3), (1707, 3), (2560, 4)):
             window.resize(width, 900)
             for _ in range(5):
                 self.app.processEvents()

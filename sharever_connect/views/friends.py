@@ -515,7 +515,7 @@ class FriendsView(QWidget):
         self.tab = "friends"
         self.signatures = {}
         self.cancelled = set()   # requests you took back: gone from the list at once, before the next read
-        widget, layout = page()
+        widget, layout = page(roomy=True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
