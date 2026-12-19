@@ -375,7 +375,9 @@ class AccountSettings:
 
         def done(_, error):
             self.busy.discard("sign_out")
-            if error is not None and getattr(error, "code", "") in UNREACHABLE:
+            # 051 also when sharever.app is busy: devices/revoke shares the 30-a-minute bucket of this PC, and a
+            # 429 there must not keep the player signed in with no way out.
+            if error is not None and getattr(error, "code", "") in UNREACHABLE | {"rate_limited"}:
                 finished(error_for("sign_out_unreachable", "sign_out", ""))
                 self.on_change()
                 return

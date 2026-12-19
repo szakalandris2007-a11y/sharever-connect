@@ -3999,17 +3999,25 @@ class Spinner(QWidget):
         if not reduces_motion():
             Spinner._timer.start()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if Spinner._timer is not None and not Spinner._timer.isActive() and not reduces_motion():
+            Spinner._timer.start()
+
     @staticmethod
     def _turn():
         Spinner.angle = (Spinner.angle + 24) % 360
-        alive = []
+        alive, shown = [], False
         for spinner in Spinner._all:
             if shiboken6.isValid(spinner):
                 alive.append(spinner)
                 if spinner.isVisible():
                     spinner.update()
+                    shown = True
         Spinner._all = alive
-        if not alive and Spinner._timer is not None:
+        # Polish (idle CPU): with no spinner on screen the timer rests; showing one starts it again. It used to
+        # tick 30 times a second as long as any spinner existed, hidden ones included.
+        if not shown and Spinner._timer is not None:
             Spinner._timer.stop()
 
     def paintEvent(self, event):

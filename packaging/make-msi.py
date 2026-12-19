@@ -108,6 +108,7 @@ target = node(product, "Directory", Id="TARGETDIR", Name="SourceDir")
 local = node(target, "Directory", Id="LocalAppDataFolder")
 install = node(local, "Directory", Id="INSTALLFOLDER", Name="Sharever Connect")
 program_menu = node(target, "Directory", Id="ProgramMenuFolder")
+desktop = node(target, "Directory", Id="DesktopFolder", Name="Desktop")
 feature = node(product, "Feature", Id="Connect", Title="Sharever Connect", Level="1")
 
 
@@ -144,6 +145,12 @@ link = node(shortcut, "Shortcut", Id="ConnectShortcut", Name="Sharever Connect",
             Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
 # The same AppUserModelID Connect sets for itself (app_identity.py): notifications show its name and icon.
 node(link, "ShortcutProperty", Key="System.AppUserModel.ID", Value="Sharever.Connect")
+# build13 (András: an icon on the desktop, like other apps). Its own component with a GUID made from a fixed
+# key: an upgrade (MajorUpgrade) replaces it instead of adding a second one, and uninstalling removes it.
+on_desktop = component(desktop, "desktop-shortcut")
+desk_link = node(on_desktop, "Shortcut", Id="ConnectDesktopShortcut", Name="Sharever Connect",
+                 Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
+node(desk_link, "ShortcutProperty", Key="System.AppUserModel.ID", Value="Sharever.Connect")
 
 # Uninstalling from Windows Settings also works when Connect itself can't start: Windows Installer
 # removes Connect's sign-in, settings, logs and Sharever Network's key, and the registry entries

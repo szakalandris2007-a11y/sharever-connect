@@ -312,6 +312,26 @@ class AccountTests(unittest.TestCase):
         self.assertTrue(self.settings.sign_out_here())
         self.assertEqual(self.device.signed_out, 1)
 
+    def test_a_busy_sharever_offers_this_pc_only_too(self):
+        """devices/revoke counts in this PC's 30-a-minute bucket: a 429 offers 051, it never leaves the player
+        signed in with no way out, and nothing goes until they choose."""
+        self.settings.load()
+        self.account.errors[("remove", "this-pc")] = SocialError("rate_limited", 429)
+        self.settings.sign_out(self.got)
+        self.assertEqual(self.results[-1].code, "SV-AUTH-051")
+        self.assertEqual(self.results[-1].action, "Sign out on this PC only")
+        self.assertEqual(self.device.signed_out, 0)
+        self.assertTrue(self.settings.sign_out_here())
+        self.assertEqual(self.device.signed_out, 1)
+
+    def test_a_revoke_that_answers_401_counts_as_signed_out(self):
+        """A retry after the 200 already went: the token is revoked, so the call answers 401. That is done."""
+        self.settings.load()
+        self.account.errors[("remove", "this-pc")] = SocialError("unauthorized", 401)
+        self.settings.sign_out(self.got)
+        self.assertIsNone(self.results[-1])
+        self.assertEqual(self.device.signed_out, 1)
+
     def test_a_key_already_gone_just_signs_out_here(self):
         self.account.errors["pcs"] = SocialError("unauthorized", 401)
         self.settings.sign_out(self.got)

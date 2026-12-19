@@ -280,10 +280,7 @@ class StepMark(QWidget):
             return
         self.state = state
         self.setAccessibleName({"done": "Done", "now": "In progress", "failed": "Didn't work"}.get(state, "Not yet"))
-        if state == "now" and not reduces_motion():
-            self.turn.start()
-        else:
-            self.turn.stop()
+        self._keep_turning()
         if state == "done" and animate:
             self.tween.stop()
             self.tween.value = self.progress = 0.0
@@ -293,11 +290,30 @@ class StepMark(QWidget):
             self.progress = 1.0
         self.update()
 
+    def _keep_turning(self):
+        """The arc turns only while it is "now" and on screen (polish: a hidden one ticked 30 times a second)."""
+        if self.state == "now" and self.isVisible() and not reduces_motion():
+            if not self.turn.isActive():
+                self.turn.start()
+        else:
+            self.turn.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._keep_turning()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._keep_turning()
+
     def _step(self, value):
         self.progress = value
         self.update()
 
     def _turn(self):
+        if not self.isVisible():
+            self.turn.stop()
+            return
         self.angle = (self.angle + 24) % 360
         self.update()
 

@@ -78,3 +78,44 @@ class AppIdentityTests(unittest.TestCase):
     def test_installer_shortcut_carries_the_same_id(self):
         source = (ROOT / "packaging" / "make-msi.py").read_text(encoding="utf-8")
         self.assertIn('Key="System.AppUserModel.ID", Value="%s"' % app_identity.APP_USER_MODEL_ID, source)
+
+    def test_installer_puts_one_shortcut_on_the_desktop_and_one_in_start(self):
+        """build13 (András): Sharever shows on the desktop like other apps. The generated WiX source has a
+        Start menu and a desktop shortcut, each with Connect's icon and id, in components whose GUIDs don't
+        change between builds (an upgrade replaces them, uninstall removes them)."""
+        import subprocess
+        import sys
+        import tempfile
+        import xml.etree.ElementTree as ET
+
+        def build(folder):
+            payload = Path(folder) / "payload"
+            (payload / "network").mkdir(parents=True)
+            (payload / "Sharever Connect.exe").write_bytes(b"")
+            (payload / "network" / "sharever-netd.exe").write_bytes(b"")
+            out = Path(folder) / "connect.wxs"
+            icon = ROOT / "sharever_connect" / "assets" / "sharever.ico"
+            subprocess.run([sys.executable, "-I", str(ROOT / "packaging" / "make-msi.py"), str(payload), str(out),
+                            str(icon)], check=True, capture_output=True)
+            return ET.parse(out).getroot()
+
+        wix = "{http://schemas.microsoft.com/wix/2006/wi}"
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            first, second = build(one), build(two)
+        guids = []
+        for root in (first, second):
+            places = {}
+            for directory in root.iter(wix + "Directory"):
+                for owner in directory.findall(wix + "Component"):
+                    for link in owner.findall(wix + "Shortcut"):
+                        self.assertNotIn(directory.get("Id"), places, "one shortcut a place")
+                        places[directory.get("Id")] = link
+            self.assertEqual(set(places), {"ProgramMenuFolder", "DesktopFolder"})
+            for link in places.values():
+                self.assertEqual(link.get("Name"), "Sharever Connect")
+                self.assertEqual(link.get("Icon"), "ConnectIcon")
+                self.assertEqual(link.get("Target"), "[INSTALLFOLDER]Sharever Connect.exe")
+            guids.append(sorted(c.get("Guid") for d in root.iter(wix + "Directory")
+                                if d.get("Id") in places for c in d.findall(wix + "Component")))
+            self.assertIsNotNone(root.find(f".//{wix}MajorUpgrade"))
+        self.assertEqual(guids[0], guids[1], "the same components in every build: an upgrade never doubles them")
