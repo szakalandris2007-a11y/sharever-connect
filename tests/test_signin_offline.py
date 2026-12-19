@@ -102,8 +102,13 @@ class NeedHelpTests(GateWindow, unittest.TestCase):
         screen = window.signin
         screen.flow.auth.settings_error = Error("network", None, "op")
         screen.flow.check()
-        self.wait(200)
-        self.assertFalse(screen.flow.reachable)
+        # The check runs on a worker thread: wait for its answer (a slow CI runner took over 200 ms), not a guess.
+        import time
+        deadline = time.monotonic() + 5
+        while screen.flow.reachable is not False and time.monotonic() < deadline:
+            self.wait(10)
+        self.wait(20)
+        self.assertIs(screen.flow.reachable, False)
         self.assertTrue(screen.offline.isVisible())
         self.assertFalse(screen.welcome_buttons.isVisible())
 
