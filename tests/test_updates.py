@@ -229,6 +229,32 @@ class ModelTests(unittest.TestCase):
                     self.assertEqual(again.state, "ready")        # already downloaded and checked
                     final.unlink()
 
+    def test_a_mismatched_download_says_so_and_a_cancelled_one_is_offered_again(self):
+        source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Sharever-Connect-Setup-x64-9.0.0.msi"
+        source.write_bytes(b"pretend installer " * 1000)
+        model = self.model()
+        model.accept(manifest(size=len(b"something else"), sha256=hashlib.sha256(b"x").hexdigest()))
+        model.update = Update(model.update.version, source.as_uri(), model.update.size, model.update.sha256)
+        self.assertTrue(model.start_download())
+        deadline = time.monotonic() + 10
+        while model.state == "downloading" and time.monotonic() < deadline:
+            self.app.processEvents()
+        self.assertEqual(model.state, "failed")
+        self.assertIn("didn’t match what Sharever published", model.problem)
+        # Cancel: the download stops, the half file goes, and the update is offered again with no problem.
+        model = self.model()
+        content = b"pretend installer " * 1000
+        model.accept(manifest(size=len(content), sha256=hashlib.sha256(content).hexdigest()))
+        model.update = Update(model.update.version, source.as_uri(), model.update.size, model.update.sha256)
+        self.assertTrue(model.start_download())
+        model.cancel()
+        deadline = time.monotonic() + 10
+        while model.state == "downloading" and time.monotonic() < deadline:
+            self.app.processEvents()
+        self.assertEqual((model.state, model.problem), ("available", ""))
+        self.assertFalse((self.folder / "Sharever-Connect-Setup-x64-9.0.0.msi.part").exists())
+        self.assertFalse((self.folder / "Sharever-Connect-Setup-x64-9.0.0.msi").exists())
+
     def test_old_downloads_are_cleared_after_updating(self):
         self.folder.mkdir()
         for name in ("Sharever-Connect-Setup-x64-0.3.6.msi", "Sharever-Connect-Setup-x64-0.3.7.msi",

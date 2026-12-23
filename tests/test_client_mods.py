@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication
 
-from sharever_connect import client_mods
+from sharever_connect import client_mods, client_mods_qt
 from sharever_connect.client_mods import (
     ARK_OPEN, BY_CONNECT, BY_GAME, BY_OTHER, BY_STEAM, MISSING, READY, UPDATE, ClientMods, ModInfo, ModState, fetch_details,
     folder_size, mod_ids, parse_details, steam_subscribed,
@@ -231,7 +231,9 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(self.mods.install(REUSABLE, threading.Event(), lambda step: None)["version"], "1")
         self.assertEqual(mocked.call_count, 2)
 
-    def test_cancel_is_not_retried_and_the_cache_is_cleaned(self):
+    def test_cancel_is_not_retried_and_the_cache_is_kept(self):
+        # build26 hotfix: a cancelled download keeps Steam's cache, so the next try continues where it stopped
+        # (it was deleted before: a Cancel at "99%" threw a finished 3 GB download away).
         cache = self.mods.workshop.downloads / "content" / "346110" / REUSABLE
         cache.mkdir(parents=True)
         (cache / "big.z").write_bytes(b"z")
@@ -239,7 +241,7 @@ class InstallTests(unittest.TestCase):
             with self.assertRaises(PrepareCancelled):
                 self.mods.install(REUSABLE, threading.Event(), lambda step: None)
         self.assertEqual(mocked.call_count, 1)
-        self.assertFalse(self.mods.workshop.downloads.exists())
+        self.assertTrue((cache / "big.z").is_file())
 
     def test_progress_is_called_while_steam_downloads(self):
         ticks = []
@@ -267,7 +269,7 @@ class WordsTests(unittest.TestCase):
 
     def test_status_lines(self):
         ready = WorldMods((ModState(S_PLUS, "S+", 10, READY, BY_STEAM),))
-        self.assertEqual(ready.status(), "Mods ready ✓")
+        self.assertEqual(ready.status(), "Mods ready to play ✓")
         self.assertTrue(ready.ready)
         gb = 1024**3
         needed = WorldMods((ModState(S_PLUS, "S+", gb, MISSING), ModState(SPYGLASS, "Spy", gb // 5, MISSING),
@@ -275,11 +277,11 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(needed.status(), "2 mods missing · 1 mod to update · 1.4 GB")
         self.assertEqual(needed.offer("TesztiMeszti"),
                          "TesztiMeszti uses 2 mods you don’t have and 1 mod with an update (1.4 GB, about 1–5 min). "
-                         "Download now? Then ARK doesn’t have to download them when you join, which can take a long "
+                         "Get them ready now? Then ARK doesn’t have to download them when you join, which can take a long "
                          "time or fail.")
         unknown = WorldMods((ModState(S_PLUS, "", None, MISSING),))
         self.assertEqual(unknown.status(), "1 mod missing")
-        self.assertEqual(unknown.offer("W"), "W uses 1 mod you don’t have. Download now? Then ARK doesn’t have to "
+        self.assertEqual(unknown.offer("W"), "W uses 1 mod you don’t have. Get them ready now? Then ARK doesn’t have to "
                                              "download them when you join, which can take a long time or fail.")
 
     def test_progress_line(self):
@@ -411,6 +413,44 @@ class ModelTests(QtCase):
         model.track([(WORLD, "W")])
         self.assertEqual(len(self.social.calls), 2)
 
+    def test_a_world_with_a_known_stamp_is_polled_every_ten_minutes_not_every_minute(self):
+        """worlds/list's stamp (revision, modsCount, updatedAt) asks at once when it changes: the timed read
+        is only a safety net then (22 Dec review: every world every minute)."""
+        model = self.make()
+        stamp = (4, 2, "2026-12-22T10:00:00Z")
+        model.track([(WORLD, "W", stamp), (OTHER, "O")])
+        self.assertEqual(len(self.social.calls), 2)
+        self.clock[0] += client_mods_qt.REFRESH + 1
+        model.track([(WORLD, "W", stamp), (OTHER, "O")])
+        self.assertEqual([body["worldId"] for _path, body in self.social.calls[2:]], [OTHER],
+                         "without a stamp: still every minute")
+        self.clock[0] += client_mods_qt.STAMPED_REFRESH
+        model.track([(WORLD, "W", stamp)])
+        self.assertEqual(self.social.calls[-1][1]["worldId"], WORLD, "with one: every ten minutes")
+        calls = len(self.social.calls)
+        model.track([(WORLD, "W", (5, 3, "2026-12-22T10:05:00Z"))])
+        self.assertEqual(len(self.social.calls), calls + 1, "a changed stamp asks at once")
+
+    def test_a_heartbeat_only_change_asks_nothing(self):
+        """updatedAt, status and the host's state move on every heartbeat: none of it is a reason to read the
+        world's mods again. A new revision, linked list revision or crew is."""
+        row = {"worldId": WORLD, "revision": 4, "modsCount": 2, "crewId": None, "status": "stopped",
+               "updatedAt": "2026-12-22T10:00:00Z"}
+        model = self.make()
+        model.track([(WORLD, "W", client_mods_qt.world_stamp(row))])
+        calls = len(self.social.calls)
+        for beat in range(5):
+            moved = dict(row, updatedAt=f"2026-12-22T10:0{beat + 1}:00Z", status="online" if beat % 2 else "stopped")
+            self.clock[0] += 60
+            model.track([(WORLD, "W", client_mods_qt.world_stamp(moved))])
+        self.assertEqual(len(self.social.calls), calls, "heartbeats: no worlds/get")
+        for change in ({"revision": 5}, {"modlistRevision": 3}, {"modlistSync": "pinned"}, {"crewId": "c1"}):
+            with self.subTest(change=change):
+                row = dict(row, **change)
+                model.track([(WORLD, "W", client_mods_qt.world_stamp(row))])
+                self.assertEqual(len(self.social.calls), calls + 1, change)
+                calls += 1
+
     def test_nothing_is_asked_without_the_website_calls(self):
         model = self.make()
         self.social.parity = False
@@ -440,7 +480,7 @@ class ModelTests(QtCase):
         self.assertIsNotNone(model.world(WORLD).job)
         self.settle(lambda: model.job is None and model.world(WORLD).ready)
         self.assertEqual(self.engine.installs, [SPYGLASS])
-        self.assertEqual(model.world(WORLD).status(), "Mods ready ✓")
+        self.assertEqual(model.world(WORLD).status(), "Mods ready to play ✓")
         self.assertFalse(model.download(WORLD))   # nothing left to do
 
     def test_ark_opening_stops_the_download_with_a_plain_message(self):
@@ -451,7 +491,7 @@ class ModelTests(QtCase):
         model.download(WORLD)
         self.settle(lambda: model.job is None and model.world(WORLD).error)
         self.assertEqual(model.world(WORLD).error,
-                         "ARK was opened, so Connect stopped adding mods. Close ARK, then press Download now again.")
+                         "ARK was opened, so Connect stopped adding mods. Close ARK, then press Get mods ready again.")
         self.assertFalse(model.should_offer(WORLD))
 
     def test_other_problems_name_the_world(self):
@@ -534,7 +574,7 @@ class ViewTests(QtCase):
         line.download.click()
         self.settle(lambda: self.model.job is None and self.model.world(WORLD).ready)
         line.refresh()
-        self.assertEqual(line.status.text(), "Mods ready ✓")
+        self.assertEqual(line.status.text(), "Mods ready to play ✓")
         self.assertTrue(line.download.isHidden())
         self.assertTrue(line.tip.isHidden())
         self.assertIn("Spyglass: on this PC", line.status.toolTip())
@@ -729,6 +769,9 @@ class HostModelTests(QtCase):
         model = self.make()
         self.assertTrue(model.download(WORLD, "server"))
         self.assertEqual(model.server(WORLD).job.kind, "server")
+        line = server_status(model.server(WORLD))
+        self.assertTrue(line.startswith("Downloading the server’s own copy… "), line)
+        self.assertNotIn("Downloading mods", line)
         self.assertIsNone(model.world(WORLD).job)          # the playing line doesn't show the server's job
         self.settle(lambda: model.job is None and model.server(WORLD).ready)
         self.assertEqual(self.server.installs, [SPYGLASS])

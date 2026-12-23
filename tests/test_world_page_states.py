@@ -1,0 +1,134 @@
+"""A world's page says what is going on (build13 feedback): a world that stopped with a problem reads "Needs
+attention" with the reason in one line and a Fix it button, not Ready; while it still loads there is Cancel
+start but no Join world (a join then only fails)."""
+import time
+from dataclasses import replace
+
+from sharever_connect.ark_hosting import Phase
+from sharever_connect.views.common import HELP, HOSTING, WORLDS
+from sharever_connect.views.world_page import one_line
+from tests import test_ui
+
+
+class WorldPageStateTests(test_ui.ScreenTests):
+    locals().update({n: None for n in dir(test_ui.ScreenTests) if n.startswith("test_")})
+
+    def settle(self, seconds=0.3):
+        end = time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            self.app.processEvents()
+
+    def page_for(self, evidence):
+        window = self.make(evidence)
+        window.guide.close_guide()
+        window.resize(1600, 1000)
+        window.show()
+        self.addCleanup(window.hide)
+        view = window.views[WORLDS]
+        window.open_view(WORLDS)
+        window.page_enter.tween.finish()
+        self.settle()
+        view.select(("local", "island"))
+        window.page_enter.tween.finish()
+        self.settle()
+        return window, window.views[HOSTING]
+
+    def test_a_crashed_world_says_why_and_offers_fix_it(self):
+        crashed = replace(test_ui.IDLE, phase=Phase.CRASHED, world="island", map="TheIsland",
+                          message="ARK closed while loading the map. Check the server log for details.")
+        window, page = self.page_for(crashed)
+        self.assertEqual(page.state.text.text(), "Needs attention")
+        self.assertEqual(page.meta.text(), "ARK closed while loading the map.")
+        self.assertTrue(page.fix.isVisibleTo(page))
+        self.assertEqual(page.main.property("kind"), "secondary", "Fix it is the one red button")
+        from unittest.mock import MagicMock
+        self.hosting.search = MagicMock(return_value=False)   # Help looks the reason up (no service here)
+        page.fix.click()
+        self.settle()
+        self.assertEqual(window.stack.currentIndex(), HELP)
+        self.assertEqual(window.views[HELP].search.text(), "ARK closed while loading the map.")
+
+    def test_another_world_on_this_pc_is_not_marked(self):
+        crashed = replace(test_ui.IDLE, phase=Phase.CRASHED, world="duo", map="ScorchedEarth_P")
+        _window, page = self.page_for(crashed)
+        self.assertFalse(page.fix.isVisibleTo(page))
+        self.assertEqual(page.main.property("kind"), "primary")
+
+    def test_no_join_while_it_still_loads(self):
+        starting = replace(test_ui.LIVE, phase=Phase.STARTING, players=None, query_verified=False, saved_at=None)
+        _window, page = self.page_for(starting)
+        live = page.hosting_view
+        self.assertTrue(live.stop_start.isVisibleTo(page))
+        self.assertFalse(live.join.isVisibleTo(page))
+
+    def test_one_line_keeps_the_first_sentence(self):
+        self.assertEqual(one_line("Port 7777 is busy.  Close the other server."), "Port 7777 is busy.")
+        self.assertEqual(one_line("No sentence end"), "No sentence end")
+
+
+class SavesTabTests(WorldPageStateTests):
+    locals().update({n: None for n in dir(WorldPageStateTests) if n.startswith("test_")})
+
+    def test_saves_tab_lists_the_newest_backups_and_restores_safely(self):
+        from unittest.mock import patch
+        window, page = self.page_for(test_ui.IDLE)
+        self.hosting.snapshots.return_value = test_ui.ScreenTests.backups(self)
+        page.show_tab("saves")
+        page.fill()
+        self.assertEqual(page.restores, [], "the backups are read off the UI thread")
+        test_ui.settle_reads(self.app)
+        self.settle()
+        self.assertEqual(len(page.restores), 2)
+        buttons = [b.text() for b in page.saves.findChildren(type(page.fix)) if b.isVisibleTo(page.saves)]
+        self.assertIn("All backups…", buttons)
+        self.assertNotIn("Backups…", buttons)
+        self.assertEqual(buttons.count("Go back to this save"), 2)
+        with patch("sharever_connect.views.worlds.confirm", return_value=False) as asked:
+            page.restores[0].click()
+            test_ui.settle_reads(self.app)   # the backup's mods are compared off the UI thread first
+        self.assertIn("kept as a backup first", asked.call_args[0][2])
+        self.hosting.go_back.assert_not_called()
+        with patch("sharever_connect.views.worlds.confirm", return_value=True):
+            page.restores[0].click()
+            test_ui.settle_reads(self.app)
+        self.hosting.go_back.assert_called_once_with("island", 7)
+        self.hosting.restore.assert_not_called()
+
+    def test_no_restore_while_a_world_runs(self):
+        _window, page = self.page_for(test_ui.LIVE)
+        self.hosting.snapshots.return_value = test_ui.ScreenTests.backups(self)
+        page.show_tab("saves")
+        page.fill()
+        test_ui.settle_reads(self.app)
+        self.settle()
+        self.assertEqual(page.restores, [], "no Go back button while the world runs")
+        from PySide6.QtWidgets import QLabel
+        stops = [item for item in page.saves.findChildren(QLabel) if item.text() == "Stop the world to go back."]
+        self.assertEqual(len(stops), 2)
+        self.assertTrue(all(item.isVisibleTo(page.saves) for item in stops))
+
+
+class PeoplePlayersTests(WorldPageStateTests):
+    locals().update({n: None for n in dir(WorldPageStateTests) if n.startswith("test_")})
+
+    def test_the_host_pc_lists_who_plays_on_the_people_tab(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from sharever_connect.player_history import PlayerHistory
+        from sharever_connect.views import world_page
+        from sharever_connect.views.world_players import WorldPlayers
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        history = PlayerHistory(Path(folder.name) / "players-seen.json")
+        with patch.object(world_page, "_HISTORY", [history]):
+            _window, page = self.page_for(test_ui.LIVE)
+            asked = []
+            self.hosting.admin = lambda command, done: asked.append(command) or done(
+                [{"steamId": "76561190000000001", "name": "Anna"}], "") or True
+            page.show_tab("people")
+            self.settle()
+        self.assertIsInstance(page.people_tab, WorldPlayers)
+        self.assertTrue(page.people_tab.here)
+        self.assertEqual([p["name"] for p in page.people_tab.playing], ["Anna"])
+        self.assertEqual(history.before("island")[0][1], "Anna", "noted for Played before")

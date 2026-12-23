@@ -1,0 +1,1944 @@
+{
+ "labelsVersion": 1,
+ "source": {
+  "url": "https://ark.wiki.gg/wiki/Server_configuration",
+  "retrieved": "2026-12-03",
+  "use": "Reference for setting names, defaults and ranges. No text is taken from it."
+ },
+ "settings": {
+  "AdminLogging": {
+   "label": "Admin Logging",
+   "category": "Server",
+   "tier": "all"
+  },
+  "AllowAnyoneBabyImprintCuddle": {
+   "label": "Allow Anyone Baby Imprint Cuddle",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "AllowCaveBuildingPvE": {
+   "label": "Allow Cave Building PvE",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "AllowCaveBuildingPvP": {
+   "label": "Allow Cave Building PvP",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "AllowCrateSpawnsOnTopOfStructures": {
+   "label": "Allow Crate Spawns On Top Of Structures",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "AllowFlyerCarryPvE": {
+   "label": "Allow Flyer Carry PvE",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "AllowFlyingStaminaRecovery": {
+   "label": "Allow Flying Stamina Recovery",
+   "category": "Server",
+   "tier": "all"
+  },
+  "AllowHideDamageSourceFromLogs": {
+   "label": "Allow Hide Damage Source From Logs",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "AllowHitMarkers": {
+   "label": "Allow Hit Markers",
+   "category": "Server",
+   "tier": "all"
+  },
+  "AllowIntegratedSPlusStructures": {
+   "label": "Allow Integrated S Plus Structures",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "AllowMultipleAttachedC4": {
+   "label": "Allow Multiple Attached C4",
+   "category": "Server",
+   "tier": "all"
+  },
+  "AllowRaidDinoFeeding": {
+   "label": "Allow Raid Dino Feeding",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "AllowSharedConnections": {
+   "label": "Allow Shared Connections",
+   "category": "Server",
+   "tier": "all"
+  },
+  "AllowTekSuitPowersInGenesis": {
+   "label": "Allow Tek Suit Powers In Genesis",
+   "category": "Server",
+   "tier": "all"
+  },
+  "AllowThirdPersonPlayer": {
+   "label": "Allow third person",
+   "category": "Players",
+   "tier": "quick"
+  },
+  "AlwaysAllowStructurePickup": {
+   "label": "Always Allow Structure Pickup",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "AlwaysNotifyPlayerLeft": {
+   "label": "Always Notify Player Left",
+   "category": "Players",
+   "tier": "all"
+  },
+  "AutoDestroyDecayedDinos": {
+   "label": "Auto Destroy Decayed Dinos",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "AutoDestroyOldStructuresMultiplier": {
+   "label": "Auto Destroy Old Structures Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "AutoSavePeriodMinutes": {
+   "label": "Auto Save Period Minutes",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bForceCanRideFliers": {
+   "label": "Force Can Ride Fliers",
+   "category": "Server",
+   "tier": "all"
+  },
+  "ClampItemSpoilingTimes": {
+   "label": "Clamp Item Spoiling Times",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "ClampItemStats": {
+   "label": "Clamp Item Stats",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "ClampResourceHarvestDamage": {
+   "label": "Clamp Resource Harvest Damage",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "DayCycleSpeedScale": {
+   "label": "Day cycle speed",
+   "category": "World",
+   "tier": "quick",
+   "suggested": [
+    0.1,
+    5,
+    0.05
+   ]
+  },
+  "DayTimeSpeedScale": {
+   "label": "Day Time Speed Scale",
+   "category": "World",
+   "tier": "all"
+  },
+  "DestroyUnconnectedWaterPipes": {
+   "label": "Destroy Unconnected Water Pipes",
+   "category": "Server",
+   "tier": "all"
+  },
+  "DifficultyOffset": {
+   "label": "Difficulty offset",
+   "category": "World",
+   "tier": "quick",
+   "suggested": [
+    0,
+    1,
+    0.05
+   ]
+  },
+  "DinoCharacterFoodDrainMultiplier": {
+   "label": "Dino Character Food Drain Multiplier",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "DinoCharacterHealthRecoveryMultiplier": {
+   "label": "Dino Character Health Recovery Multiplier",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "DinoCharacterStaminaDrainMultiplier": {
+   "label": "Dino Character Stamina Drain Multiplier",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "DinoCountMultiplier": {
+   "label": "Dino Count Multiplier",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "DinoDamageMultiplier": {
+   "label": "Dino Damage Multiplier",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "DinoResistanceMultiplier": {
+   "label": "Dino Resistance Multiplier",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "DisableDinoDecayPvE": {
+   "label": "Disable Dino Decay PvE",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "DisableImprintDinoBuff": {
+   "label": "Disable Imprint Dino Buff",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "DisablePvEGamma": {
+   "label": "Disable PvE Gamma",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "DisableStructureDecayPvE": {
+   "label": "Disable Structure Decay PvE",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "DisableWeatherFog": {
+   "label": "Disable Weather Fog",
+   "category": "World",
+   "tier": "all"
+  },
+  "DontAlwaysNotifyPlayerJoined": {
+   "label": "Dont Always Notify Player Joined",
+   "category": "Players",
+   "tier": "all"
+  },
+  "EnableExtraStructurePreventionVolumes": {
+   "label": "Enable Extra Structure Prevention Volumes",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "EnablePvPGamma": {
+   "label": "Enable PvP Gamma",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "ExtinctionEventTimeInterval": {
+   "label": "Extinction Event Time Interval",
+   "category": "Server",
+   "tier": "advanced"
+  },
+  "FastDecayUnsnappedCoreStructures": {
+   "label": "Fast Decay Unsnapped Core Structures",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "ForceAllStructureLocking": {
+   "label": "Force All Structure Locking",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "globalVoiceChat": {
+   "label": "Global Voice Chat",
+   "category": "Server",
+   "tier": "all"
+  },
+  "HarvestAmountMultiplier": {
+   "label": "Harvest amount",
+   "category": "Loot & crafting",
+   "tier": "quick",
+   "suggested": [
+    0.1,
+    20,
+    0.1
+   ]
+  },
+  "HarvestHealthMultiplier": {
+   "label": "Harvest Health Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "IgnoreLimitMaxStructuresInRangeTypeFlag": {
+   "label": "Ignore Limit Max Structures In Range Type Flag",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "ItemStackSizeMultiplier": {
+   "label": "Item Stack Size Multiplier",
+   "category": "Loot & crafting",
+   "tier": "quick"
+  },
+  "KickIdlePlayersPeriod": {
+   "label": "Kick Idle Players Period",
+   "category": "Players",
+   "tier": "all"
+  },
+  "MaxGateFrameOnSaddles": {
+   "label": "Max Gate Frame On Saddles",
+   "category": "Server",
+   "tier": "all"
+  },
+  "MaxHexagonsPerCharacter": {
+   "label": "Max Hexagons Per Character",
+   "category": "Players",
+   "tier": "all"
+  },
+  "MaxPersonalTamedDinos": {
+   "label": "Max Personal Tamed Dinos",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "MaxPlatformSaddleStructureLimit": {
+   "label": "Max Platform Saddle Structure Limit",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "MaxTamedDinos": {
+   "label": "Max Tamed Dinos",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "MaxTributeCharacters": {
+   "label": "Max Tribute Characters",
+   "category": "Players",
+   "tier": "all"
+  },
+  "MaxTributeDinos": {
+   "label": "Max Tribute Dinos",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "MaxTributeItems": {
+   "label": "Max Tribute Items",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "NightTimeSpeedScale": {
+   "label": "Night Time Speed Scale",
+   "category": "World",
+   "tier": "all"
+  },
+  "NonPermanentDiseases": {
+   "label": "Non Permanent Diseases",
+   "category": "Server",
+   "tier": "all"
+  },
+  "NPCNetworkStasisRangeScalePlayerCountStart": {
+   "label": "NPC Network Stasis Range Scale Player Count Start",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "NPCNetworkStasisRangeScalePlayerCountEnd": {
+   "label": "NPC Network Stasis Range Scale Player Count End",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "NPCNetworkStasisRangeScalePercentEnd": {
+   "label": "NPC Network Stasis Range Scale Percent End",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "OnlyAutoDestroyCoreStructures": {
+   "label": "Only Auto Destroy Core Structures",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "OnlyDecayUnsnappedCoreStructures": {
+   "label": "Only Decay Unsnapped Core Structures",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "OverrideOfficialDifficulty": {
+   "label": "Override Official Difficulty",
+   "category": "World",
+   "tier": "all"
+  },
+  "OverrideStructurePlatformPrevention": {
+   "label": "Override Structure Platform Prevention",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "OxygenSwimSpeedStatMultiplier": {
+   "label": "Oxygen Swim Speed Stat Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "PerPlatformMaxStructuresMultiplier": {
+   "label": "Per Platform Max Structures Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "PersonalTamedDinosSaddleStructureCost": {
+   "label": "Personal Tamed Dinos Saddle Structure Cost",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "PlatformSaddleBuildAreaBoundsMultiplier": {
+   "label": "Platform Saddle Build Area Bounds Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "PlayerCharacterFoodDrainMultiplier": {
+   "label": "Player Character Food Drain Multiplier",
+   "category": "Players",
+   "tier": "all"
+  },
+  "PlayerCharacterHealthRecoveryMultiplier": {
+   "label": "Player Character Health Recovery Multiplier",
+   "category": "Players",
+   "tier": "all"
+  },
+  "PlayerCharacterStaminaDrainMultiplier": {
+   "label": "Player Character Stamina Drain Multiplier",
+   "category": "Players",
+   "tier": "all"
+  },
+  "PlayerCharacterWaterDrainMultiplier": {
+   "label": "Player Character Water Drain Multiplier",
+   "category": "Players",
+   "tier": "all"
+  },
+  "PlayerDamageMultiplier": {
+   "label": "Player Damage Multiplier",
+   "category": "Players",
+   "tier": "all"
+  },
+  "PlayerResistanceMultiplier": {
+   "label": "Player Resistance Multiplier",
+   "category": "Players",
+   "tier": "all"
+  },
+  "PreventDiseases": {
+   "label": "Prevent Diseases",
+   "category": "Server",
+   "tier": "all"
+  },
+  "PreventMateBoost": {
+   "label": "Prevent Mate Boost",
+   "category": "Server",
+   "tier": "all"
+  },
+  "PreventOfflinePvP": {
+   "label": "Prevent Offline PvP",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "PreventOfflinePvPInterval": {
+   "label": "Prevent Offline PvP Interval",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "PreventSpawnAnimations": {
+   "label": "Prevent Spawn Animations",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "PreventTribeAlliances": {
+   "label": "Prevent Tribe Alliances",
+   "category": "Players",
+   "tier": "all"
+  },
+  "ProximityChat": {
+   "label": "Proximity Chat",
+   "category": "Server",
+   "tier": "all"
+  },
+  "PvEAllowStructuresAtSupplyDrops": {
+   "label": "PvE Allow Structures At Supply Drops",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "PvEDinoDecayPeriodMultiplier": {
+   "label": "PvE Dino Decay Period Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "PvEStructureDecayPeriodMultiplier": {
+   "label": "PvE Structure Decay Period Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "PvPDinoDecay": {
+   "label": "PvP Dino Decay",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "PvPStructureDecay": {
+   "label": "PvP Structure Decay",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "RaidDinoCharacterFoodDrainMultiplier": {
+   "label": "Raid Dino Character Food Drain Multiplier",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "RandomSupplyCratePoints": {
+   "label": "Random Supply Crate Points",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "ResourcesRespawnPeriodMultiplier": {
+   "label": "Resource respawn period",
+   "category": "Loot & crafting",
+   "tier": "quick",
+   "suggested": [
+    0.1,
+    5,
+    0.1
+   ]
+  },
+  "ServerAutoForceRespawnWildDinosInterval": {
+   "label": "Server Auto Force Respawn Wild Dinos Interval",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "ServerCrosshair": {
+   "label": "Show crosshair",
+   "category": "Server",
+   "tier": "quick"
+  },
+  "ServerForceNoHUD": {
+   "label": "Server Force No HUD",
+   "category": "Server",
+   "tier": "all"
+  },
+  "ServerHardcore": {
+   "label": "Server Hardcore",
+   "category": "Server",
+   "tier": "all"
+  },
+  "serverPVE": {
+   "label": "Player vs environment only",
+   "category": "PvP & rules",
+   "tier": "quick"
+  },
+  "ShowFloatingDamageText": {
+   "label": "Show Floating Damage Text",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "ShowMapPlayerLocation": {
+   "label": "Show own location on map",
+   "category": "Players",
+   "tier": "quick"
+  },
+  "StructureDamageMultiplier": {
+   "label": "Structure Damage Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "StructurePickupHoldDuration": {
+   "label": "Structure Pickup Hold Duration",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "StructurePickupTimeAfterPlacement": {
+   "label": "Structure Pickup Time After Placement",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "StructurePreventResourceRadiusMultiplier": {
+   "label": "Structure Prevent Resource Radius Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "StructureResistanceMultiplier": {
+   "label": "Structure Resistance Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "TamedDinoDamageMultiplier": {
+   "label": "Tamed Dino Damage Multiplier",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "TamedDinoResistanceMultiplier": {
+   "label": "Tamed Dino Resistance Multiplier",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "TamingSpeedMultiplier": {
+   "label": "Taming speed",
+   "category": "Taming",
+   "tier": "quick",
+   "suggested": [
+    0.1,
+    20,
+    0.1
+   ]
+  },
+  "TheMaxStructuresInRange": {
+   "label": "The Max Structures In Range",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "TribeLogDestroyedEnemyStructures": {
+   "label": "Tribe Log Destroyed Enemy Structures",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "TribeNameChangeCooldown": {
+   "label": "Tribe Name Change Cooldown",
+   "category": "Players",
+   "tier": "all"
+  },
+  "UseFjordurTraversalBuff": {
+   "label": "Use Fjordur Traversal Buff",
+   "category": "Server",
+   "tier": "all"
+  },
+  "UseOptimizedHarvestingHealth": {
+   "label": "Use Optimized Harvesting Health",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "XPMultiplier": {
+   "label": "Experience rate",
+   "category": "Engrams & progression",
+   "tier": "quick",
+   "suggested": [
+    0.1,
+    20,
+    0.1
+   ]
+  },
+  "CrossARKAllowForeignDinoDownloads": {
+   "label": "Cross ARK Allow Foreign Dino Downloads",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "MinimumDinoReuploadInterval": {
+   "label": "Minimum Dino Reupload Interval",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "noTributeDownloads": {
+   "label": "No Tribute Downloads",
+   "category": "Server",
+   "tier": "all"
+  },
+  "PreventDownloadDinos": {
+   "label": "Prevent Download Dinos",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "PreventDownloadItems": {
+   "label": "Prevent Download Items",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "PreventDownloadSurvivors": {
+   "label": "Prevent Download Survivors",
+   "category": "Server",
+   "tier": "all"
+  },
+  "PreventUploadDinos": {
+   "label": "Prevent Upload Dinos",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "PreventUploadItems": {
+   "label": "Prevent Upload Items",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "PreventUploadSurvivors": {
+   "label": "Prevent Upload Survivors",
+   "category": "Server",
+   "tier": "all"
+  },
+  "TributeCharacterExpirationSeconds": {
+   "label": "Tribute Character Expiration Seconds",
+   "category": "Players",
+   "tier": "all"
+  },
+  "TributeDinoExpirationSeconds": {
+   "label": "Tribute Dino Expiration Seconds",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "TributeItemExpirationSeconds": {
+   "label": "Tribute Item Expiration Seconds",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "CryopodNerfDamageMult": {
+   "label": "Cryopod Nerf Damage Mult",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "CryopodNerfDuration": {
+   "label": "Cryopod Nerf Duration",
+   "category": "Server",
+   "tier": "all"
+  },
+  "CryopodNerfIncomingDamageMultPercent": {
+   "label": "Cryopod Nerf Incoming Damage Mult Percent",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "EnableCryopodNerf": {
+   "label": "Enable Cryopod Nerf",
+   "category": "Server",
+   "tier": "all"
+  },
+  "EnableCryoSicknessPVE": {
+   "label": "Enable Cryo Sickness PVE",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "bFilterCharacterNames": {
+   "label": "Filter Character Names",
+   "category": "Players",
+   "tier": "all"
+  },
+  "bFilterChat": {
+   "label": "Filter Chat",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bFilterTribeNames": {
+   "label": "Filter Tribe Names",
+   "category": "Players",
+   "tier": "all"
+  },
+  "bAllowFlyerCarryPVE": {
+   "label": "Allow Flyer Carry PVE",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "bDisableStructureDecayPvE": {
+   "label": "Disable Structure Decay PvE",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "ChatLogFileSplitIntervalSeconds": {
+   "label": "Chat Log File Split Interval Seconds",
+   "category": "Server",
+   "tier": "all"
+  },
+  "ChatLogFlushIntervalSeconds": {
+   "label": "Chat Log Flush Interval Seconds",
+   "category": "Server",
+   "tier": "all"
+  },
+  "ChatLogMaxAgeInDays": {
+   "label": "Chat Log Max Age In Days",
+   "category": "World",
+   "tier": "all"
+  },
+  "DontRestoreBackup": {
+   "label": "Dont Restore Backup",
+   "category": "Server",
+   "tier": "all"
+  },
+  "EnableAFKKickPlayerCountPercent": {
+   "label": "Enable AFK Kick Player Count Percent",
+   "category": "Players",
+   "tier": "all"
+  },
+  "EnableMeshBitingProtection": {
+   "label": "Enable Mesh Biting Protection",
+   "category": "Server",
+   "tier": "all"
+  },
+  "FreezeReaperPregnancy": {
+   "label": "Freeze Reaper Pregnancy",
+   "category": "Server",
+   "tier": "all"
+  },
+  "LogChatMessages": {
+   "label": "Log Chat Messages",
+   "category": "Server",
+   "tier": "all"
+  },
+  "MaxStructuresInSmallRadius": {
+   "label": "Max Structures In Small Radius",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "MaxStructuresToProcess": {
+   "label": "Max Structures To Process",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "PreventOutOfTribePinCodeUse": {
+   "label": "Prevent Out Of Tribe Pin Code Use",
+   "category": "Players",
+   "tier": "all"
+  },
+  "RadiusStructuresInSmallRadius": {
+   "label": "Radius Structures In Small Radius",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "ServerEnableMeshChecking": {
+   "label": "Server Enable Mesh Checking",
+   "category": "Server",
+   "tier": "all"
+  },
+  "TribeMergeAllowed": {
+   "label": "Tribe Merge Allowed",
+   "category": "Players",
+   "tier": "all"
+  },
+  "TribeMergeCooldown": {
+   "label": "Tribe Merge Cooldown",
+   "category": "Players",
+   "tier": "all"
+  },
+  "UpdateAllowedCheatersInterval": {
+   "label": "Update Allowed Cheaters Interval",
+   "category": "Server",
+   "tier": "all"
+  },
+  "UseExclusiveList": {
+   "label": "Use Exclusive List",
+   "category": "Server",
+   "tier": "all"
+  },
+  "ListenServerTetherDistanceMultiplier": {
+   "label": "Listen Server Tether Distance Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "SessionName": {
+   "label": "Session Name",
+   "category": "Server",
+   "tier": "advanced"
+  },
+  "MaxPlayers": {
+   "label": "Max players",
+   "category": "Players",
+   "tier": "quick",
+   "suggested": [
+    1,
+    70,
+    1
+   ]
+  },
+  "AllowMultipleTamedUnicorns": {
+   "label": "Allow Multiple Tamed Unicorns",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "EnableVolcano": {
+   "label": "Enable Volcano",
+   "category": "World",
+   "tier": "all"
+  },
+  "UnicornSpawnInterval": {
+   "label": "Unicorn Spawn Interval",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "VolcanoIntensity": {
+   "label": "Volcano Intensity",
+   "category": "World",
+   "tier": "all"
+  },
+  "VolcanoInterval": {
+   "label": "Volcano Interval",
+   "category": "World",
+   "tier": "all"
+  },
+  "Duration": {
+   "label": "Duration",
+   "category": "Server",
+   "tier": "all"
+  },
+  "Message": {
+   "label": "Message",
+   "category": "Server",
+   "tier": "advanced"
+  },
+  "AutoPvEStartTimeSeconds": {
+   "label": "Auto PvE Start Time Seconds",
+   "category": "PvP & rules",
+   "tier": "all",
+   "engineRange": [
+    0.0,
+    86400.0
+   ]
+  },
+  "AutoPvEStopTimeSeconds": {
+   "label": "Auto PvE Stop Time Seconds",
+   "category": "PvP & rules",
+   "tier": "all",
+   "engineRange": [
+    0.0,
+    86400.0
+   ]
+  },
+  "BabyCuddleGracePeriodMultiplier": {
+   "label": "Baby Cuddle Grace Period Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "BabyCuddleIntervalMultiplier": {
+   "label": "Baby Cuddle Interval Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "BabyCuddleLoseImprintQualitySpeedMultiplier": {
+   "label": "Baby Cuddle Lose Imprint Quality Speed Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "BabyFoodConsumptionSpeedMultiplier": {
+   "label": "Baby Food Consumption Speed Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "BabyImprintAmountMultiplier": {
+   "label": "Baby Imprint Amount Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "BabyImprintingStatScaleMultiplier": {
+   "label": "Baby Imprinting Stat Scale Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "BabyMatureSpeedMultiplier": {
+   "label": "Baby maturation speed",
+   "category": "Breeding",
+   "tier": "quick",
+   "suggested": [
+    0.1,
+    50,
+    0.1
+   ]
+  },
+  "bAllowUnclaimDinos": {
+   "label": "Allow Unclaim Dinos",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "bAllowCustomRecipes": {
+   "label": "Allow Custom Recipes",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bAllowFlyerSpeedLeveling": {
+   "label": "Allow Flyer Speed Leveling",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "bAllowPlatformSaddleMultiFloors": {
+   "label": "Allow Platform Saddle Multi Floors",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "bAllowUnlimitedRespecs": {
+   "label": "Allow Unlimited Respecs",
+   "category": "Server",
+   "tier": "all"
+  },
+  "BaseTemperatureMultiplier": {
+   "label": "Base Temperature Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bAutoPvETimer": {
+   "label": "Auto PvE Timer",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "bAutoPvEUseSystemTime": {
+   "label": "Auto PvE Use System Time",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "bAutoUnlockAllEngrams": {
+   "label": "Auto Unlock All Engrams",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "bDisableDinoBreeding": {
+   "label": "Disable Dino Breeding",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "bDisableDinoRiding": {
+   "label": "Disable Dino Riding",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "bDisableDinoTaming": {
+   "label": "Disable Dino Taming",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "bDisableFriendlyFire": {
+   "label": "Disable Friendly Fire",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "bDisableLootCrates": {
+   "label": "Disable Loot Crates",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "bDisableStructurePlacementCollision": {
+   "label": "Disable Structure Placement Collision",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "bFlyerPlatformAllowUnalignedDinoBasing": {
+   "label": "Flyer Platform Allow Unaligned Dino Basing",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "bIgnoreStructuresPreventionVolumes": {
+   "label": "Ignore Structures Prevention Volumes",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "bIncreasePvPRespawnInterval": {
+   "label": "Increase PvP Respawn Interval",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "bOnlyAllowSpecifiedEngrams": {
+   "label": "Only Allow Specified Engrams",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "bPassiveDefensesDamageRiderlessDinos": {
+   "label": "Passive Defenses Damage Riderless Dinos",
+   "category": "Creatures",
+   "tier": "all"
+  },
+  "bPvEAllowTribeWar": {
+   "label": "PvE Allow Tribe War",
+   "category": "Players",
+   "tier": "all"
+  },
+  "bPvEAllowTribeWarCancel": {
+   "label": "PvE Allow Tribe War Cancel",
+   "category": "Players",
+   "tier": "all"
+  },
+  "bPvEDisableFriendlyFire": {
+   "label": "PvE Disable Friendly Fire",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "bShowCreativeMode": {
+   "label": "Show Creative Mode",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bUseCorpseLocator": {
+   "label": "Use Corpse Locator",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bUseDinoLevelUpAnimations": {
+   "label": "Use Dino Level Up Animations",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "bUseSingleplayerSettings": {
+   "label": "Use Singleplayer Settings",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bUseTameLimitForStructuresOnly": {
+   "label": "Use Tame Limit For Structures Only",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "ConfigAddNPCSpawnEntriesContainer": {
+   "label": "Config Add NPC Spawn Entries Container",
+   "category": "Spawns",
+   "tier": "advanced"
+  },
+  "ConfigOverrideItemCraftingCosts": {
+   "label": "Config Override Item Crafting Costs",
+   "category": "Loot & crafting",
+   "tier": "advanced"
+  },
+  "ConfigOverrideItemMaxQuantity": {
+   "label": "Config Override Item Max Quantity",
+   "category": "Loot & crafting",
+   "tier": "advanced"
+  },
+  "ConfigOverrideNPCSpawnEntriesContainer": {
+   "label": "Config Override NPC Spawn Entries Container",
+   "category": "Spawns",
+   "tier": "advanced"
+  },
+  "ConfigOverrideSupplyCrateItems": {
+   "label": "Config Override Supply Crate Items",
+   "category": "Loot & crafting",
+   "tier": "advanced"
+  },
+  "ConfigSubtractNPCSpawnEntriesContainer": {
+   "label": "Config Subtract NPC Spawn Entries Container",
+   "category": "Spawns",
+   "tier": "advanced"
+  },
+  "CraftingSkillBonusMultiplier": {
+   "label": "Crafting Skill Bonus Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "CraftXPMultiplier": {
+   "label": "Craft XP Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "CropDecaySpeedMultiplier": {
+   "label": "Crop Decay Speed Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "CropGrowthSpeedMultiplier": {
+   "label": "Crop Growth Speed Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "CustomRecipeEffectivenessMultiplier": {
+   "label": "Custom Recipe Effectiveness Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "CustomRecipeSkillMultiplier": {
+   "label": "Custom Recipe Skill Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "DestroyTamesOverLevelClamp": {
+   "label": "Destroy Tames Over Level Clamp",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "DinoClassDamageMultipliers": {
+   "label": "Dino Class Damage Multipliers",
+   "category": "Creatures",
+   "tier": "advanced"
+  },
+  "DinoClassResistanceMultipliers": {
+   "label": "Dino Class Resistance Multipliers",
+   "category": "Creatures",
+   "tier": "advanced"
+  },
+  "DinoHarvestingDamageMultiplier": {
+   "label": "Dino Harvesting Damage Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "DinoSpawnWeightMultipliers": {
+   "label": "Dino Spawn Weight Multipliers",
+   "category": "Spawns",
+   "tier": "advanced"
+  },
+  "DinoTurretDamageMultiplier": {
+   "label": "Dino Turret Damage Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "EggHatchSpeedMultiplier": {
+   "label": "Egg hatch speed",
+   "category": "Breeding",
+   "tier": "quick",
+   "suggested": [
+    0.1,
+    50,
+    0.1
+   ]
+  },
+  "EngramEntryAutoUnlocks": {
+   "label": "Engram Entry Auto Unlocks",
+   "category": "Engrams & progression",
+   "tier": "advanced"
+  },
+  "ExcludeItemIndices": {
+   "label": "Exclude Item Indices",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "FastDecayInterval": {
+   "label": "Fast Decay Interval",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "FishingLootQualityMultiplier": {
+   "label": "Fishing Loot Quality Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "engineRange": [
+    1.0,
+    5.0
+   ]
+  },
+  "FuelConsumptionIntervalMultiplier": {
+   "label": "Fuel Consumption Interval Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "GenericXPMultiplier": {
+   "label": "Generic XP Multiplier",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "GlobalCorpseDecompositionTimeMultiplier": {
+   "label": "Global Corpse Decomposition Time Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "GlobalItemDecompositionTimeMultiplier": {
+   "label": "Global Item Decomposition Time Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "GlobalPoweredBatteryDurabilityDecreasePerSecond": {
+   "label": "Global Powered Battery Durability Decrease Per Second",
+   "category": "Server",
+   "tier": "all"
+  },
+  "GlobalSpoilingTimeMultiplier": {
+   "label": "Global Spoiling Time Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "HairGrowthSpeedMultiplier": {
+   "label": "Hair Growth Speed Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "HarvestResourceItemAmountClassMultipliers": {
+   "label": "Harvest Resource Item Amount Class Multipliers",
+   "category": "Loot & crafting",
+   "tier": "advanced"
+  },
+  "HarvestXPMultiplier": {
+   "label": "Harvest XP Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "IncreasePvPRespawnIntervalBaseAmount": {
+   "label": "Increase PvP Respawn Interval Base Amount",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "IncreasePvPRespawnIntervalCheckPeriod": {
+   "label": "Increase PvP Respawn Interval Check Period",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "IncreasePvPRespawnIntervalMultiplier": {
+   "label": "Increase PvP Respawn Interval Multiplier",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "ItemStatClamps[<attribute>]": {
+   "label": "Item Stat Clamps[<attribute>]",
+   "category": "Loot & crafting",
+   "tier": "advanced"
+  },
+  "KillXPMultiplier": {
+   "label": "Kill XP Multiplier",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "LayEggIntervalMultiplier": {
+   "label": "Lay Egg Interval Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "LevelExperienceRampOverrides": {
+   "label": "Level Experience Ramp Overrides",
+   "category": "Engrams & progression",
+   "tier": "advanced"
+  },
+  "LimitNonPlayerDroppedItemsCount": {
+   "label": "Limit Non Player Dropped Items Count",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "LimitNonPlayerDroppedItemsRange": {
+   "label": "Limit Non Player Dropped Items Range",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "MatingIntervalMultiplier": {
+   "label": "Mating interval",
+   "category": "Breeding",
+   "tier": "quick",
+   "suggested": [
+    0.01,
+    5,
+    0.01
+   ]
+  },
+  "MatingSpeedMultiplier": {
+   "label": "Mating Speed Multiplier",
+   "category": "Breeding",
+   "tier": "all"
+  },
+  "MaxAlliancesPerTribe": {
+   "label": "Max Alliances Per Tribe",
+   "category": "Players",
+   "tier": "all"
+  },
+  "MaxNumberOfPlayersInTribe": {
+   "label": "Max Number Of Players In Tribe",
+   "category": "Players",
+   "tier": "all"
+  },
+  "MaxTribeLogs": {
+   "label": "Max Tribe Logs",
+   "category": "Players",
+   "tier": "all"
+  },
+  "MaxTribesPerAlliance": {
+   "label": "Max Tribes Per Alliance",
+   "category": "Players",
+   "tier": "all"
+  },
+  "NPCReplacements": {
+   "label": "NPC Replacements",
+   "category": "Spawns",
+   "tier": "advanced"
+  },
+  "OverrideMaxExperiencePointsDino": {
+   "label": "Override Max Experience Points Dino",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "OverrideMaxExperiencePointsPlayer": {
+   "label": "Override Max Experience Points Player",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "OverrideEngramEntries": {
+   "label": "Override Engram Entries",
+   "category": "Engrams & progression",
+   "tier": "advanced"
+  },
+  "OverrideNamedEngramEntries": {
+   "label": "Override Named Engram Entries",
+   "category": "Engrams & progression",
+   "tier": "advanced"
+  },
+  "OverridePlayerLevelEngramPoints": {
+   "label": "Override Player Level Engram Points",
+   "category": "Engrams & progression",
+   "tier": "advanced"
+  },
+  "PassiveTameIntervalMultiplier": {
+   "label": "Passive Tame Interval Multiplier",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "PerLevelStatsMultiplier_Player[0]": {
+   "label": "Per-level Player: Health",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[1]": {
+   "label": "Per-level Player: Stamina",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[2]": {
+   "label": "Per-level Player: Torpidity",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[3]": {
+   "label": "Per-level Player: Oxygen",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[4]": {
+   "label": "Per-level Player: Food",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[5]": {
+   "label": "Per-level Player: Water",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[6]": {
+   "label": "Per-level Player: Temperature",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[7]": {
+   "label": "Per-level Player: Weight",
+   "category": "Stats",
+   "tier": "quick"
+  },
+  "PerLevelStatsMultiplier_Player[8]": {
+   "label": "Per-level Player: Melee damage",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[9]": {
+   "label": "Per-level Player: Movement speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[10]": {
+   "label": "Per-level Player: Fortitude",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_Player[11]": {
+   "label": "Per-level Player: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[0]": {
+   "label": "Per-level Dino Tamed: Health",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[1]": {
+   "label": "Per-level Dino Tamed: Stamina",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[2]": {
+   "label": "Per-level Dino Tamed: Torpidity",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[3]": {
+   "label": "Per-level Dino Tamed: Oxygen",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[4]": {
+   "label": "Per-level Dino Tamed: Food",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[5]": {
+   "label": "Per-level Dino Tamed: Water",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[6]": {
+   "label": "Per-level Dino Tamed: Temperature",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[7]": {
+   "label": "Per-level Dino Tamed: Weight",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[8]": {
+   "label": "Per-level Dino Tamed: Melee damage",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[9]": {
+   "label": "Per-level Dino Tamed: Movement speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[10]": {
+   "label": "Per-level Dino Tamed: Fortitude",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed[11]": {
+   "label": "Per-level Dino Tamed: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[0]": {
+   "label": "Per-level Dino Tamed Add: Health",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[1]": {
+   "label": "Per-level Dino Tamed Add: Stamina",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[2]": {
+   "label": "Per-level Dino Tamed Add: Torpidity",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[3]": {
+   "label": "Per-level Dino Tamed Add: Oxygen",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[4]": {
+   "label": "Per-level Dino Tamed Add: Food",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[5]": {
+   "label": "Per-level Dino Tamed Add: Water",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[6]": {
+   "label": "Per-level Dino Tamed Add: Temperature",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[7]": {
+   "label": "Per-level Dino Tamed Add: Weight",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[8]": {
+   "label": "Per-level Dino Tamed Add: Melee damage",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[9]": {
+   "label": "Per-level Dino Tamed Add: Movement speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[10]": {
+   "label": "Per-level Dino Tamed Add: Fortitude",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Add[11]": {
+   "label": "Per-level Dino Tamed Add: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[0]": {
+   "label": "Per-level Dino Tamed Affinity: Health",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[1]": {
+   "label": "Per-level Dino Tamed Affinity: Stamina",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[2]": {
+   "label": "Per-level Dino Tamed Affinity: Torpidity",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[3]": {
+   "label": "Per-level Dino Tamed Affinity: Oxygen",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[4]": {
+   "label": "Per-level Dino Tamed Affinity: Food",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[5]": {
+   "label": "Per-level Dino Tamed Affinity: Water",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[6]": {
+   "label": "Per-level Dino Tamed Affinity: Temperature",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[7]": {
+   "label": "Per-level Dino Tamed Affinity: Weight",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[8]": {
+   "label": "Per-level Dino Tamed Affinity: Melee damage",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[9]": {
+   "label": "Per-level Dino Tamed Affinity: Movement speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[10]": {
+   "label": "Per-level Dino Tamed Affinity: Fortitude",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoTamed_Affinity[11]": {
+   "label": "Per-level Dino Tamed Affinity: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[0]": {
+   "label": "Per-level Dino Wild: Health",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[1]": {
+   "label": "Per-level Dino Wild: Stamina",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[2]": {
+   "label": "Per-level Dino Wild: Torpidity",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[3]": {
+   "label": "Per-level Dino Wild: Oxygen",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[4]": {
+   "label": "Per-level Dino Wild: Food",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[5]": {
+   "label": "Per-level Dino Wild: Water",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[6]": {
+   "label": "Per-level Dino Wild: Temperature",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[7]": {
+   "label": "Per-level Dino Wild: Weight",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[8]": {
+   "label": "Per-level Dino Wild: Melee damage",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[9]": {
+   "label": "Per-level Dino Wild: Movement speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[10]": {
+   "label": "Per-level Dino Wild: Fortitude",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PerLevelStatsMultiplier_DinoWild[11]": {
+   "label": "Per-level Dino Wild: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[0]": {
+   "label": "Player Base Stat Multipliers: Health",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[1]": {
+   "label": "Player Base Stat Multipliers: Stamina",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[2]": {
+   "label": "Player Base Stat Multipliers: Torpidity",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[3]": {
+   "label": "Player Base Stat Multipliers: Oxygen",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[4]": {
+   "label": "Player Base Stat Multipliers: Food",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[5]": {
+   "label": "Player Base Stat Multipliers: Water",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[6]": {
+   "label": "Player Base Stat Multipliers: Temperature",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[7]": {
+   "label": "Player Base Stat Multipliers: Weight",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[8]": {
+   "label": "Player Base Stat Multipliers: Melee damage",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[9]": {
+   "label": "Player Base Stat Multipliers: Movement speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[10]": {
+   "label": "Player Base Stat Multipliers: Fortitude",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerBaseStatMultipliers[11]": {
+   "label": "Player Base Stat Multipliers: Crafting speed",
+   "category": "Stats",
+   "tier": "advanced"
+  },
+  "PlayerHarvestingDamageMultiplier": {
+   "label": "Player Harvesting Damage Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "PoopIntervalMultiplier": {
+   "label": "Poop Interval Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "PreventBreedingForClassNames": {
+   "label": "Prevent Breeding For Class Names",
+   "category": "Breeding",
+   "tier": "advanced"
+  },
+  "PreventDinoTameClassNames": {
+   "label": "Prevent Dino Tame Class Names",
+   "category": "Taming",
+   "tier": "advanced"
+  },
+  "PreventOfflinePvPConnectionInvincibleInterval": {
+   "label": "Prevent Offline PvP Connection Invincible Interval",
+   "category": "PvP & rules",
+   "tier": "all"
+  },
+  "PreventTransferForClassNames": {
+   "label": "Prevent Transfer For Class Names",
+   "category": "Server",
+   "tier": "advanced"
+  },
+  "PvPZoneStructureDamageMultiplier": {
+   "label": "PvP Zone Structure Damage Multiplier",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "ResourceNoReplenishRadiusPlayers": {
+   "label": "Resource No Replenish Radius Players",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "ResourceNoReplenishRadiusStructures": {
+   "label": "Resource No Replenish Radius Structures",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "SpecialXPMultiplier": {
+   "label": "Special XP Multiplier",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "StructureDamageRepairCooldown": {
+   "label": "Structure Damage Repair Cooldown",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "SupplyCrateLootQualityMultiplier": {
+   "label": "Supply Crate Loot Quality Multiplier",
+   "category": "Loot & crafting",
+   "tier": "all",
+   "engineRange": [
+    1.0,
+    5.0
+   ]
+  },
+  "TamedDinoCharacterFoodDrainMultiplier": {
+   "label": "Tamed Dino Character Food Drain Multiplier",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "TamedDinoClassDamageMultipliers": {
+   "label": "Tamed Dino Class Damage Multipliers",
+   "category": "Taming",
+   "tier": "advanced"
+  },
+  "TamedDinoClassResistanceMultipliers": {
+   "label": "Tamed Dino Class Resistance Multipliers",
+   "category": "Taming",
+   "tier": "advanced"
+  },
+  "TamedDinoTorporDrainMultiplier": {
+   "label": "Tamed Dino Torpor Drain Multiplier",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "TribeSlotReuseCooldown": {
+   "label": "Tribe Slot Reuse Cooldown",
+   "category": "Players",
+   "tier": "all"
+  },
+  "UseCorpseLifeSpanMultiplier": {
+   "label": "Use Corpse Life Span Multiplier",
+   "category": "Server",
+   "tier": "all"
+  },
+  "WildDinoCharacterFoodDrainMultiplier": {
+   "label": "Wild Dino Character Food Drain Multiplier",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "WildDinoTorporDrainMultiplier": {
+   "label": "Wild Dino Torpor Drain Multiplier",
+   "category": "Taming",
+   "tier": "all"
+  },
+  "bHardLimitTurretsInRange": {
+   "label": "Hard Limit Turrets In Range",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "bLimitTurretsInRange": {
+   "label": "Limit Turrets In Range",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "LimitTurretsNum": {
+   "label": "Limit Turrets Num",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "LimitTurretsRange": {
+   "label": "Limit Turrets Range",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "AdjustableMutagenSpawnDelayMultiplier": {
+   "label": "Adjustable Mutagen Spawn Delay Multiplier",
+   "category": "Spawns",
+   "tier": "all"
+  },
+  "BaseHexagonRewardMultiplier": {
+   "label": "Base Hexagon Reward Multiplier",
+   "category": "World",
+   "tier": "all"
+  },
+  "bDisableHexagonStore": {
+   "label": "Disable Hexagon Store",
+   "category": "World",
+   "tier": "all"
+  },
+  "bDisableDefaultMapItemSets": {
+   "label": "Disable Default Map Item Sets",
+   "category": "Loot & crafting",
+   "tier": "all"
+  },
+  "bDisableGenesisMissions": {
+   "label": "Disable Genesis Missions",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bDisableWorldBuffs": {
+   "label": "Disable World Buffs",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bEnableWorldBuffScaling": {
+   "label": "Enable World Buff Scaling",
+   "category": "Server",
+   "tier": "all"
+  },
+  "bGenesisUseStructuresPreventionVolumes": {
+   "label": "Genesis Use Structures Prevention Volumes",
+   "category": "Structures",
+   "tier": "all"
+  },
+  "bHexStoreAllowOnlyEngramTradeOption": {
+   "label": "Hex Store Allow Only Engram Trade Option",
+   "category": "Engrams & progression",
+   "tier": "all"
+  },
+  "HexagonCostMultiplier": {
+   "label": "Hexagon Cost Multiplier",
+   "category": "World",
+   "tier": "all"
+  },
+  "MutagenLevelBoost[<Stat_ID>]": {
+   "label": "Mutagen Level Boost[<Stat ID>]",
+   "category": "Engrams & progression",
+   "tier": "advanced"
+  },
+  "MutagenLevelBoost_Bred[<Stat_ID>]": {
+   "label": "Mutagen Level Boost Bred[<Stat ID>]",
+   "category": "Engrams & progression",
+   "tier": "advanced"
+  },
+  "WorldBuffScalingEfficacy": {
+   "label": "World Buff Scaling Efficacy",
+   "category": "Server",
+   "tier": "all"
+  }
+ },
+ "launchFlags": {
+  "-ForceAllowCaveFlyers": {
+   "label": "Allow flyers in caves"
+  },
+  "-AllowFlyerSpeedLeveling": {
+   "label": "Allow flyer speed levelling"
+  },
+  "-NoBattlEye": {
+   "label": "Run without BattlEye"
+  },
+  "-servergamelog": {
+   "label": "Server admin game log"
+  },
+  "-NoTransferFromFiltering": {
+   "label": "Block transfers from unclustered servers"
+  },
+  "-EnableIdlePlayerKick": {
+   "label": "Kick idle players"
+  },
+  "-DisableRailgunPVP": {
+   "label": "Disable Tek Railgun in PvP"
+  },
+  "-pvedisallowtribewar": {
+   "label": "Disallow tribe wars in PvE"
+  },
+  "-structurememopts": {
+   "label": "Structure memory optimisations"
+  },
+  "-UseStructureStasisGrid": {
+   "label": "Structure stasis grid"
+  },
+  "-StasisKeepControllers": {
+   "label": "Keep AI controllers in stasis"
+  },
+  "-NoHangDetection": {
+   "label": "Disable start-up hang detection"
+  },
+  "-NoDinos": {
+   "label": "No wild creatures"
+  },
+  "-UseItemDupeCheck": {
+   "label": "Extra item dupe protection"
+  },
+  "-UseSecureSpawnRules": {
+   "label": "Secure spawn rules"
+  },
+  "-AutoDestroyStructures": {
+   "label": "Auto-destroy old structures"
+  },
+  "-DisableCustomFoldersInTributeInventories": {
+   "label": "No folders in tribute inventories"
+  }
+ }
+}

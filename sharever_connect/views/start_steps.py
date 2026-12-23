@@ -33,10 +33,9 @@ STEPS = (
     ("Loading the world", "ARK loads the map, the mods and the save, then opens its controls so Connect can "
                           "save and let friends in. This is usually the longest step, and the first start of a "
                           "world takes longest."),
-    ("Ready to join", "Your friends can join now: they press Join on this world in Sharever Connect."),
+    ("Ready to join", "Your friends can join now, from this world in Sharever Connect."),
 )
-TOTAL_TEXT = ("The first start on this PC takes longest. Connect learns how long each step takes here and shows "
-              "it next time.")
+TOTAL_TEXT = "The first start takes longest. After that, Connect knows how long each step takes on this PC."
 FILES, MODS, SETTINGS, SERVER, ANSWER, JOINABLE = range(len(STEPS))
 ASKING = "Asking sharever.app to start it…"
 KIND_STEPS = {"world.prepare": FILES, "world.applyConfig": SETTINGS, "world.start": SERVER}
@@ -47,6 +46,7 @@ _MOD_NUMBER = re.compile(r"\b(mod|Mod|Workshop item) ([0-9]{4,20})\b")
 
 
 STOPPABLE_KINDS = ("world.prepare", "world.start")
+CANCEL_LATER = "You can cancel as soon as this step is done."   # why Cancel start is off for a moment
 QUIET_HINT = ("ARK hasn’t made progress loading for 3 minutes. On some PCs ARK only loads when its window can "
               "show. Start again with the server window shown; Connect remembers it for this PC.")
 STOP_STARTING = ("The world hasn’t finished loading, so nobody has played and ARK hasn’t saved anything. Its "
@@ -282,7 +282,7 @@ class StartSteps:
         self.more = button("Details", self._details, "secondary")
         self.close = button("Close", self._close, "ghost")
         # Stop starting (0.4.8): at every step of a start, so a stuck start never has to be waited out.
-        self.stop = button("Stop starting…", self._stop, "secondary")
+        self.stop = button("Cancel start", self._stop, "secondary")
         self.stop.setToolTip("End this start. The world’s last save stays as it is.")
         actions.addWidget(self.stop)
         # 0.4.8: a hidden ARK that writes nothing for minutes: start it again the way a hand start worked.

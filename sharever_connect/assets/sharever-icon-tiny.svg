@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Sharever">
+<rect x="0" y="0" width="256" height="256" rx="56" fill="#0B0B0D"/>
+<g fill="none" stroke="#E5202E" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+<path d="M128 36 208 84 128 132 48 84z" fill="#E5202E" fill-opacity="0.30"/>
+<path d="M48 132 128 180 208 132" stroke="#F23A44"/>
+<path d="M48 180 128 228 208 180" stroke="#A8141F"/>
+</g>
+</svg>

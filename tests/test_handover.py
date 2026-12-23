@@ -748,6 +748,22 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(StaleHandoff):
             world_handoff.install_package(copy, package)  # the same seq again: no fork
 
+    def test_a_save_named_latest_never_replaces_a_newer_one_already_here(self):
+        """Handover safety (20 Dec): latest=True used to take any package, even one older (by host epoch)
+        than a save this PC had already taken in: a throwback. The newer one stays; the same one is fine."""
+        older = self.export()                                    # epoch 4
+        (self.world.directory / "TheIsland.ark").write_bytes(b"later" * 1000)
+        self.snapshot, _ = world_saves.take(self.world, "manual")
+        newer = world_handoff.export_package(self.world, self.snapshot, self.root / "out2", world_id=WORLD_ID,
+                                             host_epoch=5)
+        copy = World("b" * 32, "TheIsland", "Copy", str(self.root / "hosting"))
+        write_saves(copy, b"other")
+        world_handoff.install_package(copy, newer, latest=True)
+        with self.assertRaises(StaleHandoff):
+            world_handoff.install_package(copy, older, latest=True)
+        self.assertEqual((copy.directory / "TheIsland.ark").read_bytes(), b"later" * 1000)
+        world_handoff.install_package(copy, newer, latest=True)   # the same save again: nothing to refuse
+
     def test_an_interrupted_import_resumes_without_losing_either_copy(self):
         from unittest.mock import patch
         for content in (b"map-2", b"map-3"):

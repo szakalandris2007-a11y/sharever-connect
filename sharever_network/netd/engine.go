@@ -162,6 +162,9 @@ func NewEngine(cfg EngineConfig, priv Key, name string) (*Engine, error) {
 		return nil, fmt.Errorf("start network: %w", err)
 	}
 	e.tnet = tnet
+	if err := tuneTunnelTCP(tnet); err != nil {
+		cfg.Logf("%v", err)
+	}
 	e.bind = NewRelayBind(newInnerBind(), cfg.Relay, e.pub)
 	allow := func(k Key) bool {
 		if cfg.ForceRelay {

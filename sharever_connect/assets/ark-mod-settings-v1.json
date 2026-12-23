@@ -1,0 +1,1135 @@
+{
+  "schema": "sharever.ark-mod-settings",
+  "version": 1,
+  "game": "ARK: Survival Evolved (Steam)",
+  "updated": "2026-12-20",
+  "scope": "First round: the five mod sections of the Ragnarok + Primal Fear sample (21 fields). Other keys of these mods are only named under otherKnownKeys, not described.",
+  "howToRead": {
+    "status": {
+      "verified": "Section, key and value form were found in the mod author's own published text or on the mod's wiki page.",
+      "from_profile": "Only seen in an imported profile. Show and keep it, but give no default and no hint beyond the key name.",
+      "unverified": "No source found. Keep the line as text, never rewrite its form."
+    },
+    "checked": "Says where each part of a field comes from: 'source' = stated for this exact key in the cited source; 'source_asa_port' = stated by the same author for the same key name in the Survival Ascended port; 'partly' = the source confirms the topic, the exact wording was written for Connect; 'inferred' = from the key name only; 'profile' = taken from the sample profile; 'engine_rule' = general ARK behaviour, not stated by the mod; 'author_block' = the value in the block the author posted, not called a default there; 'documented' = the source names it as the default.",
+    "write": "Exact text to write. bool: write.true / write.false. int: digits only, no decimals. Rule for all fields: a line that already exists keeps the form it was read in (1 stays 1, True stays True, false stays false); write.* is used only for a new line.",
+    "invert": "true = the switch in the app shows the opposite of the key. Switch ON writes write.false, switch OFF writes write.true. Example: 'Allow vanilla Titans' off = DisableVanillaTitans=True.",
+    "default": "Present only where a source gives a value. default.baseline says whether the 'Changed' count may compare with it. It is false for every field in v1: no default was confirmed in a running game, so mod settings keep comparing with the profile or import they came from (plan section 13 point 7). Turning a field to true later is a data change only.",
+    "takesEffect": "next_start = read when the world starts. next_start_if_no_mod_save = read at start only while the mod's own settings save does not exist yet.",
+    "labels": "label and hint are the app's own wording in plain English. They are not quotes."
+  },
+  "readingNote": "Sources were read on 2026-12-20 through a page reader that works on stored copies (copyDate per source) and returns text partly paraphrased. Key names, sections and values were read as listed lines; the Teleporters block was read twice with the same result. Steam itself is not reachable from the planning workspace, so no value was checked on the live page or in a running game.",
+  "rules": [
+    "Never write a default the user did not set. A field that is not in the world's settings stays absent.",
+    "Profile values are not factory defaults.",
+    "Passwords, admin data, ports, paths and launch options are never part of a mod section entry."
+  ],
+  "sources": {
+    "tp-notes": {
+      "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/889745138",
+      "what": "Awesome Teleporters! change notes. Entry of 13 Aug 2020: 'In-game settings have been removed. Only INI is supported now.' followed by the full [AwesomeTeleporters] block (26 lines, 0/1 form). Entries of 1, 2 and 17 Aug 2020 and 7 Mar 2019 describe single options.",
+      "kind": "mod author, Steam Workshop change notes",
+      "copyDate": "2026-12-02"
+    },
+    "tp-asa": {
+      "url": "https://www.curseforge.com/projects/950914",
+      "what": "The same author's ARK: Survival Ascended port. Its 'INI Options' table gives a default and a description per key. Used ONLY for the meaning of keys that have the same name, and as a second witness for defaults. It is a different game build and writes True/False, so it is not a source for the write form.",
+      "kind": "mod author, other game version",
+      "copyDate": "2026-12-20"
+    },
+    "sg-page": {
+      "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1404697612",
+      "what": "Awesome SpyGlass! description: [AwesomeSpyGlass] block with 11 keys, all True; INI is read only while the mod's own settings save does not exist; 'In game settings override INI.'",
+      "kind": "mod author, Steam Workshop description",
+      "copyDate": "2026-12-20"
+    },
+    "sg-notes": {
+      "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/1404697612",
+      "what": "Awesome SpyGlass! change notes: 6 Sep 2018 INI settings added back, 3 and 10 May 2020 outline changes, 1 Jul 2020 admin settings access.",
+      "kind": "mod author, Steam Workshop change notes",
+      "copyDate": "2026-12-09"
+    },
+    "ds-wiki": {
+      "url": "https://ark.wiki.gg/wiki/Mod:Dino_Storage_v2",
+      "what": "Dino Storage v2 wiki page, configuration tables: all settings go under [DinoStorage2] in gameusersettings.ini, server offline while editing; EnableEggGeneration default False; automation options only make the in-game toggle available.",
+      "kind": "ARK wiki page of the mod",
+      "copyDate": "2026-12-13"
+    },
+    "ae-page": {
+      "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1428596566",
+      "what": "Auto Engrams! description: '[AutoEngrams] ForceUnlock=True', force unlock of engrams a player normally cannot unlock (Tek, boss rewards), applied once the player is max level.",
+      "kind": "mod author, Steam Workshop description",
+      "copyDate": "2026-12-09"
+    },
+    "ae-notes": {
+      "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/1428596566",
+      "what": "Auto Engrams! change notes, 2 Jul 2020: force unlock now happens only at max level.",
+      "kind": "mod author, Steam Workshop change notes",
+      "copyDate": "2026-12-04"
+    },
+    "pf-page": {
+      "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1681125667",
+      "what": "Primal Fear Extinction Expansion description: adds vanilla Extinction creatures, vanilla Corrupted creatures and vanilla Titans to maps without Extinction spawners; 'INI CODES BELOW' block with the three keys, all 'false' (lower case); Primal Fear (839162288) is required.",
+      "kind": "mod author, Steam Workshop description",
+      "copyDate": "2026-09-22"
+    },
+    "pf-notes": {
+      "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/1681125667",
+      "what": "Primal Fear Extinction Expansion change notes, 12 Mar 2019: the three INI keys introduced under [PrimalFearExtinctionExpansion].",
+      "kind": "mod author, Steam Workshop change notes",
+      "copyDate": "2026-11-15"
+    }
+  },
+  "mods": {
+    "1681125667": {
+      "workshopId": "1681125667",
+      "name": "Primal Fear Extinction Expansion",
+      "section": "PrimalFearExtinctionExpansion",
+      "requires": [
+        {
+          "workshopId": "839162288",
+          "name": "Primal Fear",
+          "basis": "source",
+          "source": "pf-page"
+        }
+      ],
+      "loadOrderRule": {
+        "text": "Primal Fear is the first active mod; this expansion comes after it.",
+        "basis": "plan rule, the mod page states no load order"
+      },
+      "inGameNote": null,
+      "notes": [
+        {
+          "text": "The page writes the values in lower case (false); the sample profile uses True/False. The engine reads both, so keep the form found in the file.",
+          "basis": "form: source + profile; engine reading both: engine_rule"
+        },
+        {
+          "text": "Whether creatures already in the world disappear after a group is switched off is not stated. The app must not start a wild creature wipe.",
+          "basis": "unverified"
+        }
+      ],
+      "otherKnownKeys": [],
+      "settings": [
+        {
+          "key": "DisableVanillaExtinctionDinos",
+          "file": "GameUserSettings.ini",
+          "section": "PrimalFearExtinctionExpansion",
+          "type": "bool",
+          "write": {
+            "true": "True",
+            "false": "False"
+          },
+          "invert": true,
+          "label": "Allow vanilla Extinction creatures",
+          "hint": "The normal Extinction creatures this mod adds to maps that don't have them.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": false,
+            "written": "False",
+            "status": "author_block",
+            "baseline": false,
+            "source": "pf-page",
+            "secondWitness": null,
+            "note": "The author's block shows 'false' for all three; the page does not call it the default."
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "pf-page",
+            "pf-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "profile",
+            "file": "profile",
+            "meaning": "partly",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "DisableVanillaCorruptedDinos",
+          "file": "GameUserSettings.ini",
+          "section": "PrimalFearExtinctionExpansion",
+          "type": "bool",
+          "write": {
+            "true": "True",
+            "false": "False"
+          },
+          "invert": true,
+          "label": "Allow vanilla Corrupted creatures",
+          "hint": "The normal Corrupted creatures this mod adds to maps that don't have them.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": false,
+            "written": "False",
+            "status": "author_block",
+            "baseline": false,
+            "source": "pf-page",
+            "secondWitness": null,
+            "note": "The author's block shows 'false' for all three; the page does not call it the default."
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "pf-page",
+            "pf-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "profile",
+            "file": "profile",
+            "meaning": "partly",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "DisableVanillaTitans",
+          "file": "GameUserSettings.ini",
+          "section": "PrimalFearExtinctionExpansion",
+          "type": "bool",
+          "write": {
+            "true": "True",
+            "false": "False"
+          },
+          "invert": true,
+          "label": "Allow vanilla Titans",
+          "hint": "The normal Titans this mod adds to maps that don't have them.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": false,
+            "written": "False",
+            "status": "author_block",
+            "baseline": false,
+            "source": "pf-page",
+            "secondWitness": null,
+            "note": "The author's block shows 'false' for all three; the page does not call it the default."
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "pf-page",
+            "pf-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "profile",
+            "file": "profile",
+            "meaning": "partly",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        }
+      ]
+    },
+    "1404697612": {
+      "workshopId": "1404697612",
+      "name": "Awesome SpyGlass!",
+      "section": "AwesomeSpyGlass",
+      "requires": [],
+      "inGameNote": "After the first start this mod keeps its settings in its own save. Change this in the game, in the SpyGlass admin settings.",
+      "modSave": {
+        "file": "ShooterGame/Saved/SaveGames/AwesomeSpyGlassServerSettingsV2.sav",
+        "basis": "source",
+        "source": "sg-page",
+        "behaviour": "The mod creates this file from the INI values when it does not exist. After that the INI is ignored until the file is deleted; settings changed in the game are stored there and win over the INI."
+      },
+      "notes": [
+        {
+          "text": "Writing AllowOutline to the INI changes nothing in a world that has already run with this mod. The app should say so with inGameNote and must not delete the mod's save on its own.",
+          "basis": "source for the behaviour; the 'must not delete' part is a plan recommendation"
+        },
+        {
+          "text": "Open for the Connect build: whether SaveGames/AwesomeSpyGlassServerSettingsV2.sav travels with the world's save on a host handover. If it does not, the next host builds it from the INI, so the two hosts can differ.",
+          "basis": "open question"
+        }
+      ],
+      "otherKnownKeys": [
+        "AllowGPS",
+        "AllowCrosshair",
+        "AllowFoodList",
+        "AllowBuffList",
+        "AllowItemList",
+        "AllowPlayerTargeting",
+        "AllowStructureTargeting",
+        "AllowCrateTargeting",
+        "AllowLootTargeting",
+        "AllowEggTargeting"
+      ],
+      "settings": [
+        {
+          "key": "AllowOutline",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeSpyGlass",
+          "type": "bool",
+          "write": {
+            "true": "True",
+            "false": "False"
+          },
+          "label": "Target outline",
+          "hint": "Players may switch on the outline around what they look at through the spyglass.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "True",
+            "status": "documented",
+            "baseline": false,
+            "source": "sg-page",
+            "secondWitness": null,
+            "note": "The page: without a settings save the mod uses 'default of everything enabled'; its block lists AllowOutline=True."
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start_if_no_mod_save",
+            "basis": "source",
+            "note": "Read at start only while the mod's settings save does not exist. Later changes are made in the game."
+          },
+          "sources": [
+            "sg-page",
+            "sg-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "partly",
+            "default": "documented",
+            "range": "n/a",
+            "effect": "source"
+          }
+        }
+      ]
+    },
+    "1609138312": {
+      "workshopId": "1609138312",
+      "name": "Dino Storage v2",
+      "section": "DinoStorage2",
+      "requires": [],
+      "inGameNote": "This only allows egg generation. Switch it on in the Soul Terminal in the game too.",
+      "notes": [
+        {
+          "text": "The wiki: automation is on by default only in single player; on a server every automation option defaults to False.",
+          "basis": "source"
+        },
+        {
+          "text": "EnableAllGeneration=True switches on every option with 'generation' in its name, egg generation included. If a profile carries it, show EnableEggGeneration as covered by it.",
+          "basis": "source"
+        },
+        {
+          "text": "The wiki: the server must be offline while the file is edited. Connect only writes while the world is stopped, which matches.",
+          "basis": "source"
+        }
+      ],
+      "otherKnownKeys": [
+        "EnableAllGeneration",
+        "EnableFertEggCollection",
+        "EnableIncubation",
+        "IncubationMultiplier",
+        "OviBonusMultiplier",
+        "TerminalEggMultiplier",
+        "TerminalCheckInterval"
+      ],
+      "otherKnownKeysNote": "Egg-related keys only; the wiki lists many more.",
+      "settings": [
+        {
+          "key": "EnableEggGeneration",
+          "file": "GameUserSettings.ini",
+          "section": "DinoStorage2",
+          "type": "bool",
+          "write": {
+            "true": "True",
+            "false": "False"
+          },
+          "label": "Egg generation in Soul Terminals",
+          "hint": "Soul Terminals can produce unfertilized eggs. A male and a female of the same kind must be in the terminal.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": false,
+            "written": "False",
+            "status": "documented",
+            "baseline": false,
+            "source": "ds-wiki",
+            "secondWitness": null
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "source",
+            "note": "The start only makes the option available. Egg generation runs once it is also switched on in the Soul Terminal."
+          },
+          "sources": [
+            "ds-wiki"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "source",
+            "meaning": "source",
+            "default": "documented",
+            "range": "n/a",
+            "effect": "source"
+          }
+        }
+      ]
+    },
+    "1428596566": {
+      "workshopId": "1428596566",
+      "name": "Auto Engrams!",
+      "section": "AutoEngrams",
+      "requires": [],
+      "inGameNote": null,
+      "notes": [
+        {
+          "text": "The page shows only 'ForceUnlock=True' as the way to switch the option on and names no default. Off is implied, not stated, so default is null.",
+          "basis": "source"
+        }
+      ],
+      "otherKnownKeys": [],
+      "settings": [
+        {
+          "key": "ForceUnlock",
+          "file": "GameUserSettings.ini",
+          "section": "AutoEngrams",
+          "type": "bool",
+          "write": {
+            "true": "True",
+            "false": "False"
+          },
+          "label": "Unlock Tek and boss engrams at max level",
+          "hint": "At max level, players also get engrams they normally can't learn, such as Tek engrams and boss rewards.",
+          "unit": null,
+          "range": null,
+          "default": null,
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule",
+            "note": "For each player the unlock happens when that player reaches max level."
+          },
+          "sources": [
+            "ae-page",
+            "ae-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source",
+            "default": "none",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        }
+      ]
+    },
+    "889745138": {
+      "workshopId": "889745138",
+      "name": "Awesome Teleporters!",
+      "section": "AwesomeTeleporters",
+      "requires": [],
+      "inGameNote": null,
+      "notes": [
+        {
+          "text": "This mod writes switches as 1 and 0. Never turn them into True/False.",
+          "basis": "source"
+        },
+        {
+          "text": "Since 13 Aug 2020 the mod has no in-game settings; the INI is the only place.",
+          "basis": "source"
+        },
+        {
+          "text": "Whether the three cooldowns accept decimals is not stated. Write whole numbers.",
+          "basis": "unverified"
+        },
+        {
+          "text": "No upper limit is stated for any number. softMax is only a suggestion for the input field.",
+          "basis": "unverified"
+        },
+        {
+          "text": "Defaults are the values of the author's block of 13 Aug 2020. For twelve keys the author's Survival Ascended port documents the same default (secondWitness).",
+          "basis": "source"
+        }
+      ],
+      "otherKnownKeys": [
+        "AllowTeleportersOnSaddles",
+        "RemoteUsesDurability",
+        "CorpseRequiresRemote",
+        "DropInventoryOnUpload",
+        "UploadedDinosLayEggs",
+        "MaxDinoUploadsPerTribe",
+        "CheckTameLimitBeforeDownloading",
+        "AdminsSeeAllTeleporters",
+        "MaxCharactersPerTeleport",
+        "EnemyFoundationPreventionRange",
+        "AllowPlacingOnWalls"
+      ],
+      "settings": [
+        {
+          "key": "AllowLastRemoteLocation",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Return to last remote spot",
+          "hint": "The place a player last left with the remote stays as a destination. Only the newest one is kept.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "AllowTeleportingToPlayers",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Teleport to players",
+          "hint": "Friendly players can be picked as a destination.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "AllowTeleportingWildDinos",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Teleport wild creatures",
+          "hint": "Wild creatures in the bubble are teleported too, not only carried ones.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": false,
+            "written": "0",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "TeleportSameTeamOnly",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Own tribe only",
+          "hint": "Only the tribe's own players and creatures are teleported. When off, enemy creatures with a rider go too.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": null
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "partly",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "TeleportersRequirePower",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Teleporters need power",
+          "hint": "Teleporters only work while they are powered.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": false,
+            "written": "0",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "MaxTeleportersPerTribe",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "int",
+          "write": {
+            "format": "integer"
+          },
+          "label": "Teleporters per tribe",
+          "hint": "Most teleporters one tribe can place. 0 means no limit. Admins are not limited.",
+          "unit": "teleporters",
+          "range": {
+            "min": 0,
+            "max": null,
+            "zeroMeans": "no limit",
+            "softMax": 100,
+            "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+          },
+          "default": {
+            "value": 0,
+            "written": "0",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source",
+            "default": "author_block",
+            "range": "partly",
+            "unit": "source",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "AllowTeleportingToObelisks",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Teleport to obelisks",
+          "hint": "Obelisks are destinations for everyone.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "TeleportCooldown",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "int",
+          "write": {
+            "format": "integer"
+          },
+          "label": "Teleport cooldown",
+          "hint": "Seconds a player waits before making another teleport bubble. 0 means no wait.",
+          "unit": "seconds",
+          "range": {
+            "min": 0,
+            "max": null,
+            "zeroMeans": "no wait",
+            "softMax": 3600,
+            "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+          },
+          "default": {
+            "value": 0,
+            "written": "0",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "partly",
+            "unit": "source",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "AllowTeleportingInPreventionZones",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Teleport in caves and no-build zones",
+          "hint": "Allows teleporting in places where building is blocked, such as caves.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": null
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "inferred",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "AllowCorpseFinder",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Corpse finder",
+          "hint": "Teleporters can bring back the items from a player's corpse.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "AllowFindDinos",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Find creatures",
+          "hint": "Players can bring back their creatures that carry a Dino Tracker.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "FindDinoCooldown",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "int",
+          "write": {
+            "format": "integer"
+          },
+          "label": "Find creatures cooldown",
+          "hint": "How long a player waits before bringing creatures back again. 0 means no wait.",
+          "unit": "seconds",
+          "range": {
+            "min": 0,
+            "max": null,
+            "zeroMeans": "no wait",
+            "softMax": 3600,
+            "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+          },
+          "default": {
+            "value": 0,
+            "written": "0",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [
+            {
+              "key": "AllowFindDinos",
+              "is": true,
+              "basis": "inferred"
+            }
+          ],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "partly",
+            "unit": "inferred",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "AllowDinoUploads",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Creature uploads",
+          "hint": "Creatures can be uploaded into a teleporter and downloaded again.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": null
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "partly",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "CombatCooldown",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "int",
+          "write": {
+            "format": "integer"
+          },
+          "label": "Combat cooldown",
+          "hint": "Seconds players and creatures wait after taking or dealing damage before they can teleport. 0 means no wait.",
+          "unit": "seconds",
+          "range": {
+            "min": 0,
+            "max": null,
+            "zeroMeans": "no wait",
+            "softMax": 3600,
+            "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+          },
+          "default": {
+            "value": 0,
+            "written": "0",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source_asa_port",
+            "default": "author_block",
+            "range": "partly",
+            "unit": "source",
+            "effect": "engine_rule"
+          }
+        },
+        {
+          "key": "TeleportersAreTransmitters",
+          "file": "GameUserSettings.ini",
+          "section": "AwesomeTeleporters",
+          "type": "bool",
+          "write": {
+            "true": "1",
+            "false": "0"
+          },
+          "label": "Teleporters work as transmitters",
+          "hint": "A teleporter's inventory works like a Tek Transmitter.",
+          "unit": null,
+          "range": null,
+          "default": {
+            "value": true,
+            "written": "1",
+            "status": "author_block",
+            "baseline": false,
+            "source": "tp-notes",
+            "secondWitness": "tp-asa"
+          },
+          "dependsOn": [],
+          "takesEffect": {
+            "when": "next_start",
+            "basis": "engine_rule"
+          },
+          "sources": [
+            "tp-notes",
+            "tp-asa"
+          ],
+          "status": "verified",
+          "checked": {
+            "key": "source",
+            "form": "source",
+            "file": "profile",
+            "meaning": "source",
+            "default": "author_block",
+            "range": "n/a",
+            "effect": "engine_rule"
+          }
+        }
+      ]
+    }
+  }
+}

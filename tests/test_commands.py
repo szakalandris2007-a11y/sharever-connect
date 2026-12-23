@@ -159,6 +159,23 @@ class Commands(unittest.TestCase):
         self.assertIn("doesn’t know yet", rejected["detail"])
         self.assertFalse(self.started)
 
+    def test_engram_lines_the_host_cant_apply_are_named_plainly_to_the_owner(self):
+        # build26 review: bad engram points per level refused the whole start as "Connect didn’t understand
+        # that request". The world's owner reads what to fix instead; nothing is dispatched or written.
+        mode = "[/script/shootergame.shootergamemode]\n"
+        data = {"game": "ark_se", "mapId": "TheIsland", "hostEpoch": 1,
+                "catalogVersion": CATALOG["catalogVersion"], "settings": {}, "iniOverrides": "",
+                "gameIniOverrides": mode + "OverridePlayerLevelEngramPoints=8\nOverridePlayerLevelEngramPoints=1000\n",
+                "mods": [], "activeMods": [], "launch": {}}
+        self.heartbeat()
+        self.reply("claim", envelope("world.applyConfig", payload=data))
+        self.worker.tick()
+        rejected = self.reply("result", {"ok": True, "late": False})
+        self.assertEqual(rejected["state"], "rejected")
+        self.assertEqual(rejected["detail"], "Engram points per level: use up to 200 lines of whole numbers from "
+                                             "0 to 999 in Game.ini.")
+        self.assertFalse(self.started)
+
     def test_delayed_and_unknown_commands_have_no_side_effects(self):
         for index, data in enumerate((envelope(expiry=0), envelope("world.other", idem="try-2"))):
             with self.subTest(index=index):
@@ -437,8 +454,8 @@ class FailureDetail(unittest.TestCase):
 
         self.assertEqual(failure_detail(PrepareError("This world’s mods aren’t ready yet. Start the world again so Connect can download them.")),
                          "This world’s mods aren’t ready yet. Start the world again so Connect can download them.")
-        scrubbed = failure_detail(PrepareError(r"GameUserSettings.ini changed in C:\Users\Alex\x while 10.0.0.7 watched"))
-        self.assertNotIn("Alex", scrubbed)
+        scrubbed = failure_detail(PrepareError(r"GameUserSettings.ini changed in C:\Users\Kestrel\x while 10.0.0.7 watched"))
+        self.assertNotIn("Kestrel", scrubbed)
         self.assertNotIn("10.0.0.7", scrubbed)
         self.assertLessEqual(len(failure_detail(PrepareError("x" * 900))), 300)
         for other in (OSError(r"disk C:\secret"), ValueError("bad"), PrepareCancelled("stop"), PrepareError("")):

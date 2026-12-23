@@ -1,12 +1,34 @@
 # Sharever Connect
 
-Sharever Connect is the Windows companion for Sharever Community Edition. The web app owns accounts, permissions, desired world configuration and command authorization. Connect runs approved game operations and keeps world data on authorized PCs. ARK: Survival Evolved is the first adapter.
+Sharever Connect is the Windows app behind [Sharever](https://sharever.app): friends host persistent
+game worlds on their own PCs instead of renting a server. ARK: Survival Evolved is the first
+supported game.
 
-Connect provides the native Windows shell, local preferences, diagnostics, tray lifecycle and device authorization. Friends and Worlds open Sharever in the browser. The device client uses the pinned Connect v2.2 contract at `https://sharever.app/api/public/connect/v1/`.
+You sign in, make worlds, change their settings and mods, and manage friends and crews in Connect. It
+prepares the game's dedicated server on your PC, starts, saves and stops worlds, and hands a world over
+to another friend's PC when needed.
+Sharever Network (`sharever_network/`) gives the crew a private encrypted LAN, so the world shows up
+in the game's LAN list without any router setup.
 
-## Run on Windows
+This repository contains the Windows app and the network engine. The Sharever website, its database
+and its APIs are a separate service and are not part of this repository. Connect talks to it only
+through the device contract in [`contracts/connect-contract.v2.json`](contracts/connect-contract.v2.json).
 
-From the repository root with Python 3.12:
+## What's here
+
+| Path | What it is |
+| --- | --- |
+| `sharever_connect/` | The Windows app (Python 3.12, PySide6 / Qt 6) |
+| `sharever_network/` | Sharever Network: the Go engine `sharever-netd` (WireGuard + Wintun) and its Python supervisor |
+| `contracts/` | The pinned device contract and the ARK settings catalog |
+| `packaging/` | The installer build (`build.ps1`), PyInstaller entry point, MSI generator and third-party license texts |
+| `scripts/` | The release gate and the generators for icons, catalogs and error texts |
+| `tests/` | The Connect test suite |
+| `docs/` | Design notes: device authorization, server preparation, hosting, ARK Studio, admin commands |
+
+## Run from source
+
+Windows 10 or 11 x64 and Python 3.12:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -14,26 +36,47 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m sharever_connect
 ```
 
-Use the corresponding `pythonw.exe` to launch without a console. Preferences and redacted diagnostic events live under `%LOCALAPPDATA%\Sharever\Connect`. Use Tab and Space to navigate controls, or Ctrl+1 through Ctrl+5 to switch views. The Windows notification-area menu reopens or exits Connect.
+Sign in with email or Google in the app; that links this PC to your account. Your linked PCs are
+under **Settings > Account**.
+Preferences and redacted diagnostics live under `%LOCALAPPDATA%\Sharever\Connect`.
 
-Open **Settings → Link this PC**, then open Sharever Devices and approve the displayed code in your browser. The app checks in while it is running, including when minimized to the notification area. To revoke access, remove this PC from [Sharever Devices](https://sharever.app/app/devices).
-
-**Worlds → On this PC** discovers local Steam and ARK installations. Choose **Prepare ARK SE** only if you intend to host. Connect asks for approval before downloading into its managed folder. Joining someone else’s world requires only your game client.
-
-After preparation, **Worlds → Local worlds** lets you start a local ARK SE world, see when it is ready, and save or stop it. Connect can stay in the notification area while the world runs.
-
-Run the test suite in an interactive Windows desktop session:
+## Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest -v
+$env:QT_QPA_PLATFORM = "offscreen"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
 
-## Project references
+The frame-timing tests are budgeted for a 240 Hz PC and can fail on a slower one. `scripts/release_gate.py` runs
+everything a release needs: the version, the contract, this suite and the engine's tests.
 
-- [Phase 01 Windows verification and screenshots](docs/phase-01/README.md)
-- [Device authorization and recovery](docs/device-authorization.md)
-- [Windows game discovery and server preparation](docs/server-preparation.md)
-- [Local ARK hosting, save and recovery](docs/local-ark-hosting.md)
-- [ARK Studio configuration and Workshop execution](docs/ark-studio.md)
-- [Windows stack decision and acceptance gates](docs/windows-stack.md)
-- [Pinned upstream contract](contracts/connect-contract.v2.json)
+The network engine has its own Go tests (Go 1.26 or later):
+
+```powershell
+cd sharever_network\netd
+go test ./...
+```
+
+## Build the installer
+
+See [`packaging/BUILD.md`](packaging/BUILD.md): the engine `sharever-netd.exe`, the PyInstaller bundle and the
+per-user MSI.
+
+## License
+
+Sharever Connect and Sharever Network are free software: you can redistribute them and/or modify
+them under the terms of the GNU General Public License, version 3 (GPL-3.0), as published by the Free
+Software Foundation. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+Sharever's own map and hero pictures are the exception: they are not covered by the GPL (see `NOTICE`).
+
+Third-party components keep their own licenses; the texts are in
+[`packaging/Third-party licenses`](packaging/Third-party%20licenses/).
+
+"Sharever" and the Sharever mark identify the official project. ARK: Survival Evolved is a trademark
+of its respective owner. This project is not affiliated with or endorsed by Studio Wildcard, and it
+contains no game files or game artwork.
+
+## Security
+
+Please report vulnerabilities privately: open the repository's **Security** tab on GitHub and choose
+**Report a vulnerability**.

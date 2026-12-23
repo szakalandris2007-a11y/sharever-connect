@@ -1,0 +1,17 @@
+Sharever Connect
+Copyright (C) 2026 Sharever
+
+Sharever Connect is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, version 3 (GPL-3.0), as in
+the LICENSE file, except the artwork listed in THIRD_PARTY_NOTICES.md. It comes WITHOUT ANY WARRANTY;
+see the LICENSE file for details.
+
+That artwork is the map pictures and the hero pictures, Sharever's own. They are not covered by the GPL.
+You may pass them on unchanged as part of Sharever Connect; all other rights are reserved.
+
+Source code: https://github.com/szakalandris2007-a11y/sharever-connect
+
+Sharever Connect is built with third-party software under its own licenses (Qt and Qt for Python
+under the GNU LGPL-3.0, Python, PyInstaller, WireGuard-go, Go, Geist, Phosphor Icons and others).
+Their license texts are in "packaging/Third-party licenses" here, and in the "Third-party licenses"
+folder of every installed copy (Settings > About > Open-source licenses).

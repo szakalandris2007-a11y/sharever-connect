@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from sharever_connect.ark_local_protocol import ObservationError, parse_mod_rules
 from sharever_connect.ark_studio import RuntimeMods, Start, StudioEngine, _digest
-from sharever_connect.ark_studio_config import CATALOG, Configuration, Preparation, Scope, Ini, decode_ini, overlay, render
+from sharever_connect.ark_studio_config import CATALOG, Configuration, Preparation, Scope, Ini, decode_ini, overlay, render, row_class
 from sharever_connect.ark_workshop import Workshop, unpack_asset
 from sharever_connect.ark_worlds import World, own_world_directory, write_record
 from sharever_connect.device_protocol import decode_reply, encode_request
@@ -78,6 +78,33 @@ class IniTests(unittest.TestCase):
         self.assertEqual(once, twice)
         self.assertTrue(twice.startswith(baseline))
         self.assertEqual(twice.count(b"ConfigOverrideItemMaxQuantity="), 2)
+
+    def test_class_rows_replace_by_class_and_keep_the_rest(self):
+        """20 Dec review: a PC's Wood=3.0 row and a profile's Wood=2.0 + Stone=2.0 gave Wood twice."""
+        key = "HarvestResourceItemAmountClassMultipliers"
+        baseline = ("[/script/shootergame.shootergamemode]\n; my note\nXPMultiplier=2\n"
+                    f'{key}=(ClassName="PrimalItemResource_Wood_C",Multiplier=3.0)\n'
+                    f'{key}=(ClassName="PrimalItemResource_Metal_C",Multiplier=4.0)\n'
+                    "[Other]\nKey=A\n").encode()
+        classes = ["Wood", "Stone", "Thatch", "Fiber", "Flint", "Obsidian", "Crystal", "Oil", "Pearl", "Silica"]
+        raw = "[/script/shootergame.shootergamemode]\n" + "".join(
+            f'{key}=(ClassName="PrimalItemResource_{name}_C",Multiplier=2.0)\n' for name in classes)
+        rendered = render("", raw, {}, ())[1]
+        once, changes = overlay(baseline, rendered, (), settings_file=False)
+        text = once.decode()
+        rows = [line for line in text.splitlines() if line.startswith(key)]
+        self.assertEqual(len(rows), 11, "ten classes from the profile plus the PC's own Metal row")
+        self.assertEqual(sum("_Wood_C" in row for row in rows), 1)
+        self.assertIn('ClassName="PrimalItemResource_Wood_C",Multiplier=2.0', text)
+        self.assertIn('ClassName="PrimalItemResource_Metal_C",Multiplier=4.0', text)
+        self.assertIn("; my note", text)
+        self.assertIn("XPMultiplier=2", text)
+        self.assertIn("[Other]\nKey=A", text)
+        twice, _ = overlay(once, rendered, changes, settings_file=False)
+        self.assertEqual(once, twice, "the same profile again changes nothing")
+        self.assertEqual(row_class(f'(ClassName="PrimalItemResource_Wood_C",Multiplier=2.0)'),
+                         ("classname", "primalitemresource_wood_c"))
+        self.assertIsNone(row_class("(Multiplier=2.0)"))
 
     def test_rejects_claims_that_could_overwrite_protected_values_or_mismatch(self):
         for bad in (" +ServerAdminPassword=value", "RconPort=11222", ".ActiveMods=12345", "QueryPort=30001",
@@ -239,6 +266,34 @@ class WorkshopTests(unittest.TestCase):
         workshop.recover()
         self.assertEqual((content / "old.uasset").read_bytes(), b"old")
         self.assertEqual(descriptor.read_bytes(), b"owned descriptor")
+        self.assertFalse(workshop.intent.exists())
+
+    @unittest.skipUnless(os.name == "nt", "a file open elsewhere holds its folder only on Windows")
+    def test_a_mod_folder_another_program_holds_for_a_moment(self):
+        """23 Dec: one PermissionError while undoing a half-installed mod stopped a whole mod download."""
+        from threading import Timer
+        root = Path(self.enterContext(TemporaryDirectory()))
+        state = root / "studio"
+        state.mkdir()
+        workshop = Workshop(root, state)
+        content, _descriptor = workshop._targets(MOD_A)
+        content.mkdir(parents=True)
+        (content / "new.uasset").write_bytes(b"new")
+        job = "mod-txn-" + "0" * 32
+        backup = state / job / "backup" / "0"
+        backup.mkdir(parents=True)
+        (backup / "old.uasset").write_bytes(b"old")
+        write_record(workshop.intent, {"job": job, "id": MOD_A, "had": [True, False]})
+        held = (content / "new.uasset").open("rb")   # as a virus scan does
+        with patch("sharever_connect.preparation_io.time.sleep"), self.assertRaisesRegex(PrepareError, "Close ARK"):
+            workshop.recover()                       # never let go: plain words, and nothing is lost
+        self.assertTrue(workshop.intent.exists())
+        self.assertEqual((content / "new.uasset").read_bytes(), b"new")
+        release = Timer(0.3, held.close)
+        release.start()
+        self.addCleanup(release.join)
+        workshop.recover()                           # let go after a moment: it just works
+        self.assertEqual((content / "old.uasset").read_bytes(), b"old")
         self.assertFalse(workshop.intent.exists())
 
     def installed_mod(self):

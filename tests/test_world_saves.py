@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -121,6 +122,48 @@ class SnapshotTests(Base):
         data["world"] = "b" * 32
         manifest.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(world_saves.snapshots(self.world), [])
+
+    def test_a_listed_snapshot_is_not_parsed_again_but_a_changed_manifest_is(self):
+        snapshot, _ = world_saves.take(self.world, "manual")
+        self.assertEqual([s.seq for s in world_saves.snapshots(self.world)], [1])
+        with patch.object(world_saves.json, "loads", side_effect=AssertionError("parsed again")):
+            self.assertEqual([s.seq for s in world_saves.snapshots(self.world)], [1])
+        manifest = snapshot.path / "manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["world"] = "b" * 32
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(world_saves.snapshots(self.world), [])
+
+    def test_a_manifest_changed_in_size_or_time_alone_is_read_and_checked_again(self):
+        import os
+        snapshot, _ = world_saves.take(self.world, "manual")
+        manifest = snapshot.path / "manifest.json"
+        self.assertEqual(len(world_saves.snapshots(self.world)), 1)
+        original = manifest.read_bytes()
+        info = manifest.stat()
+        data = json.loads(original)
+        # Same size, new time: a tampered field of equal length.
+        data["world"] = "b" * 32
+        tampered = json.dumps(data).encode()
+        tampered = tampered + b" " * (len(original) - len(tampered)) if len(tampered) < len(original) else tampered
+        manifest.write_bytes(tampered[:len(original)] if len(tampered) > len(original) else tampered)
+        os.utime(manifest, ns=(info.st_atime_ns, info.st_mtime_ns + 10_000_000))
+        self.assertEqual(manifest.stat().st_size, info.st_size)
+        self.assertEqual(world_saves.snapshots(self.world), [])
+        # Same time, new size.
+        manifest.write_bytes(original + b" ")
+        os.utime(manifest, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertEqual(manifest.stat().st_mtime_ns, info.st_mtime_ns)
+        with patch.object(world_saves.json, "loads", wraps=world_saves.json.loads) as loads:
+            self.assertEqual([s.seq for s in world_saves.snapshots(self.world)], [1])
+            self.assertEqual(loads.call_count, 1, "read again")
+
+    def test_a_damaged_save_file_is_still_refused_when_restored(self):
+        snapshot, _ = world_saves.take(self.world, "manual")
+        world_saves.snapshots(self.world)   # its manifest is now known
+        (snapshot.path / "TheIsland.ark").write_bytes(b"map-XX")   # same size, other bytes
+        with self.assertRaises(Exception):
+            world_saves.verify(snapshot)
 
 
 def fake(seq, reason, created, size=1):
@@ -390,6 +433,45 @@ class AutomaticSaveTests(Base):
             self.host._automatic(self.run, self.world)
         self.assertIn("automatic save", self.host.save_notice)
         self.assertEqual(self.host.next_auto_save, 10.0 + 10 * 60)
+
+    def tick(self, *times):
+        clock = iter(times)
+        with patch("sharever_connect.ark_hosting.time.monotonic", lambda: next(clock)):
+            for _ in times:
+                self.host._automatic(self.run, self.world)
+
+    def test_a_players_own_file_alone_makes_no_copy_of_the_world(self):
+        self.host.next_auto_save = 10_000.0
+        self.tick(1.0, 5.0)
+        self.assertEqual(len(world_saves.snapshots(self.world)), 1)
+        for turn in range(5):
+            self.write("76561190000000001.arkprofile", b"player" + bytes([turn]) * (turn + 1))
+            self.tick(10.0 + turn * 20, 20.0 + turn * 20)
+        self.assertEqual(len(world_saves.snapshots(self.world)), 1)
+        self.write("TheIsland.ark", b"map-newer")
+        self.tick(200.0, 210.0)
+        newest = world_saves.snapshots(self.world)[-1]
+        self.assertEqual(len(world_saves.snapshots(self.world)), 2)
+        self.assertTrue(any(name.endswith(".arkprofile") for name, *_ in newest.files))   # it goes with the next one
+
+    def test_a_players_own_file_after_the_last_copy_is_no_save_on_exit(self):
+        self.host.next_auto_save = 10_000.0
+        self.tick(1.0, 5.0)
+        self.write("76561190000000001.arkprofile", b"player-later")
+        self.assertIsNone(self.host._saved_on_exit(self.world, self.run))
+        self.write("TheIsland.ark", b"map-at-the-end")
+        self.assertIsNotNone(self.host._saved_on_exit(self.world, self.run))
+
+    def test_a_timed_save_says_so_in_the_log(self):
+        saved = (("TheIsland.ark", 9, 99, 1),)
+        for result, copy, words in (({"return_value": (self.run, saved)}, True, "Timed save done"),
+                                    ({"return_value": (self.run, saved)}, False, "no copy could be kept"),
+                                    ({"side_effect": PrepareError("x")}, True, "Timed save not confirmed")):
+            self.host.next_auto_save = 0.0
+            with (patch.object(self.host, "_save", **result), patch.object(self.host, "_snapshot", return_value=copy),
+                  self.assertLogs("sharever_connect.ark_hosting", "INFO") as logs):
+                self.host._automatic(self.run, self.world)
+            self.assertIn(words, " ".join(logs.output))
 
     def test_arks_own_autosave_is_copied_once_it_is_stable(self):
         self.host.next_auto_save = 10_000.0

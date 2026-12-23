@@ -1429,10 +1429,13 @@ class JoinNeverDeadTests(unittest.TestCase):
         from types import SimpleNamespace as NS
         jobs.__dict__["changed"] = NS(emit=lambda: flips.append(1))
         self.assertFalse(jobs.ark_client_open)
-        jobs._client_now(ClientState.OPEN)
-        self.assertTrue(jobs.ark_client_open)
-        jobs._client_now(ClientState.OPEN)
-        jobs._client_now(ClientState.CLOSED)
+        # Each change is told at once here, not after a motion another test left running (when_idle).
+        from unittest.mock import patch
+        with patch("sharever_connect.frame_clock.when_idle", lambda key, work: work()):
+            jobs._client_now(ClientState.OPEN)
+            self.assertTrue(jobs.ark_client_open)
+            jobs._client_now(ClientState.OPEN)
+            jobs._client_now(ClientState.CLOSED)
         self.assertFalse(jobs.ark_client_open)
         self.assertEqual(len(flips), 2)
 
@@ -1501,8 +1504,12 @@ class FreshBeforeDownloadTests(unittest.TestCase):
         social = NS(parity=True, call=lambda name, body, done, what: calls.append(done))
         model = ClientModsModel(social, "tools", now=lambda: clock[0])
         model.check = lambda refresh_details=False, then=None: then and then()
-        model._mods = lambda world, kind: NS(needed=(NS(id=n) for n in model.lists[world][0]))
+        def mods(world, kind):
+            needed = [NS(id=n) for n in model.lists[world][0]]
+            return NS(needed=needed, not_in_steam=needed)
+        model._mods = mods
         model.engine = object()
+        model.steam.start = lambda world, numbers: started.append(tuple(numbers))   # 0.5.0: Steam's pages
         model._start = lambda world, numbers, kind="game": started.append(numbers)
         self.addCleanup(lambda: (model.quick.shutdown(wait=False), model.slow.shutdown(wait=False)))
         return model, calls, clock, started
@@ -1622,8 +1629,11 @@ class ModsPanelTests(unittest.TestCase):
         started = []
         model.engine = object()
         model._start = lambda world, numbers, kind="game": started.append(numbers)
+        opened = []
+        model.steam.open_page = lambda number: opened.append(number) or True
         self.assertTrue(model.download_mod("w1", "111111"))
-        self.assertEqual(started, [("111111",)])
+        self.assertEqual((opened, started), (["111111"], []))   # 0.5.0: its page in Steam, no download of ours
+        model.steam.stop()
 
 
 class MapAccessTests(unittest.TestCase):
@@ -1684,10 +1694,8 @@ class WelcomeCardTests(unittest.TestCase):
         card.refresh()
         self.assertIn("message me on Discord (someone)", card.text.text())
         self.assertFalse(card.isHidden())
-        card.copy.click()
-        from PySide6.QtGui import QGuiApplication
-        self.assertEqual(QGuiApplication.clipboard().text(), "someone")
-        self.assertEqual(card.copy.text(), "Copied")
+        self.assertFalse(hasattr(card, "copy"))   # Mossort review: just the × (the words stay selectable)
+        self.assertEqual(card.close.accessibleName(), "Close the welcome message")
         card.close.click()
         self.assertEqual(ui.holiday_dismissed, (welcome.welcome_key(),))
         self.assertTrue(welcome.WelcomeCard(NS(ui=ui)).isHidden())
@@ -1763,7 +1771,8 @@ class SaveRoomTests(unittest.TestCase):
             item = folder / f"{index}.zip"
             item.write_bytes(b"z" * 10)
             os.utime(item, (1000 + index, 1000 + index))
-        self.assertEqual(prune_backup_zips(folder), 20)
+        self.assertEqual(prune_backup_zips(folder), 0)           # under 20 GB every backup stays
+        self.assertEqual(prune_backup_zips(folder, cap=30), 20)  # over the limit: never under the newest five
         self.assertEqual(sorted(item.name for item in folder.iterdir()), [f"{i}.zip" for i in range(2, 7)])
         old, new = root / "crew" / "x.zip.part", root / "crew" / "y.zip.part"
         old.parent.mkdir()

@@ -185,7 +185,7 @@ class WorldConfigs:
         files = self.stored(target)
         if files is None:
             if target == STUDIO and not empty_ok:
-                raise PrepareError("Apply this Studio revision again before starting.")
+                raise PrepareError("This world’s settings aren’t on this PC yet. Start the world again.")
             files = self._baseline(target, current)
         disk = self._disk()
         self._write_copy(self._copy_dir(current), disk)
@@ -263,9 +263,10 @@ def access_lists(world):
             "admins": _steam_ids(configs.read_access(owner, ADMINS))}
 
 
-def world_settings_text(world):
-    """The world's own GameUserSettings.ini as text, read only: from disk while its settings are on
-    disk, else its copy (a local world never started: the install's original). None when unreadable."""
+def world_settings_text(world, index=0):
+    """The world's own GameUserSettings.ini (``index`` 1: Game.ini) as text, read only: from disk while its
+    settings are on disk, else its copy (a local world never started: the install's original). None when
+    unreadable."""
     from .ark_studio_config import SAFE_INI_SIZE, decode_ini
     try:
         configs, owner = WorldConfigs(world.install), world_owner(world)
@@ -273,12 +274,12 @@ def world_settings_text(world):
             return None
         current = configs.owner()
         if current == owner:
-            raw = configs._disk()[0]
+            raw = configs._disk()[index]
         else:
             files = configs.stored(owner)
             if files is None and not world.studio:
                 files = configs._disk() if current == SHARED else configs.stored(SHARED)
-            raw = files[0] if files is not None else None
+            raw = files[index] if files is not None and len(files) > index else None
         if raw is None:
             return ""
         if len(raw) > SAFE_INI_SIZE:

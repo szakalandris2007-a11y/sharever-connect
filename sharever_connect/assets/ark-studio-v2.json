@@ -256,7 +256,11 @@
       "section": "ServerSettings",
       "type": "float",
       "repeatable": false,
-      "documentedDefault": "15.0"
+      "documentedDefault": "15.0",
+      "engineRange": [
+        1,
+        1000000
+      ]
     },
     {
       "key": "bForceCanRideFliers",
@@ -1392,9 +1396,13 @@
       "key": "VolcanoInterval",
       "file": "GameUserSettings.ini",
       "section": "Ragnarok",
-      "type": "integer",
+      "type": "float",
       "repeatable": false,
       "documentedDefault": "0",
+      "engineRange": [
+        0,
+        1000
+      ],
       "maps": [
         "Ragnarok"
       ]
@@ -2094,14 +2102,22 @@
       "file": "Game.ini",
       "section": "/script/shootergame.shootergamemode",
       "type": "integer",
-      "repeatable": false
+      "repeatable": false,
+      "engineRange": [
+        1,
+        2147483647
+      ]
     },
     {
       "key": "OverrideMaxExperiencePointsPlayer",
       "file": "Game.ini",
       "section": "/script/shootergame.shootergamemode",
       "type": "integer",
-      "repeatable": false
+      "repeatable": false,
+      "engineRange": [
+        1,
+        2147483647
+      ]
     },
     {
       "key": "OverrideEngramEntries",
@@ -2121,8 +2137,8 @@
       "key": "OverridePlayerLevelEngramPoints",
       "file": "Game.ini",
       "section": "/script/shootergame.shootergamemode",
-      "type": "integer",
-      "repeatable": false
+      "type": "structured",
+      "repeatable": true
     },
     {
       "key": "PassiveTameIntervalMultiplier",

@@ -9,18 +9,19 @@ left panel (dialog) and the right edge (banner) carry the obsidian/crimson brand
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QLinearGradient, QPainter
-from PySide6.QtSvg import QSvgRenderer
 
 ROOT = Path(__file__).resolve().parents[1]
-MARK = ROOT / "sharever_connect/assets/sharever-mark-flat.svg"
+sys.path.insert(0, str(ROOT))
+from sharever_connect import brand  # noqa: E402
 OUT = ROOT / "packaging/installer-art"
 OBSIDIAN, SURFACE, CRIMSON, TEXT, MUTED = "#080809", "#151518", "#E63946", "#F5F5F7", "#A1A1AA"
 
 
 def mark(painter, rect):
-    QSvgRenderer(QByteArray(MARK.read_bytes())).render(painter, rect)
+    """The Sharever icon at this size, from the drawing made for it (sharever_connect.brand, Mossort step 6)."""
+    painter.drawImage(rect, brand.render(round(rect.width())))
 
 
 def dialog():

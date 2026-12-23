@@ -54,7 +54,7 @@ LEGACY_FILES = ("desktop-window.ini", "preferences.json", "tutorial-progress.jso
 # finds them, and this PC can say again that it holds a world's newest save (0.4.8: a reinstall on the
 # laptop lost TEST2's only save record with them). The MSI uninstall keeps the same (packaging/make-msi.py).
 SAVE_KNOWLEDGE = ("ark-local-worlds.json", "world-access.dpapi", "handover")
-DEVICES_PAGE = "sharever.app/app/devices"
+DEVICES_PAGE = "sharever.app/link"   # the account part there lists this account's PCs
 # plan() stops measuring folder sizes after this many seconds; the rest show no size.
 MEASURE_SECONDS = 8.0
 ERROR_CANCELLED = 1223   # the Windows (UAC) prompt was declined

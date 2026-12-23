@@ -146,7 +146,7 @@ class LaunchTests(unittest.TestCase):
         self.assertNotIn("MaxPlayers", line(self.run_for(studio=True)))          # Game Studio decides
         self.assertNotIn("MaxPlayers", line(self.run_for(studio=True, players=20)))   # a run from before 0.3.9
         # 0.3.9: the web's limit (read from the world's INI at launch) goes on the command line, which ARK
-        # SE prefers over the INI. Zoë set 5 on sharever.app and ARK still let 70 in.
+        # SE prefers over the INI. the owner set 5 on sharever.app and ARK still let 70 in.
         self.assertIn("?MaxPlayers=5", line(self.run_for(studio=True, players=5, web_players=True)))
         self.assertNotIn("MaxPlayers", line(self.run_for(studio=True, web_players=True)))   # none set: ARK's own
         self.assertTrue(line(self.run_for(password="Raptor-42"), "Raptor-42").endswith("?ServerPassword=Raptor-42"))
@@ -416,7 +416,11 @@ class DialogTests(unittest.TestCase):
         self.assertIn("&lt;b&gt;Structures", link)                       # a mod's name is never markup
         self.assertIn("filedetails/?id=731604991", link)
         self.assertFalse(any("id=bad" in text for text in texts))
-        self.assertIn("Set in Game Studio", texts)
+        self.assertIn("On its Settings tab", texts)
+        hosting.web_max_players = lambda world: 3
+        dialog = DetailsDialog(None, SimpleNamespace(hosting=hosting), web, [], None)
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("3", [label.text() for label in dialog.findChildren(QLabel)])
 
 if __name__ == "__main__":
     unittest.main()

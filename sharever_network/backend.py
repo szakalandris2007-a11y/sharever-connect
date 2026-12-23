@@ -73,16 +73,23 @@ class HttpBackend:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
             # The body's own code wins; without one, the HTTP status still says what happened.
-            code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "rate_limited"}.get(
-                e.code, "server_error")
+            code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 413: "payload_too_large",
+                    429: "rate_limited"}.get(e.code, "server_error")
             try:
-                code = json.loads(e.read() or b"{}").get("error") or code
-            except (ValueError, OSError):
+                doc = json.loads(e.read() or b"{}")
+                code = doc.get("error") or code
+                if doc.get("reason") == "key_in_use":
+                    # 409 conflict: another device announced this PC's network key in the last 2 minutes.
+                    code = "key_in_use"
+            except (ValueError, OSError, AttributeError):
                 pass
             raise BackendError(code, e.code, path) from None
         except (urllib.error.URLError, OSError, TimeoutError):
             raise BackendError("network", None, path) from None
-        data = json.loads(raw or b"{}")
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:   # a garbled or cut-off answer: a plain backend error, never a crash
+            raise BackendError("bad_answer", None, path) from None
         if isinstance(data, dict) and data.get("error"):
             raise BackendError(str(data["error"]), None, path)
         return data

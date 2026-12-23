@@ -3,9 +3,11 @@
 import logging
 import re
 import secrets
+import shutil
 import subprocess
 import time
 import uuid
+from collections import deque
 from base64 import b64decode, b64encode
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
@@ -19,7 +21,7 @@ from . import world_handoff, world_saves
 from .ark_join import JoinStage, JoinTarget
 from .ark_network import reachability as probe_reachability
 from .ark_local_protocol import (
-    AdminCommand, LocalOperation, ObservationError, execute_admin, execute_local, query_game, query_mod_rules,
+    AdminCommand, GameQuery, LocalOperation, NoReply, ObservationError, execute_admin, execute_local, query_game, query_mod_rules,
 )
 from .ark_process import SERVER_PROCESS, hide_server_console, process_windows, unthrottle, owned_process, server_console, sockets_owned, take_ports, uses_executable, watch_exit
 from .ark_studio import RuntimeMods, Start, StudioEngine, world_mods
@@ -34,7 +36,8 @@ from .estimates import Estimate, StartupHistory
 from .preparation_io import PrepareCancelled, PrepareError
 from .server_preparation import edit_server_settings, install_lock, windows_supported
 from .world_access import (Access, DEFAULT_LOCAL_PLAYERS, FILE_NAME as ACCESS_FILE, NEEDS_PASSWORD, NEW_LOCAL_WORLD,
-                           WorldAccess, arrived, play_settings, secret, travelling, valid_password, valid_players)
+                           WorldAccess, arrived, file_password, play_settings, secret, travelling, valid_password,
+                           valid_players)
 from .world_config import STUDIO, WorldConfigs, local_owner, restore_access, world_settings_text
 
 
@@ -96,6 +99,8 @@ class Evidence:
     # direction ("send" | "receive"), state, bytes, size, error, seconds_left (None when unknown).
     # Filled in by HostingJobs.
     transfers: tuple = ()
+    # ARK's part of the newest confirmed save in seconds (SaveWorld sent → map file first changed), or None.
+    save_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +210,16 @@ class _LocalDPAPI(CurrentUserDPAPI):
 
 # Connect asks ARK for a save this often while a world runs (ARK's own autosave also counts).
 AUTO_SAVE_SECONDS = 10 * 60
+# Crash protection (a switch per world, on by default; world_access.Access.crash_protection): while people play,
+# a save this often, so a PC that crashes or freezes loses at most this much. Never less often than
+# AUTO_SAVE_SECONDS while people play. With nobody playing nothing changes in the world: no timed saves, only
+# one LEFT_SAVE_SECONDS after the last player left when they played since the last save.
+PROTECTED_SAVE_SECONDS = 5 * 60
+# ARK's part of a save: from sending SaveWorld until the map file first changed (the 3 s stability wait that
+# proves the save is Connect's, not ARK's). Averaged over the last 3 saves; above this, AUTO_SAVE_SECONDS again
+# until saves get fast, so a big world isn't held up every 5 minutes.
+SLOW_SAVE_SECONDS = 5.0
+LEFT_SAVE_SECONDS = 60
 # A save counts only after the map file changed and then stayed unchanged this long.
 SAVE_STABLE_SECONDS = 3.0
 SAVE_TIMEOUT_SECONDS = 60
@@ -212,6 +227,11 @@ SAVE_TIMEOUT_SECONDS = 60
 REACH_SECONDS = 15
 EXIT_TIMEOUT_SECONDS = 60
 
+LOADED = "Your world has already loaded. Use Save and stop so nothing is lost."
+WORLD_SILENT = ("Your world has stopped answering. Give it a few minutes. If it doesn’t come back, try Save and stop. "
+                "End server is the last resort: it doesn’t save.")
+MODS_DIFFER = ("The world is running, but ARK names other mods than this world’s list. If friends can’t join, save and "
+               "stop the world, then start it again.")
 RCON_GRACE_S = 90
 SERVER_LOG_BYTES = 256 * 1024
 _SECRET_ARGUMENT = re.compile(r"((?:ServerAdminPassword|ServerPassword|SpectatorPassword)=)[^?\s\"]*",
@@ -372,6 +392,7 @@ RCON_STUCK = ("Your world is running, but Connect can’t reach it yet, so Save 
               "more than a few minutes, choose Save and stop, then start the world again.")
 
 STOP_SAVED = "World saved and stopped."
+SAVED_BY_ARK = "ARK saved the world and closed."   # closed from inside the game (DoExit), with a save at the end
 DELETED_ON_WEB = "This world was deleted on sharever.app. Its saves stay on this PC, but the website can’t run it anymore."
 STOP_UNCONFIRMED = "Stopped, but the last save couldn’t be confirmed. Your earlier saves are safe."
 EMERGENCY_STOPPED = "Your world was stopped without saving. Anything since the last save may be lost."
@@ -413,6 +434,15 @@ def remove_world_folder(world):
     return not directory.exists()
 
 
+def mods_named(observed, expected):
+    """True when the mods ARK names fit the world's list. With many mods ARK's answer holds only the first ones
+    (4 of 16 on 23 Dec), so the start of the list is enough; none, another mod or another order is not."""
+    if observed is None:
+        return False
+    observed, expected = tuple(observed), tuple(expected)
+    return observed == expected or bool(observed) and observed == expected[:len(observed)]
+
+
 class ArkHosting:
     """Single worker-owned state machine. Closing it never kills the game."""
 
@@ -439,6 +469,16 @@ class ArkHosting:
         self.next_auto_save = None
         self._autosave_seen = None   # (stamp, monotonic) of a save ARK wrote on its own
         self._snapshot_stamp = None  # stamp of the newest snapshot taken by this process
+        # Crash protection (see PROTECTED_SAVE_SECONDS): ARK's part of the last 3 confirmed saves, whether anyone
+        # played since the last one, when the world last became empty, the switch as last read, the logged interval.
+        self._save_times = deque(maxlen=3)
+        self._played = False
+        self._empty = None           # (monotonic since, the one save after leaving was tried)
+        self._protection = None      # (world key, on, monotonic read)
+        self._interval = ()
+        # (run nonce, names) from the latest player list the world's watch asked ARK for: who was online at a
+        # timed or manual save, for its copy's "players". Names never go to the log.
+        self._online = None
         self.save_notice = ""
         self.console_visible = False  # the player asked to see ARK's own server console
         self._reach = {}
@@ -452,7 +492,13 @@ class ArkHosting:
         self.window_shown = lambda: False   # this PC's choice: ARK's window shown instead of hidden
         self._window = (None, False)        # (run nonce, shown) as that run was started
         self._silent = None        # (run nonce, since) a pre-0.4.8 run hasn't answered (see _silent_since)
+        self._list_logged = None
+        self._other_map = False   # the server list port names another map: never this world
+        self._mods_logged = None   # (run nonce, the mods ARK named, whether they fit): logged once per answer
         self._rcon_wait = None     # (run nonce, since) while ARK is up but its save controls don't answer yet
+        # The last start refused because ARK's save looked damaged (world_saves.SuspectSave), for the UI to ask
+        # whether to start from the newest good copy. HostingJobs takes it (take_suspect_save).
+        self.suspect_save = None
 
     def mark_web_deleted(self, worlds):
         """Note worlds deleted on sharever.app. Returns True when one is new."""
@@ -522,6 +568,7 @@ class ArkHosting:
             expected_start=(self._expected_start(current)
                             if current and phase in (Phase.STARTING, Phase.RUNNING) else None),
             loading=bool(run is not None and run.ready is False and phase not in (Phase.READY, Phase.PLAYING)),
+            save_seconds=self._save_times[-1] if self._save_times else None,
         )
         self.publish(self.evidence)
 
@@ -570,8 +617,9 @@ class ArkHosting:
                         and self.worlds[run.world].managed_epoch not in (None, run.studio_scope.epoch)))):
                 raise ValueError
             last = document["last"]
-            if type(last) is not str or len(last) > 250:
+            if type(last) is not str:
                 raise ValueError
+            last = last[:600]   # a long note is only a note: it once made the whole record unreadable
             if run is None and passing_note(last):
                 # A note about a server that is gone (it closed, was ended or stopped starting) is for the
                 # session it happened in, never a "Needs attention" that outlives a restart (0.4.8).
@@ -635,6 +683,8 @@ class ArkHosting:
             if uses_executable(executable):
                 raise PrepareError("An ARK server is already running from these server files. Stop it first, then "
                                    "start this world.")
+            if world_key is not None:
+                self._check_save(world)
             # Finish an interrupted Studio apply, then put this world's own INIs on disk.
             StudioEngine(install)._recover_config()
             WorldConfigs(install).activate(local_owner(world.key))
@@ -674,17 +724,37 @@ class ArkHosting:
             if uses_executable(executable):
                 raise PrepareError("An ARK server is already running from these server files. Stop it first, then "
                                    "try again.")
+            self._check_save(world)
             from . import travel
-            travel.prove(self.worlds.get(key) or world)   # the first start after a takeover: files are the save
+            if travel.prove(self.worlds.get(key) or world):   # the first start after a takeover: files are the save
+                travel.ini_check(install, scope.world_id)      # and the settings match the last host's (Diagnostics)
             WorldConfigs(install).activate(STUDIO)
             engine = StudioEngine(install)
             engine.restore_applied(request, locked=True)   # ARK's own rewrite never fails a start (code S10)
             engine.require_start(request)
             self.build_note = build_note(install)
             guard()
+            from . import mod_saves
+            try:
+                mod_saves.put_back(self.worlds.get(key) or world)   # its mods' own settings saves (SpyGlass)
+            except OSError:
+                logging.getLogger("sharever_connect.ark_hosting").warning("A mod settings save wasn't put back")
             self._emit(Phase.STARTING, message="Checking your world’s settings…")
             self._launch(world, executable, studio=request, guard=guard)
         self.observe()
+
+    def _check_save(self, world):
+        """Before a start: refuse (world_saves.SuspectSave) when ARK's live save looks damaged next to the
+        world's newest good copy. A world with no copies never waits here."""
+        self.suspect_save = None
+        found = world_saves.check_live(world)
+        if found is None:
+            return
+        code, good = found
+        logging.getLogger("sharever_connect.ark_hosting").warning("Start: the save looks damaged (code %s)", code)
+        error = world_saves.SuspectSave(world.key, good.seq, good.created_at, code, studio=world.studio)
+        self.suspect_save = error
+        raise error
 
     def _launch(self, world, executable, *, studio=None, guard=lambda: None):
         self.console_visible = False
@@ -738,6 +808,10 @@ class ArkHosting:
                     "ActiveMods": None,
                     **play_settings(access),
                 }, settings_version=5 if world.allow_steam_family_sharing else None)
+            if not access.password:
+                # ARK writes the password of a run into the settings file all worlds here share, and uses it for
+                # the next world that has none: "Password: Off", and ARK asked for one (23 Dec).
+                self._drop_old_password(world)
             self.worlds[world.key] = world
             try:
                 self._write(run=run)
@@ -781,7 +855,23 @@ class ArkHosting:
             # Keep the durable intent. Reattachment will look for the exact command.
             pass
 
+    def _drop_old_password(self, world):
+        settings = world.server / "ShooterGame/Saved/Config/WindowsServer/GameUserSettings.ini"
+        found = file_password(settings)
+        if not found:
+            return
+        log = logging.getLogger("sharever_connect.ark_hosting")
+        if self.access.knows(found):
+            log.info("Another world's password was still in the server's settings file: removed before the start")
+        else:
+            # Not one of Connect's: maybe written by hand, so the file is kept as it was.
+            shutil.copyfile(settings, settings.with_name("GameUserSettings.before-password-removed.ini"))
+            log.warning("A server password Connect didn't set was in the server's settings file: removed before the "
+                        "start, a copy of the file is next to it")
+        edit_server_settings(world.server, {"ServerPassword": None})
+
     def _query(self, world, run, process):
+        self._other_map = False
         if not sockets_owned(process, run.ports):
             return None
         try:
@@ -789,7 +879,8 @@ class ArkHosting:
         except (OSError, ObservationError):
             return None
         expected_session = result.session.partition(" - (v")[0]
-        if result.map.casefold() != world.map.casefold() or expected_session != run.session:
+        self._other_map = result.map.casefold() != world.map.casefold()
+        if self._other_map or expected_session != run.session:
             return None
         if self._process(run, world) is None:
             return None
@@ -809,20 +900,11 @@ class ArkHosting:
         process = self._process(run, world)
         if process is None or self._superseded(run.studio_scope):
             return JoinStage.WORLD_CHANGED
-        if self._query(world, run, process) is None:
-            return (JoinStage.QUERY_UNVERIFIED if sockets_owned(process, run.ports)
-                    else JoinStage.SOCKETS_UNVERIFIED)
-        try:
-            self._command(run, world, LocalOperation.PLAYERS, refresh_firewall=False)
-        except HOST_ERRORS:
-            return JoinStage.SERVER_NOT_READY
-        if run.studio_scope is not None:
-            try:
-                if query_mod_rules(run.ports.query) != run.mods:
-                    return JoinStage.CONTENT_UNVERIFIED
-            except (OSError, ObservationError):
-                return JoinStage.CONTENT_UNVERIFIED
-        return None
+        if not sockets_owned(process, run.ports):
+            return JoinStage.SOCKETS_UNVERIFIED
+        if self._controls(run, world) is None:   # they answer only for this run's own password
+            return JoinStage.SERVER_NOT_READY if self._query(world, run, process) else JoinStage.QUERY_UNVERIFIED
+        return None   # which mods ARK names is a note on the page (observe), never a reason to refuse a join
 
     def joined_account(self, target, steam_account):
         if (steam_account is None or self.evidence.join_target != target or not self.evidence.players
@@ -847,10 +929,31 @@ class ArkHosting:
             process = self._process(run, world)
             self._observed_process = process
             if process is None:
-                if self.child is not None and self.child.poll() is not None:
+                code = self.child.poll() if self.child is not None else None
+                if code is not None:
                     self.child = None
                 if run.pid is None and 0 <= time.time() - run.started < 12:
                     self._emit(Phase.STARTING, None, message="Waiting for the server to start…")
+                    return
+                saved = self._saved_on_exit(world, run) if code == 0 and not run.exit_requested else None
+                if saved is not None:
+                    # Closed from inside the game with a save at the end (exit 0, a complete save written
+                    # after the last copy): a clean stop, kept as the final save like Save and stop's.
+                    ended_log("H05", "ARK saved and closed on its own", run)
+                    self._write(run=None)
+                    self.saved_stop = True
+                    self._snapshot(self.worlds[world.key], "pre-stop", saved)
+                    self._emit(Phase.STOPPED, message=SAVED_BY_ARK + (" " + self.save_notice if self.save_notice
+                                                                      else ""))
+                    return
+                late = self._saved_on_exit(world, run) if run.exit_requested and code in (0, None) else None
+                if late is not None:
+                    # Save and stop, and ARK needed longer to close than Connect waited: the final save counts.
+                    ended_log("H05", "ARK closed after a long Save and stop", run)
+                    self._write(run=None)
+                    self.saved_stop = True
+                    self._snapshot(self.worlds[world.key], "pre-stop", late)
+                    self._emit(Phase.STOPPED, message=STOP_SAVED + (" " + self.save_notice if self.save_notice else ""))
                     return
                 message = ("Your last save was confirmed, but the server didn’t close cleanly."
                            if run.exit_requested else CLOSED_UNEXPECTEDLY)
@@ -878,10 +981,19 @@ class ArkHosting:
             if run.exit_requested:
                 self._emit(Phase.ATTENTION, True, message="Your world is taking a while to stop. You can try Save and stop again.")
                 return
-            query = self._query(world, run, process)
+            query, playing = self._query(world, run, process), None
+            if query is None and not self._other_map:
+                # No usable answer on the server list port, but the save controls answer, and those only do once
+                # the world has loaded: it is running. Without this it stayed "loading" until it was ended.
+                playing = self._controls(run, world)
+                if playing is not None:
+                    query = GameQuery(run.session, world.map, int(playing))
+                    self._log_silent_list(run)
             if query is not None:
+                self._silent = None
                 try:
-                    playing = self._command(run, world, LocalOperation.PLAYERS, refresh_firewall=False)
+                    if playing is None:
+                        playing = self._command(run, world, LocalOperation.PLAYERS, refresh_firewall=False)
                 except HOST_ERRORS:
                     # ARK answers the server list some seconds before its save controls (RCON): a normal
                     # wait right after starting. Only a wait past RCON_GRACE_S is worth the user's attention.
@@ -889,25 +1001,34 @@ class ArkHosting:
                     if waiting is None:
                         waiting = self._rcon_wait = (run.nonce, time.monotonic())
                     if time.monotonic() - waiting[1] < RCON_GRACE_S:
+                        if self._pausing(run):
+                            return
                         self._emit(Phase.RUNNING, True, message=RCON_WAIT)
                     else:
+                        if run.ready is not True:   # None: started by 0.4.6, which didn't note it
+                            # The world is loaded and people may be playing: from now on Save and stop, never
+                            # Cancel start, which ends the server without a save.
+                            self._write(run=replace(run, ready=True), last=self.last)
                         self._emit(Phase.ATTENTION, True, query=replace(query, players=None), message=RCON_STUCK)
                     return
                 self._rcon_wait = None
+                names = getattr(playing, "names", None)
+                self._online = (run.nonce, tuple(names)) if isinstance(names, tuple) else None
+                playing = int(playing) if isinstance(playing, int) else playing   # the count only from here
                 query = replace(query, players=min(query.players, playing))
-                observation = None
+                observation, note = None, ""
                 if run.studio_scope is not None:
                     try:
                         observed = query_mod_rules(run.ports.query)
                     except (OSError, ObservationError):
                         observed = None
-                    if observed != run.mods:
-                        self._emit(Phase.ATTENTION, True, query=query,
-                                   message=("ARK is running, but Connect couldn’t check which mods it loaded. If "
-                                            "friends can’t join, save and stop the world, then start it again."))
-                        return
-                    observation = RuntimeMods(run.studio_scope, True, observed)
-                if run.ready is False:
+                    known = mods_named(observed, run.mods)
+                    self._log_mods(run, observed, known)
+                    # 23 Dec: this was "Needs attention" for good, with no Save and stop, because ARK named 4 of
+                    # 16 mods. The server and its save controls answer, so the world is up either way.
+                    observation = RuntimeMods(run.studio_scope, True, run.mods if known else observed or ())
+                    note = "" if known or observed is None else MODS_DIFFER
+                if run.ready is not True:   # None: started by 0.4.6, and from here on it never counts as loading
                     run = replace(run, ready=True)
                     self._write(run=run, last=self.last)
                 self._stall = self._silent = None
@@ -917,8 +1038,13 @@ class ArkHosting:
                     self.startup.record(world.install, time.time() - run.started)
                     self._expected.pop(world.install, None)
                 self._emit(Phase.PLAYING if query.players else Phase.READY, True, query=query, studio_mods=observation,
-                           message=self.save_notice, reachability=self._reachability(run))
-                self._automatic(run, world)
+                           message=self.save_notice or note, reachability=self._reachability(run))
+                self._automatic(run, world, query.players)
+            elif run.ready is True and self._silent_since(run) < RCON_GRACE_S and self._pausing(run):
+                return
+            elif run.ready is True and self._silent_since(run) >= RCON_GRACE_S:
+                self._emit(Phase.ATTENTION, True, message=WORLD_SILENT)   # with Save and stop and End server
+                return
             elif run.ready is False and self._stalled(run, world, process):
                 self._stop_loading(world, run, process, stalled_text(process_windows(process.pid)))
             elif run.ready is None and self._silent_since(run) >= STALL_SECONDS:
@@ -938,6 +1064,45 @@ class ArkHosting:
                 self._log_memory(run)
         except HOST_ERRORS:
             self._emit(Phase.ATTENTION, None, message="Couldn’t check the server. Your world files are safe and can be recovered.")
+
+    def _pausing(self, run):
+        """A world that was up doesn't answer for a moment (ARK stands still while it saves): it stays as it was,
+        never back to "Starting". False when this Connect hasn't seen it up yet."""
+        seen = self.evidence
+        if seen.phase not in (Phase.READY, Phase.PLAYING) or seen.join_target is None:
+            return False
+        self._emit(seen.phase, True, query=GameQuery(run.session, self.worlds[run.world].map, seen.players or 0),
+                   studio_mods=seen.studio_mods, message=seen.message, reachability=seen.reachability)
+        return True
+
+    def _controls(self, run, world):
+        """The players the save controls name, None while they don't answer (the world still loads)."""
+        try:
+            playing = self._command(run, world, LocalOperation.PLAYERS, refresh_firewall=False)
+        except HOST_ERRORS:
+            return None
+        return playing if isinstance(playing, int) else None
+
+    def _listed(self, world, run, process):
+        try:
+            return self._query(world, run, process) is not None
+        except HOST_ERRORS:
+            return False
+
+    def _log_silent_list(self, run):
+        if self._list_logged != run.nonce:
+            self._list_logged = run.nonce
+            logging.getLogger("sharever_connect.ark_hosting").warning(
+                "The server list port gives no usable answer, but the save controls do: the world is running")
+
+    def _log_mods(self, run, observed, known):
+        """Once per run and answer: how many of the world's mods ARK named (counts only)."""
+        seen = (run.nonce, observed, known)
+        if self._mods_logged != seen:
+            self._mods_logged = seen
+            logging.getLogger("sharever_connect.ark_hosting").info(
+                "Mods: ARK named %s of %d (%s)", "none" if observed is None else len(observed), len(run.mods),
+                "matches" if known else "no answer" if observed is None else "differs")
 
     def _log_memory(self, run, every=60):
         """While a world loads: this PC's free memory at the start and every minute (events.jsonl)."""
@@ -1073,8 +1238,13 @@ class ArkHosting:
         guard()
         if self._superseded(run.studio_scope):
             raise PrepareError("This PC’s copy of your Studio world is out of date.")
-        self._command(run, world, LocalOperation.SAVE)
-        last, since = None, 0.0
+        sent = time.monotonic()   # SaveWorld goes out: ARK's part of the save is from here to the first change
+        try:
+            self._command(run, world, LocalOperation.SAVE)
+        except NoReply:
+            # Sent, but no answer: the files say whether it was saved.
+            logging.getLogger("sharever_connect.ark_hosting").warning("ARK gave no answer to a save: checking the files")
+        last, since, changed = None, 0.0, None
         deadline = time.monotonic() + SAVE_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
             if self._process(run, world) is None:
@@ -1087,6 +1257,7 @@ class ArkHosting:
                 last = None
             elif current != last:
                 last, since = current, time.monotonic()
+                changed = since if changed is None else changed
             elif time.monotonic() - since >= SAVE_STABLE_SECONDS:
                 old_map = current_map_file(world, before)
                 new_map = current_map_file(world, current)
@@ -1100,41 +1271,131 @@ class ArkHosting:
                         self.worlds[world.key] = world
                         raise
                     self.next_auto_save = time.monotonic() + AUTO_SAVE_SECONDS
+                    # Measured to the map's first change, not to the proof: the 3 s stability wait is Connect's.
+                    self._save_times.append(max(0.0, changed - sent))
+                    self._played = False
                     return run, current
             time.sleep(0.35)
         raise PrepareError("ARK didn’t confirm a full save. Your world is still running. Check free space and try Save again.")
 
-    def _snapshot(self, world, reason, stamp):
-        """Keep a verified copy of a confirmed save. A failure never undoes the save itself."""
+    def _saved_on_exit(self, world, run):
+        """The save stamp ARK wrote as it closed by itself, or None: a complete save written after the run
+        began and after the newest copy Connect kept (no save at the end means play since then is lost)."""
         try:
-            world_saves.take(world, reason, server_build=server_build(world.install), stamp=stamp)
+            stamp = save_stamp(world)
+            entry = current_map_file(world, stamp)
+            newest = world_saves.snapshots(world)
+        except (OSError, PrepareError):
+            return None
+        # The world file decides: ARK writes players' own files all the time, that is no save of the world.
+        if entry is None or entry[2] / 1e9 < run.started or (newest and newest[-1].same_map(entry)):
+            return None
+        return stamp
+
+    def _players_now(self, run):
+        """The names of the players online in ``run`` from the latest player list (no new question to ARK), or
+        None when unknown."""
+        online = self._online
+        return online[1] if online is not None and run is not None and online[0] == run.nonce else None
+
+    def _snapshot(self, world, reason, stamp):
+        """Keep a verified copy of a confirmed save. A failure never undoes the save itself. A timed or manual
+        save notes who was online then (the latest player list, see _players_now)."""
+        players = self._players_now(self.run) if reason in ("automatic", "manual") else None
+        try:
+            snapshot, created = world_saves.take(world, reason, server_build=server_build(world.install),
+                                                 stamp=stamp, players=players)
+            if reason == "pre-stop" and not created and snapshot.reason != reason:
+                # These very files were copied already (e.g. as an automatic save): that copy is the save the
+                # world stopped with, so it says so (replication sends finalSave only for "pre-stop").
+                world_saves.relabel(world, snapshot, reason)
         except (*HOST_ERRORS, PrepareError) as error:
             self.save_notice = ("Your world was saved, but Connect couldn’t keep a backup copy. "
                                 + (str(error) if isinstance(error, PrepareError) else "Check free space."))
             return False
         self._snapshot_stamp, self.save_notice = stamp, ""
+        from . import mod_saves
+        mod_saves.keep(world)   # mods' own settings saves go with the world (never fails the save)
         return True
 
-    def _automatic(self, run, world):
-        """Timed SaveWorld every AUTO_SAVE_SECONDS, and a copy of each save ARK makes on its own."""
+    def crash_protection(self, key, now=None):
+        """The world's Crash protection switch (world_access), read at most once a minute: on when unreadable."""
+        now = time.monotonic() if now is None else now
+        cached = self._protection
+        if cached is None or cached[0] != key or not 0 <= now - cached[2] < 60:
+            try:
+                on = self.access.get(key).crash_protection is not False
+            except ValueError:
+                on = True
+            self._protection = cached = (key, on, now)
+        return cached[1]
+
+    def _timed_save_due(self, world, players, now):
+        """True when a timed save is due. ``players``: who is online, None when unknown (counted as playing).
+
+        Crash protection off: every AUTO_SAVE_SECONDS, as always. On: every PROTECTED_SAVE_SECONDS while people
+        play (AUTO_SAVE_SECONDS while saves are slow); with nobody playing only one save, LEFT_SAVE_SECONDS after
+        the last player left, when they played since the last save."""
+        protected = self.crash_protection(world.key, now)
+        if protected and players == 0:
+            if self._empty is None:
+                self._empty = (now, False)
+            self._log_interval(None)
+            if not self._played:
+                self.next_auto_save = now + AUTO_SAVE_SECONDS   # nothing changed: the next one counts from now
+                return False
+            if self._empty[1] or now - self._empty[0] < LEFT_SAVE_SECONDS:
+                return False
+            self._empty = (self._empty[0], True)   # tried once; ARK's own autosave still runs
+            return True
+        self._empty = None
+        if players != 0:
+            self._played = True
+        slow = bool(self._save_times) and sum(self._save_times) / len(self._save_times) > SLOW_SAVE_SECONDS
+        interval = min(AUTO_SAVE_SECONDS, PROTECTED_SAVE_SECONDS if protected and not slow else AUTO_SAVE_SECONDS)
+        self._log_interval(interval)
+        return now >= self.next_auto_save - AUTO_SAVE_SECONDS + interval
+
+    def _log_interval(self, interval):
+        if interval != self._interval:
+            self._interval = interval
+            log = logging.getLogger("sharever_connect.ark_hosting")
+            if interval is None:
+                log.info("Crash protection: no timed saves while nobody plays")
+            else:
+                log.info("Timed saves every %d s", interval)
+
+    def _automatic(self, run, world, players=None):
+        """Timed SaveWorld (see _timed_save_due), and a copy of each save ARK makes on its own."""
         now = time.monotonic()
         if self.next_auto_save is None:
             self.next_auto_save = now + AUTO_SAVE_SECONDS
-        if now >= self.next_auto_save:
+        if self._timed_save_due(world, players, now):
             self.next_auto_save = now + AUTO_SAVE_SECONDS
+            log, began = logging.getLogger("sharever_connect.ark_hosting"), time.perf_counter()
             try:
                 _, stamp = self._save(run, world)
-            except HOST_ERRORS:
+            except HOST_ERRORS as error:
                 self.save_notice = "An automatic save couldn’t be confirmed. Press Save to try again."
+                log.warning("Timed save not confirmed after %.0f s (%s)", time.perf_counter() - began,
+                            type(error).__name__)
             else:
-                self._snapshot(world, "automatic", stamp)
+                kept = self._snapshot(world, "automatic", stamp)
+                log.info("Timed save done in %.0f s, %s", time.perf_counter() - began,
+                         "copy kept" if kept else "but no copy could be kept")
             return
         try:
             stamp = save_stamp(world)
         except (OSError, PrepareError):
             self._autosave_seen = None
             return
-        if stamp == self._snapshot_stamp or current_map_file(world, stamp) is None:
+        entry = current_map_file(world, stamp)
+        if stamp == self._snapshot_stamp or entry is None:
+            return
+        # ARK writes a player's own file every minute or so. A copy holds the whole world, so only a new world
+        # file makes one; player files are in every timed save and in the final one.
+        if self._snapshot_stamp is not None and entry == current_map_file(world, self._snapshot_stamp):
+            self._autosave_seen = None
             return
         seen = self._autosave_seen
         if seen is None or seen[0] != stamp:
@@ -1180,6 +1441,14 @@ class ArkHosting:
             self.child.poll()
             self.child = None
         if code != 0:
+            # The save was confirmed before ARK was asked to close: when the files still hold it, it is the
+            # world's final save all the same (finalSave), only the close wasn't clean.
+            try:
+                final = save_stamp(world)
+            except (OSError, PrepareError):
+                final = None
+            if final is not None and current_map_file(world, final) == current_map_file(world, confirmed):
+                self._snapshot(self.worlds[world.key], "pre-stop", final)
             self._write(run=None, last="Your save is safe, but ARK didn’t close cleanly.")
             self._emit(Phase.CRASHED, message=self.last)
             return
@@ -1291,13 +1560,29 @@ class ArkHosting:
             return
         world = self.worlds[run.world]
         if run.ready is not False:
-            raise PrepareError("Your world has already loaded. Use Save and stop so nothing is lost.")
+            raise PrepareError(LOADED)
         process = self._process(run, world)
         if process is None:
             self._write(run=None, last=LOAD_STOPPED)
             self._emit(Phase.STOPPED, message=LOAD_STOPPED)
             return
+        # Any answer means it finished loading since the last look, and people may be playing.
+        if self._controls(run, world) is not None or self._listed(world, run, process):
+            self._write(run=replace(run, ready=True), last=self.last)
+            raise PrepareError(LOADED)
         self._stop_loading(world, run, process, LOAD_STOPPED)
+
+    def cancel_start(self):
+        """The player cancelled a start: end it while the world loads, but save and stop a world that finished
+        loading in the meantime. A loaded world never ends without a save here. True when it was saved."""
+        try:
+            self.stop_loading()
+        except PrepareError:
+            if self.run is None or self.run.ready is not True:
+                raise
+            self.save(stop=True)
+            return True
+        return False
 
     def _shown_now(self, run):
         try:
@@ -1364,7 +1649,7 @@ class ArkHosting:
             raise PrepareError("Couldn’t find that world on this PC.")
         with install_lock(Path(world.install)):
             freed = world_saves.tidy(world)
-        log.info("Clean up old backups: %d MB freed (code B10)", freed // 1024**2)
+        logging.getLogger("sharever_connect.ark_hosting").info("Clean up old backups: %d MB freed (code B10)", freed // 1024**2)
         return freed
 
     def restore_snapshot(self, world_key, seq):
@@ -1383,6 +1668,74 @@ class ArkHosting:
             self._write(run=None, last="")
         self.saved_stop = False
         self._emit(Phase.STOPPED, message=f"Restored backup #{seq}. Start your world to play it.")
+
+    def restore_damaged(self, world_key, seq):
+        """Start from the newest good copy: put copy ``seq`` back over a save that looks damaged (local and web
+        worlds). Only while no world runs. The damaged files are kept first as a held "pre-restore" copy, so
+        they are never shared."""
+        self._need_idle()
+        world = self.worlds.get(world_key)
+        if world is None:
+            raise PrepareError("Couldn’t find that world on this PC.")
+        chosen = next((item for item in world_saves.snapshots(world) if item.seq == seq), None)
+        if chosen is None or chosen.held:
+            raise PrepareError("That saved copy could not be found.")
+        install = Path(world.install)
+        with install_lock(install):
+            if uses_executable(world.executable):
+                raise PrepareError("Stop your world before restoring a backup.")
+            own_world_directory(world, allow_create=False)
+            world_saves.restore(world, seq, server_build=server_build(install), hold_before=True)
+            self.worlds[world.key] = replace(world, has_verified_save=True)
+            self._write(run=None, last="")
+        self.suspect_save = None
+        self.saved_stop = False
+        logging.getLogger("sharever_connect.ark_hosting").info("Start: the newest good copy was put back (code D0)")
+        self._emit(Phase.STOPPED, message="")
+
+    def go_back(self, world_key, seq):
+        """Go back to an earlier save (Backups' "Go back to this save"): put copy ``seq`` back, local and web
+        worlds (the UI offers it to a web world's owner only). Only while no world runs here. The current save is
+        kept first as a "pre-restore" copy; then the save gone back to is kept again as the newest copy
+        ("go-back"), so its seq is above every copy and it, not the undone save, is what is shared next."""
+        self._need_idle()
+        world = self.worlds.get(world_key)
+        if world is None:
+            raise PrepareError("Couldn’t find that world on this PC.")
+        chosen = next((item for item in world_saves.snapshots(world) if item.seq == seq), None)
+        if chosen is None or chosen.held:
+            raise PrepareError("That saved copy could not be found.")
+        install = Path(world.install)
+        with install_lock(install):
+            if uses_executable(world.executable):
+                raise PrepareError("Stop your world before going back to an earlier save.")
+            own_world_directory(world, allow_create=False)
+            world_saves.restore(world, seq, server_build=server_build(install))
+            notice = ""
+            try:
+                world_saves.take(world, "go-back", server_build=server_build(install), held=False)
+            except (OSError, PrepareError):
+                logging.getLogger("sharever_connect.ark_hosting").warning(
+                    "Go back: the save gone back to couldn't be kept again as the newest copy (code B14)",
+                    exc_info=True)
+                notice = " Press Save once it runs, so this save is the newest copy."
+            self.worlds[world.key] = replace(world, has_verified_save=True)
+            self._write(run=None, last="")
+        self.suspect_save = None
+        self.saved_stop = False
+        logging.getLogger("sharever_connect.ark_hosting").info("Go back: an earlier save was put back (code B13)")
+        self._emit(Phase.STOPPED, message="Went back to an earlier save. Start your world to play it." + notice)
+
+    def set_held(self, world_key, seq, held):
+        """Hold a copy, or clear its hold ("It's fine, share it"): only its manifest's flag changes."""
+        world = self.worlds.get(world_key)
+        if world is None:
+            raise PrepareError("Couldn’t find that world on this PC.")
+        with install_lock(Path(world.install)):
+            changed = world_saves.set_held(world, seq, held)
+        logging.getLogger("sharever_connect.ark_hosting").info("World saves: a copy was %s (code D%d)",
+                                                               "held" if held else "cleared", 6 if held else 7)
+        return changed
 
     def delete_world(self, world_key):
         """Remove a stopped world from this PC. Its saves are first kept as a verified "pre-delete"
@@ -1415,22 +1768,40 @@ class ArkHosting:
                 note.unlink(missing_ok=True)
                 raise
             removed = remove_world_folder(world)
+            if world.studio:   # its last known good mod versions are ordinary old versions now
+                from .host_updates import forget_world
+                forget_world(install, str(uuid.UUID(hex=world.key)))
         self.saved_stop = False
         self._emit(Phase.STOPPED, message=f"Deleted {world.title}. Its backup is kept on this PC."
                    + ("" if removed else " Some of its files were in use and stay until Connect starts again."))
 
     def deleted_worlds(self, installs):
         """Worlds deleted from this PC that can still come back, newest first: (World, deleted_at, seq)."""
+        import os
+        from .server_preparation import _check_path, _plain
         found = []
         for install in {str(Path(item)) for item in installs if item}:
             folder = Path(install) / "worlds"
             try:
-                entries = list(folder.iterdir()) if folder.is_dir() else []
-            except OSError:
+                # The folder and everything above it are checked once here, not again for every world in it
+                # (this runs on the UI thread: that was 30-50 ms of stat calls in the middle of a motion).
+                _check_path(folder)
+                with os.scandir(folder) as listing:
+                    entries = [entry for entry in listing][:256] if folder.is_dir() else []
+            except (OSError, PrepareError):
                 continue
-            for entry in entries[:256]:
+            for entry in entries:
                 try:
-                    note = read_record(entry / "deleted.json")
+                    if not entry.is_dir(follow_symlinks=False) or not _plain(entry.stat(follow_symlinks=False)):
+                        continue
+                    record = Path(entry.path) / "deleted.json"
+                    try:
+                        info = record.lstat()
+                    except FileNotFoundError:
+                        continue   # most worlds: not deleted
+                    if not _plain(info):
+                        raise PrepareError("A deleted world's note is a shortcut.")
+                    note = read_record(record, checked=True)
                     if not isinstance(note, dict) or note.get("version") != 1:
                         continue
                     world = World.read(note["world"])
@@ -1522,7 +1893,8 @@ class ArkHosting:
             raise PrepareError("The world changed while Connect packed it. Stop it and try again.")
         return world_handoff.export_package(world, snapshot, folder, world_id=world_id, host_epoch=host_epoch,
                                             play=self.travelling(world_key), secret=self.travelling_secret(world_key),
-                                            mods=self.travelling_mods(world_key))
+                                            mods=self.travelling_mods(world_key),
+                                            ini_lines=self.travelling_ini(world_key))
 
     def travelling(self, key):
         """The world's settings for a package. Unreadable: say it has a password, so the next host asks."""
@@ -1538,6 +1910,22 @@ class ArkHosting:
             return None
         from . import travel
         return travel.world_mods(world.install, str(uuid.UUID(hex=key)))
+
+    def travelling_ini(self, key):
+        """The mod sections and per-class rows last applied for the world, for its package (a cross-check the
+        next host compares; sharever.app stays the source), or None. Lines sharever.app never sent are logged:
+        they stay on this PC."""
+        world = self.worlds.get(key)
+        if world is None or not world.studio:
+            return None
+        from . import travel
+        world_id = str(uuid.UUID(hex=key))
+        lines, _owned = travel.applied_lines(world.install, world_id)
+        kept = travel.local_only(world.install, world_id)
+        if kept:
+            logging.getLogger("sharever_connect.ark_hosting").warning(
+                "%d INI line(s) on this PC aren't from sharever.app and won't move with the world", len(kept))
+        return lines
 
     def travelling_secret(self, key):
         """The server password for a package (world_access.secret), or None (none set, or unreadable)."""

@@ -1,9 +1,11 @@
-"""Background crew replication: keep a recent copy of a running world on the crew's PCs.
+"""Crew save copies: a stopped world's last save, sent once, then fetched on request.
 
-While a world runs here, its newest verified snapshot is packed (world_handoff) and offered to the
-crew through Sharever Network every REPLICA_INTERVAL seconds, and soon after each Save. Packing
-reads only the snapshot (never ARK's live files) on a thread of its own, so play is never
-interrupted; one copy is in flight at most and only the newest package per world is kept.
+No copy goes out while a world runs (11 Dec, c162810: no background copies during play, no timed retries).
+After Save and stop, the world's final verified snapshot is packed (world_handoff) and sent once to the crew
+PCs online then (PUSH_WINDOW); after that it is held here for a PC that asks with Start, or sent by hand with
+"Send save to…". Packing reads only the snapshot (never ARK's live files) on a thread of its own; one copy is in
+flight at most and only the newest package per world is kept. REPLICA_INTERVAL and MIN_GAP below are kept for
+the sender's pacing only.
 
 PCs that receive a copy keep it in ``replicas/<world id>/`` with its SHA-256, seq and host epoch,
 newest only. A replica is never imported on its own: a handover target uses it instead of
@@ -25,6 +27,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from . import world_handoff
@@ -50,6 +53,11 @@ FINAL_GIVE_UP = 20 * 60   # seconds a final save may keep failing (or stay unrea
 FINAL_RETRY = 15             # seconds before packing a stopped world's final save again when that failed
 FINALS = "final-pending.json"  # worlds that ran here whose final save isn't packed yet: kept across restarts
 SEQ_CACHE = 3                # seconds a world's newest snapshot seq is reused (the heartbeat asks often)
+# Crew checkpoints (2.14, crew_checkpoints): while a web world runs here with Crash protection on, its newest good
+# save goes to the crew PCs this often, as a checkpoint: never the final save, never a change to the stop.
+CHECKPOINT_SECONDS = 30 * 60
+CHECKPOINT_DIR = "checkpoint"   # under a world's folder: checkpoint packages, apart from its final saves
+CHECKPOINT_INDEX = "checkpoint.json"
 
 
 class NotReady(Exception):
@@ -111,8 +119,7 @@ class ReplicaState:
 class ReplicaSender:
     """Runs on the UI thread; packing and offering run through ``spawn(work, done)``.
 
-    A copy goes out after every save of a web world hosted here (ARK's autosave and Save now), at
-    most one per MIN_GAP while it runs, and once more for the final save after it stopped. Each
+    Nothing goes out while a world runs: the final save after it stopped is packed and sent once. Each
     package is also this PC's "latest save" for the world (``latest``), which the heartbeat reports
     so sharever.app knows which crew copy is current (contract 2.7, crewReplicas).
     """
@@ -129,6 +136,11 @@ class ReplicaSender:
         self.packed = {}       # world id -> (host epoch, snapshot seq) of its newest package here
         self.final_not_before = 0.0
         self.final_trouble = {}   # world id -> monotonic time its final save first failed or couldn't be read
+        # world id -> (host epoch, snapshot seq) of the save Save and stop kept ("pre-stop"), packed after the
+        # world ran here: the one save the heartbeat marks finalSave (2.12). Dropped when it runs again; on
+        # disk with ``finals``, so a restart right after the stop still sends it, and a crash never does.
+        self.final_marks = {}
+        self.final_since = {}   # world id -> wall-clock time it was first seen running here (on disk too)
         self._seqs = {}        # world key -> (monotonic time, newest snapshot seq)
         self._load_finals()
         self.last_world = None  # key of the web world that ran here last: its final save still goes out
@@ -141,6 +153,16 @@ class ReplicaSender:
         self.done = {}          # world id -> sha256 of the last save a crew PC confirmed having
         self.reports = None     # save_reports.SaveReports: sharever.app learns of each package (worlds/snapshots)
         self.log = None         # handover_log.HandoverLog: each step, for the Save handover panel
+        # world keys whose newest snapshot is held (it looks damaged): nothing of theirs is packed or seeded
+        # until the owner clears it (release), and no older save goes out instead.
+        self.held = set()
+        # Crew checkpoints (2.14): ``checkpoints()`` is True only while sharever.app takes them. Off, nothing of
+        # this runs and every path above is exactly as before.
+        self.checkpoints = lambda: False
+        self.checkpoint_at = {}      # world key -> monotonic time the 30 minutes to its next checkpoint count from
+        self.checkpoint_seq = {}     # world id -> snapshot seq of the last checkpoint sent (never sent twice)
+        self.checkpoint_latest = {}  # world id -> fingerprint + "seq" of that checkpoint package
+        self._gate_said = None       # what the log last said about the switch
 
     def _world(self, evidence):
         """(world, running) to copy now, or (None, False)."""
@@ -149,9 +171,12 @@ class ReplicaSender:
                    and evidence.phase.name in ("READY", "PLAYING", "SAVING"))
         if running:
             key = run.world
-        elif (run is None and evidence.process_running is not True and evidence.phase.name == "STOPPED"
+        elif (run is None and evidence.process_running is not True and evidence.phase.name in ("STOPPED", "CRASHED")
               and (self.last_world is not None or self.backlog)):
             # Saved and stopped (STOPPED comes after the final copy is kept): that save still goes to the crew.
+            # After a crash too (CRASHED stays until the next start): its newest save goes out, so the heartbeat
+            # says "stopped" with it instead of "stopping" until Connect restarts. finalSave only goes with a
+            # "pre-stop" save (a confirmed save at the end), so a crash without one never sends it.
             # After a restart, each stopped web world hosted here gets its last save out once too, so
             # sharever.app learns the latest save and the crew can continue it without starting it here.
             if self.last_world is None:
@@ -185,7 +210,9 @@ class ReplicaSender:
             return
         if running:
             self._mark_final(str(uuid.UUID(hex=world.key)))
+            self._checkpoint(world)   # only when sharever.app takes crew checkpoints (2.14); never a final save
             return   # no copies while it runs (0.4.8 final8): its final save is packed, reported and sent at Save and stop
+        self.checkpoint_at.pop(world.key, None)   # the next run counts its 30 minutes from its own start
         try:
             from . import world_saves
             items = world_saves.snapshots(world)
@@ -194,6 +221,10 @@ class ReplicaSender:
         if not items:
             return
         newest = items[-1]
+        if newest.held:
+            self._hold(world)
+            return
+        self.held.discard(world.key)
         seq, when = self.sent.get(world.key, (0, None))
         now = self.now()
         # A failed copy waits RETRY while the world runs; the final save after a stop never waits that long.
@@ -202,7 +233,7 @@ class ReplicaSender:
                 self.last_world = None   # the final save is packed already: it goes out as a seed
                 world_id = str(uuid.UUID(hex=world.key))
                 if self.packed.get(world_id, (0, 0)) >= (world.managed_epoch, newest.seq):
-                    self._clear_final(world_id)
+                    self._final_packed(world_id, world, (newest.seq, newest.reason, newest.created_at))
                 if not self.paused:
                     self._seed_packed(world_id)
             return
@@ -219,10 +250,12 @@ class ReplicaSender:
             travelling = getattr(self.engine, "travelling", None)   # same settings as a handover package
             carried = getattr(self.engine, "travelling_secret", None)
             mods = getattr(self.engine, "travelling_mods", None)
+            ini = getattr(self.engine, "travelling_ini", None)
             package = world_handoff.export_package(world, newest, folder, world_id=world_id, host_epoch=epoch,
                                                    play=travelling(world.key) if callable(travelling) else None,
                                                    secret=carried(world.key) if callable(carried) else None,
-                                                   mods=mods(world.key) if callable(mods) else None)
+                                                   mods=mods(world.key) if callable(mods) else None,
+                                                   ini_lines=ini(world.key) if callable(ini) else None)
             for item in folder.iterdir():  # newest only
                 if item != package.path and item.name.endswith((world_handoff.SUFFIX, ".partial")):
                     item.unlink(missing_ok=True)
@@ -252,7 +285,8 @@ class ReplicaSender:
                     self._note(world_id, "offered", "To every crew PC in the world", sha256=package.sha256)
                 self._report(world_id, final=not running)
                 if not running and self.packed[world_id] >= (epoch, newest.seq):
-                    self._clear_final(world_id)   # the heartbeat may say "stopped" now, with this save
+                    # the heartbeat may say "stopped" now, with this save
+                    self._final_packed(world_id, world, (newest.seq, newest.reason, newest.created_at))
                     self.final_trouble.pop(world_id, None)
                 if not running and self.transport is not None and not self.paused:
                     self.seed(world_id, package.path, package.sha256, package.size, package.created_at,
@@ -279,6 +313,107 @@ class ReplicaSender:
             self._set(ReplicaState(world_id, self.clock(), package.seq, self._targets(world_id)))
 
         self.spawn(work, done)
+
+    # Crew checkpoints (2.14): the running world's newest good save, every CHECKPOINT_SECONDS ---------------------
+
+    def _checkpoints_on(self):
+        try:
+            on = self.checkpoints() is True
+        except Exception:   # noqa: BLE001 - a switch never breaks a tick
+            on = False
+        if on != self._gate_said:
+            self._gate_said = on
+            log.info("Crew checkpoints: %s", "on" if on else "off (sharever.app doesn't take them yet)")
+        return on
+
+    def _checkpoint(self, world):
+        """While ``world`` runs: every CHECKPOINT_SECONDS, pack its newest snapshot as a checkpoint and offer it to
+        the crew PCs on the world's network, at low priority (never while a stopped world's save is being offered).
+        A held newest snapshot is never sent and nothing older goes instead. Crash protection off: nothing."""
+        if not self._checkpoints_on() or self.transport is None or self.paused:
+            return
+        key, now = world.key, self.now()
+        since = self.checkpoint_at.setdefault(key, now)
+        if now - since < CHECKPOINT_SECONDS:
+            return
+        if any(seed.state == "sending" for seed in self.seeds.values()):
+            return   # low priority: a stopped world's save goes first
+        self.checkpoint_at[key] = now
+        world_id = str(uuid.UUID(hex=key))
+        epoch = world.managed_epoch
+        folder = self.folder / world_id / CHECKPOINT_DIR
+        already = self.checkpoint_seq.get(world_id, 0)
+        protection = getattr(self.engine, "crash_protection", None)
+        transport = self.transport
+        self.busy = True
+
+        def work():
+            if callable(protection) and protection(key) is False:
+                return "off", None
+            from . import world_saves
+            items = world_saves.snapshots(world)
+            if not items:
+                return "none", None
+            newest = items[-1]
+            if newest.held:
+                return "held", None
+            if newest.seq <= already:
+                return "same", None
+            folder.mkdir(parents=True, exist_ok=True)
+            travelling = getattr(self.engine, "travelling", None)
+            carried = getattr(self.engine, "travelling_secret", None)
+            mods = getattr(self.engine, "travelling_mods", None)
+            ini = getattr(self.engine, "travelling_ini", None)
+            package = world_handoff.export_package(world, newest, folder, world_id=world_id, host_epoch=epoch,
+                                                   play=travelling(key) if callable(travelling) else None,
+                                                   secret=carried(key) if callable(carried) else None,
+                                                   mods=mods(key) if callable(mods) else None,
+                                                   ini_lines=ini(key) if callable(ini) else None, kind="checkpoint")
+            for item in folder.iterdir():   # the newest checkpoint only
+                if item != package.path and item.name.endswith((world_handoff.SUFFIX, ".partial")):
+                    item.unlink(missing_ok=True)
+            result = transport.offer_file(world_id, str(package.path))
+            if not isinstance(result, dict) or result.get("sha256") != package.sha256:
+                raise HandoffError("The shared world copy didn’t match.")
+            return "sent", package
+
+        def done(result, error):
+            self.busy = False
+            if error is not None:
+                log.warning("Crew checkpoint not sent (%s); Connect tries again in a few minutes", type(error).__name__)
+                self.checkpoint_at[key] = self.now() - CHECKPOINT_SECONDS + RETRY
+                return
+            state, package = result
+            if state == "held":
+                log.warning("Crew checkpoint skipped: the newest save looks damaged and is held (code D8)")
+            elif state == "sent":
+                self.checkpoint_seq[world_id] = package.seq
+                self.checkpoint_latest[world_id] = {**fingerprint(package), "seq": package.seq}
+                log.info("Crew checkpoint sent to the crew PCs (%d MB)", max(1, round(package.size / 2**20)))
+                if self.reports is not None:
+                    try:
+                        self.reports.source(world_id, fingerprint(package), kind="checkpoint", seq=package.seq)
+                    except Exception:   # noqa: BLE001
+                        log.exception("A checkpoint report couldn’t be queued")
+
+        self.spawn(work, done)
+
+    def _hold(self, world):
+        """The world's newest snapshot is held: pack nothing, seed nothing, mark no final save. Its stop
+        doesn't wait for it either (``finals``), so sharever.app isn't told "stopping" for good."""
+        world_id = str(uuid.UUID(hex=world.key))
+        if world.key not in self.held:
+            log.warning("Crew copy held: the newest save looks damaged (code D8)")
+        self.held.add(world.key)
+        self.last_world = None
+        self._clear_final(world_id)
+
+    def release(self, world_key):
+        """A held copy of ``world_key`` was cleared ("It's fine, share it"): pack it at the next tick."""
+        self.held.discard(world_key)
+        self._seqs.pop(world_key, None)
+        if world_key != self.last_world and world_key not in self.backlog:
+            self.backlog.append(world_key)
 
     # Seeds: a stopped world's last save, offered until a crew PC has it ---------------------------
 
@@ -393,13 +528,24 @@ class ReplicaSender:
         return self.send_to(world_id, ())
 
     def _report(self, world_id, final):
-        """Queue the world's newest package for sharever.app (role "source"): only then do crew PCs see it."""
+        """Queue the world's newest package for sharever.app (role "source"): only then do crew PCs see it.
+        While sharever.app takes crew checkpoints (2.14) the report also names the package's snapshot seq."""
         latest = self.latest.get(world_id)
         if self.reports is not None and latest is not None:
             try:
+                packed = self.packed.get(world_id)
+                if packed and packed[0] == latest.get("hostEpoch") and self._checkpoints_quiet():
+                    self.reports.source(world_id, latest, final=final, seq=packed[1])
+                    return
                 self.reports.source(world_id, latest, final=final)
             except Exception:   # noqa: BLE001
                 log.exception("A save report couldn’t be queued")
+
+    def _checkpoints_quiet(self):
+        try:
+            return self.checkpoints() is True
+        except Exception:   # noqa: BLE001
+            return False
 
     def confirmed(self, world_id, sha256):
         """sharever.app lists a crew copy with this SHA-256: a crew PC has the save. This PC keeps holding it (a
@@ -707,6 +853,19 @@ class ReplicaSender:
         self.recovered = True
         self.busy = True
         folder = self.folder
+        worlds = dict(self.engine.worlds)
+
+        def held_now(key):
+            """True when ``key``'s newest snapshot is held (read on the thread)."""
+            world = worlds.get(key)
+            if world is None:
+                return False
+            try:
+                from . import world_saves
+                items = world_saves.snapshots(world)
+            except Exception:   # noqa: BLE001
+                return False
+            return bool(items) and items[-1].held
 
         def work():
             found = {}
@@ -727,15 +886,18 @@ class ReplicaSender:
                         package = world_handoff.read_package(path)
                     except HandoffError:
                         continue
-                    if package.world_id == world_folder.name.lower():
-                        found[package.world_id] = package
-            return found
+                    if package.world_id == world_folder.name.lower() and package.kind != "checkpoint":
+                        found[package.world_id] = package   # checkpoints (their own folder) are never read back
+            return {world_id: (package, held_now(package.key)) for world_id, package in found.items()}
 
         def done(found, error):
             self.busy = False
             if error is not None:
                 log.warning("Crew copies on disk couldn’t be read (%s)", type(error).__name__)
-            for world_id, package in (found or {}).items():
+            held = {package.key for package, hold in (found or {}).values() if hold}
+            found = {world_id: package for world_id, (package, _) in (found or {}).items()}
+            self.held |= held
+            for world_id, package in found.items():
                 if world_id not in self.latest:
                     self.latest[world_id] = fingerprint(package)
                     self.paths[world_id] = package.path
@@ -752,9 +914,9 @@ class ReplicaSender:
             # A stopped world's last save that may never have reached the crew (Connect was closed while it
             # went out): offer it again until sharever.app lists a crew copy of it.
             retired = getattr(self.engine, "_epoch_retired", None)
-            for world_id, package in (found or {}).items():
+            for world_id, package in found.items():
                 world = self.engine.worlds.get(package.key)
-                if (world is None or package.key == running or not getattr(world, "studio", False)
+                if (world is None or package.key == running or package.key in held or not getattr(world, "studio", False)
                         or getattr(world, "managed_epoch", None) != package.host_epoch
                         or (callable(retired) and retired(world_id, package.host_epoch))):
                     continue
@@ -791,7 +953,7 @@ class ReplicaSender:
             return not self._final_gave_up(world_id)
         if newest == 0 or self.packed.get(world_id, (0, 0)) >= (world.managed_epoch, newest):
             if self.recovered and not self.busy:
-                self._clear_final(world_id)
+                self._final_packed(world_id, world)
             return newest != 0 and world_id not in self.latest
         if self.recovered and key != self.last_world and key not in self.backlog:
             self.backlog.append(key)   # e.g. restored while stopped: pack it, so "stopped" can go out
@@ -822,30 +984,65 @@ class ReplicaSender:
         if world is None or latest is None or latest.get("hostEpoch") != epoch or self.final_pending(world_id):
             return False
         newest = self._newest_seq(world)
-        return bool(newest) and self.packed.get(world_id) == (epoch, newest)
+        # Only the save Save and stop kept, packed after the world ran here: never one after a crash (its newest
+        # save is from during play), nor an older save the world ran on from again.
+        return (bool(newest) and self.packed.get(world_id) == (epoch, newest)
+                and self.final_marks.get(world_id) == (epoch, newest))
+
+    def _final_packed(self, world_id, world, newest=None):
+        """The newest save of a world that ran here is packed: its stop waits no more (``finals``). When that save
+        is the one Save and stop kept ("pre-stop"), it is the world's final save (``final_marks``)."""
+        if world_id in self.finals:
+            seq, reason, created = newest if newest is not None else self._newest(world)
+            packed = self.packed.get(world_id)
+            since = self.final_since.get(world_id)
+            try:
+                made = datetime.fromisoformat(str(created).replace("Z", "+00:00")).timestamp()
+            except (TypeError, ValueError):
+                made = None
+            # Kept by Save and stop after this run began: an older "pre-stop" (the run before, then a crash
+            # with no save) never counts.
+            if (reason == "pre-stop" and seq and packed == (world.managed_epoch, seq) and since is not None
+                    and made is not None and made >= since - 1):
+                self.final_marks[world_id] = packed
+                self._save_finals()
+        self._clear_final(world_id)
 
     def _newest_seq(self, world):
         """The newest complete snapshot's seq of ``world`` (0 for none, None when unreadable). Cached briefly."""
+        return self._newest(world)[0]
+
+    def _newest(self, world):
+        """(seq, reason, created_at) of the newest complete snapshot of ``world``: (0, None, None) for none,
+        (None, None, None) when unreadable. Cached briefly."""
         cached = self._seqs.get(world.key)
         now = self.now()
         if cached is not None and 0 <= now - cached[0] < SEQ_CACHE:
-            return cached[1]
+            return cached[1:]
         try:
             from . import world_saves
             items = world_saves.snapshots(world)
         except Exception:   # noqa: BLE001
-            return None
-        seq = items[-1].seq if items else 0
-        self._seqs[world.key] = (now, seq)
-        return seq
+            return None, None, None
+        newest = (items[-1].seq, items[-1].reason, items[-1].created_at) if items else (0, None, None)
+        self._seqs[world.key] = (now, *newest)
+        return newest
 
     def _mark_final(self, world_id):
+        """The world runs here: its stop waits for the final save, and no earlier save counts as final."""
+        changed = self.final_marks.pop(world_id, None) is not None
         if world_id not in self.finals:
             self.finals[world_id] = True
+            changed = True
+        if world_id not in self.final_since:
+            self.final_since[world_id] = self.clock()
+            changed = True
+        if changed:
             self._save_finals()
 
     def _clear_final(self, world_id):
-        if self.finals.pop(world_id, None) is not None:
+        since = self.final_since.pop(world_id, None)
+        if self.finals.pop(world_id, None) is not None or since is not None:
             self._save_finals()
 
     def _load_finals(self):
@@ -854,6 +1051,15 @@ class ReplicaSender:
             ids = data.get("worlds") if isinstance(data, dict) and data.get("version") == 1 else []
             for item in ids[:64] if isinstance(ids, list) else []:
                 self.finals[str(uuid.UUID(str(item)))] = True
+            marks = data.get("final") if isinstance(data, dict) and data.get("version") == 1 else None
+            for item, mark in list(marks.items())[:64] if isinstance(marks, dict) else []:
+                if (isinstance(mark, list) and len(mark) == 2 and all(type(n) is int and n >= 0 for n in mark)):
+                    self.final_marks[str(uuid.UUID(str(item)))] = (mark[0], mark[1])
+            since = data.get("since") if isinstance(data, dict) and data.get("version") == 1 else None
+            for item, when in list(since.items())[:64] if isinstance(since, dict) else []:
+                world_id = str(uuid.UUID(str(item)))
+                if world_id in self.finals and type(when) in (int, float) and when > 0:
+                    self.final_since[world_id] = float(when)
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 
@@ -861,7 +1067,10 @@ class ReplicaSender:
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             staged = self.folder / (FINALS + ".tmp")
-            staged.write_text(json.dumps({"version": 1, "worlds": sorted(self.finals)[:64]}), encoding="utf-8")
+            marks = {world: list(mark) for world, mark in sorted(self.final_marks.items())[:64]}
+            since = {world: when for world, when in sorted(self.final_since.items())[:64]}
+            staged.write_text(json.dumps({"version": 1, "worlds": sorted(self.finals)[:64], "final": marks,
+                                          "since": since}), encoding="utf-8")
             os.replace(staged, self.folder / FINALS)
         except OSError:
             log.warning("Couldn’t note which worlds still wait for their final save")
@@ -892,6 +1101,9 @@ class ReplicaSender:
     def latest_save(self, world_id, epoch):
         """The fingerprint of this PC's newest package of ``world_id`` at host epoch ``epoch``, or None."""
         latest = self.latest.get(str(world_id).lower())
+        if latest is not None and latest.get("sha256") == (self.checkpoint_latest.get(str(world_id).lower())
+                                                           or {}).get("sha256"):
+            return None   # 2.14: a checkpoint is never the heartbeat's latestSave (it never gets here anyway)
         return dict(latest) if latest is not None and latest["hostEpoch"] == epoch else None
 
     def _targets(self, world_id):
@@ -919,11 +1131,14 @@ def reported_replicas(store, sender=None):
     """Heartbeat ``reported.replicas``: every verified copy this PC holds, by world id (the newest per world),
     including its own latest save of a world it hosts or hosted (contract 2.12: a former host lists it too)."""
     out = dict(store.fingerprints())
+    checkpoints = getattr(sender, "checkpoint_latest", None) or {}
     for world_id, latest in sorted(((getattr(sender, "latest", None) or {}).items())):
         if len(out) >= 50 and world_id not in out:
             break
         if not latest or not latest.get("savedAt"):
             continue
+        if latest.get("sha256") == (checkpoints.get(world_id) or {}).get("sha256"):
+            continue   # 2.14: a checkpoint is never reported as a copy (it never gets here anyway)
         current = out.get(world_id)
         if current is None or (latest["hostEpoch"], str(latest["savedAt"])) > (current["hostEpoch"],
                                                                               str(current["savedAt"])):
@@ -961,6 +1176,8 @@ class ReplicaStore:
             package = world_handoff.read_package(path, sha256=sha256, size=size)
             if package.world_id != str(uuid.UUID(world_id)):
                 raise HandoffError("This world copy belongs to a different world.")
+            if package.kind == "checkpoint":
+                return self._keep_checkpoint(package, path)
             current = self.newest(package.world_id)
             twin = (latest and current is not None and current["sha256"] != package.sha256
                     and (package.host_epoch, package.seq) == (current["hostEpoch"], current["seq"]))
@@ -984,10 +1201,78 @@ class ReplicaStore:
             for item in folder.iterdir():
                 if item.name.endswith(world_handoff.SUFFIX) and item.name not in names:
                     item.unlink(missing_ok=True)
+                    log.info("Crew copy removed: a newer one arrived, the newest %d stay", KEEP)
+            held = self.checkpoint(package.world_id, any_age=True)
+            if held is not None and (held["hostEpoch"], held["seq"]) <= (package.host_epoch, package.seq):
+                self._drop_checkpoint(folder)   # a newer final save is here: the checkpoint isn't needed anymore
             return target
         finally:
             if path.exists():
                 path.unlink(missing_ok=True)
+
+    # Crew checkpoints (2.14): kept apart from the final saves, the newest only, never reported as a crew copy ----
+
+    def _keep_checkpoint(self, package, path):
+        """Keep a received checkpoint when it is newer than this PC's newest final copy and its kept checkpoint."""
+        current = self.newest(package.world_id)
+        held = self.checkpoint(package.world_id, any_age=True)
+        rank = (package.host_epoch, package.seq)
+        if ((current is not None and rank <= (current["hostEpoch"], current["seq"]))
+                or (held is not None and rank <= (held["hostEpoch"], held["seq"]))):
+            raise StaleHandoff("This PC already has the same or a newer save of this world.")
+        folder = self.folder / package.world_id / CHECKPOINT_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{package.seq:06d}-e{package.host_epoch}-{package.sha256[:16]}{world_handoff.SUFFIX}"
+        shutil.move(str(path), target)
+        entry = {"seq": package.seq, "hostEpoch": package.host_epoch, "sha256": package.sha256, "size": package.size,
+                 "savedAt": package.created_at, "file": target.name}
+        staged = folder / (CHECKPOINT_INDEX + ".tmp")
+        staged.write_text(json.dumps({"version": 1, "worldId": package.world_id, "checkpoint": entry}),
+                          encoding="utf-8")
+        os.replace(staged, folder / CHECKPOINT_INDEX)
+        for item in folder.iterdir():
+            if item.name.endswith(world_handoff.SUFFIX) and item.name != target.name:
+                item.unlink(missing_ok=True)
+        log.info("Crew checkpoint kept on this PC")
+        return target
+
+    def checkpoint(self, world_id, *, any_age=False):
+        """{"seq", "hostEpoch", "sha256", "size", "savedAt", "path"} of the crew checkpoint kept here, only when it is
+        newer than the newest final copy (``any_age``: whatever its age), else None."""
+        folder = self.folder / str(uuid.UUID(world_id)) / CHECKPOINT_DIR
+        try:
+            data = json.loads((folder / CHECKPOINT_INDEX).read_text(encoding="utf-8"))
+            item = data["checkpoint"] if isinstance(data, dict) and data.get("version") == 1 else None
+            name = item["file"]
+            if (not isinstance(name, str) or "/" in name or "\\" in name or ".." in name
+                    or type(item["seq"]) is not int or type(item["hostEpoch"]) is not int
+                    or type(item["size"]) is not int or not isinstance(item["sha256"], str)):
+                return None
+            path = folder / name
+            if not path.is_file() or path.stat().st_size != item["size"]:
+                return None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not any_age:
+            current = self.newest(world_id)
+            if current is not None and (item["hostEpoch"], item["seq"]) <= (current["hostEpoch"], current["seq"]):
+                return None
+        return {"seq": item["seq"], "hostEpoch": item["hostEpoch"], "sha256": item["sha256"], "size": item["size"],
+                "savedAt": item.get("savedAt") if isinstance(item.get("savedAt"), str) else None, "path": path}
+
+    def forget_checkpoint(self, world_id):
+        """Remove the crew checkpoint kept here: Clear and start here made it this PC's save of the world."""
+        self._drop_checkpoint(self.folder / str(uuid.UUID(world_id)))
+
+    @staticmethod
+    def _drop_checkpoint(folder):
+        target = folder / CHECKPOINT_DIR
+        try:
+            for item in target.iterdir():
+                item.unlink(missing_ok=True)
+            target.rmdir()
+        except OSError:
+            pass
 
     @staticmethod
     def _index(folder):

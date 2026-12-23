@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Sharever">
+<defs>
+<linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#202024"/><stop offset="1" stop-color="#060607"/></linearGradient>
+<linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF4A4F"/><stop offset="0.55" stop-color="#E5202E"/><stop offset="1" stop-color="#B8141F"/></linearGradient>
+</defs>
+<rect x="8" y="8" width="240" height="240" rx="58" fill="url(#b)"/>
+<g fill="none" stroke="url(#s)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+<path d="M128 56 198 96 128 136 58 96z" fill="#E5202E" fill-opacity="0.18"/>
+<path d="M58 132 128 172 198 132"/>
+<path d="M58 166 128 206 198 166" opacity="0.55"/>
+</g>
+<rect x="8.75" y="8.75" width="238.5" height="238.5" rx="57.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+</svg>

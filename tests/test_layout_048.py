@@ -23,7 +23,7 @@ from tests import test_social, test_web_start
 QtCase = test_social.QtCase
 FRESH, ClaimingClient = test_web_start.FRESH, test_web_start.ClaimingClient
 
-SIZES = [(820, 600), (1080, 760), (1280, 800), (1920, 1080), (2560, 1440)]
+SIZES = [(820, 560), (1080, 760), (1280, 800), (1920, 1080), (2560, 1440), (3840, 2160)]   # the plan's matrix
 CREW = {"role": "member", "crewName": "Crew", "hostDeviceId": "pc-2", "hostName": "Anna", "revision": 3,
         "hostIsThisDevice": False, "modsCount": 0}
 
@@ -221,11 +221,15 @@ class RowRoomTests(Scenes):
             view.signature = None
             view.refresh()
             self.pump()
+            # World cards (Mossort step 4): the name is never cut, and the state tag sits beside it only
+            # while both fit; otherwise it moves under the name.
             pill, title = self.pill_and_title(view, "Ragnarok Weekend")
-            self.assertGreaterEqual(title.width(), 220, f"the words are squeezed at {width}px")
+            self.assertGreaterEqual(title.width(), min(title.sizeHint().width(), 220),
+                                    f"the words are squeezed at {width}px")
             under = abs(pill.mapTo(window, QPoint(0, 0)).x() - title.mapTo(window, QPoint(0, 0)).x()) < 5
-            if width >= 1280:
-                self.assertFalse(under, f"the status moved under the name at {width}px")
+            if not under:
+                self.assertLessEqual(title.mapTo(window, QPoint(title.width(), 0)).x(),
+                                     pill.mapTo(window, QPoint(0, 0)).x(), f"the tag covers the name at {width}px")
 
 
 class DialogLayoutTests(Scenes):

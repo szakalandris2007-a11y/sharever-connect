@@ -25,8 +25,14 @@ from .network_link import NetworkLink, guest_port_map
 from .pages import surface
 from .preparation_io import PrepareError
 from .server_preparation import RECEIPT, lock_policy
+from .world_saves import SuspectSave
 
 log = logging.getLogger("sharever_connect.hosting")
+# "Then shut down this PC" waits until the stopped world's final save is packed and a heartbeat with finalSave
+# reached sharever.app (contract 2.12), so the crew continues without the "hasn't arrived" choice. At most this
+# long; then it shuts down anyway (the mark stays on disk and goes out at the next boot).
+FINAL_SAVE_CAP = 10 * 60
+SENDING_LAST_SAVE = "Sending the last save to sharever.app…"
 
 
 VISIT_UNUSED = 600   # seconds a visit may wait for ARK to open before Connect leaves it
@@ -35,6 +41,8 @@ class HostingJobs(QObject):
     observed = Signal(object)
     completed = Signal(object, str, bool)
     tidied = Signal(object, object)   # (world key, bytes freed) after Clean up old backups
+    suspect_found = Signal(object)    # world_saves.SuspectSave: a start refused, its save looks damaged
+    released = Signal(object)         # world key: a held copy was cleared ("It's fine, share it")
     changed = Signal()
     join_checked = Signal(object, object, object)
     join_observed = Signal(object, bool)
@@ -45,6 +53,7 @@ class HostingJobs(QObject):
     assistant_seen = Signal(object, object)
     shutdown_pending = Signal(int)       # Windows shuts down in this many seconds (cancel_shutdown stops it)
     shutdown_cancelled = Signal()
+    shutdown_waiting = Signal(str)       # the shutdown waits for the final save to go out first (this line)
 
     def __init__(self, paths, preparation, parent=None, *, diagnostics=None, managed_authorized=lambda: False,
                  network=None, network_firewall=None, crew=None, display_name=lambda: None,
@@ -127,6 +136,8 @@ class HostingJobs(QObject):
         self.idle_stop = None            # world the idle auto-stop is saving and stopping now
         self.idle_stopped_at = None      # monotonic time a clean idle auto-stop finished
         self.shutdown_refused = ""       # why the last schedule_shutdown said no
+        self.final_save_gate = None      # callable(world key, done(ok)) -> bool: CommandJobs.wait_final_save
+        self._final_wait = None          # token while the shutdown waits for the final save
         uninstall.on_before_removal(self.prepare_removal)
         self.observed.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
@@ -136,6 +147,18 @@ class HostingJobs(QObject):
         self.timer.setInterval(2500)
         self.timer.timeout.connect(self.poll)
         QTimer.singleShot(0, self, self.initialize)
+
+    def notify_changed(self):
+        """``changed``, now when nothing moves on screen, else once the motion ends (at most 500 ms later):
+        the pages it refreshes read files and lay out rows, 40-90 ms that stalled any motion they fell in."""
+        from .frame_clock import when_idle
+        when_idle(("hosting changed", id(self)), self._emit_changed)
+
+    def _emit_changed(self):
+        try:
+            self.changed.emit()
+        except RuntimeError:   # gone while it waited
+            pass
 
     def active(self):
         return self.busy or self.evidence.process_running
@@ -150,8 +173,19 @@ class HostingJobs(QObject):
             self._sync_host(evidence)
             evidence = replace(evidence, **self._network_fields(self.network.status))
         evidence = self._with_handover(evidence)
-        self.evidence = evidence
-        self.changed.emit()
+        before, self.evidence = self.evidence, evidence
+        if self._moved(before, evidence):
+            self.notify_changed()
+
+    @staticmethod
+    def _moved(before, after):
+        """True when ``after`` differs from ``before`` in anything but the time it was read. Every poll (2.5 s)
+        brings new evidence even with nothing running, and each ``changed`` refreshed every page and made the
+        server mods look at the disk again: an idle window used 5-6 % of a core (22 Dec, build22)."""
+        try:
+            return replace(before, observed_at=None) != replace(after, observed_at=None)
+        except Exception:   # noqa: BLE001 - when unsure, tell the pages
+            return True
 
     @property
     def visit_target(self):
@@ -263,10 +297,10 @@ class HostingJobs(QObject):
         self.crew_error = CREW_UNLINKED
         if self.evidence.process_running:
             # Never stopped for this: the world keeps running and saving here. Say what changed.
-            self.web_notice = ("This PC was unlinked from Sharever while your world is running. It keeps running "
+            self.web_notice = ("This PC was signed out of Sharever while your world is running. It keeps running "
                                "here, but sharever.app can’t control it and friends can’t join through Sharever "
-                               "until you link this PC again. Use Save and stop when you’re done.")
-        self.changed.emit()
+                               "until you sign in again. Use Save and stop when you’re done.")
+        self.notify_changed()
 
     def _crew_received(self, items, error):
         self.crew_fetching = False
@@ -278,7 +312,7 @@ class HostingJobs(QObject):
             code, status = crew_error_code(error)
             if code == "unauthorized" and status == 401 and not self.crew_retried:
                 # Right after start the credential is often being renewed: one quiet retry a moment later
-                # instead of a "Link this PC" flash and a log line.
+                # instead of a "Sign in" flash and a log line.
                 self.crew_retried = True
                 self.crew_next = time.monotonic() + 3
                 QTimer.singleShot(3000, self, lambda: self.refresh_crew_worlds(force=True))
@@ -298,7 +332,7 @@ class HostingJobs(QObject):
             self.crew_next = time.monotonic() + 30
         if self.network is not None:
             self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(self.network.status)))
-        self.changed.emit()
+        self.notify_changed()
 
     # Ask Sharever ------------------------------------------------------------------------------------
     # The Help page's EngineHelpBackend calls these. Callbacks run on the UI thread with
@@ -438,7 +472,7 @@ class HostingJobs(QObject):
             return
         self.handovers = tuple(statuses)
         self.evidence = self._with_handover(self.evidence)
-        self.changed.emit()
+        self.notify_changed()
 
     def set_replica(self, state):
         """Crew replication state (replication.ReplicaState) from CommandJobs."""
@@ -446,7 +480,7 @@ class HostingJobs(QObject):
             return
         self.replica = state
         self.evidence = self._with_handover(self.evidence)
-        self.changed.emit()
+        self.notify_changed()
 
     def _with_handover(self, evidence):
         replica = self.replica
@@ -483,9 +517,13 @@ class HostingJobs(QObject):
             return
         if getattr(status, "unauthorized", False):
             self.unauthorized()    # throttled by the device session; it checks the link right away
-        self.evidence = self._with_handover(replace(self.evidence, **self._network_fields(status)))
+        before = self.evidence
+        self.evidence = self._with_handover(replace(before, **self._network_fields(status)))
         self._follow_remote_join()
-        self.changed.emit()
+        # netd's status is read every poll too: the pages hear of it only when it moved.
+        seen, self._status_seen = getattr(self, "_status_seen", None), status
+        if self._moved(before, self.evidence) or seen != status:
+            self.notify_changed()
 
     def _follow_remote_join(self):
         target = self.join_target
@@ -534,7 +572,7 @@ class HostingJobs(QObject):
         if self.closed or state is getattr(self, "ark_client", None):
             return
         self.ark_client = state
-        self.changed.emit()   # Join turns off or back on
+        self.notify_changed()   # Join turns off or back on
 
     def _client_seen(self, state):
         """While mirroring a friend's world: leave once ARK has closed again."""
@@ -567,14 +605,50 @@ class HostingJobs(QObject):
         self.pending -= 1
         if action:
             self.busy = False
+        moved = (action or error or not getattr(self, "_completed_once", False) or worlds != self.worlds
+                 or self._web_snapshot != self.web_worlds)
+        self._completed_once = True
         self.worlds = worlds
         self.web_worlds = self._web_snapshot
-        self.changed.emit()
+        if moved:   # a poll that found the same worlds changes nothing the pages show
+            self.notify_changed()
         if action and self.idle_stop is not None:
-            self.idle_stop = None
+            world, self.idle_stop = self.idle_stop, None
             if not error:
                 self.idle_stopped_at = time.monotonic()
-                self.schedule_shutdown(power.DELAY)
+                self.shutdown_after_final_save(world)
+
+    def _later(self, seconds, callback):
+        QTimer.singleShot(int(seconds * 1000), self, callback)
+
+    def shutdown_after_final_save(self, world):
+        """After a clean idle auto-stop: the countdown starts once the final save went out (FINAL_SAVE_CAP at
+        most), at once when there's nothing to send or the shutdown is off. No polling here: the gate answers."""
+        prefs, gate = self._saved_preferences(), self.final_save_gate
+        if not callable(gate) or prefs is None or not prefs.auto_shutdown_pc:
+            self.schedule_shutdown(power.DELAY)
+            return
+        token = self._final_wait = object()
+
+        def done(ok=False):
+            if self._final_wait is not token:
+                return   # cancelled, or answered already
+            self._final_wait = None
+            log.info("Shutdown after the automatic stop: %s", "the final save went out" if ok else
+                     "going ahead without the final save on sharever.app (it goes out at the next start)")
+            self.schedule_shutdown(power.DELAY)
+
+        try:
+            waiting = bool(gate(world, done))
+        except Exception:   # noqa: BLE001  never keep the PC on because of a check
+            log.exception("The final save couldn’t be checked before the shutdown")
+            waiting = False
+        if not waiting:
+            done()
+            return
+        if self._final_wait is token:
+            self.shutdown_waiting.emit(SENDING_LAST_SAVE)
+            self._later(FINAL_SAVE_CAP, done)
 
     # Then shut down this PC -------------------------------------------------------------------
     def _saved_preferences(self):
@@ -600,7 +674,8 @@ class HostingJobs(QObject):
         auto-stop just finished, "Then shut down this PC" is on, and no handoff, world copy or visit to a
         friend's world still needs this PC. True when the countdown runs (also when it already did)."""
         prefs = self._saved_preferences()
-        verified = self.idle_stopped_at is not None and time.monotonic() - self.idle_stopped_at < 600
+        verified = (self.idle_stopped_at is not None
+                    and time.monotonic() - self.idle_stopped_at < 600 + FINAL_SAVE_CAP)
         visiting = self.network is not None and bool(self.network.guest)
         decision = power.after_auto_stop(bool(prefs is not None and prefs.auto_shutdown_pc), stop_verified=verified,
                                          evidence=self.evidence, visiting=visiting)
@@ -618,6 +693,11 @@ class HostingJobs(QObject):
 
     def cancel_shutdown(self):
         """Stop Windows' shutdown countdown. True when nothing is counting down any more."""
+        if self._final_wait is not None:   # still waiting for the final save: no countdown runs yet
+            self._final_wait = None
+            self.idle_stopped_at = None
+            self.shutdown_cancelled.emit()
+            return True
         pending = self.power.state == "pending"
         if not self.power.cancel():
             return False
@@ -630,14 +710,15 @@ class HostingJobs(QObject):
         """Shown while a step waits for the server folder (worker thread: the UI reads it on changed)."""
         if text != getattr(self, "lock_waiting", ""):
             self.lock_waiting = text
-            self.changed.emit()
+            self.notify_changed()
 
     def submit(self, operation, *, action=False):
         if self.closed or self.busy or (self.pending and not action):
             return False
         self.pending += 1
         self.busy = action
-        self.changed.emit()
+        if action:   # a poll (busy stays off) shows nothing new until it is answered
+            self.notify_changed()
 
         def run():
             try:
@@ -660,6 +741,10 @@ class HostingJobs(QObject):
                     pass
             else:
                 problem = ""
+            suspect = getattr(self.engine, "suspect_save", None)
+            if isinstance(suspect, SuspectSave):
+                self.engine.suspect_save = None
+                self.suspect_found.emit(suspect)   # before completed: the question comes with the step's end
             self.lock_waiting = ""
             every = tuple(self.engine.worlds.values())
             self._web_snapshot = tuple(world for world in every if world.studio)
@@ -706,7 +791,7 @@ class HostingJobs(QObject):
         self.join_stage = stage
         if self.diagnostics is not None:
             self.diagnostics.record(Event.ARK_JOIN, join_attempt=self.join_id, join_stage=stage)
-        self.changed.emit()
+        self.notify_changed()
 
     def request_join(self):
         """Open ARK through Steam and watch for this PC's Steam account on the server's roster.
@@ -895,7 +980,7 @@ class HostingJobs(QObject):
         failure; a world ARK still loads without one (a local start) is ended directly. Never a loaded world."""
         if callable(self.start_stopper) and self.start_stopper():
             return True
-        return self.submit(self.engine.stop_loading, action=True)
+        return self.submit(self.engine.cancel_start, action=True)
 
     @property
     def console_visible(self):
@@ -924,6 +1009,34 @@ class HostingJobs(QObject):
             return False
         return self.submit(lambda: self.engine.restore_snapshot(world, seq), action=True)
 
+    def go_back(self, world, seq):
+        """Go back to an earlier save as a hosting step (off the UI thread): the current save is kept as a backup
+        first. Refused while a world runs or another step is busy."""
+        if self.preparation.busy or self.active() is not False:
+            return False
+        return self.submit(lambda: self.engine.go_back(world, seq), action=True)
+
+    def restore_damaged(self, world, seq, *, start=False):
+        """Start from the newest good copy: put copy ``seq`` back over a save that looks damaged (the damaged
+        one is kept as a held copy first), then, with ``start`` (a local world), start it in the same step."""
+        if self.preparation.busy or self.active() is not False:
+            return False
+        root, manual = self.preparation.root, tuple(self.preparation.manual)
+
+        def run():
+            self.engine.restore_damaged(world, seq)
+            if start:
+                self.engine.start(root, world, None, manual=manual)
+        return self.submit(run, action=True)
+
+    def set_held(self, world, seq, held=False):
+        """Clear (or set) a copy's hold as a step; ``released`` tells replication when one is cleared."""
+        def run():
+            self.engine.set_held(world, seq, held)
+            if not held:
+                self.released.emit(world)
+        return self.submit(run, action=True)
+
     def tidy_backups(self, world):
         """Clean up old backups of ``world`` (a key) as a step; ``tidied`` says how much space it freed."""
         return self.submit(lambda: self.tidied.emit(world, self.engine.tidy_backups(world)), action=True)
@@ -949,7 +1062,8 @@ class HostingJobs(QObject):
     def set_world_access(self, world, access):
         """Keep a new password / player limit for ``world``; it applies from its next start."""
         self.engine.access.set(world.key, access)
-        self.changed.emit()
+        self.engine._protection = None   # Crash protection is read again at the next check
+        self.notify_changed()
 
     def play_style(self, world):
         """(pve, gamma, damage) the world runs with at its next start, or None when unknown.
@@ -1037,7 +1151,7 @@ class HostingJobs(QObject):
             self.network.close()
 
 
-CREW_UNLINKED = "Link this PC to Sharever again to see your friends’ worlds."
+CREW_UNLINKED = "Sign in to Sharever again to see your friends’ worlds."
 
 
 def crew_error_code(error):
@@ -1056,7 +1170,7 @@ def crew_error_message(code, status=None):
     if code == "unauthorized":
         return CREW_UNLINKED
     if code == "forbidden":
-        return "Sharever didn’t let this PC see your friends’ worlds. Press Link this PC again in Settings."
+        return "Sharever didn’t let this PC see your friends’ worlds. Sign in again."
     if code == "network":
         return "Couldn’t reach Sharever. Check your internet connection. Connect tries again."
     if code == "rate_limited":

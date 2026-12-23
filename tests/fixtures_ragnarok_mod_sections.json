@@ -1,0 +1,109 @@
+{
+  "about": "Test fixture, not part of the app asset. The 21 mod-section values of the Ragnarok + Primal Fear sample exactly as written in the profile. These are one owner's choices, not defaults.",
+  "file": "GameUserSettings.ini",
+  "sections": {
+    "PrimalFearExtinctionExpansion": [
+      [
+        "DisableVanillaExtinctionDinos",
+        "False"
+      ],
+      [
+        "DisableVanillaCorruptedDinos",
+        "True"
+      ],
+      [
+        "DisableVanillaTitans",
+        "True"
+      ]
+    ],
+    "AwesomeSpyGlass": [
+      [
+        "AllowOutline",
+        "False"
+      ]
+    ],
+    "DinoStorage2": [
+      [
+        "EnableEggGeneration",
+        "True"
+      ]
+    ],
+    "AutoEngrams": [
+      [
+        "ForceUnlock",
+        "False"
+      ]
+    ],
+    "AwesomeTeleporters": [
+      [
+        "AllowLastRemoteLocation",
+        "1"
+      ],
+      [
+        "AllowTeleportingToPlayers",
+        "1"
+      ],
+      [
+        "AllowTeleportingWildDinos",
+        "0"
+      ],
+      [
+        "TeleportSameTeamOnly",
+        "1"
+      ],
+      [
+        "TeleportersRequirePower",
+        "1"
+      ],
+      [
+        "MaxTeleportersPerTribe",
+        "10"
+      ],
+      [
+        "AllowTeleportingToObelisks",
+        "0"
+      ],
+      [
+        "TeleportCooldown",
+        "30"
+      ],
+      [
+        "AllowTeleportingInPreventionZones",
+        "0"
+      ],
+      [
+        "AllowCorpseFinder",
+        "0"
+      ],
+      [
+        "AllowFindDinos",
+        "1"
+      ],
+      [
+        "FindDinoCooldown",
+        "60"
+      ],
+      [
+        "AllowDinoUploads",
+        "0"
+      ],
+      [
+        "CombatCooldown",
+        "60"
+      ],
+      [
+        "TeleportersAreTransmitters",
+        "0"
+      ]
+    ]
+  },
+  "expected": {
+    "fields": 21,
+    "switchesShown": {
+      "Allow vanilla Extinction creatures": true,
+      "Allow vanilla Corrupted creatures": false,
+      "Allow vanilla Titans": false
+    },
+    "roundTrip": "Reading and writing the sections without a change must give the same lines in the same order and form."
+  }
+}

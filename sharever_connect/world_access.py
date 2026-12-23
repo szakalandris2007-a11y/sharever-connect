@@ -38,6 +38,9 @@ class Access:
     # Moved here from a host where it had a password that didn't come along: it can't start without one.
     needs_password: bool = False
     password_set_at: float = 0.0     # when the owner set the password (0: before 0.4.6, or never)
+    # Crash protection (ark_hosting.PROTECTED_SAVE_SECONDS): a save every 5 minutes while people play. On unless
+    # the owner turned it off; records and packages from before it read as on. Moves with the world ("play").
+    crash_protection: bool = True
 
     @property
     def protected(self):
@@ -73,6 +76,17 @@ def play_settings(access):
     return values
 
 
+def file_password(path):
+    """The ServerPassword in a GameUserSettings.ini, "" when it has none."""
+    from .ark_studio_config import Ini, decode_ini
+    try:
+        with open(path, "rb") as source:
+            values = Ini(decode_ini(source.read(1024 * 1024))[0]).values(("serversettings", "serverpassword"))
+    except FileNotFoundError:
+        return ""
+    return next((value.strip() for value in values if value.strip()), "")
+
+
 def ini_max_players(ini_text):
     """[/Script/Engine.GameSession] MaxPlayers from a GameUserSettings.ini text, or None."""
     section = ""
@@ -105,16 +119,22 @@ def valid_secret(value):
 
 
 def travelling(access):
-    """What moves with the world to another PC (handover package "play"): never the password itself."""
+    """What moves with the world to another PC (handover package "play"): never the password itself.
+    "crashProtection" travels beside "play" in the package (world_handoff), since older Connect versions refuse
+    a "play" with keys they don't know."""
     return {"maxPlayers": access.max_players, "pve": access.pve, "gamma": access.gamma, "damage": access.damage,
-            "passwordProtected": access.protected or access.needs_password}
+            "passwordProtected": access.protected or access.needs_password,
+            "crashProtection": access.crash_protection is not False}
+
+
+PLAY_KEYS = frozenset({"maxPlayers", "pve", "gamma", "damage", "passwordProtected"})
 
 
 def valid_travelling(play):
     return (isinstance(play, dict)
-            and play.keys() == {"maxPlayers", "pve", "gamma", "damage", "passwordProtected"}
+            and play.keys() in (PLAY_KEYS, PLAY_KEYS | {"crashProtection"})
             and valid_players(play["maxPlayers"]) and all(map(_switch, (play["pve"], play["gamma"], play["damage"])))
-            and type(play["passwordProtected"]) is bool)
+            and type(play["passwordProtected"]) is bool and type(play.get("crashProtection", True)) is bool)
 
 
 def arrived(mine, play, carried=None):
@@ -125,7 +145,8 @@ def arrived(mine, play, carried=None):
         password, set_at = carried["value"], float(carried["setAt"])
     protected = play["passwordProtected"] if not valid_secret(carried) else bool(password)
     return Access(password, play["maxPlayers"], play["pve"], play["gamma"], play["damage"],
-                  needs_password=protected and not password, password_set_at=set_at)
+                  needs_password=protected and not password, password_set_at=set_at,
+                  crash_protection=play.get("crashProtection") is not False)
 
 
 def _true(value):
@@ -177,12 +198,14 @@ class WorldAccess:
             switches = item.get("pve"), item.get("gamma"), item.get("damage")
             waiting = item.get("needsPassword", False)
             set_at = item.get("passwordSetAt", 0.0)
+            protection = item.get("crashProtection", True)
             if ((password and not valid_password(password)) or not valid_players(players)
                     or not all(map(_switch, switches)) or type(waiting) is not bool
-                    or type(set_at) not in (int, float) or not math.isfinite(set_at) or set_at < 0):
+                    or type(set_at) not in (int, float) or not math.isfinite(set_at) or set_at < 0
+                    or type(protection) is not bool):
                 continue
             worlds[key] = Access(password or "", players, *switches, needs_password=waiting,
-                                 password_set_at=float(set_at))
+                                 password_set_at=float(set_at), crash_protection=protection)
         return worlds
 
     def get(self, key):
@@ -195,13 +218,22 @@ class WorldAccess:
             except Exception as error:  # noqa: BLE001  unreadable, or DPAPI refused
                 raise ValueError(UNREADABLE) from error
 
+    def knows(self, password):
+        """True when ``password`` is one of this PC's worlds'."""
+        with self.lock:
+            try:
+                return any(item.password == password for item in self._load().values())
+            except Exception:  # noqa: BLE001  unreadable: not known
+                return False
+
     def set(self, key, access):
         if not re.fullmatch(r"[a-f0-9]{32}", key or ""):
             raise ValueError("Unknown world.")
         if (access.password and not valid_password(access.password)) or not valid_players(access.max_players):
             raise ValueError(PASSWORD_RULE)
         if (not all(map(_switch, (access.pve, access.gamma, access.damage))) or type(access.needs_password) is not bool
-                or type(access.password_set_at) not in (int, float) or not access.password_set_at >= 0):
+                or type(access.password_set_at) not in (int, float) or not access.password_set_at >= 0
+                or type(access.crash_protection) is not bool):
             raise ValueError("Invalid world settings.")
         with self.lock:
             try:
@@ -220,7 +252,7 @@ class WorldAccess:
             document = {"version": 1, "recovered": recovered, "worlds": {
                 key: {"password": item.password, "maxPlayers": item.max_players, "pve": item.pve, "gamma": item.gamma,
                       "damage": item.damage, "needsPassword": item.needs_password,
-                      "passwordSetAt": item.password_set_at}
+                      "passwordSetAt": item.password_set_at, "crashProtection": item.crash_protection}
                 for key, item in worlds.items()}}
             data = self.protection.protect(json.dumps(document).encode("utf-8"))
             staged = self.path.with_name(self.path.name + ".tmp")

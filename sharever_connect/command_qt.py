@@ -8,7 +8,7 @@ import time
 import uuid
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDialog
 
 from .command_execution import ALREADY_STOPPED, INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
 from .command_journal import CommandJournal
@@ -118,6 +118,9 @@ class CommandJobs(QObject):
         self.reports = SaveReports(device, folder / "save-reports.json", on_change=self._handover_changed)
         self.replication.reports = self.reports
         self.crew.reports = self.reports
+        # Crew checkpoints (2.14): on only while sharever.app takes them (crew_checkpoints.enabled).
+        from .crew_checkpoints import enabled as checkpoints_enabled
+        self.replication.checkpoints = self.reports.checkpoints = lambda: checkpoints_enabled(device)
         # Every step of each save handover, for the Save copies panel and its notifications. A pull thread
         # writes to it too: the UI hears of it on the next tick (_handover_changed only marks it).
         self.handover_log = HandoverLog(folder / "handover-log.json", on_change=self._handover_changed)
@@ -138,7 +141,12 @@ class CommandJobs(QObject):
         if getattr(window, "ctx", None) is not None:
             window.ctx.watchdog = self.watchdog
         hosting.handover_retry = self.handovers.retry
+        released = getattr(hosting, "released", None)
+        if released is not None and hasattr(released, "connect"):   # a held copy cleared: replication may pack it
+            released.connect(self.replication.release)
         hosting.handover_safe = self.handovers.safe_to_shutdown
+        self._final_waits = []   # [world id, host epoch, done(ok), sent]: a shutdown waits for these final saves
+        hosting.final_save_gate = self.wait_final_save
         self.finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         self.fenced.connect(self._confirmed, Qt.ConnectionType.QueuedConnection)
         self.handover_done.connect(lambda done, result, error: done(result, error), Qt.ConnectionType.QueuedConnection)
@@ -205,6 +213,8 @@ class CommandJobs(QObject):
             self.hosting.changed.emit()   # Worlds shows it as a local copy now
         identity = self.worker.identity
         fences = {entry["worldId"].lower(): entry["hostEpoch"] for entry in data["supersededWorlds"]}
+        for world, retired in fences.items():
+            self.reports.epoch_now(world, retired + 1)   # this PC's epoch is over: its queued reports go
         if identity != self.fence_identity or fences != self.fences:
             self.confirmed.clear()
             self.next_fence_attempt = 0
@@ -227,9 +237,11 @@ class CommandJobs(QObject):
         scope, device = self._running_scope(), self.worker.device.command_identity
         if scope is None or device is None or (self.worker.work and self.worker.work.begun):
             return
-        if self.settled == (device, scope):
+        # Per run: the same world started again has a start of its own to settle.
+        key = (device, scope, getattr(self.hosting.engine.run, "nonce", None))
+        if self.settled == key:
             return
-        self.settled = (device, scope)
+        self.settled = key
         try:
             if self.journal.settle_started(device, scope.world_id, scope.epoch, STARTED, time.time()):
                 self.worker.pending = max(1, self.worker.pending)
@@ -367,11 +379,88 @@ class CommandJobs(QObject):
         if latest is not None:
             entry["latestSave"] = latest
 
+    def _tell_pages(self):
+        """The pages refresh from ``hosting.changed``: through its motion gate when it has one."""
+        notify = getattr(self.hosting, "notify_changed", None)
+        if callable(notify):
+            notify()
+            return
+        changed = getattr(self.hosting, "changed", None)
+        if changed is not None:
+            changed.emit()
+
+    @property
+    def _patience(self):
+        patience = getattr(self, "_patience_kept", None)
+        if patience is None:
+            from .background import Patience
+            patience = self._patience_kept = Patience(most=4)
+        return patience
+
+    def wait_final_save(self, world_key, done):
+        """"Then shut down this PC" after an idle stop: ``done(ok)`` once the world's final save is packed and a
+        heartbeat carrying finalSave was answered (ok True), or it can't be (False). False when nothing waits:
+        not a web world hosted here, or a site/link that takes no finalSave."""
+        device = self.worker.device
+        minor = getattr(device, "site_minor", None)
+        if (getattr(device, "crew_replicas", False) is not True or type(minor) is not int
+                or minor < FINAL_SAVE_MINOR or self.fence_identity != getattr(device, "command_identity", None)):
+            return False
+        try:
+            world_id = str(uuid.UUID(hex=str(world_key)))
+        except (TypeError, ValueError):
+            return False
+        world = next((item for item in tuple(getattr(self.hosting, "web_worlds", ()) or ())
+                      if getattr(item, "key", None) == uuid.UUID(world_id).hex), None)
+        epoch = getattr(world, "managed_epoch", None)
+        if world is None or not epoch or world_id in self.fences:
+            return False
+        self._final_waits.append([world_id, epoch, done, False])
+        self._check_final_waits()
+        return True
+
+    def _check_final_waits(self):
+        """On the tick that runs anyway (no timer of its own): the final save packed -> one heartbeat with it."""
+        for wait in list(self._final_waits):
+            world_id, epoch, done, sent = wait
+            if sent:
+                continue
+            try:
+                if self.replication.final_pending(world_id):
+                    continue   # still packing
+                ready = self.replication.final_ready(world_id, epoch)
+            except Exception:   # noqa: BLE001
+                ready = False
+            if not ready:   # nothing final to send (its save couldn't be kept): don't hold the PC on
+                self._final_waits.remove(wait)
+                done(False)
+                continue
+            wait[3] = True
+
+            def beat(ok, wait=wait):
+                if wait in self._final_waits:
+                    self._final_waits.remove(wait)
+                try:
+                    sent_final = bool(ok) and self.reported_worlds().get(wait[0], {}).get("finalSave") is True
+                except Exception:   # noqa: BLE001
+                    sent_final = False
+                wait[2](sent_final)
+
+            heartbeat = getattr(self.worker.device, "heartbeat_then", None)
+            if not callable(heartbeat):
+                beat(False)
+            else:
+                heartbeat(beat)
+
     def tick(self):
+        if getattr(self, "_final_waits", None):
+            self._check_final_waits()
         self.worker.tick()
         if not self.worker.closed:
             self.watchdog.tick()
-        self._report_changes()
+        # It reads the world's saves on disk (up to 90 ms): it waits for any motion on screen to end.
+        from .frame_clock import when_idle
+        when_idle(("report changes", id(self)), self._report_changes)
         evidence = getattr(self.hosting, "evidence", None)
         if evidence is not None and evidence.phase in (Phase.READY, Phase.PLAYING) and not self.worker.closed:
             self._settle_started()
@@ -380,11 +469,18 @@ class CommandJobs(QObject):
         elif not self.worker.closed:
             self._settle_unstarted()
         self.ticks += 1
-        if self.ticks % 4 == 0 and not self.worker.closed:
+        if self.ticks % 4 == 0:
+            self._slow_due = True
+        # The two-second round reads handovers (sqlite) and the saves on disk: it waits while something moves
+        # on screen, a tick or a few at most (20 Dec: it held folds and slides).
+        if getattr(self, "_slow_due", False) and not self.worker.closed and not self._patience.wait():
+            self._slow_due = False
             try:
                 self.handovers.tick()
             except sqlite3.Error:
                 self.worker.fault()
+            from .social import watch_checkpoints
+            watch_checkpoints(self.replication.checkpoints())
             self.replication.tick(self.hosting.evidence)
             evidence = self.hosting.evidence
             run = getattr(self.hosting.engine, "run", None)
@@ -395,17 +491,18 @@ class CommandJobs(QObject):
                 link.tick()   # held saves take turns when there are more than free slots
         if self._handover_dirty or (self.handover_log.live and self.ticks % 2 == 0):
             self._handover_dirty = False
-            changed = getattr(self.hosting, "changed", None)
-            if changed is not None:
-                changed.emit()
+            self._tell_pages()
         self._expire_prompt()
         work = self.worker.work
         progress = work.lease.snapshot() if work and not self.worker.closed else None
         kind = work.claim.kind if work and not self.worker.closed else None
-        if progress != self.hosting.web_progress or kind != getattr(self.hosting, "web_kind", None):
+        world = getattr(work.claim.scope, "world_id", None) if kind is not None else None
+        if (progress != self.hosting.web_progress or kind != getattr(self.hosting, "web_kind", None)
+                or world != getattr(self.hosting, "web_world", None)):
             self.hosting.web_progress = progress
             self.hosting.web_kind = kind   # which step of a start is running (views.start_steps)
-            self.hosting.changed.emit()
+            self.hosting.web_world = world   # ...and of which world (its sharever.app id)
+            self._tell_pages()
         if self.worker.closed or not self.fences or self.hosting.busy or time.monotonic() < self.next_fence_attempt:
             return
         pending = {world: epoch for world, epoch in self.fences.items() if world not in self.confirmed}
@@ -438,7 +535,7 @@ class CommandJobs(QObject):
         if self.worker.closed or self.worker.work is not work:
             return
         self.hosting.web_progress = None
-        self.hosting.web_kind = None
+        self.hosting.web_kind = self.hosting.web_world = None
         failure = start_failure(work.claim.kind, outcome)
         if failure is not None:
             failure["worldId"] = getattr(work.claim.scope, "world_id", None)
@@ -475,14 +572,16 @@ class CommandJobs(QObject):
             self.window.restore_window()
             self.window.open_view(2)
             work.lease.progress("Waiting for you to approve the ARK server download in Connect")
-            prompt = QMessageBox(
-                QMessageBox.Icon.Question, "Download the ARK server files?",
+            # Styled like every other dialog (redesign phase 5); Enter doesn't start a 36 GB download.
+            from .components import Dialog
+            prompt = Dialog(
+                self.window, "Download the ARK server files?",
                 f"Connect needs to download the official ARK server files from Steam. This usually takes 10–15 "
                 f"minutes and needs at least {MIN_FREE // GIB} GB of free space. Your Steam games and saves aren’t "
-                f"touched.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self.window,
-            )
-            prompt.setDefaultButton(QMessageBox.StandardButton.No)
+                f"touched.", confirm="Download", cancel="Not now")
+            prompt.confirm_button.setDefault(False)
+            prompt.confirm_button.setAutoDefault(False)
+            prompt.cancel_button.setDefault(True)
             self.install_prompt = (prompt, work)
             self.prompt_opened = time.monotonic()
             prompt.finished.connect(lambda answer: self._installation_answer(work, root, manual, answer))
@@ -499,7 +598,7 @@ class CommandJobs(QObject):
         if work.lease.is_set() or self.worker.device.command_identity != work.device:
             self._finish(work, Outcome("rejected", "The request timed out. Press Start in Connect to try "
                                                    "again."))
-        elif answer != QMessageBox.StandardButton.Yes.value:
+        elif answer != QDialog.DialogCode.Accepted.value:
             late = time.monotonic() - getattr(self, "prompt_opened", time.monotonic()) > PROMPT_LIMIT
             self._finish(work, Outcome("rejected", "Nobody approved the ARK server download on this PC in time. "
                                                    "Press Start again when you’re at it." if late else

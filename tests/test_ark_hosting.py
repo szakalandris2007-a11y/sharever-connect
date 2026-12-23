@@ -121,8 +121,8 @@ class NetworkTests(unittest.TestCase):
                 self.assertEqual(setup.call_count, prompts)
 
     def test_reachability_reports_each_address_kind(self):
-        found = {"lan": ["192.168.1.149"], "tailscale": []}
-        answers = {"192.168.1.149": GameQuery("Sharever-abc - (v361.7)", "TheIsland", 0)}
+        found = {"lan": ["192.168.0.20"], "tailscale": []}
+        answers = {"192.168.0.20": GameQuery("Sharever-abc - (v361.7)", "TheIsland", 0)}
 
         def query(port, host, timeout=1.0):
             if host not in answers:
@@ -134,18 +134,18 @@ class NetworkTests(unittest.TestCase):
                              {"loopback": "ok", "lan": "ok", "tailscale": "unknown"})
             self.assertEqual(ark_network.reachability(27015, "Sharever-other", loopback_ok=True, found=found)["lan"],
                              "unreachable")
-            found["tailscale"] = ["100.120.208.51"]
+            found["tailscale"] = ["100.64.0.51"]
             self.assertEqual(ark_network.reachability(27015, "Sharever-abc", loopback_ok=True, found=found)["tailscale"],
                              "unreachable")
 
     def test_address_kinds_skip_loopback_link_local_and_public(self):
         entry = lambda ip: SimpleNamespace(family=socket.AF_INET, address=ip)
-        interfaces = {"Wi-Fi": [entry("192.168.1.149"), entry("169.254.3.4")], "Tailscale": [entry("100.120.208.51")],
+        interfaces = {"Wi-Fi": [entry("192.168.0.20"), entry("169.254.3.4")], "Tailscale": [entry("100.64.0.51")],
                       "Loopback": [entry("127.0.0.1")], "Hamachi": [entry("25.1.2.3")], "Down": [entry("10.0.0.5")]}
         stats = {name: SimpleNamespace(isup=name != "Down") for name in interfaces}
         with patch.object(ark_network.psutil, "net_if_addrs", return_value=interfaces), \
                 patch.object(ark_network.psutil, "net_if_stats", return_value=stats):
-            self.assertEqual(ark_network.addresses(), {"lan": ["192.168.1.149"], "tailscale": ["100.120.208.51"]})
+            self.assertEqual(ark_network.addresses(), {"lan": ["192.168.0.20"], "tailscale": ["100.64.0.51"]})
 
 
 class SteamJoinTests(unittest.TestCase):
@@ -398,7 +398,7 @@ class HostingTests(unittest.TestCase):
         with (patch("sharever_connect.ark_hosting.save_stamp",
                     side_effect=[(world_before,), (world_after,), (world_after,)]),
               patch("sharever_connect.ark_hosting.check_disk"),
-              patch("sharever_connect.ark_hosting.time.monotonic", side_effect=[0, 1, 1, 4, 5, 5]),
+              patch("sharever_connect.ark_hosting.time.monotonic", side_effect=[0, 0, 1, 1, 4, 5, 5]),   # sent, answered, then the wait
               patch("sharever_connect.ark_hosting.time.sleep"),
               patch.object(self.host, "_process", return_value=Mock()),
               patch.object(self.host, "_command") as command,

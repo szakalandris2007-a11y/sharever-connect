@@ -49,13 +49,13 @@ class RevealTests(unittest.TestCase):
         self.assertIsNone(self.content.graphicsEffect())  # height only: an opacity effect left ghosts
         QTest.qWait(SETTLE_MS)
         self.assertEqual(self.open_state(), (True, UNLIMITED, None, False))
-        self.assertEqual(self.section._angle, 90)  # the chevron points down
+        self.assertEqual(self.section._angle, 270)  # the chevron turned from down to up (Mossort's rows)
         self.section.header.click()
         self.assertEqual(motion.animation.duration(), CLOSE_MS)
         self.assertFalse(self.content.isHidden())  # still folding away
         QTest.qWait(SETTLE_MS)
         self.assertTrue(self.content.isHidden())  # hidden only once the close has finished
-        self.assertEqual(self.section._angle, 0)
+        self.assertEqual(self.section._angle, 90)   # pointing down again
         self.assertIsNone(self.content.graphicsEffect())
 
     def test_closing_leaves_no_ghost_behind(self):
@@ -87,7 +87,7 @@ class RevealTests(unittest.TestCase):
         value = self.section.motion.value
         self.assertTrue(0 < value < 1)
         self.assertLess(self.content.maximumHeight(), self.content.sizeHint().height())
-        self.assertEqual(self.section._angle, round(90 * value))
+        self.assertEqual(self.section._angle, round(90 + 180 * value))
         QTest.qWait(SETTLE_MS)
 
     def test_rapid_toggles_turn_the_running_animation_around(self):
@@ -158,7 +158,7 @@ class RevealTests(unittest.TestCase):
         with patch("sharever_connect.components.reduces_motion", return_value=True):
             self.section.header.click()
             self.assertEqual(self.open_state(), (True, UNLIMITED, None, False))
-            self.assertEqual(self.section._angle, 90)
+            self.assertEqual(self.section._angle, 270)
             self.section.header.click()
             self.assertTrue(self.content.isHidden())
             self.assertFalse(self.section.motion.running)

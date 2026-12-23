@@ -17,7 +17,9 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-MARKER = ".private"
+# "-2": up to 0.5.0's test builds icacls ran with /T, which left files already in the folder with no permissions
+# at all (the grants only suit folders). The new name lets those PCs run it once more, which repairs them.
+MARKER = ".private-2"
 SYSTEM = "S-1-5-18"
 ADMINISTRATORS = "S-1-5-32-544"
 
@@ -86,7 +88,9 @@ def make_private(folder, *, sid=None, run=None):
     for account in (sid, SYSTEM, ADMINISTRATORS):
         grants += ["/grant:r", f"*{account}:(OI)(CI)F"]
     try:
-        code = (run or _run)([_icacls(), str(folder), "/inheritance:r", *grants, "/T", "/C", "/Q"])
+        code = (run or _run)([_icacls(), str(folder), "/inheritance:r", *grants, "/C", "/Q"])
+        if code == 0 and any(folder.iterdir()):   # what is in it already takes over the folder's permissions
+            code = (run or _run)([_icacls(), str(folder / "*"), "/reset", "/T", "/C", "/Q"])
     except (OSError, subprocess.SubprocessError) as error:
         log.warning("Couldn’t make the save copies folder private (%s)", type(error).__name__)
         return False

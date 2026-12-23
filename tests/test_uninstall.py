@@ -123,7 +123,7 @@ class UninstallTests(unittest.TestCase):
         self.assertIn(str(self.elsewhere), results["servers"].detail)
         self.assertEqual(env.rules, [])
         self.assertEqual(env.autostart, [])
-        self.assertIn("sharever.app/app/devices", results["device"].detail)
+        self.assertIn("sharever.app/link", results["device"].detail)
         self.assert_untouched()
 
     def test_delete_worlds_removes_marked_folders_and_connect_folder(self):

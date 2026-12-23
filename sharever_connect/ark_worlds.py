@@ -103,8 +103,10 @@ class World:
         return world
 
 
-def read_record(path, default=None):
-    _check_path(path)
+def read_record(path, default=None, checked=False):
+    """``checked``: the caller checked the path itself just now (its parents once for many records)."""
+    if not checked:
+        _check_path(path)
     try:
         with path.open("rb") as source:
             data = source.read(64 * 1024 + 1)
@@ -177,7 +179,7 @@ def build_note(root, *, manual=()):
 
 
 def long_path(path):
-    """``path`` in its long form: an 8.3 short name (C:\\Users\\ANDRS~1, common with long or accented user
+    """``path`` in its long form: an 8.3 short name (C:\\Users\\KOVCS~1, common with long or accented user
     names) names the same folder as its long name. Parts that don't exist are kept as given."""
     path = Path(path)
     if os.name != "nt":

@@ -33,6 +33,11 @@ if not tok_path.exists():
     tok_path.write_text("ab" * 32 + "\n")
 token = tok_path.read_text().strip()
 record("start", {"argv": sys.argv[1:]})
+# netd's identity.json: made on the first start; a new key after the supervisor set the old one aside.
+identity = home / "identity.json"
+if not identity.exists():
+    identity.write_text(json.dumps({"publicKey": ("N" if (home / "identity.json.replaced").exists() else "K") * 43 + "="}))
+public_key = json.loads(identity.read_text())["publicKey"]
 sessions = {}
 
 class H(BaseHTTPRequestHandler):
@@ -61,7 +66,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/v1/identity" and (home / "hang").exists():
             time.sleep(30); return   # FAKE hang: alive, but the API never answers
         if self.path == "/v1/identity" and self.authed():
-            return self.send(200, {"name": a.name, "publicKey": "K" * 43 + "=", "address": "10.77.1.2",
+            return self.send(200, {"name": a.name, "publicKey": public_key, "address": "10.77.1.2",
                                    "port": a.port, "endpoints": [f"192.168.1.10:{a.port}"]})
     def do_POST(self):
         if not self.authed(): return

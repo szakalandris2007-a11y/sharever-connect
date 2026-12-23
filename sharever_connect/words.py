@@ -7,6 +7,15 @@ _PC_WORDS = re.compile(r"(^|[\s\-_])(pc|laptop|desktop|computer|notebook|worksta
                        re.IGNORECASE)
 
 
+NBSP = "\u00a0"
+
+
+def short_day(moment):
+    """"22 Dec" with a no-break space, so a wrapped notice never leaves the day at a line's end and the month at
+    the next one's start (22 Dec, shot 17: "…DESKTOP-X1, 22 / Dec 14:32")."""
+    return f"{moment.day}{NBSP}{moment.strftime('%b')}"
+
+
 def pc_words(name, fallback="another PC"):
     """Whose PC, in words: "Anna’s PC" for a person, the name itself for a PC's own name ("Laptop", not
     "Laptop’s PC"; 0.4.8), or ``fallback`` without a name."""

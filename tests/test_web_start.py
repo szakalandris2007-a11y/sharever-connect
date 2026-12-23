@@ -211,7 +211,9 @@ class StartTests(QtCase):
         self.assertIsNone(SocialError("conflict", 409, reason="something-new").reason)
 
     def test_the_crew_path_brings_in_a_copy_or_the_latest_save(self):
-        view, card = self.card({**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "role": "member"})
+        # Continuing from an older copy is the owner's or an admin's call (sharever.app, 20 Dec).
+        view, card = self.card({**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "hostOnline": False,
+                                "role": "admin"})
         crew = MagicMock(available=True, starting=None)
         crew.copy_for.return_value = {"sha256": "a" * 64}
         calls = []
@@ -226,11 +228,65 @@ class StartTests(QtCase):
         crew.start_here = start_here
         self.screens.window = None
         card.ctx.crew = crew
+        self.fake.answers["worlds/snapshots"] = {"snapshots": []}
         with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
             card.start(card.worlds[0])
             self.settle(self.model)      # sharever.app lists the world's saves first
         self.assertEqual(calls, [(WORLD, False, False), (WORLD, True, False)])
         self.assertEqual(self.toasts[-1][0], "Starting Web Island on this PC")
+
+    def test_a_member_is_never_offered_to_continue_from_an_older_copy(self):
+        view, card = self.card({**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "role": "member"})
+        crew = MagicMock(available=True, starting=None)
+        crew.copy_for.return_value = {"sha256": "a" * 64}
+        calls = []
+
+        def start_here(world_id, callback, continue_from_last=False, need_copy=True, latest=None):
+            calls.append(continue_from_last)
+            callback(None, "Your copy isn’t the world’s newest save yet.", "needs_latest_save")
+
+        crew.start_here = start_here
+        self.screens.window = None
+        card.ctx.crew = crew
+        self.fake.answers["worlds/snapshots"] = {"snapshots": []}
+        with patch("sharever_connect.views.web_worlds.confirm", return_value=True) as asked:
+            card.start(card.worlds[0])
+            self.settle(self.model)
+        asked.assert_not_called()
+        self.assertEqual(calls, [False], "waits for the newest save instead")
+
+    def test_the_offer_says_how_much_play_is_lost(self):
+        crew = SimpleNamespace(copy_for=lambda world_id: {"savedAt": "2026-12-20T10:00:00Z"},
+                               known={WORLD.lower(): {"latest": {"savedAt": "2026-12-20T13:00:00Z"},
+                                                      "host": "Bence’s PC"}})
+        words = web_worlds.lost_words(SimpleNamespace(crew=crew), WORLD)
+        self.assertIn("The newest save, on Bence’s PC, is 3 hours newer.", words)
+        self.assertIn("Everyone loses that progress, and it can’t be undone.", words)
+        crew.known = {}
+        self.assertEqual(web_worlds.lost_words(SimpleNamespace(crew=crew), WORLD),
+                         "Anything played after your copy was made is lost. Everyone loses that progress, "
+                         "and it can’t be undone.")
+        self.assertEqual([web_worlds.gap_words(s) for s in (60, 7200, 86400 * 2)], ["1 minute", "2 hours", "2 days"])
+
+    def test_without_the_list_of_saves_nothing_starts_from_this_pcs_copy(self):
+        """Handover safety (20 Dec): worlds/snapshots failing, or no host listed, used to start from this PC's
+        copy, which may be older than the world's newest save. Now nothing is put in place."""
+        for world in ({**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "role": "member"},
+                      {**FRESH, "status": "stopped", "hostDeviceId": None, "role": "owner"}):
+            with self.subTest(host=world["hostDeviceId"]):
+                view, card = self.card(world)
+                crew = MagicMock(available=True, starting=None)
+                calls = []
+                crew.start_here = lambda *a, **k: calls.append(a) or True
+                self.screens.window = None
+                card.ctx.crew = crew
+                self.fake.answers.pop("worlds/snapshots", None)   # the list can't be read
+                with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
+                    card.start(card.worlds[0])
+                    self.settle(self.model)
+                self.assertEqual(calls, [], "no copy is put in place without the list")
+                self.assertEqual(self.toasts[-1][1], web_worlds.SAVES_UNCHECKED)
+                self.assertNotIn(WORLD, card.starting)
 
     def test_start_never_sticks_when_another_start_is_on_its_way(self):
         view, card = self.card({**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "role": "member"})
@@ -289,6 +345,52 @@ class StartTests(QtCase):
                 self.assertFalse(join.isEnabled())
                 self.assertEqual(join.toolTip(), tip)
 
+    def test_can_join_false_without_a_reason_never_guesses_one(self):
+        # 21 Dec: for a day sharever.app sent canJoin false for every world, with no reason. Join is off, and its
+        # words say only what is known: no "ask its owner to add you", no blame on the host, Sharever Network or
+        # this PC, and the button comes back by itself once canJoin is true.
+        from sharever_connect.views.state import CrewWorld
+        listed = [CrewWorld(WORLD, "Web Island", "Anna", True, "TheIsland", (7777, 27015))]
+        for role in (None, ""):
+            with self.subTest(role=role):
+                running = {**FRESH, "status": "running", "hostDeviceId": "pc-2", "hostName": "Anna", "role": role,
+                           "canJoin": False, "hostOnline": False}
+                view, card = self.card(running)
+                view.ctx.crew_worlds = MagicMock(worlds=MagicMock(return_value=listed),
+                                                 error=MagicMock(return_value=None))
+                view.signature = None
+                view.refresh()
+                self.drain()
+                join, = [b for b in self.buttons(view, "Join") if b.accessibleName() == "Join Web Island"]
+                self.assertFalse(join.isEnabled())
+                tip = join.toolTip().casefold()
+                for guess in ("add you", "invite", "owner", "offline", "isn’t online", "not online", "network",
+                              "firewall", "this pc"):
+                    self.assertNotIn(guess, tip)
+                self.assertIn("right now", tip)
+                view.web.site[WORLD] = {**running, "canJoin": True, "hostOnline": True}
+                view.web.worlds = [view.web.site[WORLD]]
+                view.signature = None
+                view.refresh()
+                self.drain()
+                join, = [b for b in self.buttons(view, "Join") if b.accessibleName() == "Join Web Island"]
+                self.assertTrue(join.isEnabled())
+
+    def test_the_list_logs_host_and_join_counts_once_per_change_without_ids(self):
+        worlds = [{**FRESH, "status": "running", "hostOnline": True, "canJoin": False},
+                  {**FRESH, "worldId": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", "status": "stopped", "hostOnline": False}]
+        self.assertEqual(web_worlds.join_summary(worlds), "2 worlds, 1 running, hostOnline 1/1/0, canJoin 0/1/1")
+        self.assertEqual(web_worlds.join_summary([]), "0 worlds, 0 running, hostOnline 0/0/0, canJoin 0/0/0")
+        with self.assertLogs(web_worlds.log, "INFO") as logs:
+            view, card = self.card(*worlds)
+            card.loaded_at = 0
+            card.load()
+            self.settle(self.model)
+            self.drain()
+        lines = [line for line in logs.output if "worlds/list:" in line]
+        self.assertEqual(len(lines), 1)   # the second, unchanged read logs nothing
+        self.assertNotIn(WORLD[:8], lines[0])
+
     def test_a_host_the_site_reports_offline_can_be_continued_here(self):
         world = {**FRESH, "status": "stopped", "hostDeviceId": "pc-2", "role": "owner", "hostOnline": False}
         self.assertEqual(web_worlds.start_plan(None, world)[0], "here")
@@ -319,7 +421,7 @@ class StartTests(QtCase):
         running = {**FRESH, "status": "running", "hostDeviceId": "pc-2", "hostName": "Anna"}
         view, card = self.card(running)
         self.assertEqual(self.web_starts(view) + self.buttons(view, "Stop"), [])
-        stop, = [a for b in self.buttons(view, "More") for a in b.menu().actions() if a.text().startswith("Stop")]
+        stop, = [a for b in self.buttons(view, "More") for a in b.popup_menu.actions() if a.text().startswith("Stop")]
         with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Rejected):
             stop.trigger()
         self.assertEqual(self.calls("request_world"), [])
@@ -336,7 +438,8 @@ class StartTests(QtCase):
         join, = self.buttons(view, "Join")
         self.assertFalse(join.isEnabled())          # not announced on Sharever Network yet
         more, = [b for b in self.buttons(view, "More") if b.accessibleName() == "More for Web Island"]
-        self.assertEqual([a.text() for a in more.menu().actions()], ["Manage on sharever.app"])   # players can't stop
+        self.assertEqual([a.text() for a in more.popup_menu.actions()],
+                         ["Change picture…"])   # players can't stop; no link out to sharever.app (build12)
         world = CrewWorld(WORLD, "Web Island", "Anna", True, "TheIsland", (7777, 27015))
         view.ctx.crew_worlds = MagicMock(worlds=MagicMock(return_value=[world]), error=MagicMock(return_value=None))
         joined = []
@@ -377,6 +480,8 @@ class FoundSaveTests(QtCase):
         card.ctx.crew = SimpleNamespace(install=lambda: folder, available=False, starting=None, fetching=None,
                                         known={}, has_save=lambda *a: False)
         card.find_saves()
+        from tests.test_ui import settle_reads
+        settle_reads(self.app)   # the saves are looked for on a thread
         return view, card
 
     def test_an_owner_is_offered_the_save_and_continues_from_it(self):
@@ -448,6 +553,7 @@ class RowWidthTests(QtCase):
         for _ in range(5):
             self.app.processEvents()
         window.ctx.open_view(WORLDS_PAGE)
+        window.page_enter.tween.finish()   # a list drawn during the fade waits for its end
         for _ in range(5):
             self.app.processEvents()
         if pulling:
@@ -455,11 +561,16 @@ class RowWidthTests(QtCase):
             view.web.draw()
             for _ in range(5):
                 self.app.processEvents()
+            from tests.test_ui import settle_reads
+            settle_reads(self.app)   # the rows are drawn once nothing moves (frame_clock.when_idle)
             from PySide6.QtCore import QEvent
             self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # the rows drawn before
         wanted = "Getting save… 45%" if pulling else "Start here"
-        start = [b for b in view.findChildren(QAbstractButton) if b.isVisible() and b.text() == wanted]
-        self.assertEqual(len(start), 1, f"{wanted} is on the row at {width}px")
+        # build13: the card shows no button; its main action (the page's big button) is still there.
+        start = [b for b in view.findChildren(QAbstractButton) if b.property("cardHidden") and b.text() == wanted]
+        self.assertEqual(len(start), 1, f"{wanted} is the world's main action at {width}px")
+        self.assertFalse([b for b in view.findChildren(QAbstractButton) if b.property("cardHidden") and
+                          b.isVisible()], "no button shows on a card")
         self.assertEqual(window.width(), width)
         right = window.width()   # the window's own edge: a page wider than its window is cut off there
         for widget in view.findChildren(QAbstractButton) + view.findChildren(QLabel):
@@ -470,48 +581,42 @@ class RowWidthTests(QtCase):
                                               f"at {width}px ({edge} > {right})")
         self.assertLessEqual(view.mapTo(window, QPoint(view.width(), 0)).x(), right)
         self.hints_follow_words(view, width)
-        self.save_line_opens_copies(view, window, width)
+        self.save_line_is_plain_words(view, window, width)
         self.controls_centred_and_apart(start[0], width)
 
-    def save_line_opens_copies(self, view, window, width):
-        """The save line is the way into Save copies: the words, then a chevron, all inside the window."""
-        from PySide6.QtCore import QPoint
+    def save_line_is_plain_words(self, view, window, width):
+        """The save line says where the save is and opens nothing (the owner, build12): no link, no chevron, all
+        inside the window."""
+        from PySide6.QtCore import QPoint, Qt
         from PySide6.QtWidgets import QAbstractButton, QLabel
         from sharever_connect.components import LinkLine
-        links = [link for link in view.findChildren(LinkLine) if link.isVisible()]
-        self.assertEqual([link.text() for link in links], ["Saved on Test1’s PC · no copy for your crew yet"])
-        link = links[0]
-        self.assertTrue(QLabel.text(link).endswith(" ›"), "the chevron ends the line")
-        self.assertLessEqual(link.mapTo(window, QPoint(link.width(), 0)).x(), window.width())
-        self.assertGreaterEqual(link.width(), min(link.sizeHint().width(), 160),
-                                f"the save line is squeezed at {width}px ({link.width()}px)")
+        self.assertEqual([link for link in view.findChildren(LinkLine) if link.isVisible()], [])
+        lines = [line for line in view.findChildren(QLabel) if line.isVisible()
+                 and line.text().startswith("Saved on Test1’s PC")]
+        self.assertEqual(len(lines), 1)
+        line = lines[0]
+        self.assertNotIn("›", line.text())
+        self.assertTrue(line.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        self.assertLessEqual(line.mapTo(window, QPoint(line.width(), 0)).x(), window.width())
+        self.assertGreaterEqual(line.width(), min(line.sizeHint().width(), 160),
+                                f"the save line is squeezed at {width}px ({line.width()}px)")
         self.assertFalse(any(b.text() == "Handover" for b in view.findChildren(QAbstractButton)),
                          "no separate Handover button")
 
     def controls_centred_and_apart(self, start, width):
-        """Status, Details, More and Start share one centre line, a steady gap away from the row's words. In a
-        narrow window a long status sits under the world's name instead, lined up with the words."""
-        from PySide6.QtCore import QPoint
+        """A world card (build13 feedback): no buttons on it, the whole card opens the world's page; its words
+        show whole and the state tag sits by the name."""
         from PySide6.QtWidgets import QAbstractButton
-        from sharever_connect.components import LinkLine, Pill
-        from sharever_connect.views.worlds import ROW_GAP
+        from sharever_connect.components import Pill
         line = start.parentWidget()
-        centre = line.height() / 2
-        controls = [w for w in line.findChildren(QAbstractButton) + line.findChildren(Pill)
-                    if w.isVisible() and w.parentWidget() is line]
-        words_left = min(w.x() for w in line.findChildren(LinkLine) if w.isVisible())
-        under = [w for w in controls if isinstance(w, Pill) and abs(w.x() - words_left) <= 1]
-        controls = [w for w in controls if w not in under]
-        self.assertGreaterEqual(len(controls) + len(under), 4, "status, Details, More and Start")
-        for widget in controls:
-            middle = widget.y() + widget.height() / 2
-            self.assertLessEqual(abs(middle - centre), 1.5,
-                                 f"{type(widget).__name__} is off centre at {width}px ({middle} vs {centre})")
-        leftmost = min(widget.x() for widget in controls)
-        words = [w for w in line.findChildren(LinkLine) if w.isVisible()]
+        controls = [w for w in line.findChildren(QAbstractButton) if w.isVisible() and w.parentWidget() is line]
+        self.assertEqual(controls, [], f"no button on the card at {width}px")
+        from PySide6.QtWidgets import QLabel
+        words = [w for w in line.findChildren(QLabel) if w.isVisible() and w.text().startswith("Saved on Test1’s PC")]
         self.assertTrue(words)
-        gap = leftmost - (words[0].x() + words[0].width())
-        self.assertGreaterEqual(gap, ROW_GAP - 1, f"the words come within {gap}px of the controls at {width}px")
+        self.assertLessEqual(words[-1].y() + words[-1].height(), line.height(),
+                             f"the words run past the card at {width}px")
+        self.assertTrue([w for w in line.findChildren(Pill) if w.isVisible()], "the state tag")
 
     def hints_follow_words(self, view, width):
         """Every "?" sits right after the words it explains, never at the far edge of a wide row."""

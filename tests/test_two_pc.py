@@ -62,6 +62,23 @@ class DeleteWorldTests(Engine):
         self.assertTrue(self.host.worlds[self.world.key].has_verified_save)
         self.assertEqual(self.host.deleted_worlds([str(self.install)]), [])
 
+    def test_deleting_a_web_world_releases_its_kept_mod_versions(self):
+        from dataclasses import replace
+
+        from sharever_connect.mod_store import ModStore
+        other = "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+        store = ModStore(self.install / "studio")
+        store.protect(WEB, {"839162288": "100"})
+        store.protect(other, {"839162288": "90"})
+        self.host.delete_world(self.world.key)   # a world of this PC only: nothing is released
+        self.assertEqual(store.protected_worlds(), {WEB, other})
+        web = replace(self.world, key=uuid.UUID(WEB).hex, studio=True)
+        own_world_directory(web, allow_create=True)
+        self.host.worlds[web.key] = web
+        self.host._write(run=None)
+        self.host.delete_world(web.key)
+        self.assertEqual(store.protected(), {("839162288", "90"): (other,)})
+
     def test_a_running_world_is_never_deleted(self):
         self.host._write(run=Run(self.world.key, "b" * 32, Ports(29500, 29502, 29503), 1.0, "protected", 481, 1.0))
         with self.assertRaisesRegex(PrepareError, "busy saving, starting or stopping"):
@@ -113,6 +130,16 @@ class DeleteWorldTests(Engine):
         self.assertEqual(self.host.deleted_worlds([str(self.install)]), [])
         with self.assertRaisesRegex(PrepareError, "Couldn’t find"):
             self.host.restore_deleted(str(self.install), self.world.key)
+
+    def test_listing_deleted_worlds_checks_the_folders_above_them_once(self):
+        self.host.delete_world(self.world.key)
+        for n in range(20):   # other worlds' folders, not deleted
+            (self.install / "worlds" / f"{n:032x}").mkdir(parents=True, exist_ok=True)
+        from sharever_connect import server_preparation
+        with patch.object(server_preparation, "_check_path", wraps=server_preparation._check_path) as check:
+            deleted = self.host.deleted_worlds([str(self.install)])
+        self.assertEqual([world.key for world, _, _ in deleted], [self.world.key])
+        self.assertEqual(check.call_count, 1, "the worlds folder and its parents, once")
 
 
 class WebWorldTests(Engine):

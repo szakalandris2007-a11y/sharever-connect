@@ -33,6 +33,25 @@ def holds_newest(crew, world_id):
     return sender.package_for(world_id, mine.get("sha256")) is not None and not (callable(gone) and gone(world_id))
 
 
+def only_newest_here(crew, world_id):
+    """True when this PC holds the newest save of a crew world and no crew PC has confirmed having it: deleting
+    this PC's copy could lose the world's only newest save (21 Dec: one PC must never lose it)."""
+    world_id = str(world_id or "").lower()
+    if crew is None or not world_id:
+        return False
+    try:
+        if not holds_newest(crew, world_id):
+            return False
+        mine = ((getattr(crew.sender, "latest", None) or {}).get(world_id) or {}).get("sha256")
+        log = getattr(crew, "log", None)
+        entry = (getattr(log, "worlds", None) or {}).get(world_id) or {}
+        same = bool(mine) and entry.get("sha256") == mine
+        confirmed = same and any(step.get("step") == "confirmed" for step in log.steps(world_id))
+        return not confirmed
+    except Exception:   # noqa: BLE001  unsure: keep the save (offer Send first, never Delete)
+        return True
+
+
 def add_save_actions(menu, page, world, name):
     """Add the actions that fit to ``menu`` (a QMenu). ``page`` is the Worlds page (toast, window, web)."""
     ctx = page.ctx
@@ -90,7 +109,7 @@ def _latest(page, world_id, then):
     from .web_worlds import newest_save
     social = page.web.social
     if social is None:
-        then(None, "Link this PC to your Sharever account first.")
+        then(None, "Sign in to your Sharever account first.")
         return
 
     def listed(reply, error, code):

@@ -75,5 +75,6 @@ class RefreshFeedback(QObject):
         self.button.setEnabled(True)
         self.button.setText(text)
         if not ok:
-            self.button.setToolTip(text)
+            from ..components import plain_tip
+            self.button.setToolTip(plain_tip(text))   # the error's words may come from the server
         self.timer.start(DONE_MS if ok else DONE_MS * 3)

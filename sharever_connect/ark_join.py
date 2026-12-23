@@ -31,7 +31,7 @@ class JoinStage(Enum):
                                                 "moment, or look it up in Help.")
     CONTENT_UNVERIFIED = ("content_unverified", "Couldn’t check which mods the world is running. Try again in a "
                                                 "moment, or look it up in Help.")
-    NOT_AUTHORIZED = ("not_authorized", "Link this PC to Sharever again to join this world from Connect.")
+    NOT_AUTHORIZED = ("not_authorized", "Sign in to Sharever again to join this world from Connect.")
     FIREWALL_UNVERIFIED = ("firewall_unverified", "Windows couldn’t confirm the firewall rules for this world. Try again or check Help.")
     CLIENT_NOT_FOUND = ("client_not_found", "Install ARK: Survival Evolved in Steam, then choose Scan again.")
     CLIENT_INCOMPATIBLE = ("client_incompatible", "Your ARK is a beta (test) version. In Steam, open ARK’s "

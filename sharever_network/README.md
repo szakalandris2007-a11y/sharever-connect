@@ -1,4 +1,4 @@
-# Sharever Network (prototype 0.4)
+# Sharever Network
 
 Sharever's own virtual LAN for game worlds. Crew members' PCs join a private
 encrypted network (10.77.0.0/16) so a world hosted on one PC appears in every
@@ -19,12 +19,12 @@ member's in-game **LAN** list, as if everyone sat in the same room.
 - **Firewall:** while running, one inbound rule allows overlay-to-overlay traffic and one allows
   the tunnel port for `sharever-netd.exe`. Both are removed on exit.
 
-Not yet: coordination through sharever.app (codes are exchanged by hand), relay fallback for
-routers that cannot be punched, a Windows service, Connect UI.
+Connect uses the driverless mirror below: sharever.app introduces the members of a world to each other, and Sharever
+Relay carries the tunnel where home routers can't be crossed directly.
 
 ## Two modes, one transport
 
-| | `--mode mirror` (driverless, planned default) | `--mode lan` (virtual adapter) |
+| | `--mode mirror` (driverless, what Connect uses) | `--mode lan` (virtual adapter) |
 | --- | --- | --- |
 | Install | nothing, no administrator rights | Wintun driver, administrator |
 | How the game sees the world | a mirror on the friend's own PC answers the LAN search and carries game traffic through the tunnel; the host forwards it to the world on 127.0.0.1 | a real 10.77.x.y network card; broadcasts are fanned out to members |
@@ -84,7 +84,7 @@ Control calls need `Authorization: Bearer <token>`; the token is in `api-token` 
 
 | Call | Token | Purpose |
 |---|---|---|
-| `GET /v1/status` | no | state, session, members with path (direct/relay), ping, loss, rating, warnings |
+| `GET /v1/status` | yes | state, session, members with path (direct/relay), ping, loss, rating, warnings |
 | `GET /v1/identity` | yes | `publicKey`, overlay `address`, current `endpoints` (LAN + public via relay STUN, refreshed every 25 s) |
 | `PUT /v1/session` | yes | add or update one world: `{worldId, role: host\|guest, ports (host), portMap? (guest), tag?, peers[]}` |
 | `DELETE /v1/session[?worldId=…]` | yes | leave one world (or all): removes its peers and stops its share/mirror, ports are freed |
@@ -160,7 +160,7 @@ net.close()    # Connect exits (also registered with atexit)
 
 ## Packaging notes
 
-- Firewall (MSI, elevated): one inbound rule, program `[INSTALLDIR]network\sharever-netd.exe`, protocol UDP, any local
+- Firewall (set up by Connect with one administrator prompt, never by the MSI): one inbound rule, program `[INSTALLDIR]network\sharever-netd.exe`, protocol UDP, any local
   and remote port, all profiles (Domain, Private, Public), action allow, name "Sharever Network". No TCP rule and no
   outbound rule are needed. Friends' PCs are often on the Public profile, so Private-only is not enough.
 - Files netd writes, per Windows user, in `%APPDATA%\Sharever\Network\`: `identity.json` (key pair: this PC's

@@ -94,7 +94,7 @@ class OpenSourceRowTests(unittest.TestCase):
         opened = []
         rows = settings.open_source_rows(opened.append, licenses=Path("."))
         self.assertEqual([row.title.text() for row in rows], TITLES)
-        self.assertEqual(rows[0].detail.text(), "Open source under GPL-3.0")
+        self.assertEqual(rows[0].detail.text(), f"Free software under GPL-3.0 · Version {AGENT_VERSION} · © 2026 Sharever")
         self.assertEqual(rows[1].detail.text(), "Sponsoring is a thank-you only. Everyone gets the same Sharever.")
         rows[0].button.click()
         rows[1].button.click()
@@ -136,11 +136,10 @@ class PageTests(unittest.TestCase):
         self.addCleanup(self.screens.doCleanups)
         window = self.screens.make(IDLE)
         window.guide.close_guide()
-        from sharever_connect.components import Collapsible
         from sharever_connect.views.common import SETTINGS as page
-        for folded in window.views[page].findChildren(Collapsible):
-            if folded.header.text() == "Help and about":
-                folded.header.setChecked(True)   # the open-source rows sit in Settings › More
+        window.views[page].resize(1200, 3600)
+        for group in window.views[page].groups.values():   # round 2: the groups start closed
+            group.set_expanded(True, animate=False)
         return window
 
     def check(self, page, rows):
@@ -157,19 +156,21 @@ class PageTests(unittest.TestCase):
         window = self.make()
         page = window.views[SETTINGS]
         window.open_view(SETTINGS)
+        page.open_section("privacy", open_groups=False)   # Remove Connect has its own card since 20 Dec
         self.check(page, page.open_source)
 
     def test_about_keeps_its_order(self):
         window = self.make()
         page = window.views[SETTINGS]
-        titles = [row.title.text() for row in page.findChildren(SettingRow) if row.isVisibleTo(page)]
+        titles = [row.title.text() for row in page.groups["About"].rows]
         start = titles.index("Source code")
-        self.assertEqual(titles[start - 1], "Release notes")
+        self.assertEqual(titles[start - 1], "Diagnostics")   # build13 plan: Privacy and data starts with it
         self.assertEqual(titles[start:start + 3], TITLES)
 
     def test_about_titles_are_not_repeated(self):
         window = self.make()
         page = window.views[SETTINGS]
+        page.open_section("privacy", open_groups=False)
         rows = [row for row in page.findChildren(SettingRow) if row.isVisibleTo(page)]
         titles = [row.title.text() for row in rows]
         self.assertEqual(titles.count("Support Sharever"), 1)  # the GitHub Sponsors row

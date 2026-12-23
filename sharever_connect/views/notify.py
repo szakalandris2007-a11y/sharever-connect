@@ -10,9 +10,9 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
-from .common import DIAGNOSTICS, HOSTING, WORLDS
+from .common import DIAGNOSTICS, HOME, HOSTING, WORLDS
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ class Note:
     run: Callable | None = None   # what the button (or clicking the Windows notice) does
     page: int | None = None       # page to show when the Windows notice is clicked
     feedback: bool = False        # direct answer to the player's own button press
-    lifetime: int = 5000
+    lifetime: int | None = None   # None: 6 s, or 3 s for a short confirmation (no line, no button)
 
 
 START_GRACE = 180     # seconds after a world is up while Sharever Network problems aren't announced
@@ -34,6 +34,24 @@ GUEST_GRACE = 180     # ... or this long while sharever.app hasn't let this PC i
 GUEST_WAIT = ("forbidden", "not_running", "world_not_running", "not_announced")   # a friend's world that is still starting
 GUEST_QUIET = ("not_running", "world_not_running", "not_announced")   # ... says so on Join itself, never in a notice
 LEAVE_READS = 2       # a member must be gone in this many reads in a row before "left your world"
+LEAVE_RECHECK = 3     # seconds until the next read of a member gone from one (a bit more than a hosting poll)
+WAKE_MARGIN = 1       # seconds after a grace ends that the Notifier looks again by itself
+# Notices about a condition, not an event (21 Dec, the owner: a "Sign in again" warning stayed 31 minutes after he
+# had signed in): the bell marks them resolved once the condition is gone, and drops their button.
+CONDITIONS = ("network_problem", "attention", "crashed", "files_failed")
+
+
+def network_fix(problem):
+    """Where a Sharever Network problem gets fixed: ("signin", None) to sign in again, else (page, target) for
+    Window.take_me_there."""
+    from ..network_link import PROBLEMS
+    if problem == PROBLEMS["unauthorized"]:
+        return "signin", None
+    if problem in (PROBLEMS["start"], PROBLEMS["netd"], PROBLEMS["key_in_use"]):
+        return DIAGNOSTICS, "diagnostics"
+    if problem in (PROBLEMS["forbidden"], PROBLEMS["not_running"]):
+        return WORLDS, None
+    return HOSTING, None
 
 
 def players_word(count):
@@ -44,6 +62,7 @@ class Notifier(QObject):
     """Watches HostingView evidence and preparation state; emits Notes on transitions only."""
 
     noted = Signal(object)
+    resolved = Signal(str)   # a CONDITIONS kind whose condition is gone
 
     def __init__(self, ctx, ui, deliver=lambda note: None, parent=None):
         super().__init__(parent)
@@ -68,6 +87,13 @@ class Notifier(QObject):
         self.copies = {}              # (transfer, direction) -> state at the last look
         self.handovers = None         # world id -> (step, time) of its save handover's last step at the last look
         self.handover_failed = {}     # world id -> the failure last announced: a retry failing alike stays quiet
+        # Hosting's ``changed`` comes only when something moved (build23), so a condition that lasts unchanged
+        # past its grace would never be looked at again: one single-shot timer, aimed at the next moment a
+        # notice may be due, looks again then. Stopped as soon as nothing is waiting; never repeating.
+        self.wants = []
+        self.wake = QTimer(self)
+        self.wake.setSingleShot(True)
+        self.wake.timeout.connect(self.check)
         hosting, prep = ctx.hosting, ctx.preparation
         if hosting is not None and ctx.view is not None:
             hosting.changed.connect(self.check)
@@ -98,6 +124,27 @@ class Notifier(QObject):
         return word, evidence.process_running, evidence.world, players
 
     def check(self, *_):
+        self.wants = []
+        try:
+            self._check()
+        finally:
+            self._arm()
+
+    def look_again_in(self, seconds):
+        """Look again in ``seconds`` (the earliest of what this check asked for wins)."""
+        self.wants.append(max(0.0, float(seconds)))
+
+    def _arm(self):
+        wants, self.wants = self.wants, []
+        try:
+            if wants:
+                self.wake.start(max(0, round(min(wants) * 1000)))
+            else:
+                self.wake.stop()
+        except RuntimeError:   # gone while closing
+            pass
+
+    def _check(self):
         view = self.ctx.view
         if view is None:
             return
@@ -142,12 +189,16 @@ class Notifier(QObject):
             if not planned:
                 message = view.evidence.message or "The ARK server closed by itself."
                 self.emit(Note("crashed", "Server stopped unexpectedly", message, "error", "View details",
-                               lambda: self.ctx.open_view(DIAGNOSTICS), DIAGNOSTICS))
+                               lambda: self.go(DIAGNOSTICS, "diagnostics"), DIAGNOSTICS))
                 return
+        if running is True and was_running is not True:
+            self.resolve("crashed")   # running again
         if word == "Needs attention" and before != "Needs attention" and running is not False:
             self.emit(Note("attention", f"{title} needs attention",
-                           view.evidence.message or "Open Hosting for details.", "error", "View details",
-                           lambda: self.ctx.open_view(HOSTING), HOSTING))
+                           view.evidence.message or "Open the world for details.", "error", "View details",
+                           lambda: self.go(HOSTING), HOSTING))
+        elif before == "Needs attention" and word != "Needs attention":
+            self.resolve("attention")
         if (running is True and was_running is True and world == old_world and players is not None
                 and old_players is not None and players != old_players and self.ui.notify_players):
             joined = players > old_players
@@ -160,6 +211,9 @@ class Notifier(QObject):
         """Crew joins and leaves, a fall back to the relay, a network problem appearing or clearing."""
         if network is None:
             self.crew, self.paths, self.network_problem = None, {}, None
+            if self.problem_said:   # Sharever Network is off now (signed out, nothing to carry): not a problem
+                self.problem_said = False
+                self.resolve("network_problem")
             return
         self.check_members(network)
         paths = {(world.world, member.name): member.path for world in network.worlds
@@ -176,6 +230,7 @@ class Notifier(QObject):
             self.problem_since = None
             if self.problem_said:
                 self.problem_said = False
+                self.resolve("network_problem")
                 self.emit(Note("network_ok", "Sharever Network is back to normal", "", "success", page=HOSTING))
             return
         if before is None:
@@ -197,10 +252,18 @@ class Notifier(QObject):
         if self.problem_said or self.settling(now) or now - self.problem_since < grace:
             # A world that's still starting isn't reachable yet, and short hiccups fix themselves: only a
             # problem that lasts gets a notice.
+            if not self.problem_said:
+                due = self.problem_since + grace
+                if self.started_at is not None:
+                    due = max(due, self.started_at + START_GRACE)
+                if due > now:   # a world still starting: its own change to Hosting looks again
+                    self.look_again_in(due - now + WAKE_MARGIN)
             return
         self.problem_said = True
+        page, spot = network_fix(problem)
         self.emit(Note("network_problem", "Sharever Network needs attention", problem, "warning",
-                       "View details", lambda: self.ctx.open_view(HOSTING), HOSTING))
+                       "Sign in" if page == "signin" else "View details", lambda: self.go(page, spot),
+                       HOME if page == "signin" else page))
 
     def settling(self, now):
         """True while this PC's world is starting, or for START_GRACE seconds after it became joinable."""
@@ -243,6 +306,8 @@ class Notifier(QObject):
                 self.missing.pop(name, None)
                 if self.ui.notify_players:
                     self.emit(Note("crew_left", f"{name} left your world", "", "info", page=HOSTING))
+        if self.missing:
+            self.look_again_in(LEAVE_RECHECK)   # the next read, even when nothing else moves meanwhile
 
     def check_handoff(self, evidence):
         """Once, when a world handed off from this PC has reached its new host."""
@@ -330,23 +395,47 @@ class Notifier(QObject):
         prep = self.ctx.preparation
         busy = prep.busy
         was, self.preparing = self.preparing, busy
+        if prep.ready and not prep.failed:
+            self.resolve("files_failed")
         if was and not busy:
             if prep.ready and not prep.failed:
                 self.emit(Note("files_ready", "Server files are ready", "This PC can host ARK worlds now.", "success",
                                "Start a world", lambda: self.ctx.open_view(WORLDS), WORLDS))
             elif prep.failed:
                 self.emit(Note("files_failed", "Server files couldn’t be downloaded", prep.result, "error",
-                               "View details", lambda: self.ctx.open_view(HOSTING), HOSTING))
+                               "View details", lambda: self.go(HOME, "ready"), HOME))
 
     # Delivery --------------------------------------------------------------------------------
     def join(self):
         hosting = self.ctx.hosting
-        if hosting is not None and hosting.evidence.join_target is not None:
-            hosting.request_join()
+        from .mods import join_own
+        if hosting is not None and hosting.evidence.join_target is not None and not join_own(self.ctx):
+            return
         self.ctx.open_view(HOSTING)
+
+    def go(self, page, target=None):
+        """Open where a notice's problem gets fixed: the sign-in screen, or a page with its control lit."""
+        window = getattr(self.ctx, "window", None)
+        if page == "signin":
+            device = getattr(self.ctx, "device", None)
+            state = getattr(getattr(getattr(device, "connection", None), "state", None), "name", "")
+            if window is not None and hasattr(window, "show_signin") and state in ("NOT_CONNECTED", "RECONNECT", ""):
+                return window.show_signin()
+            page, target = HOME, "ready"   # already signed in again: Home's status says the rest
+        if window is not None and hasattr(window, "take_me_there") and target:
+            return window.take_me_there(page, target)
+        return self.ctx.open_view(page)
+
+    def resolve(self, kind):
+        """``kind``'s condition is gone: the bell marks its notices resolved."""
+        if kind in self.__dict__.setdefault("open_conditions", set()):
+            self.open_conditions.discard(kind)
+            self.resolved.emit(kind)
 
     def emit(self, note):
         if not note.feedback and not self.ui.notifications:
             return
+        if note.kind in CONDITIONS:
+            self.__dict__.setdefault("open_conditions", set()).add(note.kind)
         self.noted.emit(note)
         self.deliver(note)

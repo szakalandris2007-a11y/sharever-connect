@@ -84,6 +84,20 @@ class C3CrewReportTests(unittest.TestCase):
         self.reports.source(WORLD, fingerprint(SHA_B, epoch=1), final=True)
         self.reports.epoch_now(WORLD, 2)
         self.assertEqual(self.reports.pending(WORLD), [], "sharever.app would answer conflict to both")
+        # Handover safety (20 Dec): an old epoch's save is never queued again once a newer epoch is known.
+        self.assertFalse(self.reports.source(WORLD, fingerprint(SHA_A, epoch=1), final=True))
+        self.assertFalse(self.reports.crew_copy(WORLD, fingerprint(SHA_A, epoch=1), SOURCE_ID))
+        self.assertTrue(self.reports.source(WORLD, fingerprint(SHA_B, epoch=2), final=True))
+        self.reports.epoch_now(WORLD, 1)   # never goes back
+        self.assertEqual(self.reports.floor[WORLD.lower()], 2)
+
+    def test_the_heartbeat_and_the_newest_save_tell_the_reports_which_epoch_is_current(self):
+        from sharever_connect.crew_hosting import CrewHosting
+        self.reports.source(WORLD, fingerprint(SHA_A, epoch=3), final=True)
+        crew = CrewHosting.__new__(CrewHosting)
+        crew.known, crew.now, crew.reports = {}, lambda: 0.0, self.reports
+        crew.remember(WORLD, {"sha256": SHA_B, "sizeBytes": 10, "hostEpoch": 4})
+        self.assertEqual(self.reports.pending(WORLD), [], "a newer host's save is the world's now")
 
 
 # C1 – the old host's own save stays startable ---------------------------------------------------

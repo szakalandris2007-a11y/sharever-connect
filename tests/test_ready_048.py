@@ -410,8 +410,9 @@ class ReadyCardTests(QtCase):
         return view
 
     def menu_texts(self, view):
-        from PySide6.QtWidgets import QMenu
-        return [action.text() for menu in view.findChildren(QMenu) for action in menu.actions()]
+        from PySide6.QtWidgets import QPushButton
+        return [action.text() for button in view.findChildren(QPushButton)
+                for action in getattr(getattr(button, "popup_menu", None), "actions", lambda: [])()]
 
     def test_the_menu_offers_get_ready_to_host(self):
         view = self.view()

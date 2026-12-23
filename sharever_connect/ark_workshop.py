@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from .ark_studio_config import MOD_ID
 from .ark_worlds import read_record, write_record
 from .game_discovery import ASE_CLIENT, safe_component
-from .preparation_io import PrepareError, check_cancel, run_tool
+from .preparation_io import PrepareError, check_cancel, replace_file, run_tool
 from .server_preparation import (Progress, _bootstrap, _check_path, _plain, _require_space, steam_reason,
                                  steam_tool_path, with_retries)
 from .steam_vdf import read_vdf
@@ -24,6 +24,16 @@ MAX_MOD = 24 * GIB
 _MAGIC = 0x9E2A83C1
 _DESC_TAG = bytes.fromhex("33ff22ff0200000001")
 _EXECUTABLE = {".exe", ".dll", ".sys", ".com", ".scr", ".bat", ".cmd", ".ps1", ".msi", ".vbs", ".lnk"}
+
+
+def _move(source, target):
+    """Move a mod's folder or file into place. Windows refuses it (WinError 5, 32) while a virus scan, the search
+    index or ARK holds one of its files, usually for a moment: it is tried again for about 9 seconds (23 Dec: one
+    such moment stopped a whole mod download). Runs on a worker."""
+    try:
+        replace_file(source, target, tries=18)
+    except PermissionError as error:
+        raise PrepareError("Another program is using this mod’s files. Close ARK if it runs, then try again.") from error
 
 
 def _read(stream, length):
@@ -107,8 +117,8 @@ def descriptor(number, directory):
             raise PrepareError("The Workshop metadata has a duplicate key.")
         attributes[key] = value
     if contents.read(1) or attributes.get("ModType") not in ("1", None):
-        raise PrepareError("This mod isn’t a standard ARK mod, so Connect can’t use it. Remove it in Game Studio on "
-                           "sharever.app.")
+        raise PrepareError("This mod isn’t a standard ARK mod, so Connect can’t use it. Remove it on "
+                           "the world’s Mods tab.")
     mod_path = f"../../../ShooterGame/Content/Mods/{number}".encode("ascii") + b"\0"
     return (struct.pack("<Q", int(number)) + encoded_name + struct.pack("<I", len(mod_path)) + mod_path
             + struct.pack("<I", count) + b"".join(encoded for _, encoded in maps) + _DESC_TAG + meta)
@@ -285,7 +295,7 @@ class Workshop:
         prior = self.installed(number, cancel)
         report(Progress("Checking for updates" if prior else "Downloading", detail=number))
         completed = False
-        last_space_check = 0.0
+        next_space_check = 0.0
 
         said = []   # SteamCMD's error lines, for a plain reason when it fails
 
@@ -297,13 +307,20 @@ class Workshop:
                 del said[:-20]
 
         def verify_space():
-            nonlocal last_space_check
-            now = time.monotonic()
-            if now - last_space_check >= 2:
-                last_space_check = now
-                _require_space(self.install, 512 * 1024**2)
-                if self.on_activity is not None:
-                    self.on_activity()
+            # About every 2 seconds, counted from the END of the last check, and never more than a third of the
+            # time: ``on_activity`` measures Steam's download folder, which takes seconds for a large mod. Counted
+            # from its start, a check that took over 2 seconds ran again at once, on every turn of run_tool's
+            # loop (build26: one core busy, nothing read or written, the job stuck at "99%").
+            nonlocal next_space_check
+            began = time.monotonic()
+            if began >= next_space_check:
+                try:
+                    _require_space(self.install, 512 * 1024**2)
+                    if self.on_activity is not None:
+                        self.on_activity()
+                finally:
+                    ended = time.monotonic()
+                    next_space_check = ended + max(2.0, 2 * (ended - began))
             return False
 
         def attempt():
@@ -345,8 +362,8 @@ class Workshop:
         if windows.is_dir():
             source = windows
         elif not (source / "mod.info").is_file() or (source / "LinuxNoEditor").exists():
-            raise PrepareError(f"Mod {number} has no Windows version, so the server can’t use it. Remove it in Game "
-                               "Studio on sharever.app.")
+            raise PrepareError(f"Mod {number} has no Windows version, so the server can’t use it. Remove it on "
+                               "the world’s Mods tab.")
         report(Progress("Installing", detail=number))
         return self._publish(number, version, source, cancel)
 
@@ -363,7 +380,7 @@ class Workshop:
                 os.fsync(file.fileno())
             sha = fingerprint(folder / "content", folder / "descriptor", cancel=cancel)
             check_cancel(cancel)
-            folder.replace(stage)
+            _move(folder, stage)
         fresh = (stage / "content", stage / "descriptor")
         _check_path(self.content)
         self.content.mkdir(exist_ok=True)
@@ -377,8 +394,8 @@ class Workshop:
         try:
             for index, (staged, target) in enumerate(zip(fresh, targets)):
                 if had[index]:
-                    target.replace(backups / str(index))
-                staged.replace(target)
+                    _move(target, backups / str(index))
+                _move(staged, target)
             actual = fingerprint(*self._targets(number), cancel=cancel)
             if sha != actual:
                 raise PrepareError("The installed Workshop item did not match its staged files.")
@@ -411,11 +428,11 @@ class Workshop:
                 for path in (staged, target, backup):
                     _check_path(path)
                 if not staged.exists() and target.exists():
-                    target.replace(staged)
+                    _move(target, staged)
                 if backup.exists():
                     if target.exists():
                         raise PrepareError("Workshop recovery found conflicting files.")
-                    backup.replace(target)
+                    _move(backup, target)
                 if had[index] != target.exists():
                     raise PrepareError("Workshop recovery could not restore the previous item.")
         self.intent.unlink()

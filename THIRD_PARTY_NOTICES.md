@@ -1,6 +1,7 @@
 # Third-party notices
 
-Sharever Connect and Sharever Network are licensed under the GNU GPL version 3 (see `LICENSE`).
+Sharever Connect and Sharever Network are licensed under the GNU GPL version 3 (see `LICENSE`), except
+Sharever's own artwork below.
 They use the components below, each under its own license. Every license listed is compatible with
 distributing the combined work under GPL-3.0. The full license texts are in
 [`packaging/Third-party licenses/`](packaging/Third-party%20licenses/), and the installer copies that
@@ -11,8 +12,10 @@ folder next to the app (`%LOCALAPPDATA%\Sharever Connect\Third-party licenses`).
 | Component | Version | License | Text |
 | --- | --- | --- | --- |
 | Python runtime | 3.12 | PSF License | `Python.txt` |
-| Qt (Base, SVG) | 6.12.1 | LGPL-3.0, unmodified, as separate replaceable DLLs | `LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt-notice.txt` |
+| Qt (Base, SVG, Image Formats) | 6.12.1 | LGPL-3.0, unmodified, as separate replaceable DLLs | `LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt-notice.txt` |
 | PySide6 Essentials, Shiboken6 | 6.12.1 | LGPL-3.0 | `pyside6_essentials-…`, `shiboken6-…`, `Qt-notice.txt` |
+| cryptography (with OpenSSL inside, Apache-2.0) | 46.0.3 | Apache-2.0 or BSD-3-Clause | `cryptography-46.0.3-LICENSE.txt` |
+| cffi (its runtime module, used by cryptography) | 2.1.1 | MIT-0 (asks for no notice) | — |
 | jsonschema | 4.26.0 | MIT | `jsonschema-4.26.0-COPYING.txt` |
 | jsonschema-specifications | 2025.9.1 | MIT | `jsonschema_specifications-…-COPYING.txt` |
 | referencing | 0.37.0 | MIT | `referencing-0.37.0-COPYING.txt` |
@@ -23,6 +26,7 @@ folder next to the app (`%LOCALAPPDATA%\Sharever Connect\Third-party licenses`).
 | pefile | 2024.8.26 | MIT | `pefile-2024.8.26-LICENSE.txt` |
 | PyInstaller bootloader | 6.22.3 | GPL-2.0-or-later with the bootloader exception | `PyInstaller.txt` |
 | Geist, Geist Mono fonts | — | SIL Open Font License 1.1 | `Geist-OFL-1.1.txt` |
+| Phosphor Icons (filled icons) | 2.1.1 | MIT | `Phosphor-Icons-2.1.1-MIT.txt` |
 
 ## Shipped in the network engine (`network\sharever-netd.exe`)
 
@@ -45,6 +49,13 @@ Exact module versions are pinned in `sharever_network/netd/go.mod` and `go.sum`.
   installer; WiX itself is not distributed.
 - **ARK: Survival Evolved and its dedicated server** are downloaded by the user through Steam / SteamCMD
   under Valve's and Studio Wildcard's own terms. This repository contains no game files or artwork.
+
+## Sharever's own artwork
+
+The map pictures (`sharever_connect/assets/maps/`) and the hero pictures (`sharever_connect/assets/hero/`)
+are Sharever's own artwork, made by its owner, also with the help of AI tools.
+These pictures are not covered by the GPL. You may pass them on unchanged as part of Sharever Connect;
+all other rights are reserved.
 
 ## License compatibility
 

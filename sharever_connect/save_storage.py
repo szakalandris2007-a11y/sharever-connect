@@ -3,8 +3,9 @@
 Where Connect keeps save copies, and how many:
 - each world's snapshots (<install>/worlds/<key>/snapshots): world_saves.keep — the newest, the newest of each
   kind, 10 automatic + one a day for 7 days, 10 others + those of the last 24 h; at most 8 copies of the
-  newest save or 2 GB (whichever is more, never above 20 GB) per world;
-- website backups (<server>/studio/backups/<world>): the newest BACKUP_ZIPS per world;
+  newest save or 2 GB (whichever is more, never above 20 GB) per world; every Save now copy up to 20 GB;
+- website backups (<server>/studio/backups/<world>): all of them up to BACKUP_BYTES per world, and the newest
+  BACKUP_ZIPS whatever their size (somebody pressed Backup for each: none goes without need);
 - crew copies received (handover/replicas): the newest 3 per world (replication.KEEP);
 - the save offered to the crew (handover/replicas-out): the newest one per world;
 - copies being fetched (handover/crew/pull, Sharever Network's .part files): one per world at a time.
@@ -19,6 +20,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 BACKUP_ZIPS = 5
+BACKUP_BYTES = 20 * 1024**3
 ORPHAN_AGE = 24 * 3600
 ORPHAN_SUFFIXES = (".part", ".partial", ".tmp")
 
@@ -37,19 +39,25 @@ def folder_bytes(path):
     return total
 
 
-def prune_backup_zips(folder, keep=BACKUP_ZIPS):
-    """Keep the newest ``keep`` website backups (.zip) of one world. Returns the bytes freed."""
+def prune_backup_zips(folder, keep=BACKUP_ZIPS, cap=BACKUP_BYTES):
+    """Keep one world's website backups (.zip) up to ``cap`` bytes together, and always the newest ``keep``.
+    Returns the bytes freed."""
     try:
         zips = sorted((item for item in Path(folder).iterdir() if item.is_file() and item.suffix == ".zip"),
                       key=lambda item: item.stat().st_mtime, reverse=True)
     except OSError:
         return 0
-    freed = 0
-    for item in zips[keep:]:
+    freed = total = 0
+    for index, item in enumerate(zips):
         try:
             size = item.stat().st_size
+            total += size
+            if index < keep or total <= cap:
+                continue
             item.unlink()
+            log.info("Website backup removed: over the size limit, %d newer ones stay", index)
             freed += size
+            item.with_name(item.stem + ".mods.json").unlink(missing_ok=True)   # its mods note (save_mods) goes too
         except OSError:
             continue
     return freed

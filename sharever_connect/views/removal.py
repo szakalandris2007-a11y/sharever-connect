@@ -9,7 +9,7 @@ forwards to it instead, and the dialog doesn't change.
 import traceback
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QGridLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QCheckBox, QFrame, QGridLayout, QVBoxLayout, QWidget
 
 from ..components import Activity, CheckCircle, Dialog, button, label, line_edit, repolish, row
 from .state import size_text
@@ -436,7 +436,7 @@ class RemoveDialog(Dialog):
             total += item.size_bytes
             self.removed_rows.addWidget(self._line(item.label, item.size_bytes))
         if any(item.kind == "credentials" for item in removed):
-            self.removed_rows.addWidget(label("This PC gets unlinked from your Sharever account.", "small", wrap=True))
+            self.removed_rows.addWidget(label("This PC is signed out of your Sharever account.", "small", wrap=True))
         if not items:
             self.removed_rows.addWidget(label("Connect couldn’t list what it installed. Nothing will be removed.",
                                               "small", wrap=True))
@@ -485,10 +485,10 @@ class RemoveDialog(Dialog):
         self.confirm_button.setEnabled(listed and self.typed.text().strip().upper() == self.WORD)
 
     def kept_texts(self):
-        return [w.text() for w in self.kept_box.findChildren(type(self.saves_note))]
+        return [w.text() for w in self.kept_box.findChildren(QLabel)]
 
     def removed_texts(self):
-        return [w.text() for w in self.removed_box.findChildren(type(self.saves_note))]
+        return [w.text() for w in self.removed_box.findChildren(QLabel)]
 
     # Running --------------------------------------------------------------------------------
     @property

@@ -109,7 +109,7 @@ class NetworkWordsTests(unittest.TestCase):
 
         self.assertEqual(_world_problem(None, "unauthorized"), PROBLEMS["unauthorized"])
         for code in ("forbidden", "not_running", "world_not_running"):
-            self.assertNotIn("Link this PC", _world_problem(None, code))
+            self.assertNotIn("Sign in", _world_problem(None, code))
         self.assertIn("Waiting for sharever.app", _world_problem(None, "not_running"))
         self.assertIn("doesn’t let this PC into this world", _world_problem(None, "forbidden"))
 

@@ -1,0 +1,12 @@
+{
+  "schema": "sharever.ark-profile-groups",
+  "version": 1,
+  "about": "How an import's general settings are grouped on the review screen (plan M1, 20 Dec). Groups follow the catalog's categories; keys lists the only per-key exceptions.",
+  "groups": [
+    {"name": "Progress", "icon": "rocket", "categories": ["Engrams & progression", "Taming", "Stats"]},
+    {"name": "Farming", "icon": "leaf", "categories": ["Loot & crafting"], "keys": ["CropGrowthSpeedMultiplier"]},
+    {"name": "Breeding", "icon": "heart", "categories": ["Breeding", "Creatures", "Spawns"]},
+    {"name": "Players", "icon": "users", "categories": ["Players", "PvP & rules", "Server"]},
+    {"name": "World", "icon": "globe", "categories": ["World", "Structures"]}
+  ]
+}

@@ -29,23 +29,19 @@ class SaveLineTests(unittest.TestCase):
     def crew(self, text=NO_COPY):
         return SimpleNamespace(available=True, status=lambda world_id: text)
 
-    def test_the_line_itself_opens_save_copies(self):
-        from sharever_connect.components import LinkLine
+    def test_the_line_is_plain_words_that_open_nothing(self):
+        """the owner (build12): the card's save line only says where the save is. No link look, no chevron, no
+        hand; a click on it is a click on the card. The saves themselves are on the world page."""
+        from sharever_connect.components import HintedText, LinkLine
         from sharever_connect.views.worlds import crew_line
-        opened = []
-        line, = widgets(crew_line(SimpleNamespace(crew=self.crew()), "W", lambda: opened.append(True)))
-        self.assertIsInstance(line, LinkLine)
+        line, = widgets(crew_line(SimpleNamespace(crew=self.crew()), "W"))
+        self.assertNotIsInstance(line, (LinkLine, HintedText))
         self.assertEqual(line.text(), NO_COPY)
-        self.assertEqual(LinkLine.__mro__[1].text(line), NO_COPY + " ›", "a chevron ends the line")
-        self.assertEqual(line.cursor().shape(), Qt.CursorShape.PointingHandCursor)
-        self.assertEqual(line.accessibleName(), NO_COPY)
-        line.resize(line.sizeHint())
-        at = QPointF(5, 5)
-        for kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
-            QApplication.sendEvent(line, QMouseEvent(kind, at, at, Qt.MouseButton.LeftButton,
-                                                     Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
-        self.assertEqual(opened, [True])
-        self.assertEqual(line.focusPolicy(), Qt.FocusPolicy.NoFocus, "mouse only, like every button")
+        self.assertNotIn("›", line.text())
+        self.assertNotEqual(line.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+        self.assertFalse(line.font().underline())
+        self.assertTrue(line.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents), "the card takes the click")
+        self.assertEqual(line.textInteractionFlags(), Qt.TextInteractionFlag.NoTextInteraction)
 
     def test_hover_underlines_the_words(self):
         from sharever_connect.components import LinkLine
@@ -59,7 +55,7 @@ class SaveLineTests(unittest.TestCase):
     def test_no_separate_handover_button(self):
         from PySide6.QtWidgets import QAbstractButton
         from sharever_connect.views.worlds import crew_line
-        layout = crew_line(SimpleNamespace(crew=self.crew()), "W", lambda: None)
+        layout = crew_line(SimpleNamespace(crew=self.crew()), "W")
         self.assertFalse([w for w in widgets(layout) if isinstance(w, QAbstractButton)])
 
     def test_the_whole_line_shows_when_there_is_room(self):
@@ -182,13 +178,17 @@ class PanelLayoutTests(unittest.TestCase):
         self.assertEqual(dialog.height(), dialog.layout().totalHeightForWidth(500), "no empty band")
         words = self.texts(dialog)
         self.assertEqual(len(words), len(set(words)), f"said twice: {words}")
-        buttons = [b for b in dialog.findChildren(QAbstractButton) if b.isVisible() and b.text()]
+        buttons = [b for b in dialog.findChildren(QAbstractButton) if b.isVisible() and b.text()
+                   and b is not dialog.learn]
         self.assertEqual(len({b.y() for b in buttons}), 1, "the buttons share one row")
         self.assertEqual(max(b.geometry().right() for b in buttons), dialog.confirm_button.geometry().right())
-        self.assertGreater(min(b.y() for b in buttons), max(r.geometry().bottom() for r in dialog.step_rows
-                                                             if r.isVisible()))
-        gap = dialog.status.mark.x() - dialog.status.end_of_words()
-        self.assertTrue(0 <= gap <= 12, f"the “?” is {gap}px from its words")
+        self.assertGreater(min(b.y() for b in buttons), max([r.geometry().bottom() for r in dialog.step_rows
+                                                              if r.isVisible()] or [0]))
+        self.assertTrue(dialog.learn.isVisible())
+        self.assertGreater(dialog.learn.x(), dialog.status.x(), "Learn more at the end of the status line")
+        self.assertEqual([t.words.text() for t in dialog.tiles], ["Save", "Copy to crew PCs", "Check"])
+        for text in self.texts(dialog):
+            self.assertNotIn("Pack", text)
 
     def test_the_host_with_six_steps(self):
         def setup(log):
@@ -196,7 +196,13 @@ class PanelLayoutTests(unittest.TestCase):
                 log.note(WORLD_ID, step, "1.2 GB" if step in ("saved", "packaged") else "", side="host",
                          sha256="b" * 64)
         dialog = self.shown(True, setup)
-        self.assertEqual([r.state for r in dialog.step_rows if r.isVisible()], ["done"] * 5)
+        self.assertEqual([t.done for t in dialog.tiles], [True, True, True], "each picture has its check")
+        self.assertFalse(dialog.more.isVisible(), "all done: the pictures say it, no step list")
+        self.assertEqual(sum(t.check.isVisible() for t in dialog.tiles), 3)
+        tip = dialog.toggle_more()
+        self.assertTrue(tip.isVisible())
+        self.assertTrue(tip.words.text().startswith("How save copies work"))
+        tip.close()
         self.check(dialog, 5)
 
     def test_a_crew_pc_while_the_save_comes_over(self):
@@ -209,6 +215,7 @@ class PanelLayoutTests(unittest.TestCase):
         self.assertTrue(dialog.status.text().startswith("39%"), "the numbers only: the role line says the rest")
         self.assertTrue(dialog.meter.isVisible())
         self.assertLess(dialog.meter.y() - (dialog.status.y() + dialog.status.height()), 12, "bar right under it")
+        self.assertEqual([t.done for t in dialog.tiles], [True, False, False], "the host saved; it's coming")
         self.assertEqual([r.state for r in dialog.step_rows if r.isVisible()],
                          ["current", "waiting", "waiting", "waiting"])
         self.check(dialog, 4)
@@ -226,6 +233,7 @@ class PanelLayoutTests(unittest.TestCase):
     def test_nothing_yet(self):
         dialog = self.shown(False, lambda log: None, NO_COPY)
         self.assertTrue(dialog.why.isVisible())
+        self.assertEqual([t.done for t in dialog.tiles], [False, False, False])
         self.check(dialog, 4)
 
 

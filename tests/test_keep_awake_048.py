@@ -229,7 +229,7 @@ class StopStartingCommand(unittest.TestCase):
                     "sharever_connect.preparation_io", fromlist=["PrepareCancelled"]).PrepareCancelled("stop")):
             outcome = execution.perform(claim, None, lease)
         self.assertEqual((outcome.state, outcome.detail), ("failed", USER_STOPPED))
-        host.stop_loading.assert_called_once_with()
+        host.cancel_start.assert_called_once_with()
 
     def test_stop_starting_reaches_the_web_start_or_else_the_loading_server(self):
         from unittest.mock import MagicMock
@@ -242,7 +242,7 @@ class StopStartingCommand(unittest.TestCase):
         jobs.submit.assert_not_called()
         jobs.start_stopper.return_value = False
         HostingJobs.stop_starting(jobs)
-        jobs.submit.assert_called_once_with(jobs.engine.stop_loading, action=True)
+        jobs.submit.assert_called_once_with(jobs.engine.cancel_start, action=True)
 
 
 class StopOnTheStartCard(unittest.TestCase):

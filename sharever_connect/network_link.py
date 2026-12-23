@@ -42,11 +42,13 @@ PROBLEMS = {
     "restarting": "Sharever Network stopped. Reconnecting, usually within a few seconds…",
     "port": "Another program is using a network port the game needs. Connect keeps trying. Closing other game "
             "servers may help.",
-    "unauthorized": "Link this PC to Sharever again to use Sharever Network.",
+    "unauthorized": "Sign in to Sharever again to use Sharever Network.",
     "forbidden": ("sharever.app doesn’t let this PC into this world. Check on sharever.app that you’re a "
                   "member of it; Connect keeps trying."),
     "not_running": ("Waiting for sharever.app to see the world running. Connect keeps asking; friends can "
                     "join as soon as it does."),
+    "key_in_use": ("Another PC is using this PC’s network identity. If you copied Windows from another PC, close "
+                   "Connect there."),
     "offline": "Can’t reach Sharever right now. Your friends stay connected and Connect keeps trying.",
     "rate_limited": "Sharever is busy. Connect tries again in a minute.",
     "backend": "Couldn’t update the list of friends who can connect. Connect keeps trying.",
@@ -335,6 +337,8 @@ def _world_problem(traffic, backend, role=None):
         return PROBLEMS["unauthorized"]
     if backend == "forbidden":
         return PROBLEMS["forbidden"]
+    if backend == "key_in_use":
+        return PROBLEMS["key_in_use"]
     if backend == "not_announced":
         return ""   # sharever.app hasn't seen this PC's announce yet: netd announces again at once
     if backend in ("not_running", "world_not_running"):

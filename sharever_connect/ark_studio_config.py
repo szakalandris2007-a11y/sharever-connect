@@ -27,11 +27,30 @@ _PROTECTED = frozenset((
     "gamemodids", "mapmodid", "totalconversionmod", "modids",
 ))
 _MODS = ("serversettings", "activemods")
+# Repeated keys whose line order is their meaning: OverridePlayerLevelEngramPoints is one line per player level
+# (the first line is level 1), LevelExperienceRampOverrides is players first, tames second. The incoming lines
+# replace the PC's as a whole, in order; they are never merged line by line.
+_ENGRAM = "overrideplayerlevelengrampoints"
+_ORDERED = frozenset((_ENGRAM, "levelexperiencerampoverrides"))
+ENGRAM_LINES, ENGRAM_MOST = 200, 999
 _VERSION = ("/script/shootergame.shootergameusersettings", "version")
 
 
 class CatalogVersionMismatch(PrepareError):
     pass
+
+
+class SettingsRefused(PrepareError):
+    """A world's own INI lines can't be applied, in words its owner can read (and act on) as they are."""
+
+
+ENGRAM_REFUSED = "Engram points per level: use up to 200 lines of whole numbers from 0 to 999 in Game.ini."
+
+
+# Repeated rows can't be told apart from the player's own once they were edited: Connect stops instead of guessing.
+CHANGED_ROWS = ("The {key} lines in {file} on this PC aren’t the ones Connect wrote, so it didn’t start the world and "
+                "changed nothing. To keep your changes, copy those lines somewhere first. Then delete every {key} line "
+                "from the file and press Start: Connect writes the world’s own again.")
 
 
 def _reject(message):
@@ -55,7 +74,7 @@ class Scope:
             _reject("The Studio world identifier is invalid.")
         if (canonical != self.world_id or type(self.revision) is not int or type(self.epoch) is not int
                 or not 1 <= self.revision <= 2**53-1 or not 1 <= self.epoch <= 2**53-1):
-            _reject("The Studio world revision or host epoch is invalid.")
+            _reject("The Studio world version or host epoch is invalid.")
 
     @property
     def values(self):
@@ -151,7 +170,8 @@ def _safe_value(definition, value):
     if kind in ("integer", "float") and type(value) in (float, int) and abs(value) <= 1.7976931348623157e308:
         number = float(value)
         bounds = definition.get("engineRange")
-        if math.isfinite(number) and (kind != "integer" or number.is_integer()) and (not bounds or bounds[0] <= number <= bounds[1]):
+        inside = not bounds or ((bounds[0] is None or bounds[0] <= number) and (bounds[1] is None or number <= bounds[1]))
+        if math.isfinite(number) and (kind != "integer" or number.is_integer()) and inside:
             if number == 0:
                 return "0"
             shortest = repr(number)
@@ -219,7 +239,7 @@ class Ini:
             self.lines[i] = Line(old.raw.partition("=")[0] + "=" + value, old.eol, old.section, old.key, value)
             return
         if raw is None and indices:
-            _reject(f"Resolve repeated {key} entries before applying the Studio revision.")
+            _reject(f"Resolve repeated {key} entries before starting this world.")
         index = 0
         if section:
             header = next((i for i, line in enumerate(self.lines) if line.header and line.section.casefold() == identity[0]), None)
@@ -277,6 +297,14 @@ def _structured(value):
         _reject("A structured Studio INI value is incomplete.")
 
 
+def engram_refused(doc, *, settings_file):
+    """True when ``doc``'s engram lines can't go into a world: any in GameUserSettings.ini, more than 200, or a
+    value that isn't a whole number from 0 to 999. One rule for the check before saving and the host's write."""
+    levels = [line.value.strip() for line in doc.lines if line.key and line.key.strip().casefold() == _ENGRAM]
+    return bool(len(levels) > ENGRAM_LINES or levels and settings_file
+                or any(not re.fullmatch(r"[0-9]{1,3}", value, re.ASCII) for value in levels))
+
+
 def render(gus, game, settings, active):
     if any(not isinstance(value, str) or len(value) > 200_000 or re.search(r"[\0\x1a]", value) for value in (gus, game)):
         _reject("A Studio INI document is invalid or too large.")
@@ -287,6 +315,11 @@ def render(gus, game, settings, active):
         folded = key.casefold()
         if folded not in SETTINGS or folded in selected:
             _reject("A Studio setting is unknown or repeated.")
+        if folded == _ENGRAM:
+            # One number here set level 1's engram points and nothing else (builds before 26 sent it). It is
+            # never written: the per-level lines come in the Game.ini text, or the game's default applies.
+            selected[folded] = None
+            continue
         selected[folded] = _safe_value(SETTINGS[folded], value)
     docs = dict(zip(FILES, (Ini(gus), Ini(game))))
     for file, doc in docs.items():
@@ -295,9 +328,11 @@ def render(gus, game, settings, active):
         for (_, key), count in counts.items():
             definition = SETTINGS.get(key)
             if count > 1 and (key == "activemods" or definition and not definition["repeatable"]):
-                _reject(f"Resolve repeated {key} entries before applying the Studio revision.")
+                _reject(f"Resolve repeated {key} entries before starting this world.")
+        if engram_refused(doc, settings_file=file == FILES[0]):
+            raise SettingsRefused(ENGRAM_REFUSED)   # never written: a bad line here breaks every level's points
     for folded, definition in SETTINGS.items():
-        if folded in selected:
+        if selected.get(folded) is not None:
             docs[definition["file"]].put(definition["section"], definition["key"], selected[folded])
     if active:
         docs[FILES[0]].put("ServerSettings", "ActiveMods", ",".join(active))
@@ -336,13 +371,34 @@ def equivalent(key, values, expected):
     return [normalize(value) for value in values] == [normalize(value) for value in expected]
 
 
+ROW_CLASS = re.compile(r'^\s*\(\s*(\w*Class\w*)\s*=\s*"?([^",)]*)"?', re.I)
+
+
+def row_class(value):
+    """What a repeated row is about, when its first field names a class: HarvestResourceItemAmountClassMultipliers'
+    ClassName, ConfigOverrideItemMaxQuantity's ItemClassString. ("classname", "primalitemresource_wood_c") or None."""
+    found = ROW_CLASS.match(value or "")
+    return (found[1].casefold(), found[2].strip().casefold()) if found and found[2].strip() else None
+
+
+def unowned(key, before, added):
+    """The rows this PC had ``before`` that sharever.app's ``added`` ones don't include: what comes back when the
+    world drops them. A row it sent as well ("Keep with the world") belongs to the world from then on, or it would
+    come back on this PC only."""
+    values = [Ini(raw).lines[0].value.strip() for raw in before]
+    sent = [row.value.strip() for row in added]
+    if key in _ORDERED or len(before) <= 1 and len(added) <= 1:   # one value, or a list whose order counts
+        return [] if before and equivalent(key, values, sent) else before
+    return [raw for raw, value in zip(before, values) if value not in sent]
+
+
 def overlay(original, rendered, prior, *, settings_file):
     """Rebase on disk, undo only unchanged previously owned entries, then apply desired groups."""
     local, encoding, bom = decode_ini(original)
     doc, incoming = Ini(local), Ini(rendered)
     if settings_file and any(line.key and line.key.lstrip("+-.!").strip().casefold() == "activemods"
                              and line.identity != _MODS for line in doc.lines):
-        _reject("Review the nonstandard ActiveMods entry before applying the Studio revision.")
+        _reject("Review the nonstandard ActiveMods entry before starting this world.")
     if not original and incoming.bom:
         bom = codecs.BOM_UTF8
     groups = {}
@@ -351,12 +407,17 @@ def overlay(original, rendered, prior, *, settings_file):
             groups.setdefault(line.identity, []).append(line)
     if settings_file:
         groups.setdefault(_MODS, [])
+    # Keys that had several rows at the last start are lists: one row here and one sent are then two rows, not one
+    # value replacing the other (the second start dropped the player's own row).
+    lists = {(section, key) for section, key, _, after in prior if len(after) > 1}
     for section, key, before, after in prior:
         identity = (section, key)
         rows = doc.values(identity)
         if not equivalent(key, rows, after):
-            if identity not in groups or key != "activemods" and len(after) > 1:
-                _reject("A previously applied INI entry changed locally. Review it before applying this revision.")
+            # All of them deleted: nothing of the player's to lose, so the world's own rows are written again.
+            if rows and (identity not in groups or key != "activemods" and len(after) > 1):
+                _reject(CHANGED_ROWS.format(key=doc.lines[doc.find(identity)[0]].key.strip(),
+                                            file=FILES[0] if settings_file else FILES[1]))
             continue
         if before == after:
             continue
@@ -379,9 +440,15 @@ def overlay(original, rendered, prior, *, settings_file):
             identity = (section, key)
             before = [doc.lines[index].raw + doc.lines[index].eol for index in doc.find(identity)]
             ordinary = SETTINGS.get(key, {}).get("repeatable") is False
-            if identity == _MODS or ordinary or len(added) == 1 and len(before) <= 1 and key[0] not in "+-.!":
+            if key in _ORDERED:
+                if [row.value.strip() for row in added] != [value.strip() for value in doc.values(identity)]:
+                    doc.remove(identity)
+                    for row in added:
+                        doc.put(row.section, row.key, row.value, raw=row.raw, eol=row.eol)
+            elif identity == _MODS or ordinary or (len(added) == 1 and len(before) <= 1 and identity not in lists
+                                                   and key[0] not in "+-.!"):
                 if len(before) > 1:
-                    _reject(f"Resolve repeated {key} entries before applying the Studio revision.")
+                    _reject(f"Resolve repeated {key} entries before starting this world.")
                 if added:
                     row = added[0]
                     doc.put(row.section, row.key, row.value, raw=row.raw if not before else None, eol=row.eol)
@@ -390,11 +457,23 @@ def overlay(original, rendered, prior, *, settings_file):
             else:
                 existing = Counter(doc.values(identity))
                 for row in added:
+                    kind = row_class(row.value)
+                    same = [index for index in doc.find(identity)
+                            if kind is not None and row_class(doc.lines[index].value) == kind]
+                    if same:
+                        # One row per class (20 Dec): the incoming value replaces the PC's, extra copies of
+                        # the same class go, and applying the same rows again changes nothing.
+                        old = doc.lines[same[0]]
+                        if old.value != row.value:
+                            doc.lines[same[0]] = Line(row.raw, old.eol or row.eol, old.section, row.key, row.value)
+                        for index in reversed(same[1:]):
+                            del doc.lines[index]
+                        continue
                     if existing[row.value]:
                         existing[row.value] -= 1
                     else:
                         doc.put(row.section, row.key, row.value, raw=row.raw, eol=row.eol)
-            changes.append([section, key, before, doc.values(identity)])
+            changes.append([section, key, unowned(key, before, added), doc.values(identity)])
         # Studio comments are retained as comments without copying its section headers twice.
         existing_comments = Counter(line.raw for line in doc.lines if not line.key and not line.header)
         for line in incoming.lines:

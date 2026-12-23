@@ -48,12 +48,12 @@ LOG_MAX = 8000
 MOD_LIMIT = 50
 SETTINGS_LIMIT = 100
 SITE_HOSTS = ("sharever.app",)
-DISCORD_HOSTS = ("discord.gg",)
 
 
 # Links ---------------------------------------------------------------------------------------
 def allowed_link(url):
-    """True for https links to sharever.app (or a subdomain) and discord.gg, without a port or login."""
+    """True for https links to sharever.app (or a subdomain), without a port or login. No Discord links: there
+    is no Sharever Discord server yet, only my Discord name (21 Dec)."""
     if not isinstance(url, str) or len(url) > 500:
         return False
     try:
@@ -64,7 +64,7 @@ def allowed_link(url):
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or port is not None or parts.username or parts.password or "\\" in url:
         return False
-    return any(host == allowed or host.endswith("." + allowed) for allowed in SITE_HOSTS) or host in DISCORD_HOSTS
+    return any(host == allowed or host.endswith("." + allowed) for allowed in SITE_HOSTS)
 
 
 def valid_conversation(value):

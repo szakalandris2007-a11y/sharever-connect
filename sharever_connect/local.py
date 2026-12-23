@@ -4,7 +4,7 @@ import json
 import re
 import logging
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from logging.handlers import RotatingFileHandler
@@ -40,6 +40,12 @@ class Paths:
 AUTO_STOP_CHOICES = (15, 30, 60, 120)
 NEWS_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")   # the feed's id format (views/feed.py)
 NEWS_LIMIT = 200
+# World pictures (round 2, step 9): the emblems a world can wear, and how many worlds are remembered.
+PICTURE_NAMES = ("rex", "bronto", "para", "raptor", "mega")
+PICTURES_LIMIT = 100
+PICTURE_KEY_MAX = 200
+HIDDEN_NOTICED_LIMIT = 20   # the newest hides kept (about 1.3 KB of the 16 KB preferences file)
+HIDDEN_NOTICED_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@[0-9A-Za-z:.+\-]{1,40}")
 
 
 @dataclass(frozen=True)
@@ -52,7 +58,16 @@ class Preferences:
     guide_step: int = 0               # index into the setup guide's steps
     guide_closed: bool = False        # finished or skipped: don't open the guide on launch again
     setup_hidden: bool = False        # the Home "Get set up" card was hidden
+    ready_done: bool = False          # Home's "Get ready to play" was finished once: it never comes back
     welcomed: bool = False
+    # The Sharever tour (views/tour.py, build13 plan): where it was left, finished once, offered once on launch.
+    tour_step: int = 0
+    tour_done: bool = False
+    tour_offered: bool = False
+    folded_crews: tuple = ()          # Friends → Crews: the crews folded shut on this PC (build13 plan)
+    folded_games: tuple = ()          # Games: the game cards folded shut on this PC (the owner, 21 Dec)
+    roadmap_folded: bool = False      # Home's What's coming folded shut on this PC (the owner, 22 Dec)
+    last_world: str | None = None     # the world's name that last ran here, for Home's "Welcome back"
     invited: bool = False             # copied an invite, or a friend has played on a world here
     hosted: bool = False              # a world has been hosted from this PC
     auto_stop: bool = False
@@ -61,6 +76,7 @@ class Preferences:
     idle_since: float | None = None
     auto_shutdown_pc: bool = False    # after an idle auto-stop: shut this PC down (power.py, HostingJobs)
     server_window: bool = False       # start ARK with its window shown instead of hidden (0.4.8)
+    sidebar_collapsed: bool = False   # the sidebar shows icons only (build13, the owner), kept across restarts
     # "Keep running when the lid is closed while hosting" (keep_awake.LidWhileHosting): "ask" until the
     # player answered the one-time tip, then "yes" or "no". lid_restore holds the plan's own (AC, DC) lid
     # action while Connect changed it, so it comes back even after a crash.
@@ -75,6 +91,14 @@ class Preferences:
     # Holiday messages on Home (views/holiday.py): shown at all, and the seasons closed ("teaser-2026").
     holiday_messages: bool = True
     holiday_dismissed: tuple = ()
+    # Settings → App → "Try the new title bar" (Mossort step 5): Connect's top bar as the window's title bar,
+    # from the next start. Off until it has passed the manual checklist (docs/title-bar-checklist.md).
+    custom_title_bar: bool = False
+    # World pictures chosen on this PC (world id -> emblem name); a world without an entry wears the rex.
+    world_pictures: dict = field(default_factory=dict)
+    # Mods Community (22 Dec): "<list id>@<hidden at>" for each hide of your public lists already announced, so
+    # a list hidden after reports gets its notice once per hide, not on every refresh.
+    mods_hidden_noticed: tuple = ()
 
 
 DEFAULTS = asdict(Preferences())
@@ -92,6 +116,13 @@ def valid_preference(key, value):
         return type(value) is int and value in AUTO_STOP_CHOICES
     if key == "guide_step":
         return type(value) is int and 0 <= value < 32
+    if key == "tour_step":
+        return type(value) is int and 0 <= value < 64
+    if key in ("folded_crews", "folded_games"):
+        return type(value) in (list, tuple) and len(value) <= 100 and all(
+            type(item) is str and 0 < len(item) <= 100 for item in value)
+    if key == "last_world":
+        return value is None or (type(value) is str and 0 < len(value) <= 80)
     if key == "idle_world":
         return value is None or (type(value) is str and 0 < len(value) <= 200)
     if key == "update_later":
@@ -106,6 +137,13 @@ def valid_preference(key, value):
     if key == "holiday_dismissed":
         return type(value) in (list, tuple) and len(value) <= 40 and all(
             type(item) is str and re.fullmatch(r"[a-z]{3,12}-[0-9]{4}", item) for item in value)
+    if key == "mods_hidden_noticed":
+        return type(value) in (list, tuple) and len(value) <= HIDDEN_NOTICED_LIMIT and all(
+            type(item) is str and HIDDEN_NOTICED_ID.fullmatch(item) for item in value)
+    if key == "world_pictures":
+        return (type(value) is dict and len(value) <= PICTURES_LIMIT
+                and all(type(world) is str and 0 < len(world) <= PICTURE_KEY_MAX and name in PICTURE_NAMES
+                        for world, name in value.items()))
     if key in ("news_seen", "news_known"):
         return (value is None and key == "news_known") or (
             type(value) in (list, tuple) and len(value) <= NEWS_LIMIT
@@ -181,7 +219,9 @@ class PreferencesStore:
             if not all(valid_preference(key, value) for key, value in known.items()):
                 raise ValueError
             return {key: news_ids(value) if key.startswith("news_") and value is not None
-                    else tuple(value) if key == "holiday_dismissed" or (key == "lid_restore" and value is not None)
+                    else tuple(value) if key in ("holiday_dismissed", "folded_crews", "folded_games",
+                                                 "mods_hidden_noticed") or (key == "lid_restore"
+                                                                        and value is not None)
                     else value
                     for key, value in known.items()}
         except (ValueError, KeyError) as error:
@@ -259,7 +299,8 @@ class Event(Enum):
     RESET = "connect_reset"                 # Reset Connect state / Reset status, with its code (X00–X11)
 
 # Codes sharever_network.BackendError uses, plus "bad_answer" for a reply Connect couldn't read.
-NETWORK_CODES = ("ok", "unauthorized", "forbidden", "not_running", "world_not_running", "not_announced", "rate_limited",
+NETWORK_CODES = ("ok", "unauthorized", "forbidden", "not_running", "world_not_running", "not_announced", "key_in_use",
+                 "rate_limited",
                  "invalid_request", "server_error", "network", "backend")
 RESET_CODES = ("X00", "X01", "X10", "X11")
 CREW_ERROR_CODES = ("unauthorized", "forbidden", "rate_limited", "invalid_request", "server_error", "network",

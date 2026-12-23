@@ -24,6 +24,7 @@ log = logging.getLogger("sharever_connect.save_reports")
 RUNNING_GAP = 10 * 60          # a running world's save is reported at most this often
 BACKOFF = (10, 30, 60, 120, 300, 600)
 KEEP = 200                     # reported fingerprints remembered (newest)
+CHECKPOINT_FIELDS = ("kind", "seq", "savedAt")   # 2.14, optional: sent only while sharever.app takes checkpoints
 
 
 class SaveReports:
@@ -41,22 +42,48 @@ class SaveReports:
         self.problem = ""        # the last refusal, plain words, "" when fine
         self.log = None          # handover_log.HandoverLog: "sharever.app knows the newest save"
         self.waiting = []        # (world id, callback(ok)) for flush(): told once the world's reports went out
+        self.floor = {}          # world id -> lowest host epoch sharever.app still takes reports for (epoch_now)
+        # Crew checkpoints (2.14): True while sharever.app takes them. Off, a queued checkpoint is dropped and no
+        # report carries the 2.14 fields, so an older site sees exactly what it always did.
+        self.checkpoints = lambda: False
         self._load()
 
     # Queue ---------------------------------------------------------------------------------------
-    def source(self, world_id, fingerprint, *, final=False):
-        """Queue the host's newest package of ``world_id`` ({"sha256", "sizeBytes", "hostEpoch"})."""
+    def source(self, world_id, fingerprint, *, final=False, kind=None, seq=None):
+        """Queue the host's newest package of ``world_id`` ({"sha256", "sizeBytes", "hostEpoch"}).
+
+        ``kind`` "checkpoint" (2.14): a crew checkpoint taken during play, with its snapshot ``seq`` and the
+        fingerprint's savedAt. It never replaces a queued final save's report, and it is never sent unless
+        sharever.app takes checkpoints (``checkpoints``). ``seq`` on a final save goes along only then too."""
         world_id = str(world_id).lower()
         sha = fingerprint.get("sha256")
+        checkpoint = kind == "checkpoint"
+        if checkpoint and not self.checkpoints():
+            return False
         if not sha or sha in self.sources or any(item["sha256"] == sha for item in self.queue):
             return False
-        now = self.now()
-        if not final and now - self.last_running.get(world_id, -RUNNING_GAP) < RUNNING_GAP:
+        if self._too_old(world_id, fingerprint):
             return False
-        self.last_running[world_id] = now
-        # A newer save of the same world replaces a source report that hasn't gone out yet.
-        self.queue = [item for item in self.queue if not (item["role"] == "source" and item["worldId"] == world_id)]
-        self.queue.append(self._payload(world_id, fingerprint, "source"))
+        now = self.now()
+        if not final and not checkpoint and now - self.last_running.get(world_id, -RUNNING_GAP) < RUNNING_GAP:
+            return False
+        payload = self._payload(world_id, fingerprint, "source")
+        if self.checkpoints() and type(seq) is int and seq >= 1:
+            payload["seq"] = seq
+            saved = fingerprint.get("savedAt")
+            if isinstance(saved, str) and 1 <= len(saved) <= 40:
+                payload["savedAt"] = saved
+        if checkpoint:
+            if "seq" not in payload or "savedAt" not in payload:
+                return False
+            payload["kind"] = "checkpoint"
+        else:
+            self.last_running[world_id] = now
+        # A newer save of the same world replaces a source report that hasn't gone out yet; a checkpoint only an
+        # older checkpoint.
+        self.queue = [item for item in self.queue if not (item["role"] == "source" and item["worldId"] == world_id
+                                                          and (not checkpoint or item.get("kind") == "checkpoint"))]
+        self.queue.append(payload)
         self._changed()
         return True
 
@@ -64,8 +91,12 @@ class SaveReports:
         """Queue a verified crew copy of the save sharever.app knows as ``source_snapshot_id``."""
         world_id = str(world_id).lower()
         sha = fingerprint.get("sha256")
+        if fingerprint.get("kind") == "checkpoint":
+            return False   # 2.14: a checkpoint is never a crew copy (sharever.app answers such a report 404)
         if not sha or not source_snapshot_id or sha in self.copies or sha in self.sources:
             return False   # reported already, or this PC made that save itself
+        if self._too_old(world_id, fingerprint):
+            return False
         try:
             source_snapshot_id = str(uuid.UUID(str(source_snapshot_id)))
         except ValueError:
@@ -106,14 +137,22 @@ class SaveReports:
                 log.exception("A save report waiter failed")
         self.waiting = keep
 
+    def _too_old(self, world_id, fingerprint):
+        try:
+            return int(fingerprint.get("hostEpoch")) < self.floor.get(world_id, 0)
+        except (TypeError, ValueError):
+            return False
+
     def epoch_now(self, world_id, epoch):
         """sharever.app says ``world_id`` is at host epoch ``epoch``: reports for an older epoch are dropped,
-        it would answer conflict to every one of them."""
+        it would answer conflict to every one of them, and none is queued again (handover safety, 20 Dec:
+        an old host never reports a save over the new host's, even before sharever.app's 409)."""
         world_id = str(world_id).lower()
         try:
             epoch = int(epoch)
         except (TypeError, ValueError):
             return
+        self.floor[world_id] = max(epoch, self.floor.get(world_id, 0))
         stale = [item for item in self.queue if item["worldId"] == world_id and item["hostEpoch"] < epoch]
         if stale:
             self.queue = [item for item in self.queue if item not in stale]
@@ -137,6 +176,13 @@ class SaveReports:
         """Send the oldest queued report when it's time (one in flight at a time)."""
         if self.sending or not self.queue or self.now() < self.next_try:
             return False
+        if not self.checkpoints() and any(item.get("kind") == "checkpoint" for item in self.queue):
+            # sharever.app doesn't take checkpoints (anymore): an older site would list one as the newest save.
+            self.queue = [item for item in self.queue if item.get("kind") != "checkpoint"]
+            self._changed()
+            self._tell()
+            if not self.queue:
+                return False
         item = self.queue[0]
         report = getattr(self.device, "report_snapshot", None)
         if not callable(report):
@@ -170,7 +216,11 @@ class SaveReports:
             self._tell(item["worldId"])
 
         try:
-            sent = report(dict(item), answered)
+            payload = dict(item)
+            if not self.checkpoints():
+                for key in CHECKPOINT_FIELDS:   # what a 2.13 site always got
+                    payload.pop(key, None)
+            sent = report(payload, answered)
         except Exception:   # noqa: BLE001  never let a report break the UI loop
             log.warning("A save report couldn’t be sent")
             sent = False
@@ -184,7 +234,7 @@ class SaveReports:
     def _done(self, item, snapshot_id):
         target = self.sources if item["role"] == "source" else self.copies
         target[item["sha256"]] = str(snapshot_id)
-        if item["role"] == "source" and self.log is not None:
+        if item["role"] == "source" and self.log is not None and item.get("kind") != "checkpoint":
             try:
                 self.log.note(item["worldId"], "reported", "Your crew’s PCs can see it now", side="host",
                               sha256=item["sha256"])
@@ -258,6 +308,7 @@ def _valid(item):
         return (isinstance(item, dict) and item.get("contract") == 2 and item.get("role") in ("source", "crew_replica")
                 and str(uuid.UUID(item["worldId"])) == item["worldId"] and type(item["hostEpoch"]) is int
                 and isinstance(item["sha256"], str) and len(item["sha256"]) == 64 and type(item["sizeBytes"]) is int
-                and (item["role"] == "source" or isinstance(item.get("sourceSnapshotId"), str)))
+                and (item["role"] == "source" or isinstance(item.get("sourceSnapshotId"), str))
+                and (item["role"] == "source" or "kind" not in item))   # 2.14: a crew copy never names a kind
     except (KeyError, TypeError, ValueError):
         return False

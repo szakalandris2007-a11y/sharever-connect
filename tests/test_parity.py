@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORLD = "6f1c3f8e-0000-4000-8000-000000000001"
 KEY = "k" * 32
 STEAM = "76561198000000001"
+CREW = "7a2d4f9e-0000-4000-8000-000000000002"   # a crew's id is a UUID, as on the site
 SUMMARY = {"worldId": WORLD, "name": "Crew Island", "game": "ark_se", "mapId": "TheIsland", "status": "running",
            "statusLabel": "Running", "role": "owner", "privacy": "crew", "crewId": "c1", "crewName": "Raiders",
            "hostDeviceId": "d1", "hostIsThisDevice": False, "hostName": "Anna", "revision": 3, "pve": True,
@@ -34,9 +35,15 @@ CASES = {
                        {"name": "New", "mapId": "TheIsland", "privacy": "public"},
                        {"name": "New", "mapId": "TheIsland", "privacy": "private", "contract": 2}]),
     "worlds/update": ({"worldId": WORLD, "expectedRevision": 3, "settings": {"MaxPlayers": 12},
-                       "mods": [{"id": "731604991", "enabled": False}]}, {"revision": 4},
-                      [{"worldId": WORLD}, {"worldId": WORLD, "expectedRevision": 3, "mods": [{"id": "12", "enabled": True}]}]),
-    "worlds/privacy": ({"worldId": WORLD, "privacy": "crew", "crewId": "c1"}, {"ok": True}, [{"worldId": WORLD}]),
+                       "mods": [{"id": "731604991", "label": "Structures Plus", "enabled": False}]}, {"revision": 4},
+                      [{"worldId": WORLD}, {"worldId": WORLD, "expectedRevision": 3, "mods": [{"id": "12", "enabled": True}]},
+                       # the site's ParityMods: a mod without a label is refused, and so is revision 0
+                       {"worldId": WORLD, "expectedRevision": 3, "mods": [{"id": "731604991", "enabled": True}]},
+                       {"worldId": WORLD, "expectedRevision": 0}]),
+    "worlds/privacy": ({"worldId": WORLD, "privacy": "crew", "crewId": CREW}, {"ok": True},
+                       [{"worldId": WORLD}, {"worldId": WORLD, "privacy": "crew"},
+                        {"worldId": WORLD, "privacy": "crew", "crewId": "c1"},
+                        {"worldId": WORLD, "privacy": "invite", "crewId": CREW}]),
     "worlds/delete": ({"worldId": WORLD, "confirmName": "Crew Island"}, {"ok": True}, [{"worldId": WORLD}]),
     "worlds/member-role": ({"worldId": WORLD, "userId": "u1", "role": "admin"}, {"ok": True},
                            [{"worldId": WORLD, "userId": "u1", "role": "owner"}]),
@@ -130,6 +137,64 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "invalid_request")
         odd, _ = client({"worlds/list": {"worlds": [{"worldId": "nope"}]}})
         self.assertEqual(odd.parity("worlds/list"), {"worlds": []})  # an unreadable world is left out
+
+
+class FieldPresenceLogTests(unittest.TestCase):
+    """Once per app run and endpoint, events.jsonl says whether the 2.13 fields came: present or absent, nothing else."""
+
+    LIST = "33333333-3333-4333-8333-333333333333"
+
+    def setUp(self):
+        from sharever_connect import social
+        social._FIELDS_NOTED.clear()
+        self.addCleanup(social._FIELDS_NOTED.clear)
+
+    def lines(self, replies, calls):
+        social, _ = client(replies)
+        with self.assertLogs("sharever_connect.contract", "INFO") as caught:
+            import logging
+            logging.getLogger("sharever_connect.contract").info("-")   # so a block with no line still passes
+            for path, body in calls:
+                social.parity(path, body)
+        return [record.getMessage() for record in caught.records if record.getMessage() != "-"]
+
+    def test_present_is_logged_once_per_endpoint_with_no_values(self):
+        linked = {**SUMMARY, "modlistId": self.LIST, "modlistRevision": 3, "modlistSync": "follow",
+                  "modlistLatestRevision": 4}
+        device = dict(CASES["devices/list"][1]["devices"][0], linkedAt="2026-12-20T08:15:00+00:00")
+        replies = {"worlds/list": {"worlds": [linked]}, "devices/list": {"devices": [device]},
+                   "worlds/get": {**EDITABLE, "modlistId": self.LIST, "modlistRevision": 3, "modlistSync": "pinned",
+                                  "modlistLatestRevision": 3},
+                   "account/profile": CASES["account/profile"][1]}
+        calls = [("worlds/list", {}), ("devices/list", {}), ("worlds/get", {"worldId": WORLD})] * 3
+        lines = self.lines(replies, calls)
+        self.assertEqual(lines, ["worlds/list fields: modlist link present", "devices/list: linkedAt present",
+                                 "worlds/get fields: modlist link present"], "once each, however often it's read")
+        text = " ".join(lines)
+        for value in (self.LIST, self.LIST[:8], WORLD[:8], "Crew Island", "Gaming PC", "2026-12-20", "follow",
+                      "pinned", "d1", "3", "4", "1"):
+            self.assertNotIn(value, text)
+
+    def test_absent_is_logged_and_an_empty_list_waits_for_one_with_entries(self):
+        replies = {"worlds/list": {"worlds": []}, "devices/list": CASES["devices/list"][1],
+                   "account/profile": CASES["account/profile"][1]}
+        social, opener = client(replies)
+        with self.assertLogs("sharever_connect.contract", "INFO") as caught:
+            import logging
+            logging.getLogger("sharever_connect.contract").info("-")
+            social.parity("worlds/list", {})                      # no worlds: tells nothing yet
+            opener.replies["worlds/list"] = {"worlds": [SUMMARY]}
+            social.parity("worlds/list", {})
+            social.parity("devices/list", {})
+            social.parity("devices/list", {})
+        self.assertEqual([r.getMessage() for r in caught.records if r.getMessage() != "-"],
+                         ["worlds/list fields: modlist link absent", "devices/list: linkedAt absent"])
+        import tempfile
+        from sharever_connect.event_log import JsonLines
+        with tempfile.TemporaryDirectory() as folder:
+            sink = JsonLines(Path(folder) / "events.jsonl")   # what events.jsonl would hold (nothing is written)
+            self.assertEqual({sink.record_for(r)["component"] for r in caught.records}, {"contract"})
+            sink.close()
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ import (
 const (
 	adapterName = "Sharever Network"
 	mtu         = 1380 // leaves room for WireGuard over mobile and PPPoE links
-	version     = "0.4.9"
+	version     = "0.5.0"
 	// apiLevel grows with every change to the local API that Connect relies on: 3 = targeted offers,
 	// probe and save requests (final8). The version string stayed 0.4.8 across those builds.
 	apiLevel = 3
@@ -239,6 +239,9 @@ func cmdUp(args []string) int {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Error: could not start the network:", err)
 			return 1
+		}
+		if err := tuneTunnelTCP(tnet); err != nil {
+			fmt.Fprintln(os.Stderr, "Warning:", err)
 		}
 	} else {
 		inner, err := createAdapter()

@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 
 # Connect checks the wire against connect-wire.v2.json: the v2.2 export plus the additions below. It
 # stays tolerant on purpose (a newer site may add fields; an older one leaves out later ones).
-# contracts/connect-contract.v2.json is the site's own current export (2.10), pinned for the tests,
+# contracts/connect-contract.v2.json is the site's own current export (2.13), pinned for the tests,
 # which check that everything Connect sends is valid there too.
 _CONTRACT_PATH = Path(__file__).resolve().parents[1] / "contracts" / "connect-wire.v2.json"
 _CONTRACT = json.loads(_CONTRACT_PATH.read_text(encoding="utf-8"))
@@ -24,7 +24,7 @@ MAJOR = _CONTRACT["contract"]
 # checked-in v2.2 export. Connect offers them only to a server that answers with contractMinor >= 3.
 MINOR = max(_CONTRACT["contractMinor"], 3)
 ADMIN_MINOR = 3
-AGENT_VERSION = "0.4.9"
+AGENT_VERSION = "0.5.0"
 COMMAND_ENDPOINTS = ("commands/claim", "commands/progress", "commands/result", "commands/reconcile")
 ENDPOINTS = ("pair/start", "pair/redeem", "heartbeat", "credential/rotate", "worlds/report", "snapshots/report",
              "worlds/players", *COMMAND_ENDPOINTS)
@@ -37,6 +37,9 @@ V23_FEATURES = ("worldName",)
 # player appear offline (presence/set). Advertised only to a site speaking 2.6 or newer.
 REQUESTS_MINOR = 6
 V26_FEATURES = ("worldRequests", "presenceVisibility")
+# 0.5.0 (migration 0078): with this feature the heartbeat and account/profile carry presenceMode (online, invisible
+# or offline). Sent with the 2.6 features: a site that doesn't know it ignores it.
+PRESENCE_FEATURES = ("presenceModes",)
 # Contract v2.7 (crew hosting): every crew PC keeps copies of the crew's worlds. The heartbeat says
 # which save this PC hosts last (reported.worlds[id].latestSave) and which copies it keeps
 # (reported.replicas), so sharever.app knows who can continue a world right where it stopped.
@@ -46,7 +49,16 @@ PARITY_MINOR = 8                       # contract 2.8: manage worlds, crews, fri
 V28_FEATURES = ("appParity",)
 # Contract 2.10: hostOnline/canJoin on worlds, reason words on 401/403/409/410, baseUrl + basePath.
 # Connect reads all of them, so it says so to a site that speaks 2.10.
-SITE_MINOR = 10
+SITE_FLOOR_MINOR = 10
+# 2.11 effectiveStatus/startingOn, 2.12 finalSave and final_save_pending, 2.13 stuck (ClaimHostStuck, detail
+# final_save_unconfirmed), presenceMode and the modlist link fields: Connect handles them all, so it says 13 to a
+# site that speaks it, and the site's own minor to a 2.10-2.12 site.
+SITE_MINOR = 13
+# Contract 2.14 (docs/server-change-crew-checkpoints.md): crew checkpoints while a web world runs. Connect packs
+# and offers them, reports them (snapshots/report kind "checkpoint") and advertises crewCheckpoints only to a site
+# that speaks 2.14 or newer; to an older one nothing changes.
+CHECKPOINT_SITE_MINOR = 14
+V214_FEATURES = ("crewCheckpoints",)
 ADMIN_COMMAND_TYPES = ("world.players", "world.kick", "world.ban", "world.unban", "world.broadcast", "world.admins")
 
 
@@ -82,8 +94,9 @@ _CONTRACT["schemas"] = _v23(_CONTRACT["schemas"])
 _CONTRACT["endpoints"]["worlds/players"] = ["PlayersReport", "{ok:true}"]
 _REPORTED = _CONTRACT["schemas"]["Heartbeat"]["properties"]["reported"]
 _FEATURES = _REPORTED["properties"]["capabilities"]["properties"]["features"]
-_FEATURES["items"]["enum"] = [*_FEATURES["items"]["enum"], *(name for name in (*V26_FEATURES, *V27_FEATURES, *V28_FEATURES)
-                                                             if name not in _FEATURES["items"]["enum"])]
+_FEATURES["items"]["enum"] = [*_FEATURES["items"]["enum"],
+                              *(name for name in (*V26_FEATURES, *PRESENCE_FEATURES, *V27_FEATURES, *V28_FEATURES, *V214_FEATURES)
+                                if name not in _FEATURES["items"]["enum"])]
 SAVE_FINGERPRINT = {
     "type": "object", "additionalProperties": False, "required": ["sha256", "sizeBytes", "hostEpoch", "savedAt"],
     "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -98,6 +111,15 @@ _REPORTED["properties"]["replicas"] = {
     "type": "object", "maxProperties": 50, "propertyNames": _REPORTED["properties"]["worlds"]["propertyNames"],
     "additionalProperties": SAVE_FINGERPRINT}
 _FEATURES["maxItems"] = max(_FEATURES.get("maxItems", 0), 16)
+# Mods 0.5.0 (migration 0078): pair/start may carry this install's id (install_id.py), so signing in again on
+# this PC reuses its own row. The live schema is a plain object: an older server ignores the field.
+_CONTRACT["schemas"]["PairStartRequest"]["properties"]["installId"] = {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+# Contract 2.14 (crew checkpoints, all optional): a source report may say it is a checkpoint taken during play, and
+# carry the snapshot seq and when it was saved. Sent only to a 2.14 site; the 2.13 schema takes extra keys.
+_SNAPSHOT_REPORT = _CONTRACT["schemas"]["SnapshotReport"]["properties"]
+_SNAPSHOT_REPORT["kind"] = {"enum": ["final", "checkpoint"]}
+_SNAPSHOT_REPORT["seq"] = {"type": "integer", "minimum": 1, "maximum": 2**53 - 1}
+_SNAPSHOT_REPORT["savedAt"] = {"type": "string", "minLength": 1, "maxLength": 40}
 _CONTRACT["errors"].setdefault("fenced", 409)   # v2.6: another PC hosts the world now
 
 _CLAIM_TOKEN = {"type": "string", "pattern": "^shvc_[0-9a-f]{64}$"}

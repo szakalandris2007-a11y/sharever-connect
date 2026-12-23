@@ -95,7 +95,7 @@ class AuthorityLostOutcome(unittest.TestCase):
                 patch.object(execution, "_perform", side_effect=PrepareCancelled("offline")):
             outcome = execution.perform(SimpleNamespace(kind="world.start"), None, lease)
         self.assertEqual((outcome.state, outcome.detail), ("failed", AUTHORITY_LOST))
-        host.stop_loading.assert_called_once_with()
+        host.cancel_start.assert_called_once_with()
 
     def test_a_save_is_never_stopped_for_it(self):
         host = MagicMock()
@@ -107,7 +107,7 @@ class AuthorityLostOutcome(unittest.TestCase):
                 patch.object(execution, "_perform", side_effect=PrepareCancelled("x")):
             outcome = execution.perform(SimpleNamespace(kind="world.save"), None, lease)
         self.assertNotEqual(outcome.detail, AUTHORITY_LOST)
-        host.stop_loading.assert_not_called()
+        host.cancel_start.assert_not_called()
 
 
 class TransferFolder(unittest.TestCase):
@@ -196,10 +196,10 @@ class StructuredLog(unittest.TestCase):
             "player me@example.com at 203.0.113.9:7777 steam 76561198000000001 token=abcdefSECRET "
             "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig key=Zm9v "
             "wg +4JqYcW0g8X0H9c3m3z5b7xQmP2Yb1o9Gq4Fh6Ue8Lk= sha " + "ab" * 32 +
-            " ticket shvc_" + "a" * 40 + r" path C:\Users\Alex\Documents\x.ark /home/alex/x"
+            " ticket shvc_" + "a" * 40 + r" path C:\Users\Kestrel\Documents\x.ark /home/kestrel/x"
             " world 313dd61d-1683-4022-a691-4919f2d121f2 fe80::1:2:3:4")
         for secret in ("me@example.com", "203.0.113.9", "76561198000000001", "abcdefSECRET", "eyJhbGci", "Zm9v",
-                       "+4JqYcW0g8X0", "ab" * 32, "shvc_aaaa", "Alex", "alex", "1683-4022", "fe80::1"):
+                       "+4JqYcW0g8X0", "ab" * 32, "shvc_aaaa", "Kestrel", "kestrel", "1683-4022", "fe80::1"):
             self.assertNotIn(secret, text)
         self.assertIn("313dd61d…", text)
         self.assertEqual(event_log.redact("The key was not found"), "The key was not found")

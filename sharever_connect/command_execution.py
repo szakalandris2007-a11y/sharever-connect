@@ -183,6 +183,10 @@ SAFE_TO_FAIL = ("world.prepare", "world.players")
 INTERRUPTED = "The request was interrupted before it finished. Try again."
 USER_STOPPABLE = ("world.prepare", "world.start")
 USER_STOPPED = "The start was stopped on the host PC. The world’s last save wasn’t changed. Start it again any time."
+USER_STOPPED_LOADED = "The world had just finished loading, so Connect saved it before stopping it."
+STILL_RUNNING = "The world had already loaded and couldn’t be saved, so it is still running. Use Save and stop."
+AUTHORITY_LOST_SAVED = ("Connect lost touch with sharever.app while starting. The world had just finished loading, so "
+                        "Connect saved it before stopping it. Start it again once you’re online.")
 AUTHORITY_LOST = ("Connect lost touch with sharever.app while starting, so it stopped the start: a world never runs on "
                   "two PCs at once. The last save wasn’t changed. Start it again once you’re online.")
 
@@ -217,7 +221,7 @@ def _now():
 def failure_detail(error):
     """The reason to show on sharever.app for a failed command: a PrepareError's own user-facing
     sentence, scrubbed of paths, IDs and addresses; None for anything else (the generic text)."""
-    if not isinstance(error, PrepareError) or isinstance(error, PrepareCancelled):
+    if not isinstance(error, (PrepareError, UncertainOperation)) or isinstance(error, PrepareCancelled):
         return None
     from .assistant import scrub
 
@@ -257,26 +261,33 @@ class Execution:
             except _AlreadyStopped:
                 return Outcome("succeeded", ALREADY_STOPPED, None)
             return Outcome("succeeded", _SUCCESS[claim.kind], report)
-        except (PrepareCancelled, UncertainOperation):
+        except (PrepareCancelled, UncertainOperation) as stopped:
             if getattr(lease, "authority_lost", False) and claim.kind == "world.start":
                 log.warning("Start stopped (code S30): no answer from sharever.app for %d s, a world never runs on "
                             "two PCs at once", OFFLINE_AUTHORITY_SECONDS)
                 try:
-                    self.host.stop_loading()
-                except HOST_ERRORS:
-                    pass
-                return Outcome("failed", AUTHORITY_LOST)
+                    saved = self.host.cancel_start()
+                except HOST_ERRORS as error:
+                    if self.host.run is not None:
+                        # Never "stopped" while it runs: sharever.app could let another PC start the world.
+                        log.warning("The start is offline and the loaded world couldn’t be saved: it keeps running")
+                        return Outcome(None, failure_detail(error) or STILL_RUNNING)
+                    saved = False
+                return Outcome("failed", AUTHORITY_LOST_SAVED if saved is True else AUTHORITY_LOST)
             if getattr(lease, "user_stop", False) and claim.kind in USER_STOPPABLE:
                 if claim.kind == "world.start":
                     try:
-                        self.host.stop_loading()
-                    except HOST_ERRORS:
-                        pass
+                        saved = self.host.cancel_start()
+                    except HOST_ERRORS as error:
+                        log.warning("Cancel start: the loaded world couldn’t be saved and stopped")
+                        return Outcome(None, failure_detail(error) or STILL_RUNNING)
+                    if saved is True:
+                        return Outcome("failed", USER_STOPPED_LOADED)
                 return Outcome("failed", USER_STOPPED)
             if claim.kind in SAFE_TO_FAIL:
                 return Outcome("failed", INTERRUPTED)
-            return Outcome(None, "The request was interrupted before it finished. Check the world’s status, then "
-                                 "try again.")
+            return Outcome(None, failure_detail(stopped) or
+                           "The request was interrupted before it finished. Check the world’s status, then try again.")
         except (BadZipFile, *HOST_ERRORS) as error:
             if isinstance(payload, (Preparation, Configuration)):
                 configuration = payload if isinstance(payload, Configuration) else Configuration(
@@ -287,8 +298,8 @@ class Execution:
             return Outcome("failed", failure_detail(error) or {
                 "world.prepare": "Connect couldn’t check the server files or mods. Check free space on the server "
                                  "drive, then try again.",
-                "world.applyConfig": "Connect couldn’t check the world’s settings. Check them in Game Studio, then "
-                                     "try again.",
+                "world.applyConfig": "Connect couldn’t check the world’s settings. Check them on the "
+                                     "world’s Settings tab, then try again.",
                 "world.backup": "Connect couldn’t check the backup. Check free space, then save the world again.",
                 "world.start": "Connect couldn’t check the world, its settings or its mods on this PC. Start "
                                "the world again.",
@@ -351,7 +362,7 @@ class Execution:
                                           if isinstance(receipt, dict) else None)
             if changed:
                 # Never silent: the start card says which mods differ from the ones the save was made with.
-                lease.progress("Mods updated since this save was made: " + ", ".join(map(str, changed[:6])))
+                lease.progress(travel.changed_words(changed))
             return self._report(self.studio, Configuration(payload, payload.active_mods, (), ("", "")))
         if kind == "world.applyConfig":
             host._need_idle()
@@ -416,10 +427,14 @@ class Execution:
                     break
                 host.observe()
                 if host.evidence.phase in (Phase.READY, Phase.PLAYING):
+                    # Up is up, whichever mods ARK names (23 Dec): the report says which are active.
                     mods = host.evidence.studio_mods
-                    if mods and mods.scope == scope and mods.mods == payload.preparation.active_mods:
+                    if mods and mods.scope == scope:
                         configuration = Configuration(payload.preparation, desired, payload.flags, ("", ""))
                         return self._report(studio, configuration, mods)
+                elif host.evidence.phase is Phase.ATTENTION and getattr(host.run, "ready", None) is True:
+                    # Loaded, but its save controls don't answer: waiting on would only keep every button off.
+                    raise UncertainOperation(host.evidence.message)
                 time.sleep(1)
                 if time.monotonic() >= deadline and loading_progress(host) and time.monotonic() < cap:
                     # ARK is alive and still loading (CPU, memory, disk or its log moved lately): a slow PC

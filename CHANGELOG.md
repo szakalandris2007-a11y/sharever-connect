@@ -1,5 +1,87 @@
 # Changelog
 
+## 0.5.0
+
+Connect grows into a full app: sign in, make worlds, change their settings, manage friends and find mods
+without opening the website. And your saves are far harder to lose. This is the first public version since 0.4.6, so it
+brings everything from 0.4.7 to 0.4.9 with it.
+
+### Safer saves
+- **Crash protection.** While people play, the world is saved every 5 minutes, or every 10 when saving takes your PC
+  long. If the PC or the game crashes, at most the last few minutes are gone. It is on by default; the owner can
+  change it under Server password and players.
+- **Shutting down Windows saves first.** If you shut down, restart or sign out while a world runs, Connect asks
+  Windows to wait up to a minute while it saves and stops the world.
+- **Go back to this save.** Connect keeps the newest saves, one per hour for a day and one per day for a week, within
+  a size limit. Each shows its time, why it was kept and who was playing. The current save is kept first, so you can
+  change your mind.
+- **A damaged save is noticed.** Connect checks the save before Start and offers the last good one. A copy that looks
+  damaged is held back from your crew.
+- **Handing a world over waits for the last save.** If the last host's final save hasn't arrived, Connect says so
+  and keeps asking. If that PC stays away, you can start from the save you have.
+- **Leaving checks for the newest save.** Connect doesn't let you leave a shared world or a crew while this PC has, or may have,
+  the newest save. It asks you to send it first.
+- **One PC hosts a world at a time**, also when the connection drops, and an older save never replaces a newer one.
+
+### New
+- **Sign in from Connect**, with e-mail, or with Google in your browser. Create an account, reset a password, pick a username, and manage
+  your PCs under Settings.
+- **New world.** Make a world in three steps: name and map, how it plays, who plays. Start from the game's defaults,
+  1000x PvP or your own settings.
+- **A page for every world**, with Overview, Saves, Settings, Mods and People. The owner can search and
+  change the settings, change the mods and choose who can play. Owners and admins can invite and remove
+  people.
+- **Bring settings from another server.** Drop a ZIP or its INI files, look at what was found, then use it. Save a
+  setup as a profile and use it again.
+- **Mods page.** Browse and search the Steam Workshop with pictures, filters and details, and add a mod straight to a
+  world.
+- **Mods in Steam before you join.** ARK only takes mods your own Steam has. Connect shows which ones you still need
+  and opens them in Steam one after another, where you press Subscribe.
+- **Mod updates between sessions.** A world's mods update on the host PC while it's stopped. If it doesn't start
+  afterwards, roll back to the files that worked.
+- **Friends page.** Friends, requests, crews and blocked people in one place, with Join on a friend's card.
+- **Get ready to host.** Prepare a crew world ahead of time: the save, server files, mods and password are checked
+  step by step.
+- **A tour, guides and better Help.** Help finds answers while you type and lights up the button you need.
+- **Search and notifications on every page.** Press Ctrl+K to search; the bell keeps your latest notifications.
+
+### Mod lists and more, through sharever.app
+- **Mod lists.** Save your favourite mods as a list, share it with a code or with everyone in Community, and follow
+  other players' lists. A world can take a list's new version at its next start.
+- **Mod Doctor and the Modpack Builder (Beta).** Check a list for mods that clash, or describe a world and get a draft list
+  to change. AI answers can be wrong, so sources are shown when there are any.
+- **Vote for the next game** under What's coming on Home.
+- **Send a problem report from Connect**, with pictures, and read the replies under My reports.
+
+### Better
+- A new look with map pictures, smoother scrolling and pages that fit small and very large screens. The sidebar folds
+  down to icons.
+- Your PC stays awake while it hosts, downloads or sends a save. On a laptop you can also keep it running with the
+  lid closed.
+- **Send save to…**, **Get newest save** and **Check save** let you move and check a world's save by hand.
+- Start says what it is doing, can always be stopped, and gives a plain reason with a code when something fails.
+- Connect no longer downloads mods for your own game, because ARK downloaded them again when you joined.
+- Settings are sorted into cards. Diagnostics starts with one line that says if all is well.
+- Connect puts a shortcut on the desktop, and the open-source licences are in Settings.
+
+### Fixed
+- A display error in one part of the app no longer closes Connect.
+- Several causes of stuck starts and save copies. A check every 30 seconds also clears buttons that stay stuck.
+- Many stopped worlds no longer keep Sharever Network from hosting or receiving a save.
+- Clean up old backups works again after it has freed space.
+- A world with many mods no longer stays on "Needs attention" after it has loaded. Cancel start can be pressed the
+  whole time, and it saves a world that has just finished loading.
+- Big worlds that need longer to save can be saved and stopped.
+- A world without a password no longer asks for the password of another world on the same PC.
+- A world says Starting from the moment you press Start, on its card and on its page.
+- A world whose save is still on this PC can be continued after Connect was removed and installed again.
+
+### Different from 0.4.6
+- A new PC is linked by signing in. Only Google sign-in still shows a code to approve in the browser. A PC that is
+  linked already stays linked.
+- Help & more is gone: Help has its own page, and Diagnostics, updates and Report a problem are in the ☰ menu.
+- The Ctrl+1 to Ctrl+5 page shortcuts are gone.
+
 ## 0.4.9
 
 Save copies that never get stuck, and a screen that tells the truth.

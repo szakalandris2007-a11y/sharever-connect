@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Dinosaur emblem">
+<path fill="#560910" stroke="#560910" stroke-width="0.7" stroke-linejoin="round" d="M56 98 38 134 32 216 72 216 74 150z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M56 98 78 116 80 140 106 162 118 216 72 216 74 150z"/>
+<path fill="#8E1826" stroke="#8E1826" stroke-width="0.7" stroke-linejoin="round" d="M78 116 80 140 106 162 96 138z"/>
+<path fill="#8E1826" stroke="#8E1826" stroke-width="0.7" stroke-linejoin="round" d="M78 116 104 118 96 126 80 140z"/>
+<path fill="#2A070D" stroke="#2A070D" stroke-width="0.7" stroke-linejoin="round" d="M104 118 160 112 216 106 198 130 150 132 96 126z"/>
+<path fill="#A8141F" stroke="#A8141F" stroke-width="0.7" stroke-linejoin="round" d="M96 126 150 132 150 166 106 162 80 140z"/>
+<path fill="#8E101A" stroke="#8E101A" stroke-width="0.7" stroke-linejoin="round" d="M150 132 198 130 210 138 198 154 150 166z"/>
+<path fill="#C2233A" stroke="#C2233A" stroke-width="0.7" stroke-linejoin="round" d="M96 126 150 132 120 146 80 140z"/>
+<path fill="#A8141F" stroke="#A8141F" stroke-width="0.7" stroke-linejoin="round" d="M56 98 64 66 110 66 116 88 94 102z"/>
+<path fill="#8E101A" stroke="#8E101A" stroke-width="0.7" stroke-linejoin="round" d="M56 98 94 102 104 118 78 116z"/>
+<path fill="#C81723" stroke="#C81723" stroke-width="0.7" stroke-linejoin="round" d="M94 102 116 88 142 84 160 112 104 118z"/>
+<path fill="#D61E2B" stroke="#D61E2B" stroke-width="0.7" stroke-linejoin="round" d="M64 66 96 44 110 66z"/>
+<path fill="#F03A44" stroke="#F03A44" stroke-width="0.7" stroke-linejoin="round" d="M96 44 122 38 140 56 110 66z"/>
+<path fill="#560910" stroke="#560910" stroke-width="0.7" stroke-linejoin="round" d="M110 66 140 56 142 84 116 88z"/>
+<path fill="#FFE3E4" stroke="#FFE3E4" stroke-width="0.7" stroke-linejoin="round" d="M119 71 137 66 131 78z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M140 56 180 58 152 76z"/>
+<path fill="#F03A44" stroke="#F03A44" stroke-width="0.7" stroke-linejoin="round" d="M180 58 206 64 192 80 152 76z"/>
+<path fill="#FF7E80" stroke="#FF7E80" stroke-width="0.7" stroke-linejoin="round" d="M206 64 222 86 192 80z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M140 56 152 76 142 84z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M142 84 152 76 192 80 216 106 160 112z"/>
+<path fill="#C81723" stroke="#C81723" stroke-width="0.7" stroke-linejoin="round" d="M192 80 222 86 216 106z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M204 76 213 79 206 84z"/>
+<path fill="#F7ECEC" d="M202.0 107.5 212.0 106.4 208.0 117.0zM187.5 109.1 198.5 107.9 194.0 119.5zM173.5 110.6 184.5 109.4 180.0 121.0zM160.0 112.0 170.0 110.9 166.0 121.5zM146.5 113.4 155.5 112.5 152.0 122.0zM134.0 114.8 142.0 113.9 139.0 122.4zM122.5 116.0 129.5 115.3 127.0 122.6z"/>
+<path fill="#F7ECEC" d="M181.5 130.7 190.5 130.3 185.0 122.8zM167.5 131.3 176.5 130.9 171.0 123.4zM154.0 131.8 162.0 131.5 157.0 124.9zM140.5 130.9 147.5 131.7 143.0 125.4z"/>
+</svg>

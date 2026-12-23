@@ -6,10 +6,11 @@ which call sharever.app through assistant.AssistantClient on a thread of their o
 
 The redaction and context rules (``build_context``, ``log_tail``, ``scrub``, ``request_body`` and the
 allowlists) live in sharever_connect.assistant and are only re-exported here: one copy. Everything that
-comes back is plain text, and links are kept only when they point to https://sharever.app or discord.gg.
+comes back is plain text, and links are kept only when they point to https://sharever.app.
 Nothing here logs a token, a question or an answer.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -29,11 +30,11 @@ SNIPPET_MAX = 240
 # Words the page shows. Friendly, short, plain.
 OFFLINE = "Can’t reach Sharever right now. Check your internet and try again."
 COMING_SOON = "Sharever Help is coming soon."
-RELINK = "Link this PC again to ask Sharever Help."
+RELINK = "Sign in again to ask Sharever Help."
 FALLBACKS = {
     "daily_limit": "You’ve used today’s help questions. They reset {when}. The help pages are always free.",
     "monthly_limit": "Sharever Help’s free monthly budget is used up. It’s back next month. Until then, search the "
-                     "help pages or ask on Discord.",
+                     "help pages or ask on Discord: uborka.a.",
     "unauthorized": RELINK,
     "invalid_request": "Couldn’t send that. Try a shorter question or untick world info.",
     "too_large": "Couldn’t send that. Try a shorter question or untick world info.",
@@ -58,8 +59,31 @@ def plain(value, limit):
     return _CONTROL.sub("", value).strip()[:limit]
 
 
+READY_ANSWER = "Ready answer · no AI"
+AI_ANSWER = "AI answer · can be wrong"
+_NUMBERED = re.compile(r"^(\d{1,2})[.)]\s+(.*)$")
+_RUN_ON = re.compile(r"\s+(?=\d{1,2}[.)]\s)")
+
+
+def split_run_on(line):
+    """ "1. a 2. b 3. c" on one line (build18: answers came that way) as its numbered parts; any other line
+    alone. Only a run that counts up from its first number splits, so "version 2. Then" stays whole."""
+    first = _NUMBERED.match(line)
+    if not first:
+        return [line]
+    parts = _RUN_ON.split(line)
+    numbers = [_NUMBERED.match(part) for part in parts]
+    if len(parts) < 2 or not all(numbers):
+        return [line]
+    start = int(numbers[0].group(1))
+    if [int(n.group(1)) for n in numbers] != list(range(start, start + len(parts))):
+        return [line]
+    return parts
+
+
 def text_blocks(answer):
-    """The answer as ("p" | "li", text) blocks: blank lines split paragraphs, "- " starts a bullet."""
+    """The answer as ("p" | "li" | "ol", text) blocks: blank lines split paragraphs, "- " starts a bullet and
+    "1. " a numbered step (the page numbers a run of them itself)."""
     blocks, paragraph = [], []
 
     def close():
@@ -67,15 +91,19 @@ def text_blocks(answer):
             blocks.append(("p", " ".join(paragraph)))
             paragraph.clear()
 
-    for line in answer.splitlines():
-        line = line.strip()
-        if not line:
-            close()
-        elif line.startswith(("- ", "• ", "* ")):
-            close()
-            blocks.append(("li", line[2:].strip()))
-        else:
-            paragraph.append(line)
+    for raw in answer.splitlines():
+        for line in split_run_on(raw.strip()):
+            numbered = _NUMBERED.match(line)
+            if not line:
+                close()
+            elif line.startswith(("- ", "• ", "* ")):
+                close()
+                blocks.append(("li", line[2:].strip()))
+            elif numbered:
+                close()
+                blocks.append(("ol", numbered.group(2).strip()))
+            else:
+                paragraph.append(line)
     close()
     return blocks
 
@@ -101,7 +129,8 @@ class Answer:
 
     @property
     def source_line(self):
-        return "From the help pages" if self.source == "faq" else "Answer by Sharever Help (AI)"
+        """The chip on top of the answer (build18, the owner: say plainly whether AI wrote it, like the website)."""
+        return READY_ANSWER if self.source == "faq" else AI_ANSWER
 
     @property
     def quota_line(self):
@@ -244,6 +273,10 @@ class HelpBackend(QObject):
 
     def _answered(self, question, status, doc):
         answer = parse_answer(question, doc) if status == 200 else None
+        # Which kind of answer came, never what was asked or said (build18: there was no way to tell from the
+        # log whether Sharever Help's AI answered at all).
+        kind = "none" if answer is None else ("ready answer" if answer.source == "faq" else "ai")
+        logging.getLogger("sharever_connect.help").info("help/ask %s (%s)", status, kind)
         if answer is not None:
             self.answer, self.error, self.ask_state = answer, None, "done"
         else:
@@ -278,8 +311,8 @@ class EngineHelpBackend(HelpBackend):
     def search(self, query):
         query = query.strip()[:QUERY_MAX]
         self.query, self.search_state = query, "busy"
-        started = self.hosting is not None and self.hosting.search(
-            query, lambda status, doc: self._searched(query, status, doc))
+        search = getattr(self.hosting, "search", None)   # an engine without help search: the site is "away"
+        started = callable(search) and search(query, lambda status, doc: self._searched(query, status, doc))
         if not started:
             self._searched(query, 0, None)  # search unavailable: the page offers the help site
 

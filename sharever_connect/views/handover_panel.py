@@ -22,9 +22,9 @@ from ..crew_hosting import NO_CREW_COPY, NO_CREW_COPY_TIP
 from ..handover_log import DONE_STEPS, STEP_WORDS, eta_words, size_words
 
 HOW_IT_WORKS = (
-    "How save copies work: when a crew world stops, the PC that hosted it packs the newest save and tells "
-    "sharever.app about it. Crew PCs that are online then get it straight away; any other crew PC gets it when "
-    "you press Start there, or when you choose Send save to… on the PC that has it. It moves directly between "
+    "How save copies work: when you save and stop a crew world, the PC that hosted it sends the newest save "
+    "once, to the crew PCs that are on. Nothing is copied while you play. Any other crew PC gets it when you "
+    "press Start there, or when you choose Send save to… on the PC that has it. It moves directly between "
     "the PCs through Sharever Network, encrypted end to end. A crew PC checks every byte before keeping it, "
     "keeps the save it had before as a backup and never takes an older save over a newer one. If the "
     "connection drops, the copy continues where it stopped.")
@@ -35,7 +35,7 @@ CREW_STEPS = ("receiving", "received", "verified", "ready")
 UNDER_WAY = ("receiving",)    # in the log as soon as it starts: done only once a later step is there
 PANEL_WORDS = {
     "saved": "Saved",
-    "packaged": "Packaged for the crew",
+    "packaged": "Ready for the crew",
     "reported": "sharever.app knows the newest save",
     "offered": "Offered to your crew",
     "confirmed": "Your crew has it",
@@ -129,6 +129,56 @@ def plan(steps, here, host_name=None):
     return rows
 
 
+# The three pictures at the top (21 Dec, less text), in the order the code runs: which log steps make each
+# one done, on the PC that hosted the world and on a crew PC.
+TILES = (("Save", "Save"), ("Copy to crew PCs", "Upload"), ("Check", "Shield"))
+HOST_TILE_STEPS = (("saved", "packaged"), ("reported", "offered"), ("confirmed",))
+CREW_TILE_STEPS = (("receiving",), ("received",), ("verified", "ready"))
+LEARN_MORE = "Learn more"
+
+
+def tiles_done(rows, here):
+    """[bool, bool, bool]: each picture is done once its last step is (a later step done means it is too)."""
+    done = {key for key, _words, state, _at in rows if state == "done"}
+    groups = HOST_TILE_STEPS if here else CREW_TILE_STEPS
+    if not here:
+        # On a crew PC "Save" is the host's part: done as soon as a copy came over at all.
+        done |= {"receiving"} if done & {"received", "verified", "ready"} or any(
+            key == "receiving" and state == "current" for key, _w, state, _a in rows) else set()
+    return [all(step in done for step in group) for group in groups]
+
+
+class Tile(QWidget):
+    """An icon tile with a green check on its corner once done, and its one or two words under it."""
+
+    def __init__(self, words, glyph):
+        super().__init__()
+        from ..components import IconTile
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        holder = QWidget()
+        holder.setFixedSize(52, 48)
+        self.tile = IconTile(glyph, 44)
+        self.tile.setParent(holder)
+        self.tile.move(0, 0)
+        self.check = CheckCircle(18, filled=True)
+        self.check.setParent(holder)
+        self.check.move(52 - 18, 48 - 18)
+        self.check.set_state(True, False)
+        self.check.hide()
+        column.addWidget(holder, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.words = label(words, "body")
+        self.words.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        column.addWidget(self.words, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.done = False
+
+    def set_done(self, done):
+        self.done = done
+        self.check.setVisible(done)
+        self.setAccessibleName(f"{self.words.text()}, {'done' if done else 'not yet'}")
+
+
 class StepRow(QWidget):
     """A mark (check, lit ring, ring, or a warning sign), the words, and the time on the right."""
 
@@ -176,21 +226,47 @@ class HandoverDialog(Dialog):
         self.setFixedWidth(WIDTH)
         self.side = self.detail            # the role, right under the title
         self.side.setVisible(True)
+        strip = QHBoxLayout()
+        strip.setSpacing(4)
+        self.tiles = []
+        for index, (words, glyph) in enumerate(TILES):
+            if index:
+                arrow = QLabel()
+                arrow.setPixmap(icon("Chevron", "muted", 14).pixmap(QSize(14, 14)))
+                strip.addWidget(arrow, 0, Qt.AlignmentFlag.AlignTop)
+                arrow.setContentsMargins(0, 16, 0, 0)
+            tile = Tile(words, glyph)
+            self.tiles.append(tile)
+            strip.addWidget(tile, 1)
+        self.body.addLayout(strip)
+        self.body.addSpacing(4)
         status = QVBoxLayout()
         status.setSpacing(6)
-        self.status = hinted("", HOW_IT_WORKS, "body")   # the "?" right after the words
-        self.help = self.status.mark
-        self.help.setAccessibleName("How save copies work")
-        status.addWidget(self.status)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        self.status = label("", "small", wrap=True)
+        line.addWidget(self.status, 1)
+        self.learn = button(LEARN_MORE, self.toggle_more, "link")
+        self.learn.setAccessibleName("How save copies work")
+        line.addWidget(self.learn, 0, Qt.AlignmentFlag.AlignTop)
+        status.addLayout(line)
+        self.help = self.learn
         self.meter = Meter(warn_above=None)
         status.addWidget(self.meter)
         self.body.addLayout(status)
         self.why = label(NO_CREW_COPY_TIP, "small", wrap=True)   # the row's line has no "?" of its own
         self.body.addWidget(self.why)
-        self.body.addSpacing(4)
+        # The steps with their times: only while a copy is under way or after one stopped (when they matter);
+        # once every picture has its check, the pictures say it.
+        self.more = QWidget()
+        more = QVBoxLayout(self.more)
+        more.setContentsMargins(0, 4, 0, 0)
+        more.setSpacing(8)
         self.steps = QVBoxLayout()
         self.steps.setSpacing(8)
-        self.body.addLayout(self.steps)
+        more.addLayout(self.steps)
+        self.more.hide()
+        self.body.addWidget(self.more)
         self.step_rows = []
         self.send = button("Send save to…", self.send_now, "secondary")
         self.send.setToolTip("Send this PC’s newest save of the world to the crew PCs you choose.")
@@ -236,6 +312,22 @@ class HandoverDialog(Dialog):
             return False
 
     # Actions ----------------------------------------------------------------------------------
+    def toggle_more(self):
+        """Learn more: how save copies work, in a small card that opens on the click (Esc or a click closes)."""
+        from ..components import HintTip
+        tip = getattr(self, "how_tip", None)
+        if tip is not None:
+            try:
+                tip.close()
+            except RuntimeError:
+                pass
+            self.how_tip = None
+            return None
+        self.how_tip = HintTip(HOW_IT_WORKS, True, self.learn)
+        self.how_tip.destroyed.connect(lambda *_: setattr(self, "how_tip", None))
+        self.how_tip.show_at(self.learn)
+        return self.how_tip
+
     def send_now(self):
         from .send_save import SendSaveDialog
         SendSaveDialog(self, self.ctx, self.world_id, self.name).exec()
@@ -317,6 +409,15 @@ class HandoverDialog(Dialog):
         self.retry.setEnabled(here or not busy)
         rows = plan(steps, here, self.host_name)
         self.draw(rows)
+        ticks = tiles_done(rows, here)
+        for tile, done in zip(self.tiles, ticks):
+            tile.set_done(done)
+        under_way = any(state in ("current", "failed") for _k, _w, state, _a in rows)
+        self.more.setVisible(under_way)
+        no_crew = live is None and NO_CREW_COPY in words
+        self.status.setProperty("role", "warning" if no_crew else "small")
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
         shape = (tuple(row[:3] for row in rows), words, self.why.isVisibleTo(self), self.meter.isVisibleTo(self),
                  here, last)
         if shape != self.shape:

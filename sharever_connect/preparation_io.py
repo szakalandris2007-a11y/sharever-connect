@@ -27,14 +27,14 @@ class PrepareCancelled(PrepareError):
     pass
 
 
-def replace_file(staged, destination):
-    """Keep the original file until a transient Windows sharing lock releases."""
-    for attempt in range(8):
+def replace_file(staged, destination, tries=8):
+    """Keep the original file until a transient Windows sharing lock releases (8 tries: under 2 s; 18: about 9)."""
+    for attempt in range(tries):
         try:
             staged.replace(destination)
             return
         except PermissionError as error:
-            if os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 7:
+            if os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33) or attempt == tries - 1:
                 raise
             time.sleep(0.06 * (attempt + 1))
 
@@ -219,6 +219,9 @@ def _read_lines(pipe, events):
         events.put(None)
 
 
+EXIT_GRACE = 3.0   # seconds a tool that has ended may keep its output pipe open before run_tool stops waiting
+
+
 def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_timeout=600, activity=None):
     check_cancel(cancel)
     try:
@@ -231,6 +234,7 @@ def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_ti
     events = queue.Queue()
     reader = threading.Thread(target=_read_lines, args=(process.stdout, events), daemon=True)
     start = latest = time.monotonic()
+    exited = None   # when the tool was first seen gone while its output pipe was still open
     reader.start()
     try:
         while True:
@@ -244,15 +248,34 @@ def run_tool(program, arguments, cancel, on_line, *, timeout=4 * 3600, silent_ti
             try:
                 line = events.get(timeout=0.25)
             except queue.Empty:
+                # The tool is gone but its output never ended: something else still holds the pipe (a process
+                # that inherited it). Its last lines are in by now, so this is the end (build26: the job sat
+                # here at "99%" until Cancel).
+                if process.poll() is None:
+                    exited = None
+                elif exited is None:
+                    exited = time.monotonic()
+                elif time.monotonic() - exited >= EXIT_GRACE:
+                    log.warning("A tool ended but its output stayed open; carrying on (code P02)")
+                    return process.returncode
                 continue
-            if line is None:
+            # Every line that is waiting is read before ``activity`` runs again. One line a turn made each line
+            # wait for a whole ``activity`` (for mods: a walk of Steam's download folder, seconds for a large
+            # mod), so SteamCMD's last lines kept the job at "99%" for minutes after SteamCMD had ended.
+            while True:
+                if line is None:
+                    try:
+                        return process.wait(timeout=10)
+                    except subprocess.TimeoutExpired as error:
+                        raise PrepareError("Steam’s download tool didn’t finish. Try again: the download "
+                                           "continues where it stopped.") from error
+                latest = time.monotonic()
+                on_line(line)
+                check_cancel(cancel)
                 try:
-                    return process.wait(timeout=10)
-                except subprocess.TimeoutExpired as error:
-                    raise PrepareError("Steam’s download tool didn’t finish. Try again: the download continues "
-                                       "where it stopped.") from error
-            latest = now
-            on_line(line)
+                    line = events.get_nowait()
+                except queue.Empty:
+                    break
     finally:
         if process.poll() is None:
             # SteamCMD can start a child while updating itself. Bound cleanup to

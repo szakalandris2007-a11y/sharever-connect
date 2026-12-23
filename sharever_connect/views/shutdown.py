@@ -28,12 +28,14 @@ class ShutdownAdapter(QObject):
 
     shutdown_pending = Signal(int)
     shutdown_cancelled = Signal()
+    shutdown_waiting = Signal(str)   # before the countdown: the final save still goes out
 
     def __init__(self, engine, parent=None):
         super().__init__(parent)
         self.engine = engine
         for name, target in (("shutdown_pending", self.shutdown_pending.emit),
-                             ("shutdown_cancelled", self.shutdown_cancelled.emit)):
+                             ("shutdown_cancelled", self.shutdown_cancelled.emit),
+                             ("shutdown_waiting", self.shutdown_waiting.emit)):
             signal = getattr(engine, name, None)
             if signal is not None and hasattr(signal, "connect"):
                 signal.connect(target)
@@ -54,7 +56,7 @@ class ShutdownAdapter(QObject):
 class ShutdownCountdown(Dialog):
     """"Shutting down in 60 s" with one way out. Not modal, so the rest of Connect stays usable."""
 
-    def __init__(self, parent, adapter, seconds=WARNING_SECONDS):
+    def __init__(self, parent, adapter, seconds=WARNING_SECONDS, waiting=None):
         super().__init__(parent, "", "Connect saved and stopped your world. Windows shuts down when this reaches 0.",
                          confirm="Cancel shutdown", cancel=None)
         self.setModal(False)
@@ -69,8 +71,17 @@ class ShutdownCountdown(Dialog):
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self.tick)
         adapter.shutdown_cancelled.connect(self.close_quietly)
-        self.render()
-        self.timer.start()
+        if waiting:
+            self.wait(waiting)
+        else:
+            self.render()
+            self.timer.start()
+
+    def wait(self, text):
+        """No countdown yet: one line in its place ("Sending the last save to sharever.app…"), Cancel stays."""
+        self.timer.stop()
+        self.heading.setText(text)
+        self.heading.setAccessibleName(text)
 
     def render(self):
         self.heading.setText(f"Shutting down in {self.left} s")
@@ -115,6 +126,22 @@ class ShutdownUi(QObject):
         self.countdown = None
         adapter.shutdown_pending.connect(self.pending)
         adapter.shutdown_cancelled.connect(self.cancelled)
+        waiting = getattr(adapter, "shutdown_waiting", None)
+        if waiting is not None:
+            waiting.connect(self.waiting)
+
+    def waiting(self, text):
+        restore = getattr(self.window, "restore_window", None)
+        if callable(restore):
+            restore()
+        if self.countdown is not None and self.countdown.isVisible():
+            self.countdown.wait(text)
+            return
+        self.countdown = ShutdownCountdown(self.window, self.adapter, waiting=text)
+        self.countdown.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.countdown.show()
+        self.countdown.raise_()
+        self.countdown.activateWindow()
 
     def pending(self, seconds):
         restore = getattr(self.window, "restore_window", None)

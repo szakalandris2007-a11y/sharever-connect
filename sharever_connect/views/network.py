@@ -12,7 +12,8 @@ import time
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..components import (Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
+from ..components import plain_tip
+from ..components import (OneLine, Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
                           set_shown)
 from ..local import Event
 from .common import map_badge
@@ -376,7 +377,7 @@ class MemberRow(QWidget):
         self.dot.setAccessibleName(word)
         self.name.setText(member.name)
         self.state.setText(word)
-        self.host.setToolTip(f"{member.name} hosts this world")
+        self.host.setToolTip(plain_tip(f"{member.name} hosts this world"))
         show_if(self.host, member.is_host)
         detail = warnings_text(member)
         self.warning.setToolTip(detail)
@@ -602,7 +603,7 @@ class VisitCard(QWidget):
 
 
 # Crew worlds ---------------------------------------------------------------------------------
-CREW_EMPTY = "No crew worlds yet. When a friend shares a world with you, it shows up here."
+CREW_EMPTY = "Nothing shared with you yet. When a friend invites you, their world shows up here."
 NOT_RUNNING = "Not running right now"
 CREW_ERROR = "Couldn’t refresh your crew’s worlds."
 
@@ -666,9 +667,6 @@ class CrewWorldsCard(QWidget):
         empty_layout.setSpacing(6)
         self.empty_text = label(CREW_EMPTY, "muted", wrap=True)
         empty_layout.addWidget(self.empty_text)
-        self.web = button("Open sharever.app", lambda: ctx.open_web("/app/worlds"), "link")
-        self.web.setToolTip("See and share worlds on sharever.app")
-        empty_layout.addWidget(self.web, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.empty)
         self.rows = QVBoxLayout()
         self.rows.setSpacing(0)
@@ -712,16 +710,31 @@ class CrewWorldsCard(QWidget):
         show_if(self.empty_text, not note)
         if tuple(worlds) != self.shown:
             self.shown = tuple(worlds)
-            while self.rows.count():
-                item = self.rows.takeAt(0)
-                if item.widget():
-                    item.widget().hide()   # gone at once, not after the next paint
-                    item.widget().deleteLater()
-            self.joins = {}
-            self.mods = {}
+            # Rows are kept by world id while their world is the same (redesign phase 2): a friend's world
+            # starting rebuilds its own row, not every row.
+            kept = getattr(self, "kept", {})
+            fresh, joins, mods = {}, {}, {}
             for world in worlds:
+                entry = kept.get(world.world_id)
+                if entry is None or entry[0] != world:
+                    self.joins, self.mods = {}, {}
+                    line = self.row(world)
+                    entry = (world, line, self.joins.get(world.world_id), self.mods.get(world.world_id))
+                fresh[world.world_id] = entry
+                joins[world.world_id] = entry[2]
+                if entry[3] is not None:
+                    mods[world.world_id] = entry[3]
+            keep = {id(entry[1]) for entry in fresh.values()}
+            while self.rows.count():
+                widget = self.rows.takeAt(0).widget()
+                if widget is not None and id(widget) not in keep:
+                    widget.hide()   # gone at once, not after the next paint
+                    widget.deleteLater()
+            for entry in fresh.values():
                 self.rows.addWidget(divider())
-                self.rows.addWidget(self.row(world))
+                self.rows.addWidget(entry[1])
+                entry[1].show()
+            self.kept, self.joins, self.mods = fresh, joins, mods
         for world in worlds:
             self.update_join(self.joins[world.world_id], world, joining, self.ctx)
         mods = getattr(self.ctx, "client_mods", None)
@@ -735,7 +748,7 @@ class CrewWorldsCard(QWidget):
         host = world.host_name or "Your friend"
         if world.running is not True:
             join.setEnabled(False)
-            join.setToolTip(f"{host} isn’t hosting right now.")
+            join.setToolTip(plain_tip(f"{host} isn’t hosting right now."))
         elif world.target() is None:
             join.setEnabled(False)
             join.setToolTip("Connect can’t reach this world yet. Try again in a few seconds.")
@@ -749,7 +762,7 @@ class CrewWorldsCard(QWidget):
         else:
             join.setEnabled(not joining)
             join.setToolTip("Finish joining the other world first" if joining else
-                            f"Join {world.name} through Sharever Network")
+                            plain_tip(f"Join {world.name} through Sharever Network"))
 
     def row(self, world):
         line = QWidget()
@@ -759,7 +772,7 @@ class CrewWorldsCard(QWidget):
         layout.addWidget(map_badge(world.map, 38))
         words = QVBoxLayout()
         words.setSpacing(2)
-        words.addWidget(label(world.name, "row-title"))
+        words.addWidget(OneLine(world.name, "row-title"))
         running = world.running is True
         if not running:
             words.addWidget(label(NOT_RUNNING, "small"))
@@ -837,9 +850,7 @@ class HandoffRow(QWidget):
         words.addWidget(self.title)
         words.addWidget(self.detail)
         line.addLayout(words, 1)
-        self.open = button("Open sharever.app", lambda: ctx.open_web("/app/worlds"), "primary", "External")
         self.retry = button("Retry", self.do_retry, "secondary", "Refresh")
-        line.addWidget(self.open, 0, Qt.AlignmentFlag.AlignVCenter)
         line.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
         self.activity = Activity("Host change in progress")
@@ -866,7 +877,6 @@ class HandoffRow(QWidget):
         show_if(self.activity, moving and (not self.compact or handoff.retrying))
         show_if(self.meter, handoff.stage == "progress")
         self.meter.set_value(handoff.done)
-        show_if(self.open, handoff.stage == "ready" and handoff.role != "source")
         show_if(self.retry, handoff.stage == "failed")
         self.retry.setEnabled(not handoff.retrying)
         self.retry.setToolTip("Connect is already trying again" if handoff.retrying else "Try the host change again now")

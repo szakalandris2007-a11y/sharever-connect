@@ -150,7 +150,14 @@ def _send(sock, request_id, packet_kind, body):
     sock.sendall(struct.pack("<iii", len(body) + 10, request_id, packet_kind) + body + b"\0\0")
 
 
-def _control(port, password, body, *, reply=True):
+SAVE_REPLY_SECONDS = 120   # ARK answers SaveWorld only once it has written the save: seconds for a big world
+
+
+class NoReply(TimeoutError):
+    """The command went out and ARK didn't answer in time: it may still be carrying it out."""
+
+
+def _control(port, password, body, *, reply=True, reply_seconds=0):
     """Authenticate on the loopback control port, send one fixed command body, return the reply."""
     deadline = time.monotonic() + 3
     auth_id = secrets.randbelow(2**30) + 1
@@ -170,7 +177,10 @@ def _control(port, password, body, *, reply=True):
         _send(sock, command_id, 2, body)
         if not reply:
             return None
-        request_id, kind, payload = _receive(sock, deadline)
+        try:
+            request_id, kind, payload = _receive(sock, max(deadline, time.monotonic() + reply_seconds))
+        except TimeoutError as error:
+            raise NoReply("The ARK server didn’t answer Connect in time. Try again in a moment.") from error
         if (request_id, kind) != (command_id, 0):
             raise ObservationError("Unexpected ARK control acknowledgement.")
         return payload
@@ -184,6 +194,28 @@ def _roster(payload):
     raise ObservationError("ARK didn’t report how many players are online. Try again in a moment.")
 
 
+class Roster(int):
+    """How many players are online (an int, as before), with ``names``: their in-game names, at most
+    PLAYER_LIMIT, plain text. Never logged: it prints as the count only."""
+
+    def __new__(cls, count, names=()):
+        roster = super().__new__(cls, count)
+        roster.names = tuple(names)
+        return roster
+
+
+def _names(rows):
+    """The players' names from ListPlayers rows ("Name, 7656..."), printable characters only, at most
+    PLAYER_LIMIT of at most 64 characters."""
+    names = []
+    for row in rows[:PLAYER_LIMIT]:
+        name = row.rpartition(b",")[0] if b"," in row else row
+        text = "".join(char for char in name.decode("utf-8", "replace").strip() if char.isprintable())[:64].strip()
+        if text:
+            names.append(text)
+    return names
+
+
 def execute_local(port, password, operation, *, steam_account=None):
     if not isinstance(operation, LocalOperation):
         raise ValueError("Unsupported local ARK operation.")
@@ -191,12 +223,14 @@ def execute_local(port, password, operation, *, steam_account=None):
                                       or type(steam_account) is not int
                                       or not 0x0110000100000000 < steam_account < 0x0110000200000000):
         raise ValueError("Invalid local player lookup.")
-    payload = _control(port, password, operation.value, reply=operation is not LocalOperation.EXIT)
+    payload = _control(port, password, operation.value, reply=operation is not LocalOperation.EXIT,
+                       reply_seconds=SAVE_REPLY_SECONDS if operation is LocalOperation.SAVE else 0)
     if operation is LocalOperation.PLAYERS:
-        # Compare the optional account in memory. Keep no roster or raw reply.
+        # Compare the optional account in memory. Keep no raw reply: only the count, and the names for the save
+        # copies' "players" (Roster; never logged).
         rows = _roster(payload)
         if steam_account is None:
-            return len(rows)
+            return Roster(len(rows), _names(rows))
         expected = str(steam_account).encode("ascii")
         return any(row.rpartition(b",")[2].strip() == expected and b"," in row for row in rows)
     return None

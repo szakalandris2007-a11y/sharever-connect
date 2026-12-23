@@ -22,7 +22,7 @@ KEEP_STEPS = 40       # steps kept per world (the newest); each send starts anew
 KEEP_WORLDS = 50
 STEP_WORDS = {
     "saved": "Saved on the host PC",
-    "packaged": "Packaged for the crew",
+    "packaged": "Ready for the crew",
     "reported": "sharever.app knows the newest save",
     "offered": "Offered to your crew",
     "sent": "Sent in full to a crew PC",

@@ -1,0 +1,28 @@
+{
+  "new": [
+    "Crash protection: your world is saved while people play, usually every 5 minutes.",
+    "Go back to an earlier save: hourly for a day and daily for a week, with who was playing.",
+    "Make worlds in Connect: map, play style, mods and friends in three steps.",
+    "Change your world's settings and mods in Connect. Bring settings along from a ZIP or INI files.",
+    "Browse the Steam Workshop with pictures and add mods straight to a world.",
+    "Save your mods as a list, share it with a code, and check it with Mod Doctor (Beta).",
+    "Tell the Modpack Builder (Beta) what you want and get a mod list to change.",
+    "A Friends page with requests, crews and Join. Sign in with e-mail, or with Google in your browser."
+  ],
+  "improved": [
+    "Connect shows which mods you still need in Steam before you join.",
+    "Shutting down Windows saves and stops your world first.",
+    "A damaged save is noticed before Start and kept away from your crew.",
+    "Connect asks you to send the newest save before you leave a shared world or crew.",
+    "A new look with map pictures, a search field and a list of your notifications.",
+    "Your PC stays awake while it hosts."
+  ],
+  "fixed": [
+    "A world with many mods no longer stays on \"Needs attention\" once it has loaded.",
+    "Big worlds that need longer to save can be saved and stopped.",
+    "A world without a password no longer asks for another world's password.",
+    "Several causes of stuck starts and save copies.",
+    "A display error in one part of the app no longer closes Connect.",
+    "Many stopped worlds no longer keep this PC from hosting or getting a save."
+  ]
+}

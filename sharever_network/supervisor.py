@@ -2,7 +2,7 @@
 
 Typical use from Connect::
 
-    net = NetworkSupervisor(backend=HttpBackend(SITE, device_token), name="Zoë")
+    net = NetworkSupervisor(backend=HttpBackend(SITE, device_token), name="the owner")
     net.start(world_id, "host", ports=[7777, 7778, 27015])      # world went Live
     net.start(world_id, "guest", ports=[], port_map=None)        # Join
     net.status()                                                 # for the UI
@@ -43,6 +43,13 @@ ERROR_INTERVAL = 15.0
 GUEST_WAIT_INTERVAL = 5.0  # a guest the site doesn't let in yet asks again soon: the host is usually seconds away
 GUEST_WAIT_CODES = ("forbidden", "not_running", "world_not_running", "not_announced")
 REANNOUNCE_INTERVAL = 1.0  # sharever.app missed this PC's announce: announce again almost at once
+# Right after a world starts, sharever.app may not have its worlds/report yet and answers not_running: the host
+# asks again every few seconds for a minute, so a friend who joins at once isn't kept waiting 15 s.
+HOST_STARTING_INTERVAL = 3.0
+HOST_STARTING_FOR = 60.0
+# key_in_use (409): another device announced this PC's network key. netd gets a new key once; if that is
+# refused too, the world is asked about slowly: 15 s, then 1 min, then every 5 min.
+KEY_IN_USE_BACKOFF = (15.0, 60.0, 300.0)
 READY_TIMEOUT = 15.0
 HUNG_AFTER = 8             # unanswered identity calls in a row (~16 s) before netd counts as hung
 REQUIRED_API = 3           # netd's "api" in /v1/status (targeted offers, probe, requests): an older one is replaced
@@ -180,6 +187,9 @@ class NetworkSupervisor:
         self._next: dict[str, float] = {}         # world id -> next cycle time
         self._backend_errors: dict[str, str] = {}
         self._tickets: dict[str, str] = {}        # world id -> latest relay ticket
+        self._host_since: dict[str, float] = {}   # world id -> when this PC started hosting it (monotonic)
+        self._key_renewed = False                 # netd got a new key after a key_in_use, this run
+        self._key_refusals: dict[str, int] = {}   # world id -> key_in_use answers since the renewal
         self._gen = 0                             # bumped by every stop(); worker reports what it applied
         self._applied = 0
         self._applied_cv = threading.Condition(self._lock)
@@ -483,6 +493,8 @@ class NetworkSupervisor:
         self._silent = 0
         self._last_identity = ident
         world, role = d["worldId"], d["role"]
+        if role == "host":
+            self._host_since.setdefault(world, time.monotonic())
         try:
             answer = self.backend.announce(world, role, ident["publicKey"], ident.get("endpoints") or [], d["ports"])
             ticket = answer.get("relayTicket") if isinstance(answer, dict) else None
@@ -512,6 +524,11 @@ class NetworkSupervisor:
                 self._active.add(world)
             if e.code == "not_announced":
                 return REANNOUNCE_INTERVAL
+            if e.code == "key_in_use":
+                return self._key_in_use(world)
+            if (role == "host" and e.code in ("not_running", "world_not_running")
+                    and time.monotonic() - self._host_since.get(world, 0.0) < HOST_STARTING_FOR):
+                return HOST_STARTING_INTERVAL
             if role == "guest" and e.code in GUEST_WAIT_CODES:
                 return GUEST_WAIT_INTERVAL
             return ERROR_INTERVAL
@@ -520,6 +537,7 @@ class NetworkSupervisor:
             self._backend_failed(world, f"backend: {e.__class__.__name__}")
             return ERROR_INTERVAL
         self._backend_failed(world, None)
+        self._key_refusals.pop(world, None)
         with self._lock:
             getattr(self, "_noted", {}).pop(world, None)
         if not self._push(client, d, peers):
@@ -531,6 +549,41 @@ class NetworkSupervisor:
         connected = any(m.get("state") == "connected" and world in (m.get("worlds") or [world])
                         for m in st.get("members") or [])
         return GUEST_INTERVAL_STABLE if connected else GUEST_INTERVAL_SEARCH
+
+    def _key_in_use(self, world: str) -> float:
+        """sharever.app says another device announced this PC's network key (a Windows image copied to a second
+        PC, or an old install still running next to a restored one). The first time, netd gets a new key:
+        it is stopped before identity.json is set aside, so the old key isn't in use here any more, and the
+        run loop starts it again with a fresh one. Refused again, the world is asked about slowly and the
+        status says why (network_link: PROBLEMS["key_in_use"])."""
+        if not self._key_renewed:
+            self._key_renewed = True
+            self._renew_identity()
+            return 0.0
+        refusals = self._key_refusals[world] = self._key_refusals.get(world, 0) + 1
+        return KEY_IN_USE_BACKOFF[min(refusals, len(KEY_IN_USE_BACKOFF)) - 1]
+
+    def _renew_identity(self) -> None:
+        log.warning("sharever.app says another PC uses this PC's network key; giving netd a new one")
+        if self._adopted:
+            self._adopted, self._client = False, None
+            self._stop_stale()
+        else:
+            self._kill_process()
+        home = self.home or network_home()
+        current = home / "identity.json"
+        try:
+            if current.exists():
+                os.replace(current, home / "identity.json.replaced")   # kept DPAPI-protected, never read again
+        except OSError:
+            log.warning("Couldn't set the old network key aside")
+        with self._lock:
+            self._active.clear()
+            for key in self._next:
+                self._next[key] = 0.0
+        self._next_start = 0.0
+        self.recoveries = (self.recoveries + ["Another PC used this PC's network key, so it got a new one "
+                                              "(code N05)"])[-5:]
 
     def _note_backend(self, world: str, role: str, error: BackendError) -> None:
         """One line in netd.log when sharever.app starts refusing a world: which call, which answer.
@@ -606,6 +659,8 @@ class NetworkSupervisor:
         except Exception:
             pass  # the row expires after 2 minutes anyway
         self._active.discard(world)
+        self._host_since.pop(world, None)
+        self._key_refusals.pop(world, None)
         with self._lock:
             self._backend_errors.pop(world, None)
             self._next.pop(world, None)

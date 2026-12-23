@@ -27,6 +27,7 @@ received files as a "handoff" snapshot under the package's seq.
 
 import hashlib
 import json
+import logging
 import os
 import re
 import uuid
@@ -35,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import travel, world_access, world_config, world_saves
+from . import mod_saves, travel, world_access, world_config, world_saves
 from .ark_local_protocol import STEAM_ID
 from .ark_worlds import MAPS, current_map_file, save_stamp, valid_session_name
 from .preparation_io import PrepareError
@@ -81,6 +82,9 @@ class Package:
     play: dict | None = None     # world_access.travelling(): players, PvE, gamma, damage, passwordProtected
     secret: dict | None = None   # world_access.secret(): the server password and when it was set, or None
     mods: tuple | None = None    # ((Workshop id, version), ...) the host ran the world with (0.4.8), or None
+    ini_lines: dict | None = None  # travel.carried_lines of the host's applied INIs: a cross-check, or None
+    mod_saves: tuple | None = None  # ((name, bytes), ...) mods' own settings saves (mod_saves), or None
+    kind: str | None = None      # "checkpoint": a crew checkpoint taken during play (2.14), never a final save
 
     @property
     def key(self):
@@ -100,7 +104,8 @@ def file_digest(path, *, limit=MAX_BYTES):
     return digest.hexdigest(), size
 
 
-def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, secret=None, mods=None):
+def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, secret=None, mods=None,
+                   ini_lines=None, kind=None):
     """Write ``snapshot`` of ``world`` into ``folder`` as one package. Returns the verified Package.
 
     The snapshot is checked against its manifest first; the archive is written to a ``.partial``
@@ -109,12 +114,17 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
     One snapshot makes one package (0.4.8): when its package is in ``folder`` already and intact, that
     one is returned, never packed again, so the SHA-256 reported for it stays true. The archive's bytes
     depend only on the snapshot and the metadata (fixed timestamps), never on when it was packed.
+
+    ``kind`` "checkpoint": a crew checkpoint taken during play (2.14). It says so in the package, so a receiving
+    PC keeps it apart from the world's final saves. Older Connect versions ignore the key.
     """
     world_id = str(uuid.UUID(world_id))
     if uuid.UUID(world_id).hex != world.key:
         raise HandoffError("This copy belongs to a different world.")
     if type(host_epoch) is not int or not 1 <= host_epoch < 2**53:
         raise HandoffError("This world copy doesn’t match the current host. Try again.")
+    if getattr(snapshot, "held", False) is True:   # it looks damaged: never packed until its owner clears it
+        raise HandoffError("The newest save looks damaged and isn’t shared. Check Backups.")
     world_saves.verify(snapshot)
     folder = Path(folder)
     _check_path(folder)
@@ -129,7 +139,7 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
         except HandoffError:
             existing = None
         if (existing is not None and existing.world_id == world_id and existing.host_epoch == host_epoch
-                and existing.seq == snapshot.seq
+                and existing.seq == snapshot.seq and existing.kind == _kind(kind)
                 and [(n.casefold(), s, d) for n, s, d, _ in existing.files]
                 == [(n.casefold(), s, d) for n, s, d, _ in snapshot.files]):
             return existing
@@ -138,21 +148,37 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
         "map": world.map, "title": world.title, "sessionName": world.session_name, "studio": world.studio,
         "settings": {"AllowSharedConnections": world.allow_steam_family_sharing},
         "createdAt": snapshot.created_at, "serverBuild": snapshot.server_build,
+        **({"kind": "checkpoint"} if _kind(kind) else {}),
         # Bans and in-game admins move with the world. Older Connect versions ignore this key.
         "access": world_config.access_lists(world),
-        **({"play": play} if play is not None else {}),
+        **({"play": {k: v for k, v in play.items() if k != "crashProtection"}} if play is not None else {}),
+        # Crash protection goes beside "play": older Connect versions refuse a "play" with keys they don't know.
+        **({"crashProtection": play["crashProtection"]}
+           if isinstance(play, dict) and type(play.get("crashProtection")) is bool else {}),
         # The server password goes to the crew with the world (0.4.6). Older Connect versions ignore it.
         **({"serverPassword": secret} if world_access.valid_secret(secret) else {}),
         # The mods' Workshop versions the host ran it with (0.4.8): the next host compares. Older versions ignore it.
         **({"mods": travel.clean_mods(mods)} if travel.clean_mods(mods) is not None else {}),
+        # The mod sections and per-class rows the host applied (20 Dec): the next host compares. Older versions
+        # ignore it.
+        **({"iniLines": travel.clean_ini_lines(ini_lines)} if travel.clean_ini_lines(ini_lines) else {}),
+        # Mods' own settings saves (Awesome SpyGlass!), world state kept outside the world's folder by ARK.
+        **({"modSaves": mod_saves.for_package(world)} if mod_saves.for_package(world) else {}),
         "files": [{"name": name, "size": size, "sha256": digest, "mtimeNs": mtime}
                   for name, size, digest, mtime in snapshot.files],
     }
+    packed = json.dumps(metadata, ensure_ascii=True, separators=(",", ":"))
+    if len(packed) > MAX_METADATA and metadata.pop("iniLines", None) is not None:
+        # Long INIs (loot tables, stack sizes) can pass what any PC reads. The lines are only a cross-check: the
+        # save goes without them, never the other way round (0.5.0: such a world’s last save never left its PC).
+        logging.getLogger("sharever_connect.world_handoff").warning(
+            "The world’s INI lines are too long to compare on the next PC: its save goes without them")
+        packed = json.dumps(metadata, ensure_ascii=True, separators=(",", ":"))
     staged.unlink(missing_ok=True)
     try:
         with staged.open("xb") as raw:
             with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
-                archive.writestr(_entry(METADATA), json.dumps(metadata, ensure_ascii=True, separators=(",", ":")))
+                archive.writestr(_entry(METADATA), packed)
                 for name, size, digest, _ in snapshot.files:
                     source = snapshot.path / name
                     _check_path(source)
@@ -200,6 +226,14 @@ def _metadata(data):
     except (ValueError, KeyError, TypeError, AttributeError):
         raise HandoffError("This world copy is damaged. Try again.") from None
     (kind, version, epoch, seq, map_name, title, session, studio, created, build, shared) = fields
+    refused = world_saves.refused_names([name for name, *_ in files])
+    if refused:
+        # The whole package is refused before anything is written (security review L2).
+        logging.getLogger("sharever_connect.world_handoff").warning(
+            "World copy refused (code %s): %d file name(s) a save can't have: %s", world_saves.NAME_REFUSED,
+            len(refused), ", ".join(repr(str(name)[:40]) for name in refused[:5]))
+        raise HandoffError("This world copy holds a file that isn’t a save file, so Connect didn’t use it. "
+                           f"(code {world_saves.NAME_REFUSED})")
     if (kind != FORMAT or version != VERSION or metadata["worldId"] != world_id
             or type(epoch) is not int or not 1 <= epoch < 2**53 or type(seq) is not int or not 1 <= seq < 2**53
             or map_name not in MAPS or not isinstance(title, str) or not 1 <= len(title) <= 64
@@ -281,9 +315,32 @@ def read_package(path, *, sha256=None, size=None):
     return Package(path, digest, length, metadata["worldId"], metadata["hostEpoch"], metadata["seq"],
                    metadata["map"], metadata["title"], metadata["sessionName"], metadata["studio"],
                    metadata["settings"]["AllowSharedConnections"], metadata["createdAt"], metadata["serverBuild"],
-                   files, metadata.get("access"), metadata.get("play"),
+                   files, metadata.get("access"), _play(metadata),
                    metadata.get("serverPassword") if world_access.valid_secret(metadata.get("serverPassword")) else None,
-                   _mods(metadata.get("mods")))
+                   _mods(metadata.get("mods")), travel.clean_ini_lines(metadata.get("iniLines")),
+                   mod_saves.clean(metadata.get("modSaves")), _kind(metadata.get("kind")))
+
+
+def _kind(value):
+    """"checkpoint" for a crew checkpoint package, None for any other (a final save, as always)."""
+    return "checkpoint" if value == "checkpoint" else None
+
+
+def _play(metadata):
+    """The package's "play" with Crash protection folded back in (absent: on, as before it existed)."""
+    play = metadata.get("play")
+    if play is None:
+        return None
+    return {**play, "crashProtection": metadata.get("crashProtection") is not False}
+
+
+def _package_mods(world, package):
+    """The mods the sending host ran the save with, as save_mods notes them beside it (None: unknown)."""
+    from . import save_mods
+    try:
+        return save_mods.from_package(world, getattr(package, "mods", None))
+    except Exception:   # noqa: BLE001  noting them never stops a handover
+        return None
 
 
 def _mods(items):
@@ -401,6 +458,10 @@ def install_package(world, package, *, server_build=None, latest=False):
             _log_import(world, package, resumed.seq, None)   # the try that stopped halfway never got here
         return resumed
     previous = last_import(world)
+    if latest and previous is not None and (package.host_epoch, package.seq) < previous:
+        # Named the latest, yet older than a save already imported here (handover safety, 20 Dec): the newer
+        # one stays. Taking it would be a throwback.
+        raise StaleHandoff("This PC already has a newer save of this world.")
     if not latest and previous is not None and (package.host_epoch, package.seq) <= previous:
         # ``latest``: sharever.app names this package the world's latest save, so it goes in whatever came
         # before (that stays as the "pre-import" snapshot).
@@ -413,8 +474,10 @@ def install_package(world, package, *, server_build=None, latest=False):
     with zipfile.ZipFile(package.path) as archive:
         snapshot = world_saves.receive(
             world, seq, package.files, lambda name: archive.open(SAVES + name),
-            reason="handoff", server_build=package.server_build, created_at=package.created_at)
+            reason="handoff", server_build=package.server_build, created_at=package.created_at,
+            mods=_package_mods(world, package))
     world_saves.restore(world, seq, server_build=server_build, kept=kept)
+    mod_saves.from_package(world, getattr(package, "mod_saves", None))
     _log_import(world, package, seq, kept.seq if kept else None)
     if current_map_file(world, save_stamp(world)) is None:
         raise HandoffError("The received world files didn’t pass Connect’s check. Try again.")

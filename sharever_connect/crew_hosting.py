@@ -45,8 +45,10 @@ NO_CREW_COPY_TIP = ("The PC that hosted this world has saved it, but sharever.ap
                     "save to… on that PC.")
 PULL_STALL = 3 * 60      # seconds without progress before Connect stops waiting for a crew PC
 PULL_LIMIT = 4 * 60 * 60  # a whole pull never takes longer than this
-FINAL_SAVE_RETRY = 10    # seconds between claims while the last host still sends its final save (2.12)
-FINAL_SAVE_WAIT = 5 * 60  # then Connect stops waiting and says so
+FINAL_SAVE_RETRY = 20    # seconds between claims while the last host still sends its final save (2.12; 15-30 s)
+# Then Connect stops waiting and says so. sharever.app lets the wait go after 10 minutes (contract 2.13): just past
+# that, its next answer (stuck, final_save_unconfirmed: the choice) comes before Connect gives up on its own.
+FINAL_SAVE_WAIT = 11 * 60
 
 
 class NoPeer(Exception):
@@ -78,6 +80,9 @@ class Mismatch(Exception):
 
 
 CANCELLED = "Cancelled. Nothing changed on this PC. (code R27)"
+# 2.14: sharever.app accepted the start from a crew checkpoint, then the checkpoint couldn’t be put in place here.
+CHECKPOINT_NOT_PLACED = ("This PC hosts the world now, but Connect couldn’t bring the checkpoint in. Check free "
+                         "space, then start it again.")
 # Seconds Start waits for the PC with the newest save to answer its request. A PC holding many stopped
 # worlds' saves gives each its turn in Sharever Network (network_link.HOLD_TURN), so a request may take a
 # few turns to reach it.
@@ -203,15 +208,34 @@ class CrewHosting:
         self.pulling = None    # (world id, 0..1 or None) while the latest save comes from a crew PC
         self.sender = None     # replication.ReplicaSender: what this PC shared as host
         self.known = {}        # world id -> {"latest": newest save sharever.app lists or None, "host": name}
+        # world id -> the crew checkpoint sharever.app lists (crew_checkpoints.read), set by Clear and start here
+        # only while sharever.app takes checkpoints (2.14): that start may continue from the checkpoint kept here.
+        self.checkpoint_info = {}
         self.failed = {}       # world id -> the last pull's error text, until the next try
         self.waiting = {}      # world id -> "Waiting for Gaming PC to finish saving…" while a claim waits (2.12)
         self.reports = None    # save_reports.SaveReports: tells sharever.app this PC has a verified copy
         self.cancelled = set()  # world ids whose copy or Start the player cancelled (cleared when it ends)
         self.log = None        # handover_log.HandoverLog: each step of a pull, for the Save handover panel
+        self.on_wait = None    # callable(world id, text or None) on the UI thread: a claim waits for a final save
 
     @property
     def can_pull(self):
         return self.transport is not None and self.spawn is not None and self.folder is not None
+
+    def _pause(self, world_id, seconds):
+        """Wait ``seconds`` between two claims (on a worker thread), ending early once the player cancels."""
+        for _ in range(max(1, int(seconds))):
+            if str(world_id).lower() in self.cancelled:
+                return
+            self.sleep(1)
+
+    def _waited(self, world_id, text):
+        hook = self.on_wait
+        if callable(hook):
+            try:
+                hook(str(world_id).lower(), text)
+            except Exception:   # noqa: BLE001  a card never stops a start
+                log.exception("The wait for a final save couldn’t be shown")
 
     def _note(self, world_id, step, detail="", **extra):
         log_ = self.log
@@ -456,6 +480,8 @@ class CrewHosting:
         reports = self.reports
         if reports is None or not latest or not latest.get("snapshotId"):
             return False
+        if self._is_checkpoint(world_id, latest.get("sha256")):
+            return False   # 2.14: a checkpoint is never a crew copy; sharever.app answers such a report 404
         try:
             return reports.crew_copy(world_id, latest, latest["snapshotId"])
         except Exception:   # noqa: BLE001
@@ -515,6 +541,68 @@ class CrewHosting:
             return finder(world_id, sha256)
         except Exception:   # noqa: BLE001
             return None
+
+    def _is_checkpoint(self, world_id, sha256):
+        """The crew checkpoint kept here (replication.ReplicaStore.checkpoint, whatever its age) when it is the
+        package with ``sha256``, else None."""
+        finder = getattr(self.store, "checkpoint", None)
+        if not callable(finder) or not sha256:
+            return None
+        try:
+            held = finder(world_id, any_age=True)
+        except (ValueError, TypeError, OSError):
+            return None
+        return held if held is not None and held["sha256"] == str(sha256).lower() else None
+
+    def use_checkpoint(self, world_id, info):
+        """Clear and start here may continue from the crew checkpoint sharever.app lists (``info`` from
+        crew_checkpoints.read), when this PC holds it; None forgets it."""
+        if info:
+            self.checkpoint_info[str(world_id).lower()] = dict(info)
+        else:
+            self.checkpoint_info.pop(str(world_id).lower(), None)
+
+    def newer_checkpoint(self, world_id, picked):
+        """The crew checkpoint kept here to continue from instead of ``picked`` ((path, sha256, size) or None): only
+        one sharever.app lists (no newer one than it knows) that is newer than ``picked`` and than this PC's last
+        final save. None otherwise, and always while sharever.app doesn't take checkpoints."""
+        info = self.checkpoint_info.get(str(world_id).lower())
+        finder = getattr(self.store, "checkpoint", None)
+        if not info or not callable(finder):
+            return None
+        try:
+            held = finder(world_id)
+        except (ValueError, TypeError):
+            return None
+        if held is None or held["seq"] > info["seq"]:
+            return None
+        if held["seq"] == info["seq"] and info.get("sizeBytes") not in (None, held["size"]):
+            return None   # the same number, another package: not the checkpoint sharever.app lists
+        # sharever.app says which package it is (sha256, hostEpoch; both optional): a stale checkpoint kept here
+        # (another package, a lower seq, an older epoch) is never offered. Without them, as before.
+        named, epoch = info.get("sha256"), info.get("hostEpoch")
+        if named is not None and held["sha256"] != named:
+            return None
+        if epoch is not None and held["hostEpoch"] != epoch:
+            return None
+        if (named is not None or epoch is not None) and held["seq"] != info["seq"]:
+            return None
+        rank = (0, 0)
+        if picked is not None:
+            rank = None
+            sha = str(picked[1] or "").lower()
+            for item in self.store.copies(world_id):
+                if item["sha256"] == sha:
+                    rank = (item["hostEpoch"], item["seq"])
+                    break
+            mine = (getattr(self.sender, "latest", None) or {}).get(str(world_id).lower()) or {}
+            packed = (getattr(self.sender, "packed", None) or {}).get(str(world_id).lower())
+            if rank is None and mine.get("sha256") == sha and packed:
+                rank = tuple(packed)
+        if rank is None or (held["hostEpoch"], held["seq"]) <= rank:
+            return None
+        log.info("Start here: continuing from the crew checkpoint on this PC, newer than its last final save")
+        return held
 
     def _target(self, world_id, latest=None):
         """The SHA-256 of the world's latest save as sharever.app names it, or None when unknown."""
@@ -615,6 +703,10 @@ class CrewHosting:
                     package = world_handoff.read_package(path, sha256=sha, size=size)
                     if package.world_id != str(uuid.UUID(world_id)):
                         raise world_handoff.HandoffError("This copy belongs to a different world.")
+                    epoch = (latest or {}).get("hostEpoch")
+                    if isinstance(epoch, int) and package.host_epoch != epoch:
+                        raise world_handoff.HandoffError("This copy isn’t the world’s newest save. Nothing was "
+                                                         "changed.")
                     try:
                         engine.import_handover(install, package, latest=True)
                     except StaleHandoff:
@@ -664,6 +756,9 @@ class CrewHosting:
         that hosted it last is online now (sharever.app's hostOnline), None when unknown."""
         self.known[str(world_id).lower()] = {"latest": latest, "host": host, "saved": saved, "online": online,
                                              "checked": self.now()}
+        reports = getattr(self, "reports", None)
+        if isinstance(latest, dict) and isinstance(latest.get("hostEpoch"), int) and reports is not None:
+            reports.epoch_now(world_id, latest["hostEpoch"])   # reports from before the newest save's host go
 
     def online(self, world_id):
         """sharever.app's hostOnline for the PC with the newest save, only while it is fresh (ONLINE_FRESH);
@@ -736,6 +831,49 @@ class CrewHosting:
             return f"Newer save on {where}" + (f" ({when})" if when else "") + ": not here yet"
         when = saved_ago(copy.get("savedAt"), now) if copy else ""
         return f"Your copy is from {when}" if when else "No copy on this PC yet"
+
+    def card_status(self, world_id, now=None, running_on=None):
+        """Where the world's save is, in one short line for its Worlds card, or "" when crew hosting isn't on.
+        Only a status: the card's line opens nothing (the owner, build12); the world page shows the saves.
+
+        "Latest save is on this PC · 5 days ago", "Saved here 5 days ago · newer save on Anna’s PC",
+        "Latest save is on Anna’s PC", "No copy on this PC yet". ``running_on`` is the PC the world runs on
+        now when that isn't this one: its newest save is there."""
+        if not self.available:
+            return ""
+        world_id = str(world_id).lower()
+        if world_id in self.waiting:
+            return self.waiting[world_id]
+        pulling = self.pulling
+        if pulling and str(pulling[0]).lower() == world_id:
+            return self.status(world_id, now)   # "Newer save on …: getting it… 45%"
+        copy = self.copy_for(world_id)
+        mine = saved_ago(copy.get("savedAt"), now) if copy else ""
+        if self.hosts(world_id) and running_on is None:
+            sender = self.sender
+            pending = getattr(sender, "final_pending", None)
+            if callable(pending) and pending(world_id):
+                return "Saving the final copy…"
+            latest = sender.latest.get(world_id) if sender is not None else None
+            when = saved_ago(latest["savedAt"], now) if latest else mine
+            if not latest and not copy:
+                return "Not saved yet"
+            return "Latest save is on this PC" + (f" · {when}" if when else "")
+        known = self.known.get(world_id)
+        where = pc_words(running_on if running_on is not None else (known or {}).get("host"), "another crew PC")
+        if running_on is not None:
+            return f"Saved here {mine} · newer save on {where}" if mine else f"Latest save is on {where}"
+        if known is not None:
+            latest = known.get("latest")
+            if latest is None:
+                if copy and copy.get("savedAt"):
+                    return f"Latest save is on this PC · {mine}"
+                return f"Latest save is on {where}" if known.get("saved") else "Not saved yet"
+            when = saved_ago(latest.get("savedAt"), now)
+            if self.has_save(world_id, latest.get("sha256")):
+                return "Latest save is on this PC" + (f" · {when}" if when else "")
+            return f"Saved here {mine} · newer save on {where}" if mine else f"Latest save is on {where}"
+        return f"Saved here {mine}" if mine else "No copy on this PC yet"
 
     def _host_status(self, world_id, now):
         sender = self.sender
@@ -829,9 +967,17 @@ class CrewHosting:
             self.pulling = None
             self.cancelled.discard(str(world_id).lower())
             self.waiting.pop(str(world_id).lower(), None)
+            self.use_checkpoint(world_id, None)   # listed for this one Clear and start here, never a later start
             callback(epoch, error, code)
 
         def chosen():
+            picked = chosen_save()
+            checkpoint = self.newer_checkpoint(world_id, picked) if continue_from_last else None
+            if checkpoint is not None:
+                return checkpoint["path"], checkpoint["sha256"], checkpoint["size"]
+            return picked
+
+        def chosen_save():
             """(path, sha256, size) of the save to bring in: the latest one when this PC has it (its own
             package as former host, or a crew copy), else the newest crew copy."""
             sha = target[0]
@@ -842,6 +988,9 @@ class CrewHosting:
             own = self._own_package(world_id, sha) if sha else None
             if own is not None:
                 return own, sha, mine["sizeBytes"]
+            named = self._is_checkpoint(world_id, sha)
+            if named is not None:   # 2.14: a start from the checkpoint made it the world's latest save
+                return named["path"], named["sha256"], named["size"]
             if item is None:
                 return None
             return item["path"], item["sha256"], item["size"]
@@ -866,6 +1015,10 @@ class CrewHosting:
             if package.world_id != str(uuid.UUID(world_id)):
                 raise world_handoff.HandoffError("This copy belongs to a different world.")
             is_latest = bool(target[0]) and package.sha256 == target[0]
+            if package.kind == "checkpoint":
+                # 2.14: checked, not brought in yet. sharever.app decides first (holds names it), so a refused
+                # claim leaves this PC's files and records exactly as they were; place() brings it in after a yes.
+                return package
             if not is_latest and self._own_package(world_id, package.sha256) is not None:
                 return package   # this PC's own save, not (yet) named the latest: sharever.app decides first
             try:
@@ -913,9 +1066,11 @@ class CrewHosting:
                     return
                 if self.now() - since < FINAL_SAVE_WAIT and self.spawn is not None:
                     self.waiting[str(world_id).lower()] = error
-                    self.spawn(lambda: self.sleep(FINAL_SAVE_RETRY),
-                               lambda *_: brought_in(claim_state["package"], None))
+                    self._waited(world_id, error)
+                    self.spawn(lambda: self._pause(world_id, FINAL_SAVE_RETRY), again)
                     return
+            if claim_state["since"] is not None:
+                self._waited(world_id, None)
             self.waiting.pop(str(world_id).lower(), None)
             if code == "needs_latest_save" and latest is not None and latest.get("sha256"):
                 target[0] = str(latest["sha256"]).lower()
@@ -934,7 +1089,61 @@ class CrewHosting:
                          "Your copy isn’t the world’s newest save, and Connect can’t fetch saves from your crew on "
                          "this PC right now. Start it on the PC that hosted it last, or try again after "
                          "restarting Connect.")
+            if not error and not code and getattr(claim_state["package"], "kind", None) == "checkpoint":
+                place(epoch)   # sharever.app said yes: only now does the checkpoint become this PC's save
+                return
             finish(epoch, error, code)
+
+        def place(epoch):
+            """Bring the claimed checkpoint in (a worker), then end the Start."""
+            package = claim_state["package"]
+
+            def work():
+                from .server_preparation import lock_policy
+
+                def waiting(text):
+                    self.waiting[str(world_id).lower()] = text
+
+                try:
+                    with lock_policy("bringing in the save", wait=True, report=waiting):
+                        try:
+                            engine.import_handover(install, package, latest=True)
+                        except StaleHandoff:
+                            pass   # this PC already holds the same or a newer save of it
+                finally:
+                    self.waiting.pop(str(world_id).lower(), None)
+
+            def placed(_, failure):
+                if failure is not None:
+                    log.warning("Start here: the checkpoint couldn’t be brought in (%s)", type(failure).__name__)
+                    finish(None, CHECKPOINT_NOT_PLACED, "copy")
+                    return
+                forget = getattr(self.store, "forget_checkpoint", None)
+                if callable(forget):
+                    try:
+                        forget(world_id)   # it is this PC's save of the world now, never a checkpoint again
+                    except Exception:   # noqa: BLE001
+                        log.exception("The used checkpoint couldn’t be removed")
+                # sharever.app made it the world's latest save but lists it (worlds/snapshots) only once its new
+                # host reports it: an ordinary final save report, never kind "checkpoint".
+                reports = self.reports
+                if reports is not None:
+                    try:
+                        reports.source(world_id, {"sha256": package.sha256, "sizeBytes": package.size,
+                                                  "hostEpoch": epoch, "savedAt": package.created_at},
+                                       final=True, seq=package.seq)
+                    except Exception:   # noqa: BLE001
+                        log.exception("The save this PC started from couldn’t be reported")
+                finish(epoch, None, None)
+
+            if not self.submit(work, placed):
+                finish(None, CHECKPOINT_NOT_PLACED, "copy")
+
+        def again(*_):
+            if str(world_id).lower() in self.cancelled:   # cancelled during the pause: no further claim
+                claimed(None, CANCELLED, "final_save_pending")
+                return
+            brought_in(claim_state["package"], None)
 
         def brought_in(package, error):
             if error is not None:
@@ -946,7 +1155,7 @@ class CrewHosting:
             # 2.12: the save verified in place goes with the claim, so sharever.app needn't guess
             holds = {"sha256": package.sha256, "sizeBytes": package.size} if package is not None else None
             if not self.social.claim_host(world_id, continue_from_last, claimed, holds=holds):
-                finish(None, "Link this PC to your Sharever account first.", "unlinked")
+                finish(None, "Sign in to your Sharever account first.", "unlinked")
 
         def start():
             if engine.run is not None:
@@ -959,7 +1168,8 @@ class CrewHosting:
             return True
 
         if (latest is not None and latest.get("sha256") and not continue_from_last and self.can_pull
-                and not self.has_save(world_id, latest["sha256"])):
+                and not self.has_save(world_id, latest["sha256"])
+                and self._is_checkpoint(world_id, latest["sha256"]) is None):
             pull(latest)   # the newest save first: Start never brings in an older copy
             return True
         return start()

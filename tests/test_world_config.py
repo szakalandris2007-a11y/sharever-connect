@@ -85,7 +85,7 @@ class SharedInstallTests(unittest.TestCase):
 
     def test_studio_start_without_its_copy_is_refused_and_changes_nothing(self):
         self.configs.activate(local_owner(LOCAL_A))
-        with self.assertRaisesRegex(PrepareError, "Apply this Studio revision again"):
+        with self.assertRaisesRegex(PrepareError, "aren’t on this PC yet"):
             self.configs.activate(STUDIO)
         self.assertEqual(self.settings.read_bytes(), LEGACY)
         self.assertEqual(self.configs.owner(), local_owner(LOCAL_A))

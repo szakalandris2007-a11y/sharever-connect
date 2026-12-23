@@ -2,9 +2,10 @@
 # whole Python suite offscreen, and netd's Go tests. It builds and publishes nothing; it needs no secrets.
 name: Release gate
 
+# The ui/* branches and pull requests run it inside ci.yml; here it guards main. Never on a tag.
 on:
   push:
-  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

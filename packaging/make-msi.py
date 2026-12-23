@@ -11,6 +11,7 @@ Link with: light -ext WixUIExtension -ext WixUtilExtension -cultures:en-us
 """
 
 from pathlib import Path
+import shutil
 import sys
 import uuid
 import xml.etree.ElementTree as ET
@@ -37,6 +38,16 @@ def node(parent, tag, text=None, **attrs):
 
 def stable_id(prefix, key):
     return prefix + uuid.uuid5(identity, key).hex
+
+
+def bundle_licenses(folder):
+    """Every installer carries Connect's own LICENSE and NOTICE and the third-party license texts (21 Dec: it
+    was a manual copy before, easy to skip). Settings > About > Open-source licenses opens the folder."""
+    shutil.copytree(ROOT / "packaging" / "Third-party licenses", folder / "Third-party licenses", dirs_exist_ok=True)
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copyfile(ROOT / name, folder / "Third-party licenses" / f"Sharever-Connect-{name}.txt")
+    if any(folder.rglob("wintun.dll")):   # the Wintun driver isn't part of Connect; if it ever ships, so does its license
+        assert any((folder / "Third-party licenses").glob("Wintun*")), "add Wintun's license to Third-party licenses"
 
 
 root = ET.Element(f"{{{namespace}}}Wix")
@@ -108,6 +119,7 @@ target = node(product, "Directory", Id="TARGETDIR", Name="SourceDir")
 local = node(target, "Directory", Id="LocalAppDataFolder")
 install = node(local, "Directory", Id="INSTALLFOLDER", Name="Sharever Connect")
 program_menu = node(target, "Directory", Id="ProgramMenuFolder")
+desktop = node(target, "Directory", Id="DesktopFolder", Name="Desktop")
 feature = node(product, "Feature", Id="Connect", Title="Sharever Connect", Level="1")
 
 
@@ -138,12 +150,19 @@ def add_payload(path, directory):
 assert (payload / "Sharever Connect.exe").is_file()
 assert (payload / "network" / "sharever-netd.exe").is_file(), "copy sharever-netd.exe (serve mode) to network\\"
 assert (art / "banner.bmp").is_file() and (art / "dialog.bmp").is_file(), "run scripts/make_installer_art.py"
+bundle_licenses(payload)
 add_payload(payload, install)
 shortcut = component(program_menu, "shortcut")
 link = node(shortcut, "Shortcut", Id="ConnectShortcut", Name="Sharever Connect",
             Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
 # The same AppUserModelID Connect sets for itself (app_identity.py): notifications show its name and icon.
 node(link, "ShortcutProperty", Key="System.AppUserModel.ID", Value="Sharever.Connect")
+# build13 (the owner: an icon on the desktop, like other apps). Its own component with a GUID made from a fixed
+# key: an upgrade (MajorUpgrade) replaces it instead of adding a second one, and uninstalling removes it.
+on_desktop = component(desktop, "desktop-shortcut")
+desk_link = node(on_desktop, "Shortcut", Id="ConnectDesktopShortcut", Name="Sharever Connect",
+                 Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
+node(desk_link, "ShortcutProperty", Key="System.AppUserModel.ID", Value="Sharever.Connect")
 
 # Uninstalling from Windows Settings also works when Connect itself can't start: Windows Installer
 # removes Connect's sign-in, settings, logs and Sharever Network's key, and the registry entries

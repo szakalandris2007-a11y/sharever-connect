@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "as_of": "2026-12-23",
+  "games": [
+    {"title": "ARK worlds (Steam) on your own PCs", "status": "available", "icon": "game", "short": "ARK worlds on your PCs"},
+    {"title": "Minecraft", "line": "", "status": "candidate", "icon": "layers"},
+    {"title": "Valheim", "line": "", "status": "candidate", "icon": "shield"},
+    {"title": "Palworld", "line": "", "status": "candidate", "icon": "paw"},
+    {"title": "Terraria", "line": "", "status": "candidate", "icon": "leaf"},
+    {"title": "Any LAN game together", "line": "Virtual LAN for co-op games", "status": "planned", "icon": "globe", "short": "Any LAN game"}
+  ],
+  "features": [
+    {"title": "Friends join, no port forwarding", "status": "available", "short": "Join without port forwarding", "icon": "link"},
+    {"title": "Worlds, friends and crews, all in one app", "status": "available", "short": "Worlds, friends, crews", "icon": "layers"},
+    {"title": "Sign in with email or Google, right in the app", "status": "available", "short": "Email or Google sign-in", "icon": "user"},
+    {"title": "Your crew carries a world on from the latest save", "status": "available", "short": "Crews carry a world on", "icon": "users"},
+    {"title": "Workshop mod search and per-mod settings", "status": "available", "short": "Workshop mod search", "icon": "puzzle"},
+    {"title": "Settings profiles and import (ZIP or INI)", "status": "available", "short": "Settings profiles", "icon": "gear"},
+    {"title": "Saves, backups and Recently deleted", "status": "available", "short": "Saves and backups", "icon": "save"},
+    {"title": "Appear offline", "status": "available", "short": "Appear offline", "icon": "moon"},
+    {"title": "Quick help in the app, with an AI helper", "status": "available", "short": "Help with an AI helper", "icon": "help"},
+    {"title": "Send a problem report from the app", "status": "available", "short": "Problem reports", "icon": "bug"},
+    {"title": "Open source (GPL-3.0)", "status": "available", "short": "Open source", "icon": "code"},
+    {"title": "A Mods page with mod lists you can share and follow", "line": "", "status": "available", "icon": "puzzle", "short": "Shared mod lists"},
+    {"title": "Your newest save goes back to your crew before you leave", "line": "", "status": "next", "icon": "save", "short": "Save goes back first"},
+    {"title": "Mod downloads show progress and time left", "line": "", "status": "next", "icon": "puzzle", "short": "Mod download progress"},
+    {"title": "ARK from the Epic Games Store", "line": "", "status": "planned", "icon": "game", "short": "ARK from Epic Games"},
+    {"title": "Easy settings for more mods, added over time", "line": "", "status": "planned", "icon": "wrench", "short": "Settings for more mods"},
+    {"title": "Send your own files to friends, PC to PC (whole worlds too)", "line": "", "status": "planned", "icon": "share", "short": "Send files PC to PC"}
+  ],
+  "community": [
+    {"title": "Suggestions", "line": "Tell me on Discord (uborka.a) what Sharever should do next.", "status": "available", "icon": "chat", "short": "Suggestions on Discord"},
+    {"title": "A Sharever Discord server", "line": "A place to talk with me and other players.", "status": "planned", "icon": "discord", "short": "Sharever Discord server"},
+    {"title": "Vote for the next games, in the app", "line": "One vote per game, right on this card.", "status": "available", "icon": "star", "short": "Vote for the next games"}
+  ],
+  "headings": {
+    "available": "Works today",
+    "candidates": "Next, by your vote: Minecraft, Valheim, Palworld, Terraria, with their own servers and mods",
+    "short": "Vote for the next game"
+  },
+  "footers": {
+    "games": "No vote buttons here right now? Tell me on Discord (uborka.a) which game you'd pick."
+  }
+}

@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 from itertools import islice
 
-from .ark_studio_config import CatalogVersionMismatch
+from .ark_studio_config import CatalogVersionMismatch, SettingsRefused
 from .command_execution import Lease, Outcome, parse_payload
 from .command_journal import Claim
 from .device_protocol import ProtocolError, timestamp
@@ -199,6 +199,8 @@ class CommandWorker:
         except CatalogVersionMismatch:
             invalid = ("This world uses settings this version of Connect doesn’t know yet. Update Connect in "
                        "Settings, then try again.")
+        except SettingsRefused as refused:
+            invalid = str(refused)   # the world's own lines, named plainly so its owner can fix them
         except (PrepareError, ValueError, TypeError, RecursionError):
             invalid = ("Connect didn’t understand that request from sharever.app. Update Connect in Settings, then "
                        "try again.")
@@ -250,7 +252,7 @@ class CommandWorker:
         if work.lease.is_set() or work.begun:
             return
         if self.journal.blocker(work.device, work.claim.scope):
-            self.complete(work, Outcome("rejected", "This world moved to a newer host or revision."))
+            self.complete(work, Outcome("rejected", "This world moved to a newer host or newer settings."))
             return
         if not self.journal.begun(work.device, work.claim.command_id, time.time()):
             raise sqlite3.DatabaseError("Connect couldn’t record the request before running it. Nothing was "

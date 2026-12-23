@@ -166,7 +166,7 @@ class ReadyToHost(QObject):
                 self._copy(world_id, latest)
 
         if not social.call("worlds/snapshots", {"worldId": world_id}, listed, "check this world’s saves"):
-            self._fail(world_id, LATEST, "Link this PC to your Sharever account first.")
+            self._fail(world_id, LATEST, "Sign in to your Sharever account first.")
             return True
         self._ensure_timer()
         return True

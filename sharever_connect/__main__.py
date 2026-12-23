@@ -6,12 +6,15 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from . import SITE_ORIGIN, app_identity
+from .account_auth import AuthClient
 from .assistant import AssistantClient
 from .command_qt import CommandJobs
-from .components import ASSETS, StrayWindowGuard, apply_theme, dialog
+from . import closing, crash_guard
+from .components import ASSETS, apply_theme, dialog, install_guard
 from .device_qt import DeviceQt
 from .device_session import DeviceSession
 from .device_store import CredentialStore
+from .install_id import load_or_create as load_install_id
 from . import event_log
 from .hosting_panel import HostingJobs
 from .local import Diagnostics, Event, Paths, PreferencesStore
@@ -85,15 +88,30 @@ def handover_transport(hosting):
     return HandoverTransport(hosting.network) if HandoverTransport.available(NetworkSupervisor) else None
 
 
+def log_phases(marks):
+    """One line: each phase of the start in ms, and the time since the process started at its end."""
+    import logging
+    parts, last = [], 0
+    for name, at in marks:
+        parts.append(f"{name} {at - last}")
+        last = at
+    logging.getLogger("sharever_connect.launch").info(
+        "startup phases in ms: %s; window shown at %d ms (code U01)", ", ".join(parts), last)
+
+
 def main():
+    from .launch import process_age_ms
+    # Where the start's time goes (code U01, beside U00's ui_usable): build11 took 550 ms longer than build9
+    # before the window could show, and only the installed app with real data can say where.
+    marks = [("imports", process_age_ms())]
     set_windows_identity()
     app = QApplication(sys.argv)
     app.setApplicationName("Sharever Connect")
     app.setWindowIcon(QIcon(str(ASSETS / "sharever.ico")))
     app.setQuitOnLastWindowClosed(False)
     apply_theme(app)
-    guard = StrayWindowGuard(app)   # no part of a page ever flashes as a window of its own (0.4.8)
-    app.installEventFilter(guard)
+    install_guard(app)   # no part of a page flashes as a window of its own (0.4.8); no label widens a page
+    marks.append(("qt", process_age_ms()))
 
     paths = Paths.for_user()
     instance = open_instance(paths)
@@ -109,6 +127,7 @@ def main():
     try:
         diagnostics = Diagnostics(paths.logs / "connect.jsonl")
         event_log.install(paths.logs)   # the structured log support can read (events.jsonl)
+        crash_guard.install(paths.logs)   # an error in one part is logged and shown calmly; Connect keeps running
     except OSError:
         instance.close()
         splash.close()
@@ -117,7 +136,9 @@ def main():
         return 1
 
     network = DeviceQt(app)
-    device = DeviceSession(CredentialStore(paths.state / "device-v2.dpapi"), network, network.after)
+    network.warm_up()   # the handshake runs while the window is built; the first heartbeat reuses it
+    device = DeviceSession(CredentialStore(paths.state / "device-v2.dpapi"), network, network.after,
+                           install_id=load_install_id(paths.state))
     preparation = PreparationJobs(paths, app)
     preferences = PreferencesStore(paths.state / "preferences.json")
     hosting = HostingJobs(paths, preparation, app, diagnostics=diagnostics, preferences=preferences.load,
@@ -134,21 +155,33 @@ def main():
     social = SocialModel(SocialClient(SITE_ORIGIN, device.network_token), device, app,
                          unauthorized=device.check_now, attempts=paths.state / "claims.json")
     commands = None
+    marks.append(("services", process_age_ms()))
     try:
         window = MainWindow(preferences, diagnostics,
-                            device_session=device, preparation=preparation, hosting=hosting, social=social)
+                            device_session=device, preparation=preparation, hosting=hosting, social=social,
+                            signin_auth=AuthClient())
+        marks.append(("window", process_age_ms()))
+        window.keep_opening_size_as_minimum()
         commands = CommandJobs(paths.state / "commands-v2.sqlite3", device, hosting, preparation, window,
                                transport=handover_transport(hosting))
         preparation.can_prepare = lambda: hosting.active() is False and not commands.reserving_host()
         hosting.start_stopper = commands.stop_start
+        # Windows shutting down, restarting or signing out: Save and stop the running world first.
+        from . import session_end
+        session_saver = session_end.install(app, window, hosting)  # noqa: F841 - kept alive while Connect runs
         instance.activate.connect(window.restore_window)
+        crash_guard.GUARD.notify = lambda title, body: window.toasts.show(
+            title, body, "warning", ("Report a problem", window.report_problem))
         diagnostics.record(Event.STARTED)
         device.start()
+        window.check_signin()   # no key for this PC: Sign in instead of Home, decided before the window shows
         # The window shows once it has laid out, painted and heard back about this PC's link (or after
         # 1.5 s), then fades in over the splash.
         reveal = Reveal(window, splash, settled=lambda: device.connection.state.name != "LOST"
                         and not device.parity_pending())
         reveal.start()
+        marks.append(("shown", process_age_ms()))
+        log_phases(marks)
         # No sleep while a world starts or runs here (the screen may still turn off), and a calm note after
         # a resume instead of a start that waits on silently (0.4.8).
         from .keep_awake import KeepAwake, LidControl, LidWhileHosting, modern_standby, on_battery, wants_awake, watch
@@ -211,6 +244,9 @@ def main():
                 window.toasts.show("Continuing the server download", "It stopped while this PC was asleep. "
                                    "Steam continues where it left off.", "info")
             keep_awake()
+            mods = getattr(window.ctx, "client_mods", None)
+            if mods is not None:
+                mods.catch_up(0)   # worlds may have changed while this PC slept: read their mods again
             minutes = max(1, round(seconds / 60))
             window.toasts.show("This PC was asleep", f"For about {minutes} min. Connect reconnected to "
                                "sharever.app and is checking your world.", "info")
@@ -223,14 +259,14 @@ def main():
         app.aboutToQuit.connect(lid.release)
         return app.exec()
     finally:
+        # The same order however the quit came (tray, installer, Windows signing out). hosting waits for a save
+        # that is under way; the lock goes near the end, so a new Connect never meets this one's save.
+        parts = [("social", social.close), ("the device session", device.close), ("hosting", hosting.close),
+                 ("preparation", preparation.close), ("the instance lock", instance.close),
+                 ("diagnostics", diagnostics.close)]
         if commands is not None:
-            commands.close()
-        social.close()
-        device.close()
-        hosting.close()
-        preparation.close()
-        instance.close()
-        diagnostics.close()
+            parts.insert(0, ("commands", commands.close))
+        closing.close_down(app, parts)
 
 
 if __name__ == "__main__":

@@ -62,7 +62,7 @@ class F1StoppedOnlyWithTheFinalSaveTests(unittest.TestCase):
     def play_then_stop(self):
         self.sender.tick(evidence(True, "PLAYING"))           # final8: nothing is packed during play
         write_saves(self.world, b"final")                     # Save and stop: ARK's last save
-        world_saves.take(self.world, "manual")
+        world_saves.take(self.world, "pre-stop")              # what ArkHosting keeps at Save and stop
         self.engine.run = None
 
     def test_a_restart_before_the_final_save_is_packed_still_says_stopping(self):
@@ -418,17 +418,28 @@ class DesignTests(unittest.TestCase):
         self.assertIsNotNone(Collapsible)
 
     def test_d11_wide_windows_keep_a_readable_column_and_cards_never_stretch(self):
-        from sharever_connect.pages import MAX_CONTENT, PAGE_SIDE, page
+        # Round 2: a page's content is one column of at most 1180 px, centred in a wide window. 20 Dec (the owner:
+        # maximized, the app looked narrow): past 1500 px the reading column grows by three quarters of each
+        # pixel, and never past READING_MAX, so cards still never stretch across a 4K window.
+        from sharever_connect.pages import CONTENT_COLUMN, PAGE_SIDE, READING_MAX, page
+        self.assertEqual(CONTENT_COLUMN, 1180)
+        self.assertEqual(READING_MAX, 1640)
         widget, layout = page()
         self.addCleanup(widget.deleteLater)
         widget.resize(2400, 900)
         widget.show()
         self.app.processEvents()
         margins = layout.contentsMargins()
-        self.assertEqual(widget.width() - margins.left() - margins.right(), MAX_CONTENT)
+        self.assertEqual((margins.left(), margins.right()), (380, 380))   # a 1640 px column, centred
+        widget.resize(1180 + 2 * PAGE_SIDE, 900)
+        self.app.processEvents()
+        self.assertEqual(layout.contentsMargins().left(), PAGE_SIDE)
         widget.resize(900, 900)
         self.app.processEvents()
         self.assertEqual(layout.contentsMargins().left(), PAGE_SIDE)
+        widget.resize(3840, 900)
+        self.app.processEvents()
+        self.assertEqual(layout.contentsMargins().left(), (3840 - READING_MAX) // 2)
         import sharever_connect.views.home as home
         self.assertIn("layout.addStretch(1)", Path(home.__file__).read_text(encoding="utf-8"))
 

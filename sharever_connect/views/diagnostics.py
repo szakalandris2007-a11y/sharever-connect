@@ -6,14 +6,18 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+import threading
+
+import shiboken6
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog, QGridLayout, QHBoxLayout, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .. import event_log
-from ..components import TONES, card, button, label
+from ..components import TONES, Collapsible, IconTile, card, button, icon, label
 from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
+from ..frame_clock import when_idle
 from ..pages import header, page
 from ..server_preparation import MIN_FREE, windows_supported
 from .state import size_text
@@ -30,7 +34,7 @@ EVENTS = {
     "device_waiting": "Waiting for this PC to be approved",
     "device_connected": "This PC connected to Sharever",
     "device_connection_lost": "Connection to Sharever lost",
-    "device_reconnect_required": "This PC needs to be linked again",
+    "device_reconnect_required": "This PC needs to sign in again",
     "ark_join": "Opening ARK",
     "ark_launch": "ARK server started",
     "crew_worlds_failed": "Friends’ worlds couldn’t be read",
@@ -40,7 +44,8 @@ EVENTS = {
 NETWORK_WORDS = {"ok": "connected to sharever.app", "network": "couldn’t reach sharever.app",
                  "rate_limited": "sharever.app asked to wait a moment", "not_running": "the world isn’t running",
                  "world_not_running": "the world isn’t running", "not_announced": "announcing this PC again",
-                 "unauthorized": "this PC needs to be linked again", "forbidden": "not allowed for this world",
+                 "key_in_use": "another PC uses this PC’s network identity",
+                 "unauthorized": "this PC needs to sign in again", "forbidden": "not allowed for this world",
                  "server_error": "sharever.app had a problem", "invalid_request": "sharever.app refused a request",
                  "backend": "sharever.app had a problem"}
 RESET_WORDS = {"X10": "done", "X00": "done for one world", "X11": "refused: a world runs here",
@@ -48,12 +53,37 @@ RESET_WORDS = {"X10": "done", "X00": "done for one world", "X11": "refused: a wo
 WARNINGS = {"preferences_read_failed", "preferences_write_failed", "web_open_failed", "host_status_unavailable",
             "device_connection_lost", "device_reconnect_required"}
 MARKS = {"success": "✓", "warning": "!", "error": "×", "neutral": "i"}   # neutral: information, not a check
+# On screen the marks are the app's own icons (redesign phase 6), drawn the same on every PC and font; the text
+# marks above stay for the copied report.
+MARK_ICONS = {"success": "Check", "warning": "Alert", "error": "Close", "neutral": "Info"}
+
+
+TAIL_BYTES = 64 * 1024   # the newest lines are at the end: only this much of the log is read (it grows to MBs)
+
+
+def tail_lines(path, limit):
+    """The last ``limit`` lines of ``path``, reading only its end (redesign phase 2: Diagnostics read the
+    whole events log, close to 1 MB, on the UI thread on every refresh)."""
+    with open(path, "rb") as source:
+        source.seek(0, 2)
+        size = source.tell()
+        reach = TAIL_BYTES
+        while True:
+            start = max(0, size - reach)
+            source.seek(start)
+            chunk = source.read(size - start)
+            lines = chunk.split(b"\n")
+            if start > 0:
+                lines = lines[1:]   # the first one is cut off
+            lines = [line for line in lines if line.strip()]
+            if len(lines) >= limit or start == 0:
+                return [line.decode("utf-8", "replace") for line in lines[-limit:]]
+            reach *= 4
 
 
 def recent_events(path, limit=8):
     try:
-        with open(path, encoding="utf-8") as source:
-            lines = deque(source, maxlen=limit)
+        lines = deque(tail_lines(path, limit), maxlen=limit)
     except OSError:
         return []
     events = []
@@ -154,7 +184,10 @@ def network_check(ctx):
     if supervisor is None:
         return "Sharever Network", "Not running now · starts when a world or a save copy needs it", "neutral"
     try:
-        status = supervisor.status() or {}
+        # The last answer, never a wait for netd: this runs on the UI thread at every refresh, and a fold
+        # moving meanwhile stalled for as long as netd took to answer (build14: Diagnostics jumped).
+        read = getattr(supervisor, "status_cached", None) or supervisor.status
+        status = read() or {}
     except Exception:   # noqa: BLE001
         status = {}
     state = getattr(supervisor, "state", None) or (status.get("supervisor") or {}).get("state")
@@ -176,16 +209,55 @@ def network_check(ctx):
     return "Sharever Network", f"Not running now · starts when a world or a save copy needs it{note}", "neutral"
 
 
-def handover_check(ctx):
+def install_root(crew):
+    """The managed ARK install crew hosting uses, or None."""
+    install = getattr(crew, "install", None)
+    try:
+        return install() if callable(install) else None
+    except Exception:   # noqa: BLE001 - a check line never breaks Diagnostics
+        return None
+
+
+def travel_state(root):
+    """((words, tone) or None, travel.LocalLines or None) for the install at ``root``: whether the world's
+    settings matched the last host's after the newest handover, else whether lines live only on this PC. Reads
+    INI files: DiagnosticsView calls it off the UI thread."""
+    from ..travel import ini_check_words, last_ini_check, local_lines, local_lines_words
+    checked = ini_check_words(last_ini_check(root))
+    try:
+        report = local_lines(root)
+    except Exception:   # noqa: BLE001 - an unreadable INI is no reason to lose the other checks
+        report = None
+    if checked is not None and checked[1] == "warning":
+        return checked, report
+    if report is not None and not report.silenced:
+        return (local_lines_words(report), "warning"), report
+    return checked, report
+
+
+def settings_travel(crew):
+    """(words, tone) for whether the world's settings matched the last host's after the newest handover, or
+    None (travel.ini_check; handover safety, 20 Dec)."""
+    root = install_root(crew)
+    if root is None:
+        return None
+    return travel_state(root)[0]
+
+
+_READ = object()
+
+
+def handover_check(ctx, settings=_READ):
     """("Save copies", detail, tone): whether crew saves reach sharever.app and the crew, or None when crew
-    hosting is off."""
+    hosting is off. ``settings``: settings_travel's answer when the caller already has it (the page reads it
+    off the UI thread); read here otherwise."""
     crew = getattr(ctx, "crew", None)
     if crew is None or not getattr(crew, "available", False):
         return None
     from ..handover_log import STEP_WORDS
     log, reports = getattr(crew, "log", None), getattr(crew, "reports", None)
     problem = getattr(reports, "problem", "") if reports is not None else ""
-    if problem:
+    if isinstance(problem, str) and problem:   # words only: anything else is not a problem to show
         return "Save copies", problem, "warning"
     worlds = list(getattr(log, "worlds", {}) or {}) if log is not None else []
     for world_id in reversed(worlds):
@@ -206,15 +278,24 @@ def handover_check(ctx):
     waiting = len(reports.pending()) if reports is not None else 0
     if waiting:
         return "Save copies", f"{waiting} save report{'s' if waiting > 1 else ''} waiting to reach sharever.app",             "neutral"
+    if settings is _READ:
+        settings = settings_travel(crew)
+    if settings is not None and settings[1] == "warning":
+        return "Save copies", settings[0], "warning"
     if worlds:
         last = log.last(worlds[-1])
         when = datetime.fromtimestamp(last["at"]).strftime("%H:%M") if last else ""
         words = STEP_WORDS.get(last["step"], last["step"]) if last else ""
-        return "Save copies", f"Working · {words}" + (f" at {when}" if when else ""), "success"
+        detail = f"Working · {words}" + (f" at {when}" if when else "")
+        return "Save copies", detail + (f"\n{settings[0]}" if settings else ""), "success"
     return "Save copies", "No save copied yet", "neutral"
 
 
 class CheckRow(QWidget):
+    """One check: its mark centred on the title's first line, the title and the detail together at the top
+    (22 Dec: in All checks' two columns a short row stretched to its taller neighbour, and its title and detail
+    drifted apart). ``attach`` puts a widget under the detail (the local-lines actions)."""
+
     def __init__(self):
         super().__init__()
         layout = QHBoxLayout(self)
@@ -222,20 +303,38 @@ class CheckRow(QWidget):
         layout.setSpacing(12)
         self.mark = label("", "body")
         self.mark.setFixedWidth(24)
-        layout.addWidget(self.mark)
-        words = QVBoxLayout()
+        self.mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.mark, 0, Qt.AlignmentFlag.AlignTop)
+        self.words = words = QVBoxLayout()
         words.setSpacing(2)
         self.title = label("", "row-title", wrap=True)
         self.detail = label("", "small", wrap=True)
         words.addWidget(self.title)
         words.addWidget(self.detail)
+        words.addStretch(1)   # any height to spare goes below the words, never between them
         layout.addLayout(words, 1)
+        self.attached = None
+
+    def attach(self, widget):
+        """``widget`` under the detail (moved here from wherever it was), or nothing with None."""
+        if self.attached is widget:
+            return
+        if self.attached is not None and self.attached.parentWidget() is self:
+            self.words.removeWidget(self.attached)
+            self.attached.hide()
+        self.attached = widget
+        if widget is not None:
+            self.words.insertWidget(2, widget)
+            widget.show()
 
     def set(self, title, detail, tone):
         self.title.setText(title)
         self.detail.setText(detail)
-        self.mark.setText(MARKS[tone])
-        self.mark.setStyleSheet(f"color: {TONES[tone]}; font-size: 15px; font-weight: 600;")
+        self.title.ensurePolished()
+        self.mark.setFixedHeight(max(18, self.title.fontMetrics().lineSpacing()))   # on the title's first line
+        self.mark.setPixmap(icon(MARK_ICONS[tone], TONES[tone], 18).pixmap(18, 18))
+        self.mark.setAccessibleName({"success": "OK", "warning": "Needs attention", "error": "Problem",
+                                     "neutral": "Information"}[tone])
         self.setAccessibleName(f"{title}: {detail}")
 
 
@@ -264,56 +363,109 @@ def awake_check(ctx, battery=None):
 
 
 def privacy_check(ctx):
-    """("Private world", ...): the running server's ports answer only Sharever Network (ark_firewall)."""
+    """("Private world", ...): the running server's ports answer only Sharever Network (ark_firewall). "Stop
+    the world and start it again" only while a world runs: the hosting view (``ctx.view``) saying none does
+    wins over a run record still being written (22 Dec)."""
     engine = getattr(getattr(ctx, "hosting", None), "engine", None)
     if engine is None or not hasattr(engine, "protection_ok"):
         return None
-    if getattr(engine, "run", None) is None:
+    view = getattr(ctx, "view", None)
+    if getattr(engine, "run", None) is None or (view is not None and getattr(view, "running", None) is False):
         return ("Private world", PRIVATE_UNKNOWN, "neutral")
     return ("Private world", PRIVATE_OK, "success") if engine.protection_ok is True else (
         "Private world", PRIVATE_BAD, "warning")
+
+
+class _Counted(QObject):
+    done = Signal(object)   # the saves' size, counted on a thread, handed to the UI thread
+
+
+TRAVEL_FRESH_S = 30   # the settings-travel state (INI files) is read again at most this often, or on demand
 
 
 class DiagnosticsView(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
+        self._counter = _Counted(self)
+        self._counted = self._counter.done
+        self._counted.connect(self.storage_counted)
+        self._travel_hand = _Counted(self)
+        self._travel_hand.done.connect(self.travel_read)
         widget, layout = page()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        _, self.summary, actions = header(layout, "Diagnostics", " ")
+        _, self.summary, actions = header(layout, "Diagnostics", " ", eyebrow="Checks and logs")
+        tools = QHBoxLayout()   # what to do with the report: a row of its own, so the title keeps its room
+        tools.setSpacing(10)
         self.copy = button("Copy report", self.copy_report, "secondary", "Copy")
         self.copy.setToolTip("Copies a short report without passwords, keys or file paths")
-        actions.addWidget(self.copy)
+        tools.addWidget(self.copy)
         self.save = button("Save diagnostics", self.save_diagnostics, "secondary", "Download")
         self.save.setToolTip("Saves a zip of Connect’s logs for support. Personal data, passwords and keys are "
                              "removed first.")
-        actions.addWidget(self.save)
+        tools.addWidget(self.save)
         self.get_help = button("Get help", self.open_help, "ghost", "Help")
         self.get_help.setToolTip("Look up what these checks found in Help")
-        actions.addWidget(self.get_help)
+        tools.addWidget(self.get_help)
+        tools.addStretch()
         again = button("Run checks again", lambda: self.checking.start(self.checks_now), "secondary",
                        "Refresh")
         from .refresh_feedback import RefreshFeedback
         self.checking = RefreshFeedback(again, idle="Run checks again", busy="Checking…", done="Checked just now",
                                         code="L02")
         actions.addWidget(again)
+        layout.addLayout(tools)
 
-        checks, checks_layout = card(spacing=0, margins=(0, 4, 0, 4))
+        # build13 feedback: the state first and big, only what needs a look open, the rest folded away.
+        status, status_layout = card(spacing=14, margins=(20, 18, 20, 18))
+        band = QHBoxLayout()
+        band.setSpacing(16)
+        self.status_tile = IconTile("Check", 44, "success")
+        band.addWidget(self.status_tile, 0, Qt.AlignmentFlag.AlignTop)
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        self.headline = label("", "title")
+        self.headline.setObjectName("diagnosticsHeadline")
+        words.addWidget(self.headline)
+        self.summary.setParent(None)
+        words.addWidget(self.summary)
+        band.addLayout(words, 1)
+        status_layout.addLayout(band)
+        self.problem_box = QWidget()
+        problems = QVBoxLayout(self.problem_box)
+        problems.setContentsMargins(0, 0, 0, 0)
+        problems.setSpacing(0)
+        self.problem_rows = [CheckRow() for _ in range(12)]
+        for item in self.problem_rows:
+            problems.addWidget(item)
+        status_layout.addWidget(self.problem_box)
+        from .local_lines import LocalLinesPanel
+        self.local_panel = LocalLinesPanel(ctx, self.problem_box)   # under the Save copies row when it applies
+        self.local_panel.hide()
+        self.local_panel.changed.connect(self.travel_changed)
+        self.status_card = status   # the checks at a glance: Help's "Find out what's wrong" lights this
+        layout.addWidget(status)
+
+        checks = QWidget()
+        checks_layout = QVBoxLayout(checks)
         grid = QGridLayout()
         grid.setSpacing(0)
         self.rows = [CheckRow() for _ in range(12)]
         for index, item in enumerate(self.rows):
-            grid.addWidget(item, index // 2, index % 2)
+            # Top-aligned, never stretched to the taller row beside it: title and detail stay together.
+            grid.addWidget(item, index // 2, index % 2, Qt.AlignmentFlag.AlignTop)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         checks_layout.addLayout(grid)
-        layout.addWidget(checks)
+        self.all_checks = Collapsible("All checks", checks)
+        layout.addWidget(self.all_checks)
 
-        activity, activity_layout = card(spacing=6, margins=(18, 14, 18, 16))
+        activity = QWidget()
+        activity_layout = QVBoxLayout(activity)
+        activity_layout.setSpacing(8)
         top = QHBoxLayout()
-        top.addWidget(label("Recent activity", "group"))
         top.addStretch()
         self.logs = button("Open logs folder", self.open_logs, "link")
         top.addWidget(self.logs)
@@ -321,19 +473,34 @@ class DiagnosticsView(QWidget):
         self.reset.setToolTip("Clears stuck copies, sends and steps of every world and starts Sharever Network "
                               "again. Keeps your pairing, settings, saves, backups, mods and server files.")
         top.addWidget(self.reset)
-        activity_layout.addLayout(top)
         self.events = label("", "mono", wrap=True)
         activity_layout.addWidget(self.events)
-        layout.addWidget(activity)
+        activity_layout.addLayout(top)
+        self.activity = Collapsible("Activity log", activity)
+        layout.addWidget(self.activity)
         layout.addStretch()
         self.results = []
 
         for source in (ctx.hosting, ctx.preparation):
             if source is not None:
-                source.changed.connect(self.refresh)
+                source.changed.connect(self.refresh_soon)
         if ctx.device is not None:
-            ctx.device.changed.connect(lambda *_: self.refresh())
+            ctx.device.changed.connect(self.refresh_soon)
         self.refresh()
+
+    def refresh_soon(self, *_):
+        """A change elsewhere: read the checks again, but not while something moves (a fold opening here, or a
+        page sliding in) and not while the page isn't showing; it reads again when it shows."""
+        if not self.isVisible():
+            self._stale = True
+            return
+        when_idle(("diagnostics", id(self)), lambda: shiboken6.isValid(self) and self.refresh())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_stale", False):
+            self._stale = False
+            self.refresh_soon()
 
     def log_path(self):
         sink = getattr(self.ctx.diagnostics, "sink", None)
@@ -353,6 +520,8 @@ class DiagnosticsView(QWidget):
     def rerun(self):
         if self.ctx.preparation is not None:
             self.ctx.preparation.scan()
+        self._travel = None   # read the INIs again
+        self.local_panel.access = None   # and ask sharever.app again whether the world can keep them
         self.refresh()
 
     def checks(self):
@@ -382,7 +551,7 @@ class DiagnosticsView(QWidget):
             else:
                 results.append(("Server files", f"Found on {prep.jobs.root.anchor.rstrip(chr(92) + '/')} (verified)" if prep.ready else
                                 "Not found on this PC yet", "success" if prep.ready else "neutral"))
-            free = prep.free_bytes()
+            free = prep.free_bytes_shown()
             if free is None:
                 results.append(("Free space", "Couldn’t check the storage drive", "warning"))
             else:
@@ -409,7 +578,7 @@ class DiagnosticsView(QWidget):
         network = network_check(ctx)
         if network is not None:
             results.append(network)
-        handover = handover_check(ctx)
+        handover = handover_check(ctx, settings=self.travel_check()[0])
         if handover is not None:
             results.append(handover)
         storage = self.storage_check()
@@ -424,9 +593,96 @@ class DiagnosticsView(QWidget):
         cached = getattr(self, "_storage", None)
         if cached is not None and now - cached[0] < 60:
             return cached[1]
-        result = storage_line(self.ctx)
-        self._storage = (now, result)
-        return result
+        # Counting the saves walks every backup folder: on a thread, never on the UI thread (it took long
+        # enough with many backups to stall a fold). The last count shows meanwhile, and the row comes back
+        # when the new count is in.
+        self._storage = (now, cached[1] if cached is not None else None)
+        if not getattr(self, "_counting", False):
+            self._counting = True
+            ctx, done = self.ctx, self._counted
+
+            def count():
+                try:
+                    result = storage_line(ctx)
+                except Exception:   # noqa: BLE001 - a size is never worth a broken page
+                    result = None
+                try:
+                    done.emit(result)
+                except RuntimeError:   # the page was closed meanwhile
+                    pass
+            threading.Thread(target=count, name="diagnostics-storage", daemon=True).start()
+        return self._storage[1]
+
+    def storage_counted(self, result):
+        self._counting = False
+        if not shiboken6.isValid(self):
+            return
+        stamp = getattr(self, "_storage", (0.0, None))[0]
+        self._storage = (stamp, result)
+        self.refresh_soon()
+
+    def travel_check(self, now=None):
+        """(settings words or None, travel.LocalLines or None): read on a thread (it opens the applied INIs and
+        hashes their lines), at most every TRAVEL_FRESH_S or when asked again; the last answer meanwhile."""
+        import time
+        now = time.monotonic() if now is None else now
+        cached = getattr(self, "_travel", None)
+        if cached is not None and now - cached[0] < TRAVEL_FRESH_S:
+            return cached[1]
+        last = cached[1] if cached is not None else getattr(self, "_travel_last", (None, None))
+        self._travel = (now, last)
+        root = install_root(getattr(self.ctx, "crew", None))
+        if root is None:
+            self._travel = (now, (None, None))
+            return self._travel[1]
+        if not getattr(self, "_travel_reading", False):
+            self._travel_reading = True
+            done = self._travel_hand.done
+
+            def read():
+                try:
+                    result = travel_state(root)
+                except Exception:   # noqa: BLE001 - a check line never breaks Diagnostics
+                    result = (None, None)
+                try:
+                    done.emit(result)
+                except RuntimeError:   # the page was closed meanwhile
+                    pass
+            threading.Thread(target=read, name="diagnostics-travel", daemon=True).start()
+        return last
+
+    def travel_read(self, result):
+        self._travel_reading = False
+        if not shiboken6.isValid(self):
+            return
+        stamp = getattr(self, "_travel", None)
+        self._travel = (stamp[0] if stamp is not None else 0.0, result)
+        self._travel_last = result
+        self.refresh_soon()
+
+    def travel_changed(self):
+        """Keep with the world or Leave on this PC was chosen: read the lines again."""
+        self._travel = None
+        self.refresh_soon()
+
+    def place_local_panel(self, bad):
+        """The local-lines actions under the problem row that names them, or nowhere."""
+        settings, report = getattr(self, "_travel_last", (None, None))
+        target = None
+        if report is not None and not report.silenced and settings is not None:
+            for row_widget, result in zip(self.problem_rows, bad):
+                if result[0] == "Save copies" and result[1] == settings[0]:
+                    target = row_widget
+                    break
+        for row_widget in self.problem_rows:
+            if row_widget is not target and row_widget.attached is self.local_panel:
+                row_widget.attach(None)
+        if target is None:
+            self.local_panel.hide()
+            return
+        crew = getattr(self.ctx, "crew", None)
+        self.local_panel.show_report(report, install_root(crew), world_name(crew, report.world_id))
+        target.attach(self.local_panel)
 
     def refresh(self, *_):
         self.results = self.checks()
@@ -436,6 +692,25 @@ class DiagnosticsView(QWidget):
         for row_widget in self.rows[len(self.results):]:
             row_widget.hide()
         self.summary.setText(summary_text(self.results))
+        bad = [result for result in self.results if result[2] in ("warning", "error")]
+        self.headline.setText("Everything looks good" if not bad else (
+            "One thing needs a look" if len(bad) == 1 else f"{len(bad)} things need a look"))
+        worst = "error" if any(result[2] == "error" for result in bad) else ("warning" if bad else "success")
+        glyph = {"success": "Check", "warning": "Alert", "error": "Alert"}[worst]
+        if getattr(self, "_status_look", None) != worst:
+            self._status_look = worst
+            self.status_tile.setPixmap(icon(glyph, TONES[worst], 18).pixmap(18, 18))
+        for row_widget, result in zip(self.problem_rows, bad):
+            row_widget.set(*result)
+            row_widget.show()
+        for row_widget in self.problem_rows[len(bad):]:
+            row_widget.hide()
+        self.place_local_panel(bad)
+        self.problem_box.setVisible(bool(bad))
+        # The rows below already name what needs a look; with nothing wrong, say what was checked.
+        checked = sum(1 for result in self.results if result[2] != "neutral")
+        self.summary.setText(f"Connect checked {checked} things on this PC." if not bad else "")
+        self.summary.setVisible(not bad)
         path = self.log_path()
         events = recent_events(path) if path else []
         self.events.setText("\n".join(f"{when}   {text}" for when, text, _ in events) or "No activity recorded yet.")
@@ -504,17 +779,15 @@ class DiagnosticsView(QWidget):
         from .. import save_tools
         crew = getattr(self.ctx, "crew", None)
         if crew is None:
-            self.ctx.toast("Nothing to reset", "Web hosting isn’t set up on this PC.", "info")
+            self.ctx.toast("Nothing to reset", "Hosting isn’t set up on this PC yet.", "info")
             return
         if save_tools.running_here(crew.engine):
-            self.ctx.toast("Can’t reset while a world runs", "A world is running on this PC. Save and stop it "
-                           "first; a reset never stops a server. (code X11)", "warning")
+            self.ctx.toast("Stop your world first", "A reset never stops a running world.", "warning")
             return
-        if not confirm(self.window(), "Reset Connect state?",
-                       "Clears every world’s copies and sends under way, their steps and waiting notes, and starts "
-                       "Sharever Network again. Then Connect reads everything again from sharever.app and from "
-                       "disk.\n\nYour pairing, settings, saves, backups, packages, mods and server files stay "
-                       "as they are.", "Reset"):
+        # build13 feedback: short, friendly words; the details stay in the logs.
+        if not confirm(self.window(), "Reset Connect?",
+                       "Connect clears unfinished copies and restarts its network. Your worlds, saves and settings "
+                       "stay.", "Reset"):
             return
         jobs = getattr(crew, "jobs", None)
         link = getattr(getattr(getattr(crew, "sender", None), "transport", None), "link", None)
@@ -524,7 +797,9 @@ class DiagnosticsView(QWidget):
             self.ctx.diagnostics.record(Event.RESET, code=code)   # Recent activity shows it
         except Exception:   # noqa: BLE001
             pass
-        self.ctx.toast("Reset Connect state", f"{text} (code {code})", "info" if ok else "warning")
+        self.ctx.toast("Connect was reset" if ok else "Reset didn’t finish",
+                       "Everything is fresh again." if ok else "Try again, or send a report from Diagnostics.",
+                       "info" if ok else "warning")
         self.rerun()
 
     def copy_report(self):

@@ -1,0 +1,54 @@
+{
+  "The Island": {
+    "card": "island",
+    "banner": "island"
+  },
+  "The Center": {
+    "card": "center",
+    "banner": "center"
+  },
+  "Ragnarok": {
+    "card": "ragnarok",
+    "banner": "ragnarok"
+  },
+  "Valguero": {
+    "card": "valguero",
+    "banner": "valguero"
+  },
+  "Crystal Isles": {
+    "card": "crystal-isles",
+    "banner": "crystal-isles"
+  },
+  "Lost Island": {
+    "card": "lost-island",
+    "banner": "lost-island"
+  },
+  "Fjordur": {
+    "card": "fjordur",
+    "banner": "fjordur"
+  },
+  "Scorched Earth": {
+    "card": "scorched-earth",
+    "banner": "scorched-earth"
+  },
+  "Aberration": {
+    "card": "aberration",
+    "banner": "aberration"
+  },
+  "Extinction": {
+    "card": "extinction",
+    "banner": "extinction"
+  },
+  "Genesis: Part 1": {
+    "card": "genesis",
+    "banner": "genesis"
+  },
+  "Genesis: Part 2": {
+    "card": "genesis-2",
+    "banner": "genesis-2"
+  },
+  "default": {
+    "card": "ark",
+    "banner": "ark"
+  }
+}

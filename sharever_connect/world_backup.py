@@ -86,6 +86,10 @@ def backup_world(root, world, scope, command_id, cancel, progress):
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
+    # 22 Dec: the mods the host ran the world with, beside the zip (never fails the backup).
+    from .world_saves import installed_mods
+    from . import save_mods
+    save_mods.keep(save_mods.for_backup(destination), installed_mods(world))
     # 0.4.9: each website Backup left a zip for good; keep the newest few per world.
     from .save_storage import prune_backup_zips
     prune_backup_zips(folder)

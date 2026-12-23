@@ -517,6 +517,8 @@ class SupervisorTests(unittest.TestCase):
                     code, out = 200, {"peers": [HOST_PEER]}
                 elif body.get("worldId") == "forbidden":
                     code, out = 403, {"error": "forbidden"}
+                elif body.get("worldId") == "copied":
+                    code, out = 409, {"error": "conflict", "reason": "key_in_use"}
                 else:
                     code, out = 200, {"ok": True}
                 b = json.dumps(out).encode()
@@ -532,6 +534,10 @@ class SupervisorTests(unittest.TestCase):
             with self.assertRaises(BackendError) as cm:
                 hb.leave("forbidden")
             assert cm.exception.code == "forbidden" and cm.exception.status == 403
+            with self.assertRaises(BackendError) as cm:
+                hb.announce("copied", "host", "K" * 43 + "=", [], [7777])
+            assert cm.exception.code == "key_in_use" and cm.exception.status == 409
+            del seen[3:]
             path, auth, body = seen[0]
             assert path == "/api/public/connect/v1/network/announce" and auth == "Device shvd_" + "0" * 64
             assert body["ports"] == []  # guests never send ports
@@ -542,6 +548,93 @@ class SupervisorTests(unittest.TestCase):
         with self.assertRaises(BackendError) as cm:
             HttpBackend("http://127.0.0.1:9", lambda: None).peers(WORLD)
         assert cm.exception.code == "unauthorized"
+
+
+class AnnounceAnswers(FakeBackend):
+    """A fake sharever.app whose announce answers come from a list (then ok)."""
+
+    def __init__(self, answers, **kw):
+        super().__init__(**kw)
+        self.answers = list(answers)
+
+    def announce(self, world_id, role, public_key, endpoints, ports):
+        self._log("announce", world_id, role, public_key, tuple(endpoints), tuple(ports))
+        with self.lock:
+            answer = self.answers.pop(0) if self.answers else None
+        if answer is not None:
+            raise BackendError(answer, 409 if answer == "key_in_use" else 404)
+        return {"ok": True}
+
+
+class AnnounceTimingTests(unittest.TestCase):
+    """The host's announce right after a world starts, and an announce key another PC uses (20 Dec)."""
+
+    setUp = SupervisorTests.setUp
+    tearDown = SupervisorTests.tearDown
+
+    def announces(self, b):
+        with b.lock:
+            return [c for c in b.calls if c[0] == "announce"]
+
+    def test_a_just_started_host_asks_again_every_few_seconds_then_slows_down(self):
+        patches = [mock.patch.object(sup_mod, "ERROR_INTERVAL", 30.0),
+                   mock.patch.object(sup_mod, "HOST_STARTING_INTERVAL", 0.2)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        b = AnnounceAnswers(["not_running"] * 3)
+        s = make(self.tmp, b)
+        try:
+            s.start(WORLD, "host", ports=[7777, 7778, 27015])
+            wait_for(lambda: len(self.announces(b)) >= 4, timeout=8)
+            wait_for(lambda: s.status()["supervisor"].get("backendError") is None, timeout=5)
+        finally:
+            s.close()
+        # Long after the start the same answer waits the normal interval.
+        b2 = AnnounceAnswers(["not_running"] * 3)
+        with mock.patch.object(sup_mod, "HOST_STARTING_FOR", 0.0):
+            s2 = make(self.tmp, b2)
+            try:
+                s2.start(WORLD, "host", ports=[7777, 7778, 27015])
+                wait_for(lambda: len(self.announces(b2)) >= 1, timeout=8)
+                time.sleep(1.0)
+                assert len(self.announces(b2)) == 1, self.announces(b2)
+            finally:
+                s2.close()
+
+    def test_key_in_use_gets_netd_a_new_key_once_and_announces_with_it(self):
+        b = AnnounceAnswers(["key_in_use"])
+        s = make(self.tmp, b)
+        try:
+            s.start(WORLD, "host", ports=[7777, 7778, 27015])
+            wait_for(lambda: any(c[3] == "N" * 43 + "=" for c in self.announces(b)), timeout=10)
+            keys = [c[3] for c in self.announces(b)]
+            assert keys[0] == "K" * 43 + "=" and keys[-1] == "N" * 43 + "=", keys
+            starts = [c for c in calls(self.tmp, "start")]
+            assert len({c["pid"] for c in starts}) == 2, "the old netd stopped, a fresh one runs the new key"
+            assert (self.tmp / "identity.json.replaced").exists()
+            wait_for(lambda: s.status()["supervisor"].get("backendError") is None, timeout=5)
+            assert any("N05" in line for line in s.recoveries)
+        finally:
+            s.close()
+
+    def test_key_in_use_again_backs_off_and_says_why(self):
+        from sharever_connect.network_link import PROBLEMS, _world_problem
+        b = AnnounceAnswers(["key_in_use"] * 10)
+        with mock.patch.object(sup_mod, "KEY_IN_USE_BACKOFF", (0.3, 60.0, 300.0)):
+            s = make(self.tmp, b)
+            try:
+                s.start(WORLD, "host", ports=[7777, 7778, 27015])
+                wait_for(lambda: len(self.announces(b)) >= 3, timeout=10)
+                time.sleep(1.5)
+                count = len(self.announces(b))
+                assert count == 3, f"one renewal, one quick retry, then a minute's wait: {count}"
+                assert len({c["pid"] for c in calls(self.tmp, "start")}) == 2, "a new key only once"
+                assert s.status()["supervisor"].get("backendError") == "key_in_use"
+            finally:
+                s.close()
+        assert _world_problem(None, "key_in_use") == PROBLEMS["key_in_use"]
+        assert "copied Windows" in PROBLEMS["key_in_use"]
 
 
 if __name__ == "__main__":

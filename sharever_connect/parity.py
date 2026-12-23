@@ -18,17 +18,74 @@ WHEN = {"type": "string", "maxLength": 40}
 REVISION = {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}
 # Game Studio settings: catalog keys and plain values. Passwords and RCON keys are refused by the site
 # and never sent by Connect (SECRET_KEYS).
-SETTING_VALUE = {"type": ["boolean", "integer", "number", "string"]}
-SETTINGS = {"type": "object", "maxProperties": 400, "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
-            "additionalProperties": SETTING_VALUE}
+# The key rule is the site's own (ParitySettings: any text of 1 to 160 characters, then its catalog check). The
+# catalog has indexed keys such as "PerLevelStatsMultiplier_Player[7]": build22 kept a letters-only pattern here
+# and refused them before anything was sent, so a world from an imported ZIP was never created.
+# ark_catalog.typed_settings is what tells a known key from an unknown one, with words a player can read.
+SETTING_KEY = {"minLength": 1, "maxLength": 160}
+SETTING_TEXT_MAX = 500
+SETTING_VALUE = {"type": ["boolean", "integer", "number", "string"], "maxLength": SETTING_TEXT_MAX}
+SETTINGS = {"type": "object", "propertyNames": SETTING_KEY, "additionalProperties": SETTING_VALUE}
+# worlds/update only (23 Dec): a null takes the stored key away, so the game's default applies again.
+# worlds/create has nothing stored to take away and ignores nulls: Connect never sends one there.
+SETTINGS_UPDATE = {"type": "object", "propertyNames": SETTING_KEY,
+                   "additionalProperties": {**SETTING_VALUE, "type": [*SETTING_VALUE["type"], "null"]}}
+# What comes back may be older than today's rules: read loosely, so one long value never hides a world.
+SETTINGS_READ = {"type": "object", "propertyNames": SETTING_KEY,
+                 "additionalProperties": {"type": ["boolean", "integer", "number", "string"]}}
 SECRET_KEYS = ("ServerPassword", "ServerAdminPassword", "SpectatorPassword", "RCONPassword", "AdminPassword")
-MOD = {"type": "object", "additionalProperties": False, "required": ["id", "enabled"],
-       "properties": {"id": {"type": "string", "pattern": "^[0-9]{5,12}$"}, "label": {"type": "string", "maxLength": 80},
+MOD_ID = {"type": "string", "pattern": "^[0-9]{5,12}$"}
+MOD_LABEL_MAX = 80
+# Sent (ParityMods): strict, and the label is required. A mod whose name isn't known yet goes as
+# "Workshop mod <id>" (mod_label); mod_title reads that back as "no name yet".
+MOD = {"type": "object", "additionalProperties": False, "required": ["id", "label", "enabled"],
+       "properties": {"id": MOD_ID, "label": {"type": "string", "maxLength": MOD_LABEL_MAX},
                       "enabled": {"type": "boolean"}}}
 MODS = {"type": "array", "maxItems": 200, "items": MOD}
+MOD_READ = {"type": "object", "additionalProperties": False, "required": ["id", "enabled"],
+            "properties": MOD["properties"]}
+MODS_READ = {"type": "array", "maxItems": 200, "items": MOD_READ}
 LAUNCH = {"type": "object", "additionalProperties": False, "required": ["branch"],
           "properties": {"branch": {"const": "public"},
-                         "flags": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 64}}}}
+                         "flags": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 80}}}}
+NO_NAME = "Workshop mod "
+
+
+def mod_label(mod_id, title=""):
+    """The label a mod is sent with: its name, else "Workshop mod <id>" (the site refuses a mod without one)."""
+    title = " ".join(str(title or "").split())[:MOD_LABEL_MAX]
+    return title or f"{NO_NAME}{mod_id}"
+
+
+def mod_title(mod_id, label):
+    """A mod's name as read from the site: "" when the label only stands in for a name not known yet."""
+    label = str(label or "")
+    return "" if label == f"{NO_NAME}{mod_id}" else label
+
+
+def mod_entry(mod_id, title="", enabled=True):
+    """One entry of a "mods" list for worlds/create or worlds/update."""
+    return {"id": mod_id, "label": mod_label(mod_id, title), "enabled": bool(enabled)}
+
+
+def repeated_mod(mods):
+    """The place (from 0) of the first mod id that is in ``mods`` twice, or None: the site wants each id once."""
+    seen = set()
+    for index, item in enumerate(mods if isinstance(mods, list) else ()):
+        mod_id = item.get("id") if isinstance(item, dict) else None
+        if mod_id in seen:
+            return index
+        seen.add(mod_id)
+    return None
+
+
+# A crew goes with privacy "crew" and with nothing else (the site answers 400 either way).
+CREW_ID = WORLD_ID
+CREW_RULE = {"if": {"required": ["privacy"], "properties": {"privacy": {"const": "crew"}}},
+             "then": {"required": ["crewId"]}, "else": {"not": {"required": ["crewId"]}}}
+MAP_ID = {"type": "string", "minLength": 1, "maxLength": 64}
+# worlds/update: a revision the site has given out, so never 0
+SENT_REVISION = {"type": "integer", "exclusiveMinimum": 0, "maximum": 2**53 - 1}
 ROLE = {"enum": ["owner", "admin", "player", "crew", "friend", "viewer"]}
 
 
@@ -41,6 +98,17 @@ def _reply(required=(), **properties):
 
 
 OK = _reply(["ok"], ok={"const": True})
+# A world's link to a mod list (sharever.app 2.13, WorldModlistLink): optional on worlds/list and worlds/get, each
+# may be null. modlistLatestRevision is the linked list's newest revision, null with no list or a deleted one.
+MODLIST_REVISION = {"type": ["integer", "null"], "exclusiveMinimum": 0, "maximum": 2**53 - 1}
+MODLIST_LINK = {"modlistId": {"type": ["string", "null"], "pattern": _UUID}, "modlistRevision": MODLIST_REVISION,
+                "modlistSync": {"enum": ["follow", "pinned", None]}, "modlistLatestRevision": MODLIST_REVISION}
+# Crew checkpoints (2.14, docs/server-change-crew-checkpoints.md): optional on worlds/list and worlds/get, null with
+# none. Loose here on purpose: an odd checkpoint never makes the whole list unreadable; crew_checkpoints.read checks
+# every field and leaves out what isn't right.
+# lastRollback (2.14, optional): the world went back to an earlier save, by its owner, and when. Loose the same way.
+CHECKPOINT = {"checkpoint": {"type": ["object", "null"], "maxProperties": 16},
+              "lastRollback": {"type": ["object", "null"], "maxProperties": 16}}
 WORLD_SUMMARY = _reply(
     ["worldId", "name", "status", "role"],
     worldId=WORLD_ID, name={"type": "string", "maxLength": 120}, game={"type": "string", "maxLength": 40},
@@ -51,16 +119,20 @@ WORLD_SUMMARY = _reply(
     hostName={"type": ["string", "null"], "maxLength": 80}, revision=REVISION,
     maxPlayers={"type": "integer", "minimum": 1, "maximum": 255}, pve={"type": "boolean"},
     modsCount={"type": "integer", "minimum": 0, "maximum": 1000}, passwordProtected={"type": "boolean"},
-    updatedAt=WHEN)
+    updatedAt=WHEN, **MODLIST_LINK, **CHECKPOINT)
+# sharever.app stores a world's raw INI additions up to 200,000 characters each (ParityIni, worlds_ini_size). The
+# client only sends them once server_features says the release is live (SocialModel strips them before that).
+INI_OVERRIDE_MAX = 200000
+INI_OVERRIDE = {"type": "string", "maxLength": INI_OVERRIDE_MAX}
 EDITABLE_WORLD = _reply(
     ["worldId", "name", "revision", "canEdit"],
     worldId=WORLD_ID, name={"type": "string", "maxLength": 120}, game={"type": "string", "maxLength": 40},
     mapId={"type": "string", "maxLength": 80}, privacy=PRIVACY, crewId={"type": ["string", "null"], "maxLength": 64},
-    revision=REVISION, preset={"type": ["string", "null"], "maxLength": 20}, settings=SETTINGS, mods=MODS,
+    revision=REVISION, preset={"type": ["string", "null"], "maxLength": 20}, settings=SETTINGS_READ, mods=MODS_READ,
     launch=LAUNCH, role={"type": "string", "maxLength": 20}, canEdit={"type": "boolean"},
     catalogVersion={"type": ["string", "integer", "null"]},
-    iniOverrides={"type": ["string", "null"], "maxLength": 65536},
-    gameIniOverrides={"type": ["string", "null"], "maxLength": 65536})
+    iniOverrides={"type": ["string", "null"], "maxLength": INI_OVERRIDE_MAX},
+    gameIniOverrides={"type": ["string", "null"], "maxLength": INI_OVERRIDE_MAX}, **MODLIST_LINK, **CHECKPOINT)
 PERSON = {"type": "object", "required": ["userId"],
           "properties": {"userId": ID, "displayName": {"type": ["string", "null"], "maxLength": 80},
                          "handle": {"type": ["string", "null"], "maxLength": 40}}}
@@ -70,17 +142,20 @@ V28 = {
     "worlds/list": (_request(), _reply(["worlds"], worlds={"type": "array", "maxItems": 200, "items": WORLD_SUMMARY})),
     "worlds/get": (_request(["worldId"], worldId=WORLD_ID), EDITABLE_WORLD),
     "worlds/create": (
-        _request(["name", "mapId", "privacy"], name=NAME, mapId={"type": "string", "minLength": 1, "maxLength": 80},
-                 privacy=PRIVACY, crewId=ID, preset={"enum": ["custom", "relaxed", "boosted"]}, settings=SETTINGS,
-                 mods=MODS, hostThisDevice={"type": "boolean"}),
+        {**_request(["name", "mapId", "privacy"], name=NAME, mapId=MAP_ID,
+                    privacy=PRIVACY, crewId=CREW_ID, preset={"enum": ["custom", "relaxed", "boosted"]},
+                    settings=SETTINGS, mods=MODS, hostThisDevice={"type": "boolean"}, iniOverrides=INI_OVERRIDE,
+                    gameIniOverrides=INI_OVERRIDE), **CREW_RULE},
         _reply(["worldId", "revision"], worldId=WORLD_ID, revision=REVISION)),
     "worlds/update": (
-        _request(["worldId", "expectedRevision"], worldId=WORLD_ID, expectedRevision=REVISION, name=NAME,
-                 mapId={"type": "string", "minLength": 1, "maxLength": 80}, settings=SETTINGS, mods=MODS, launch=LAUNCH),
+        _request(["worldId", "expectedRevision"], worldId=WORLD_ID, expectedRevision=SENT_REVISION, name=NAME,
+                 mapId=MAP_ID, settings=SETTINGS_UPDATE, mods=MODS, launch=LAUNCH,
+                 iniOverrides=INI_OVERRIDE, gameIniOverrides=INI_OVERRIDE),
         _reply(["revision"], revision=REVISION)),
-    "worlds/privacy": (_request(["worldId", "privacy"], worldId=WORLD_ID, privacy=PRIVACY, crewId=ID), OK),
+    "worlds/privacy": ({**_request(["worldId", "privacy"], worldId=WORLD_ID, privacy=PRIVACY, crewId=CREW_ID),
+                        **CREW_RULE}, OK),
     "worlds/delete": (_request(["worldId", "confirmName"], worldId=WORLD_ID,
-                               confirmName={"type": "string", "minLength": 1, "maxLength": 120}), OK),
+                               confirmName={"type": "string", "minLength": 1, "maxLength": 60}), OK),
     "worlds/member-role": (_request(["worldId", "userId", "role"], worldId=WORLD_ID, userId=ID,
                                     role={"enum": ["player", "admin"]}), OK),
     "worlds/member-remove": (_request(["worldId", "userId"], worldId=WORLD_ID, userId=ID), OK),
@@ -99,7 +174,8 @@ V28 = {
         {"type": "object", "additionalProperties": False, "required": ["worldId", "action", "idempotencyKey"],
          "properties": {"worldId": WORLD_ID, "action": {"enum": ["kick", "ban", "unban", "broadcast", "players"]},
                         "steamId": STEAM_ID, "message": {"type": "string", "minLength": 1, "maxLength": 200,
-                                                         "pattern": "^[^\\r\\n]+$"},
+                                                         # one printable line without "|", as the site reads it
+                                                         "pattern": "^[^\\x00-\\x1f\\x7f|]+$"},
                         "idempotencyKey": KEY},
          "allOf": [
              {"if": {"properties": {"action": {"enum": ["kick", "ban", "unban"]}}},
@@ -150,6 +226,9 @@ V28 = {
         "type": "object", "required": ["deviceId", "name"],
         "properties": {"deviceId": ID, "name": {"type": "string", "maxLength": 80},
                        "isThisDevice": {"type": "boolean"}, "lastSeenAt": {"type": ["string", "null"], "maxLength": 40},
+                       # 2.13: when the PC was linked (the "New PC linked" notice). No length cap, as on the site:
+                       # an odd one is cut when read and never hides a PC from that notice.
+                       "linkedAt": {"type": ["string", "null"]},
                        "online": {"type": "boolean"}, "agentVersion": {"type": ["string", "null"], "maxLength": 40},
                        "revoked": {"type": "boolean"}}}})),
     "devices/revoke": (_request(["deviceId"], deviceId=ID), OK),

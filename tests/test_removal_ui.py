@@ -84,7 +84,7 @@ class ConfirmTests(Base):
         removed = dialog.removed_texts()
         kept = dialog.kept_texts()
         for text in ("Sharever Connect app", "200 MB", "Connect settings, world list and logs",
-                     "Device sign-in for this PC", "This PC gets unlinked from your Sharever account."):
+                     "Device sign-in for this PC", "This PC is signed out of your Sharever account."):
             self.assertTrue(any(text in each for each in removed), (text, removed))
         self.assertFalse(any("server" in each.lower() for each in removed))
         self.assertIn("Worlds, saves, backups and the ARK server install", kept)

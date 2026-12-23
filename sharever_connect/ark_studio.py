@@ -18,7 +18,7 @@ from .ark_studio_config import (
     FILES, MOD_ID, SAFE_INI_SIZE, Configuration, Preparation, Scope, Ini, _identity, _ids, _keys,
     decode_ini, launch, overlay,
 )
-from .ark_workshop import Workshop, _metadata, _unreal_string
+from .ark_workshop import _metadata, _unreal_string
 from .ark_worlds import World, check_install, prepared_build, read_record, save_stamp, write_record
 from .device_protocol import validate
 from .preparation_io import PrepareError, PrepareCancelled, check_cancel, replace_file
@@ -42,7 +42,7 @@ class Start:
         requires = data["requires"]
         if (not _keys(requires, ("preparedRevision", "appliedRevision"))
                 or any(type(value) is not int or value != scope.revision for value in requires.values())):
-            raise PrepareError("Studio start requires the current prepared and applied revision.")
+            raise PrepareError("Studio start requires the current settings, prepared and applied.")
         prep = Preparation.parse(scope, {key: data[key] for key in ("game", "mapId", "branch", "mods", "hostEpoch")})
         branch, flags = launch(data["launch"])
         if branch != prep.branch:
@@ -138,7 +138,9 @@ class StudioEngine:
         self.state = self.install / "studio"
         self.applied = self.state / "applied.json"
         self.pending = self.state / "ini-pending.json"
-        self.workshop = Workshop(self.install, self.state)
+        # Mods part E hook: the version an update replaces is kept for a roll back, and the change is noted
+        from .host_updates import HostWorkshop
+        self.workshop = HostWorkshop(self.install, self.state)
         self.failed = set()
 
     def _plan(self, preparation):
@@ -171,7 +173,7 @@ class StudioEngine:
             self._check_revision(preparation, applied)
             for record in (current, applied):
                 if record and record["plan"]["scope"] == preparation.scope.values and record["plan"] != self._plan(preparation):
-                    raise PrepareError("The same Studio revision was supplied with a different preparation plan.")
+                    raise PrepareError("The same Studio settings were supplied with a different preparation plan.")
             if reuse_verified and current:
                 try:
                     verified = self._require_prepared(preparation)
@@ -193,13 +195,17 @@ class StudioEngine:
             # Checked minutes ago by Get ready to host (ready.py): those mods don't go through Steam again.
             from . import ready
             checked = ready.fresh_mods(self.install, preparation.scope.world_id) if reuse_verified else {}
+            # Mods part E hook: Ask first, and a roll back, keep a mod exactly as installed until Apply
+            from .host_updates import kept_as_installed
+            held = kept_as_installed(self.install, preparation.scope.world_id, preparation.active_mods)
             for index, number in enumerate(preparation.active_mods, 1):
                 check_cancel(cancel)
                 self.failed.discard(number)
-                if number in checked:
+                if number in checked or number in held:
                     receipt = self.workshop.installed(number, cancel)
-                    if receipt is not None and receipt.get("version") == checked[number]:
-                        numbered(report, index, total)(Progress("Up to date", detail=number))
+                    if receipt is not None and (number in held or receipt.get("version") == checked[number]):
+                        numbered(report, index, total)(Progress("Up to date" if number in checked else
+                                                                "Kept as installed", detail=number))
                         mods.append(receipt)
                         continue
                 try:
@@ -268,7 +274,7 @@ class StudioEngine:
             self._check_revision(prep, old)
             if (old and old["plan"]["scope"] == prep.scope.values
                     and old.get("desiredFingerprint") != _desired_digest(configuration)):
-                raise PrepareError("The same Studio revision was supplied with different configuration.")
+                raise PrepareError("The same Studio settings were supplied with different configuration.")
             from .world_config import STUDIO, WorldConfigs
             # Put the Studio world's own INIs on disk first, so a local world's settings never merge in.
             WorldConfigs(self.install).activate(STUDIO, empty_ok=True)
@@ -312,7 +318,7 @@ class StudioEngine:
                 check_cancel(cancel)
                 path = self.config / name
                 if _digest(_raw(path)) != before[i]:
-                    raise PrepareError(f"{name} changed while the revision was being prepared.")
+                    raise PrepareError(f"{name} changed while the settings were being prepared.")
                 _atomic(path, revised[i])
             if list(map(_digest, (_raw(self.config / name) for name in FILES))) != after:
                 raise PrepareError("The on-disk Studio configuration did not pass readback.")
