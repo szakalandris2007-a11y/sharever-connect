@@ -4247,6 +4247,7 @@ class Dialog(QDialog):
     is the default button (Enter): Cancel when the action is destructive."""
 
     WIDTH = 440
+    DIMS = True   # False: the window behind stays bright and usable (OpenArkDialog)
 
     def __init__(self, parent, title, detail="", *, confirm="OK", cancel="Cancel", destructive=False,
                  header_icon=None, close_x=False):
@@ -4364,7 +4365,7 @@ class Dialog(QDialog):
         if host is not None:
             centre = host.mapToGlobal(host.rect().center())
             self.target = QPoint(centre.x() - self.width() // 2, centre.y() - self.height() // 2)
-            if self.scrim is None:
+            if self.scrim is None and self.DIMS:
                 from .theme import Scrim
                 self.scrim = Scrim(host)
         else:

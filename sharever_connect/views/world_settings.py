@@ -16,7 +16,8 @@ from ..components import Collapsible, button, label
 from ..parity import SECRET_KEYS
 from ..social_qt import NOT_CONNECTED
 from .settings_editor import (ENGRAM_CATEGORY, LEFT_OUT, NEEDS_UPDATE, PREBUILD_ROWS, REMOVED, SEARCH_DELAY_MS,
-                              SEARCH_LIMIT, EngramRow, SettingEditRow, engram_matches, start_value)
+                              SEARCH_LIMIT, EngramRow, SettingEditRow, engram_matches, search_settings,
+                              start_value)
 
 READ_ONLY = "Only the world’s owner can change its settings."   # owner-only on sharever.app since 20 Dec
 STALE = ("Someone else changed this world meanwhile. Connect loaded its newest version and kept your changes: "
@@ -286,22 +287,27 @@ class WorldSettingsTab(QWidget):
     def show_search(self):
         needle = self.search.text().strip().casefold()
         searching = bool(needle)
-        # Rows go back to their own categories (those built) before a new search takes the ones it shows.
+        # The rows of the search before leave first, also those whose category was never opened: they stayed on top
+        # of the new matches (23 Dec). Then rows go back to their own categories (those built).
+        while self.found_layout.count():
+            row = self.found_layout.takeAt(0).widget()
+            if row is not None:
+                row.hide()
         for name, fold in self.folds.items():
             if fold[2]:
                 for setting in self.settings():
                     if setting.category == name and setting.key in self.rows:
                         fold[1].addWidget(self.rows[setting.key])
+                        self.rows[setting.key].show()
                 if name == ENGRAM_CATEGORY and self.engram_row is not None:
                     fold[1].addWidget(self.engram_row)
+                    self.engram_row.show()
         self.folds_holder.setVisible(not searching)
         self.found.setVisible(searching)
         self.found_note.setVisible(searching)
         if not searching:
             return
-        matches = [item for item in self.settings()
-                   if needle in (item.label or "").casefold() or needle in item.key.casefold()
-                   or needle in (item.help or "").casefold()]
+        matches = search_settings(self.settings(), needle)
         engram = engram_matches(needle)
         count = len(matches) + engram
         self.found_note.setText("Nothing matches that." if not count else

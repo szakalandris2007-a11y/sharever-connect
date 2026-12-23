@@ -1087,6 +1087,18 @@ class SignInScreen(QWidget):
         column.addSpacing(16)
         self.c_email = field("E-mail", email=True)
         _, self.c_email_error = block("E-mail", self.c_email)
+        # The address has an account already: the ways in, right under the words (Google is the button above).
+        self.c_taken = QWidget()
+        taken = QHBoxLayout(self.c_taken)
+        taken.setContentsMargins(22, 6, 0, 0)   # in line with the words beside the warning mark
+        taken.setSpacing(18)
+        self.c_taken_sign_in = link("Sign in instead", self.flow.open_sign_in)
+        self.c_taken_forgot = link("Forgot password?", self.flow.forgot_password)
+        taken.addWidget(self.c_taken_sign_in)
+        taken.addWidget(self.c_taken_forgot)
+        taken.addStretch(1)
+        self.c_taken.hide()
+        column.addWidget(self.c_taken)
         column.addSpacing(16)
         self.c_password = PasswordField()
         self.c_password_help, self.c_password_error = block("Password", self.c_password,
@@ -1666,6 +1678,7 @@ class SignInScreen(QWidget):
     def show_create_error(self, error, animate):
         previous = getattr(self, "_shown_create_error", None)
         self._shown_create_error = error
+        self.c_taken.setVisible(error is not None and error.code == "SV-AUTH-008")
         field_name = error.field if error is not None else ""
         lines = {"name": (self.c_name, self.c_name_error, self.c_name_help),
                  "email": (self.c_email, self.c_email_error, None),

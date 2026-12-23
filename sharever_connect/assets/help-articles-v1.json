@@ -359,8 +359,8 @@
    ],
    "title": "Join a friend's world",
    "group": "Start here",
-   "short": "Press Join on the world in Connect. Never look for it in ARK's server list.",
-   "more": "If Join is greyed out, the reason is written right under it. The usual ones: the world isn't running, or ARK is already open.",
+   "short": "Always press Join in Connect first. ARK can't find the world without it.",
+   "more": "If Join is greyed out, the reason is written right under it. The usual one: the world isn't running. If ARK is already open, Join connects this PC and shows how to find the world in ARK.",
    "why": "Sharever worlds are private. They don't show in ARK's own server list; Connect opens a private path to the host's PC and tells ARK where to go.",
    "footer": "Connect 0.5 and later"
   },
@@ -1145,9 +1145,9 @@
    ],
    "title": "My friends can't see my world in ARK",
    "group": "Joining",
-   "short": "They join from Connect, not from ARK's server list.",
+   "short": "They press Join in Connect first. Without it ARK can't find your world.",
    "more": "If they still can't see it, check that you're Online, not Offline.",
-   "why": "Sharever worlds never show in ARK's server list. That's on purpose: only invited people can reach them.",
+   "why": "Sharever worlds aren't public. A friend's PC sees yours, in ARK's LAN list, only after Join in Connect. That's on purpose: only invited people can reach them.",
    "codes": [
     "SV-JOIN-001",
     "SV-JOIN-002"
@@ -1157,7 +1157,7 @@
   {
    "slug": "join-does-nothing",
    "steps": [
-    "If ARK is already open, close it and press Join again.",
+    "If ARK is already open: in ARK, go to Join ARK, set Session Filter to LAN and press Refresh.",
     "If the world isn't running, ask the host to start it.",
     "If Steam didn't open, open Steam yourself and sign in.",
     "Restart Connect and try again."

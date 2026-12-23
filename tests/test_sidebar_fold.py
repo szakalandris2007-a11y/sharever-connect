@@ -175,10 +175,10 @@ class SidebarFoldTests(unittest.TestCase):
         self.assertEqual((window.minimumWidth(), window.minimumHeight()), (1360, 900))
         window.resize(1000, 700)
         self.assertEqual((window.width(), window.height()), (1360, 900))
-        window.lock_minimum((0, 0, 1366, 728))   # a small laptop: its work area is the floor
-        self.assertEqual((window.minimumWidth(), window.minimumHeight()), (1360, 728))
-        window.lock_minimum((0, 0, 1024, 600))   # never below the old floor, 800 x 600
-        self.assertEqual((window.minimumWidth(), window.minimumHeight()), (1024, 600))
+        window.lock_minimum((0, 0, 1366, 728), (8, 31, 8, 8))   # a small laptop: what it opens at there
+        self.assertEqual((window.minimumWidth(), window.minimumHeight()), (1213, 616))
+        window.lock_minimum((0, 0, 1024, 600), (8, 31, 8, 8))   # under 800 x 600 only where nothing more fits
+        self.assertEqual((window.minimumWidth(), window.minimumHeight()), (905, 561))
         window.setMinimumSize(800, 600)
 
     def test_a_folded_item_glides_its_icon_to_the_middle(self):

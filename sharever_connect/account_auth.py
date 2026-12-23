@@ -115,11 +115,16 @@ class AuthClient:
 
     def sign_up(self, email, password, redirect_to=None):
         """Create an account; returns the session when the service signs in at once (no e-mail check),
-        else None (a confirmation e-mail is on its way)."""
+        else None (a confirmation e-mail is on its way). An address that already has an account gets an answer
+        that looks the same but names no sign-in methods, and no e-mail goes out: that raises "user_exists"."""
         path = "/auth/v1/signup"
         if redirect_to:
             path += "?" + urllib.parse.urlencode({"redirect_to": redirect_to})
         doc = self._call("sign_up", "POST", path, {"email": email, "password": password})
+        if isinstance(doc, dict) and not doc.get("access_token"):
+            user = doc.get("user") if isinstance(doc.get("user"), dict) else doc
+            if user.get("identities") == []:
+                raise AuthError("user_exists", op=operation_id())
         return self._session(doc) if isinstance(doc, dict) and doc.get("access_token") else None
 
     def sign_in(self, email, password):

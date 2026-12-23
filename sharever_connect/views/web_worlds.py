@@ -228,9 +228,11 @@ def host_blocked_reason(ctx):
 ASK_OWNER = "Only the world’s owner or an admin can start it on its host PC. Ask the owner or host to start it."
 
 
-# 0.4.9: while ARK runs, a second Join could clash with it; Join comes back by itself when ARK closes.
-ARK_OPEN_HERE = "ARK is already open. You’re in this world."
-ARK_OPEN = "ARK is already open. Close ARK, then press Join."
+# 0.5.2: Join stays on while ARK is open. It connects this PC, and ARK's next Refresh lists the world. Before (0.4.9) it
+# waited until ARK closed, so a friend already in ARK looked for the world there in vain.
+ARK_OPEN_JOIN = ("ARK is already open: Join connects this PC to the world and shows how to find it in ARK. ARK stays "
+                 "open.")
+OTHER_VISIT = "You’re in another world through Sharever Network. Leave it first, then join this one."
 # canJoin false says only that sharever.app won't let this account join now, never why (21 Dec: for a day the
 # server sent false for every world), so the words don't guess a cause such as not being added.
 NO_JOIN = "sharever.app doesn’t let you join this world right now. Join turns on by itself when it does."
@@ -955,11 +957,12 @@ class WebWorlds(QObject):
         member = bool(world.get("role"))
         refused = world.get("canJoin") is False and not member
         host_away = world.get("canJoin") is False and member and crew is None
-        action.setEnabled(crew is not None and not joining and not offline and not refused and not ark_open)
+        elsewhere = ark_open and bool(visiting) and not here   # an open game may be playing there
+        action.setEnabled(crew is not None and not joining and not offline and not refused and not elsewhere)
         action.setToolTip(OFFLINE_JOIN if offline else NO_JOIN if refused else
-                          (ARK_OPEN_HERE if here else ARK_OPEN) if ark_open else HOST_AWAY if host_away else
-                          "You’re in another world through Sharever Network. Leave it first, then join this one."
-                          if joining and crew is not None else
+                          HOST_AWAY if host_away else
+                          OTHER_VISIT if (joining or elsewhere) and crew is not None else
+                          ARK_OPEN_JOIN if ark_open and crew is not None else
                           "Opens ARK and joins this world "
                                                                                "through Sharever Network, Connect’s "
                                                                                "private link between "
@@ -970,10 +973,10 @@ class WebWorlds(QObject):
         action.setAccessibleName(f"Join {name}")
         if not action.isEnabled():
             action.setProperty("why", tip_words(action.toolTip()))
-        self._note_join(world, "J01 joinable" if action.isEnabled() else
+        self._note_join(world, ("J08 joinable, ARK is open on this PC" if ark_open else "J01 joinable")
+                        if action.isEnabled() else
                         "J02 offline" if offline else "J03 refused by sharever.app" if refused else
-                        "J08 ARK is open on this PC" if ark_open else
-                        "J04 another join under way" if joining else
+                        "J04 another join or visit under way" if joining or elsewhere else
                         "J05 host not reachable through Sharever Network yet (canJoin false)" if host_away else
                         "J06 no ports from Sharever Network yet")
         return action

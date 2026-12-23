@@ -23,7 +23,8 @@ Pop-Location
 .\sharever_network\bin\sharever-netd.exe version
 ```
 
-The version it prints is `version` in `sharever_network/netd/main.go` (0.5.0 for Connect 0.5.0).
+The version it prints is `version` in `sharever_network/netd/main.go` (0.5.0 for Connect 0.5.0 to
+0.5.2: nothing in it changed).
 
 ## 2. Application bundle
 

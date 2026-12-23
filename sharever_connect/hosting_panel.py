@@ -21,7 +21,7 @@ from .components import Toggle, button, label
 from .game_discovery import discover
 from .handover import with_seconds_left
 from .local import Event
-from .network_link import NetworkLink, guest_port_map
+from .network_link import NetworkLink, guest_port_map, open_ark_port_map
 from .pages import surface
 from .preparation_io import PrepareError
 from .server_preparation import RECEIPT, lock_policy
@@ -35,6 +35,8 @@ FINAL_SAVE_CAP = 10 * 60
 SENDING_LAST_SAVE = "Sending the last save to sharever.app…"
 
 
+PLAY_LOOK = 10        # seconds between two looks at how much an open ARK sends to a friend's world
+PLAY_RATE = 10        # packets a second that only a player's connection reaches, never a Refresh of ARK's list
 VISIT_UNUSED = 600   # seconds a visit may wait for ARK to open before Connect leaves it
 
 class HostingJobs(QObject):
@@ -92,6 +94,8 @@ class HostingJobs(QObject):
         self.join_id = None
         self.join_target = None
         self.join_again = False   # a Join for the world this PC is already in
+        self.join_ports = None    # (port map, ARK can list it), worked out when ARK was open at Join
+        self.play_seen = None     # (monotonic time, packets, busy looks in a row) while ARK was open at Join
         self.join_stage = None
         self.join_deadline = 0.0
         self.join_started = None
@@ -527,19 +531,54 @@ class HostingJobs(QObject):
 
     def _follow_remote_join(self):
         target = self.join_target
-        if target is None or not target.remote or self.join_stage is not JoinStage.IN_GAME:
+        if target is None or not target.remote or self.join_stage not in (
+                JoinStage.IN_GAME, JoinStage.OPEN_CONNECTING, JoinStage.IN_OPEN_ARK):
             return
         status = self.network.status
         visit = status.world(self.network.guest_world) if self.network.guest_world else None
         if status.state == "error":
             self.network.leave()
             self._join_status(JoinStage.NETWORK_UNAVAILABLE)
+        elif self.join_stage is not JoinStage.IN_GAME:
+            self._follow_open_ark(visit)
         elif visit is not None and visit.game_traffic == "on" and visit.active_game_sessions > 0:
             self._join_status(JoinStage.CONNECTED)
         elif time.monotonic() >= self.join_deadline:
             # The friend's world stays mirrored: ARK may still be loading.
             self._join_status(JoinStage.JOIN_UNCONFIRMED if visit is not None and visit.members_connected
                               else JoinStage.NETWORK_UNAVAILABLE)
+
+    def _follow_open_ark(self, visit):
+        """ARK was open at Join: the steps come once the world answers here, and stay until the player is in it.
+        There is no time limit on them (0.5.2): the player does them at their own pace."""
+        if visit is None:
+            return
+        if self._playing(visit):
+            self._join_status(JoinStage.CONNECTED)
+        elif self.join_stage is JoinStage.OPEN_CONNECTING:
+            if visit.game_traffic == "on" and visit.members_connected:
+                self._join_status(JoinStage.IN_OPEN_ARK)
+            elif time.monotonic() >= self.join_deadline:
+                self._join_status(JoinStage.NETWORK_UNAVAILABLE)
+
+    def _playing(self, visit):
+        """Whether this PC plays there. A Refresh of ARK's list opens a session too, but carries only a few packets;
+        a player's connection carries many every second."""
+        if visit.game_traffic != "on" or not visit.active_game_sessions:
+            self.play_seen = None
+            return False
+        if visit.game_packets is None:
+            return True   # this netd doesn't count them
+        now = time.monotonic()
+        if self.play_seen is None or visit.game_packets < self.play_seen[1]:
+            self.play_seen = (now, visit.game_packets, 0)
+            return False
+        since, packets, looks = self.play_seen
+        if now - since < PLAY_LOOK:
+            return False
+        looks = looks + 1 if (visit.game_packets - packets) / (now - since) >= PLAY_RATE else 0
+        self.play_seen = (now, visit.game_packets, looks)
+        return looks >= 2
 
     def allow_network_firewall(self):
         """Ask Windows (one UAC prompt) for the "Sharever Network" firewall rule.
@@ -785,7 +824,7 @@ class HostingJobs(QObject):
 
     @property
     def joining(self):
-        return self.join_stage in (JoinStage.CHECKING, JoinStage.IN_GAME)
+        return self.join_stage in (JoinStage.CHECKING, JoinStage.IN_GAME, JoinStage.OPEN_CONNECTING)
 
     def _join_status(self, stage):
         self.join_stage = stage
@@ -831,14 +870,15 @@ class HostingJobs(QObject):
 
         ``target`` is a remote JoinTarget (the Sharever world id, its LAN name and the host's
         ports). Connect mirrors the world here, sets ARK's LAN filter and opens ARK; the player
-        picks "<name> [Sharever]" in the LAN list.
+        picks "<name> [Sharever]" in the LAN list. With ARK already open (0.5.2) it only mirrors the world:
+        ARK's next Refresh lists it, and the steps say so.
         """
         if self.network is None or not target.remote or self.closed:
             return False
         again = self.network.guest_world is not None and str(self.network.guest_world).lower() == str(
             target.world).lower()
-        if self.joining and not again:
-            return False
+        if not again and (self.joining or self.network.guest_world is not None and self.ark_client_open):
+            return False   # one world at a time: another world's visit isn't cut under an open game
         # Join again for the world this PC is already in (0.4.9): the same steps, the same network session
         # (network.join with the same world keeps it), ARK opened or brought to the front.
         self.join_again = again
@@ -846,6 +886,7 @@ class HostingJobs(QObject):
             log.info("Join again: this PC is already in this world's network; the same session is used (code J07)")
         self.join_id, self.join_target = uuid.uuid4(), target
         self.join_started = time.monotonic()
+        self.join_ports = None
         self._join_status(JoinStage.CHECKING)
         attempt = self.join_id
 
@@ -858,6 +899,11 @@ class HostingJobs(QObject):
                     client = ark_client_state()
                     if client is ClientState.CLOSED:
                         preset_filter(inventory.installations, LAN, self.state_dir)
+                    else:
+                        # The session this PC already has for the world keeps its ports.
+                        kept = self.network.guest_session if again else None
+                        self.join_ports = ((kept[2], True) if kept and tuple(kept[1]) == tuple(target.remote_ports)
+                                           else open_ark_port_map(target.remote_ports, self.local_ports()))
             except HOST_ERRORS:
                 problem = JoinStage.CLIENT_NOT_FOUND
             self.join_checked.emit(attempt, problem, client)
@@ -874,7 +920,8 @@ class HostingJobs(QObject):
         log.info("Leave world: %s (code %s)", "left the friend’s world" if left else "no visit was running",
                  "V00" if left else "V01")
         self.guest_saw_client = False
-        if self.joining and self.join_target is not None and self.join_target.remote:
+        if ((self.joining or self.join_stage is JoinStage.IN_OPEN_ARK)
+                and self.join_target is not None and self.join_target.remote):
             self._join_status(JoinStage.CANCELLED)
         return True
 
@@ -909,22 +956,32 @@ class HostingJobs(QObject):
             return
         target = self.join_target
         self.join_managed = False
-        self.guest_saw_client = client is not ClientState.CLOSED
+        open_ark = client is not ClientState.CLOSED
+        ports, listed = self.join_ports if open_ark and self.join_ports else (
+            guest_port_map(target.remote_ports, self.local_ports()), True)
+        if not listed:
+            log.info("Join: ARK is open and no port its LAN search asks is free (code J09)")
+            self._join_status(JoinStage.NO_LAN_PORT)
+            return
+        self.guest_saw_client = open_ark
         self.guest_since = time.monotonic()
-        self.network.join(target.world, target.remote_ports, guest_port_map(target.remote_ports, self.local_ports()))
+        self.network.join(target.world, target.remote_ports, ports)
         if self.network.status.state == "error":
             self._join_status(JoinStage.NETWORK_UNAVAILABLE)
             return
         now = time.monotonic()
-        if client is ClientState.CLOSED and now >= self.steam_handoff_until:
+        self.join_deadline = now + JOIN_WAIT
+        if open_ark:
+            self.play_seen = None
+            self._join_status(JoinStage.OPEN_CONNECTING)
+            self._follow_remote_join()   # already connected to it: the steps come right away
+            return
+        if now >= self.steam_handoff_until:
             if not QDesktopServices.openUrl(QUrl(STEAM_LAUNCH)):
                 self.network.leave()
                 self._join_status(JoinStage.STEAM_UNAVAILABLE)
                 return
             self.steam_handoff_until = now + 90
-        elif getattr(self, "join_again", False) and client is not ClientState.CLOSED:
-            QDesktopServices.openUrl(QUrl(STEAM_LAUNCH))   # ARK runs: Steam brings it to the front
-        self.join_deadline = now + JOIN_WAIT
         self._join_status(JoinStage.IN_GAME)
 
     def _observe_join(self, attempt, confirmed):

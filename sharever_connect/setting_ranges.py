@@ -252,5 +252,5 @@ def shown_default(setting):
         return str(setting.default)
     if value != value or abs(value) > 1e12:
         return str(setting.default)
-    text = f"{value:g}"
+    text = f"{int(value):,}" if value == int(value) and abs(value) >= 1e6 else f"{value:g}"   # never "2e+09"
     return f"{text}×" if is_multiplier(setting) else text

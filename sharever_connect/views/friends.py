@@ -584,8 +584,12 @@ class FriendsView(QWidget):
         steps.addWidget(self.step_add, 1)
         empty.addLayout(steps)
         friends.addWidget(self.empty)
-        self.no_match = label("", "muted")
+        self.no_match = label("", "muted", wrap=True)
         friends.addWidget(self.no_match)
+        self.add_typed = button("Add friend", lambda: self.open_add_friend(self.filter.text()), "secondary", "UserPlus")
+        self.add_typed.setAccessibleName("Add the friend you typed")
+        self.add_typed.hide()
+        friends.addWidget(self.add_typed, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.friends_panel)
 
         # Requests, Crews, Blocked: rebuilt when their data changes.
@@ -780,6 +784,13 @@ class FriendsView(QWidget):
             set_shown(panel, show and key == self.tab)
         if not show:
             return
+        # Nobody to look through yet: no search box, so nobody looks for a new friend in it (that is Add friend).
+        searchable = bool(people or incoming or feed.friends.outgoing or feed.blocked)
+        if not searchable and self.filter.text():
+            self.filter.blockSignals(True)
+            self.filter.clear()
+            self.filter.blockSignals(False)
+        set_shown(self.filter, searchable)
         query = self.filter.text()
         # Friends
         groups = grouped(people, query)
@@ -788,6 +799,7 @@ class FriendsView(QWidget):
         set_shown(self.board, bool(visible))
         set_shown(self.empty, not people)
         set_shown(self.no_match, bool(people) and not visible)
+        set_shown(self.add_typed, bool(people) and not visible and bool(query.strip()))
         self.no_match.setText(f"No friend matches “{query.strip()}”." if query.strip() else "")
         self.render_part("requests", (incoming, tuple(feed.friends.outgoing), query, frozenset(self.cancelled)),
                          self.build_requests, force)
@@ -1273,11 +1285,14 @@ class FriendsView(QWidget):
                     self.toast(f"You joined {result[1]}", "", "success")
             self.feed.join_crew(dialog.field.text(), done)
 
-    def open_add_friend(self):
+    def open_add_friend(self, typed=""):
+        """Add friend; ``typed`` is a name looked for among the friends in vain, searched for there at once."""
         if self.feed is None or self.feed.gate():
             return None
         dialog = AddFriendDialog(self.window(), self.feed, self.toast, self.ctx)
         dialog.open()
+        if isinstance(typed, str) and typed.strip():   # a button's own click hands over True or False
+            dialog.field.setText(typed.strip())
         self.add_dialog = dialog
         return dialog
 

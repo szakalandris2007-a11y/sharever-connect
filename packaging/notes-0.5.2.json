@@ -1,0 +1,13 @@
+{
+  "improved": [
+    "Join works while ARK is already open. Connect connects your PC and shows how to find the world in ARK.",
+    "Search a world's settings in your own words. \"dino count\" finds the number of wild creatures.",
+    "On Friends, Add friend takes along the name you searched for."
+  ],
+  "fixed": [
+    "On small laptop screens the window fits again, with its title bar in reach.",
+    "A new search in settings no longer shows results from the one before.",
+    "Your new display name shows right away everywhere in Connect.",
+    "Create account tells you when an e-mail already has an account."
+  ]
+}

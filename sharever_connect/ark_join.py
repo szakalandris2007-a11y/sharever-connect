@@ -40,6 +40,13 @@ class JoinStage(Enum):
     # Steam was asked to open ARK (or it is already open); the player picks the world in ARK.
     IN_GAME = ("in_game", "In ARK, choose Join ARK and pick {session} from the LAN list. "
                           "The first join can take a few minutes while ARK loads. It hasn’t frozen.")
+    # ARK was already open when Join was pressed (0.5.2): first the friend's world has to be reachable from this PC,
+    # then ARK's next Refresh lists it. Its session filter can't be preset: ARK writes its settings when it closes.
+    OPEN_CONNECTING = ("open_connecting", "Connecting this PC to the world. ARK can stay open.")
+    IN_OPEN_ARK = ("in_open_ark", "ARK is open. In ARK, go to the main menu and choose Join ARK. Set Session Filter to "
+                                  "LAN, press Refresh and pick {session}.")
+    NO_LAN_PORT = ("no_lan_port", "ARK can’t show this world while it’s open, because other programs use the ports it "
+                                  "searches. Close ARK, then press Join.")
     JOIN_UNCONFIRMED = ("join_unconfirmed", "Couldn’t confirm you joined. Check ARK for a connection message.")
     JOINED = ("joined", "You’re in! The world saw your Steam account join.")
     CANCELLED = ("cancelled", "Stopped checking this join.")
@@ -114,6 +121,35 @@ def ark_client_state():
     if "shootergame_be.exe" in names:
         return ClientState.STARTING
     return ClientState.CLOSED
+
+
+def show_ark():
+    """Bring the open ARK game to the front. Only its window: ARK is never closed, started or typed into."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    ids = {process.pid for process in psutil.process_iter(["name"], ad_value=None)
+           if (process.info.get("name") or "").casefold() == "shootergame.exe"}
+    if not ids:
+        return False
+    user32, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def inspect(window, _):
+        window, owner = wintypes.HWND(window), wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value in ids and user32.IsWindowVisible(window):
+            found.append(window)
+        return not found
+
+    user32.EnumWindows(inspect, 0)
+    if not found:
+        return False
+    if user32.IsIconic(found[0]):
+        user32.ShowWindowAsync(found[0], 9)   # SW_RESTORE
+    return bool(user32.SetForegroundWindow(found[0]))
 
 
 def active_steam_account():

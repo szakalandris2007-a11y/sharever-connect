@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.2
+
+- **Join works while ARK is already open.** Before, Join was off until you closed ARK, and looking for the world in ARK
+  found nothing. Now Join connects your PC, then shows how to find the world in ARK. ARK stays open, and Connect waits
+  as long as you need.
+
+## 0.5.1
+
+Small fixes for 0.5.0.
+
+- **Small screens.** On a laptop the window opened as tall as the screen, with its title bar above the top edge. It
+  now leaves room around itself and always fits, on every screen and scaling.
+- **Search in settings.** A new search shows only its own results, best match first, in any word order. ARK's own
+  names work too, with or without spaces: "dino count" finds the number of wild creatures.
+- **Your new display name shows right away** everywhere in Connect.
+- **Create account** tells you when an e-mail already has an account, instead of waiting for an e-mail that never
+  comes.
+- **Friends.** The search box shows once you have friends. If nobody matches, Add friend takes the name along.
+
 ## 0.5.0
 
 Connect grows into a full app: sign in, make worlds, change their settings, manage friends and find mods

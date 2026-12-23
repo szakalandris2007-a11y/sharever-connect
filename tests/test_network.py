@@ -590,11 +590,13 @@ class HostingWiringTests(unittest.TestCase):
     def friend(self):
         return JoinTarget(FRIEND, "Bea's Island", "TheIsland", 7777, 27015, remote=True)
 
-    def join(self, jobs, target, client=ClientState.CLOSED):
+    def join(self, jobs, target, client=ClientState.CLOSED, used=()):
+        """``used``: the UDP ports other programs hold (never this PC's real ones)."""
         inventory = SimpleNamespace(installations=("client",))
         with patch("sharever_connect.hosting_panel.discover", return_value=inventory), \
                 patch("sharever_connect.hosting_panel.check_client", return_value=None), \
                 patch("sharever_connect.hosting_panel.ark_client_state", return_value=client), \
+                patch("sharever_connect.network_link.ports_in_use", return_value=set(used)), \
                 patch("sharever_connect.hosting_panel.preset_filter") as preset, \
                 patch("sharever_connect.hosting_panel.QDesktopServices.openUrl", return_value=True) as launch:
             self.assertTrue(jobs.request_join_friend(target))
@@ -675,12 +677,108 @@ class HostingWiringTests(unittest.TestCase):
         jobs = self.make()
         self.join(jobs, self.friend(), ClientState.OPEN)
         jobs.join_deadline = 0.0
-        self.process(jobs, lambda: jobs.join_stage is not JoinStage.IN_GAME)
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.NETWORK_UNAVAILABLE)
         self.assertIs(jobs.join_stage, JoinStage.NETWORK_UNAVAILABLE)  # nobody connected in time
         self.assertTrue(jobs.network.guest)
         jobs._client_seen(ClientState.CLOSED)  # ARK was open and has closed
         self.assertFalse(jobs.network.guest)
         self.assertEqual(self.factory.supervisor.calls[-1], ("stop", None, False))
+
+    def answers(self, sessions=0, packets=0):
+        """The friend's PC is connected; ``sessions`` and ``packets`` as netd counts them for the mirror."""
+        self.factory.supervisor.raw = {
+            "members": [{"deviceId": "d1", "state": "connected", "worlds": [FRIEND], "roles": {FRIEND: "host"}}],
+            "sessions": [{"worldId": FRIEND, "gameTraffic": "on", "activeGameSessions": sessions,
+                          "gamePackets": packets}]}
+
+    def test_join_with_ark_already_open_connects_and_then_shows_the_steps(self):
+        """0.5.2: a friend already in ARK pressed nothing and never found the world."""
+        jobs = self.make()
+        target = self.friend()
+        preset, launch = self.join(jobs, target, ClientState.OPEN)
+        self.assertEqual((preset.call_count, launch.call_count), (0, 0))   # ARK is left as it is
+        self.assertEqual(self.factory.supervisor.calls, [("start", FRIEND, "guest", [], None)])
+        self.assertIs(jobs.join_stage, JoinStage.OPEN_CONNECTING)   # no steps before ARK could find it
+        self.assertTrue(jobs.joining)
+        self.answers()
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.IN_OPEN_ARK)
+        self.assertIs(jobs.join_stage, JoinStage.IN_OPEN_ARK)
+        self.assertIn("Set Session Filter to LAN, press Refresh and pick “Bea's Island [Sharever]”.",
+                      jobs.join_stage.text(target))
+        jobs.join_deadline = 0.0   # the player takes their time: never "couldn't confirm", and the visit stays
+        jobs.guest_since -= 10_000
+        jobs._client_seen(ClientState.OPEN)
+        self.process(jobs)
+        self.assertIs(jobs.join_stage, JoinStage.IN_OPEN_ARK)
+        self.assertTrue(jobs.network.guest)
+        jobs._client_seen(ClientState.CLOSED)
+        self.assertFalse(jobs.network.guest)
+        self.assertIs(jobs.join_stage, JoinStage.CANCELLED)
+
+    def test_a_refresh_of_arks_list_isnt_playing_yet(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        self.answers()
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.IN_OPEN_ARK)
+        visit = lambda packets: WorldNetwork(FRIEND, "guest", game_traffic="on", active_game_sessions=1,  # noqa: E731
+                                             members_connected=1, game_packets=packets)
+        with patch("sharever_connect.hosting_panel.time.monotonic") as clock:
+            clock.return_value = 1000.0
+            for step, packets in enumerate((8, 20, 26, 40, 44)):   # someone presses Refresh again and again
+                clock.return_value = 1000.0 + 11 * step
+                jobs._follow_open_ark(visit(packets))
+                self.assertIs(jobs.join_stage, JoinStage.IN_OPEN_ARK)
+            for step, packets in enumerate((900, 1900), 5):        # and now they are in
+                clock.return_value = 1000.0 + 11 * step
+                jobs._follow_open_ark(visit(packets))
+        self.assertIs(jobs.join_stage, JoinStage.CONNECTED)
+
+    def test_an_open_ark_that_holds_the_port_moves_the_mirror_within_what_ark_searches(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN, used=(7777, 7778, 27015, 27016))
+        self.assertEqual(self.factory.supervisor.calls,
+                         [("start", FRIEND, "guest", [], "17777=7777,17778=7778,27017=27015")])
+
+    def test_no_free_port_that_ark_searches_says_close_ark(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN, used=range(27015, 27021))
+        self.assertIs(jobs.join_stage, JoinStage.NO_LAN_PORT)
+        self.assertTrue(jobs.join_stage.message.endswith("Close ARK, then press Join."))
+        self.assertFalse(jobs.network.guest)   # no steps that can't work, and no visit left behind
+        far = JoinTarget(FRIEND, "Bea's Island", "TheIsland", 7777, 27090, remote=True)
+        self.join(jobs, far, ClientState.OPEN)   # the host's own port is outside: mirrored inside
+        self.assertEqual(self.factory.supervisor.calls[-1][-1], "17777=7777,17778=7778,27015=27090")
+
+    def test_join_again_with_ark_open_keeps_the_session_and_its_ports(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN, used=(27015,))
+        ports = jobs.network.guest_session[2]
+        self.answers()
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.IN_OPEN_ARK)
+        self.join(jobs, self.friend(), ClientState.OPEN, used=())
+        self.assertEqual(jobs.network.guest_session[2], ports)
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.IN_OPEN_ARK)
+        self.assertIs(jobs.join_stage, JoinStage.IN_OPEN_ARK)
+
+    def test_another_worlds_visit_isnt_cut_under_an_open_ark(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        self.answers()
+        self.process(jobs, lambda: jobs.join_stage is JoinStage.IN_OPEN_ARK)
+        jobs.ark_client = ClientState.OPEN
+        other = JoinTarget(str(uuid.uuid4()), "Else", "TheIsland", 7777, 27015, remote=True)
+        self.assertFalse(jobs.request_join_friend(other))
+        self.assertEqual(jobs.network.guest_world, FRIEND)
+
+    def test_ark_closing_during_the_join_ends_it(self):
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        jobs._client_seen(ClientState.CLOSED)
+        self.assertIs(jobs.join_stage, JoinStage.CANCELLED)
+        self.assertFalse(jobs.network.guest)
+        preset, launch = self.join(jobs, self.friend())   # Join now opens ARK as always
+        self.assertEqual((preset.call_count, launch.call_count), (1, 1))
+        self.assertIs(jobs.join_stage, JoinStage.IN_GAME)
 
     def test_guest_network_failure_is_reported(self):
         jobs = self.make()

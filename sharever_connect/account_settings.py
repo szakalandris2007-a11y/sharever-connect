@@ -14,7 +14,7 @@ import re
 from . import RESET_REDIRECT
 from .account_auth import AuthError, operation_id
 from .signin_errors import WORDS, SignInError, error_for
-from .signin_flow import EMAIL, HANDLE, MIN_PASSWORD, NAME_MAX, PROFILE_ERRORS
+from .signin_flow import EMAIL, HANDLE, MIN_PASSWORD, NAME_MAX, PROFILE_ERRORS, tell_name
 from .social import SocialError
 
 PC_LIMIT = 10
@@ -209,6 +209,8 @@ class AccountSettings:
                 if "display_name" in fields:
                     profile["displayName"] = fields["display_name"]
                 self.profile = profile
+                if "display_name" in fields:
+                    tell_name(self.device, fields["display_name"])
                 finished(None)
             else:
                 finished(account_error(error, "profile"))

@@ -12,6 +12,7 @@ import time
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from ..ark_join import JoinStage, show_ark
 from ..components import plain_tip
 from ..components import (OneLine, Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
                           set_shown)
@@ -498,6 +499,11 @@ class VisitCard(QWidget):
         self.leave = button("Leave world", self.leave_or_cancel, "secondary")
         line.addWidget(self.leave, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
+        self.steps = label("", "", wrap=True)   # ARK was open at Join: how to find the world there
+        self.steps.setTextFormat(Qt.TextFormat.PlainText)
+        self.steps.setAccessibleName("How to join in ARK")
+        layout.addWidget(self.steps)
+        self.steps.hide()
         self.problem = label("", "error", wrap=True)
         layout.addWidget(self.problem)
         ports = QWidget()
@@ -552,6 +558,15 @@ class VisitCard(QWidget):
             return target
         return None
 
+    def open_steps(self, visit):
+        """What to do in an ARK that was already open at Join, "" once the player is in the world."""
+        hosting = self.ctx.hosting
+        target, stage = getattr(hosting, "join_target", None), getattr(hosting, "join_stage", None)
+        if (stage not in (JoinStage.OPEN_CONNECTING, JoinStage.IN_OPEN_ARK) or target is None
+                or target.world != visit.world):
+            return ""
+        return stage.text(target)
+
     def refresh(self):
         network = network_of(self.ctx)
         visit = network.guest if network is not None else None
@@ -565,6 +580,7 @@ class VisitCard(QWidget):
             show_if(self.path, False)
             show_if(self.ping, False)
             show_if(self.problem, False)
+            show_if(self.steps, False)
             self.leave.setText("Cancel")
             self.leave.setEnabled(True)
             self.leave.setToolTip("Stop joining this world")
@@ -578,6 +594,11 @@ class VisitCard(QWidget):
         self.report(visit)
         settling = self.settling(visit)
         word, tone = visit_state(visit, settling)
+        steps = self.open_steps(visit)
+        self.steps.setText(steps)
+        show_if(self.steps, bool(steps))
+        if steps and word == "Playing":
+            word = "Connected"   # a Refresh of ARK's list looks like a player here
         self.pill.set(word, tone)
         host = host_of(visit)
         count = visit.members_connected
@@ -617,6 +638,82 @@ def crew_error_text(error):
     return f"{CREW_ERROR} {error}"
 
 
+def visits_elsewhere(ctx, world_id):
+    """True while ARK is open and this PC visits another friend's world: Join would cut that game off."""
+    hosting = getattr(ctx, "hosting", None)
+    visiting = getattr(getattr(hosting, "network", None), "guest_world", None)
+    return (getattr(hosting, "ark_client_open", False) is True and isinstance(visiting, str)
+            and visiting.lower() != str(world_id).lower())
+
+
+# Join with ARK already open (0.5.2) --------------------------------------------------------------
+class OpenArkDialog(Dialog):
+    """The one thing Connect can't do in an open ARK is pick the world, so this says how. It opens as Join is
+    pressed, turns to the steps when the world answers here, and closes by itself when the join ends. The rest of
+    Connect stays usable beside it, and closing it leaves the visit as it is."""
+
+    DIMS = False
+
+    def __init__(self, ctx, target, parent):
+        super().__init__(parent, f"Joining {target.session}", JoinStage.OPEN_CONNECTING.message,
+                         confirm="Go to ARK", cancel="Close")
+        self.setModal(False)
+        self.ctx, self.join = ctx, target
+        self.heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.confirm_button.clicked.disconnect()
+        self.confirm_button.clicked.connect(self.go)
+        self.confirm_button.setEnabled(False)
+        self.stage = JoinStage.OPEN_CONNECTING
+        ctx.hosting.changed.connect(self.follow)
+        self.follow()
+
+    def follow(self):
+        hosting = self.ctx.hosting
+        stage, target = hosting.join_stage, hosting.join_target
+        if target is None or target.world != self.join.world or stage in (
+                JoinStage.CONNECTED, JoinStage.CANCELLED, JoinStage.IN_GAME, None):
+            self.stage = stage
+            if self.isVisible():
+                self.reject()
+            return
+        if stage is self.stage:
+            return
+        self.stage = stage
+        ready = stage is JoinStage.IN_OPEN_ARK
+        if ready:
+            self.heading.setText(f"{self.join.session} is ready in ARK")
+        elif stage not in (JoinStage.CHECKING, JoinStage.OPEN_CONNECTING):
+            self.heading.setText(f"Couldn’t join {self.join.session}")
+        self.detail.setText(stage.text(self.join))
+        self.confirm_button.setEnabled(ready)
+        self.fit()
+
+    def go(self):
+        if show_ark():
+            self.accept()
+        else:
+            self.detail.setText(f"{self.stage.text(self.join)} Switch to ARK yourself, for example with Alt+Tab.")
+            self.fit()
+
+    def done(self, result):
+        try:
+            self.ctx.hosting.changed.disconnect(self.follow)
+        except (RuntimeError, TypeError):
+            pass   # it already let go
+        super().done(result)
+
+
+def guide_open_ark(ctx, target):
+    """Show the steps for an ARK that is already open. Nothing waits for them."""
+    for earlier in ctx.window.findChildren(OpenArkDialog):   # Join pressed again
+        earlier.reject()
+    dialog = OpenArkDialog(ctx, target, ctx.window)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+    dialog.show()
+    return dialog
+
+
 def join_friend(ctx, world):
     """Join a friend's world through Sharever Network; the visit card takes over from here."""
     from .state import appearing_offline
@@ -643,6 +740,8 @@ def join_friend(ctx, world):
     started = bool(join(target))
     if started and hasattr(hosting, "changed"):
         hosting.changed.emit()
+        if getattr(hosting, "ark_client_open", False) is True:
+            guide_open_ark(ctx, target)
     return started
 
 
@@ -755,10 +854,10 @@ class CrewWorldsCard(QWidget):
         elif ctx is not None and appearing_offline(ctx):
             join.setEnabled(False)
             join.setToolTip(OFFLINE_JOIN)
-        elif ctx is not None and getattr(getattr(ctx, "hosting", None), "ark_client_open", False) is True:
-            from .web_worlds import ARK_OPEN
+        elif ctx is not None and visits_elsewhere(ctx, world.world_id):
+            from .web_worlds import OTHER_VISIT
             join.setEnabled(False)
-            join.setToolTip(ARK_OPEN)
+            join.setToolTip(OTHER_VISIT)
         else:
             join.setEnabled(not joining)
             join.setToolTip("Finish joining the other world first" if joining else

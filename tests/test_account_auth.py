@@ -155,6 +155,16 @@ class AuthClientTests(unittest.TestCase):
         self.service.answer(200, {"access_token": ACCESS, "refresh_token": REFRESH, "user": {"id": "u"}})
         self.assertEqual(self.client.sign_up(EMAIL, PASSWORD).access_token, ACCESS)
 
+    def test_sign_up_for_an_address_with_an_account_says_so(self):
+        """23 Dec: the service answers 200 as for a new account, but without sign-in methods, and mails nothing:
+        Connect waited on "Check your e-mail" for a message that never came."""
+        for doc in ({"id": "u", "email": EMAIL, "identities": []}, {"user": {"id": "u", "identities": []}}):
+            with self.subTest(doc=list(doc)):
+                self.assertEqual(self.kind(200, doc, lambda: self.client.sign_up(EMAIL, PASSWORD)), "user_exists")
+        for doc in ({"id": "u", "identities": [{"provider": "email"}]}, {"id": "u"}, {"id": "u", "identities": None}):
+            self.service.answer(200, doc)
+            self.assertIsNone(self.client.sign_up(EMAIL, PASSWORD), "a new account: the e-mail is on its way")
+
     def test_only_https_is_accepted(self):
         with self.assertRaises(ValueError):
             AuthClient("http://auth.example.test", KEY, opener=self.service)

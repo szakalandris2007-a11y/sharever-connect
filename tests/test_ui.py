@@ -1790,6 +1790,79 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(len(card.joins), 2)
 
 
+    def test_join_with_ark_open_shows_the_steps_once_the_world_answers(self):
+        """0.5.2: ARK was open, Join was off, and the friend looked for the world in ARK in vain."""
+        from unittest.mock import patch
+        from sharever_connect.views.network import OpenArkDialog
+        window = self.make(IDLE)
+        self.hosting.ark_client_open = True
+        self.crew(window)
+        bob = next(iter(window.views[WORLDS].friends.joins.values()))
+        self.assertTrue(bob.isEnabled())
+
+        def stage(value):
+            self.hosting.join_stage = value
+            self.hosting.joining = value in (JoinStage.CHECKING, JoinStage.OPEN_CONNECTING)
+            self.observe(self.hosting.evidence)
+
+        def join(target):
+            self.hosting.join_target, self.hosting.joining = target, True
+            self.hosting.join_stage = JoinStage.CHECKING
+            return True
+        self.hosting.request_join_friend.side_effect = join
+        bob.click()
+        self.app.processEvents()
+        (dialog,) = window.findChildren(OpenArkDialog)
+        self.assertEqual(dialog.heading.text(), "Joining Bob's Ragnarok")
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        stage(JoinStage.OPEN_CONNECTING)
+        self.assertFalse(dialog.confirm_button.isEnabled())   # ARK couldn't find it yet
+        self.assertNotIn("Refresh", dialog.detail.text())
+        self.hosting.evidence = with_network(IDLE, network(visited(BEN, sessions=1)))
+        stage(JoinStage.IN_OPEN_ARK)
+        self.assertEqual(dialog.heading.text(), "Bob's Ragnarok is ready in ARK")
+        self.assertIn("press Refresh and pick “Bob's Ragnarok [Sharever]”", dialog.detail.text())
+        with patch("sharever_connect.views.network.show_ark", return_value=False):
+            dialog.confirm_button.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("Switch to ARK yourself", dialog.detail.text())
+        with patch("sharever_connect.views.network.show_ark", return_value=True) as shown:
+            dialog.confirm_button.click()
+        shown.assert_called_once_with()
+        self.assertFalse(dialog.isVisible())
+        visit = window.views[HOME].visit   # the steps stay on the card until the player is in
+        self.assertFalse(visit.steps.isHidden())
+        self.assertIn("Set Session Filter to LAN", visit.steps.text())
+        self.assertEqual(visit.pill.text.text(), "Connected")   # a Refresh opens a session too: not "Playing" yet
+        stage(JoinStage.CONNECTED)
+        self.assertTrue(visit.steps.isHidden())
+        self.assertEqual(visit.pill.text.text(), "Playing")
+
+    def test_the_open_ark_window_says_why_when_it_cant_work_and_goes_when_the_join_ends(self):
+        from sharever_connect.views.network import OpenArkDialog, guide_open_ark
+        window = self.make(IDLE)
+        self.hosting.join_target, self.hosting.join_stage = FRIEND, JoinStage.CHECKING
+        guide_open_ark(window.ctx, FRIEND)
+        dialog = guide_open_ark(window.ctx, FRIEND)   # Join pressed again: one window, never two
+        self.app.processEvents()
+        self.assertEqual(window.findChildren(OpenArkDialog), [dialog])
+        self.assertFalse(dialog.isModal())
+        self.assertIsNone(dialog.scrim)               # the rest of Connect stays bright and usable
+        self.hosting.join_stage = JoinStage.NO_LAN_PORT
+        self.observe(IDLE)
+        self.assertEqual(dialog.heading.text(), "Couldn’t join Bob's Ragnarok")
+        self.assertIn("Close ARK, then press Join.", dialog.detail.text())
+        self.assertFalse(dialog.confirm_button.isEnabled())
+        dialog.reject()
+        self.app.processEvents()
+        self.hosting.cancel_join.assert_not_called()    # closing it ends neither the join nor the visit
+        self.hosting.leave_friend.assert_not_called()
+        self.hosting.join_stage = JoinStage.IN_OPEN_ARK
+        guide_open_ark(window.ctx, FRIEND)
+        self.hosting.join_stage = JoinStage.CANCELLED   # ARK closed, or Leave world
+        self.observe(IDLE)
+        self.assertEqual(window.findChildren(OpenArkDialog), [])
+
     def crew_cards(self, window):
         return {"Worlds": window.views[WORLDS].friends}   # Home no longer lists crew worlds (0.3.9)
 

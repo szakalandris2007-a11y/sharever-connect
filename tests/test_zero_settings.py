@@ -83,7 +83,7 @@ class UnsetNumberTests(Qt):
         self.assertEqual(row.box.placeholderText(), "Game default: 10500")
         row, _seen = self.row("MaxHexagonsPerCharacter")
         self.assertEqual(row.box.placeholderText(), "Game default", "too long for the field: the line under it says")
-        self.assertIn("2e+09", row.default_line.text())
+        self.assertIn("2,000,000,000", row.default_line.text())   # 0.5.1: a readable number
         row, _seen = self.row("MaxAlliancesPerTribe")
         self.assertEqual((row.box.placeholderText(), row.note.text()),
                          ("Game default", "Empty: not set (game default)"))

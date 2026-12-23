@@ -1356,6 +1356,7 @@ class CardSizer(QObject):
                 continue
             by_line.setdefault(grid.getItemPosition(index)[0], []).append(line)
         if not by_line:
+            self.hold_rows([])   # no card left: the height kept for the cards before doesn't stay as an empty page
             return
         width = max(line.width() for lines in by_line.values() for line in lines)
         if width < 80:

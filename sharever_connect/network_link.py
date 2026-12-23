@@ -19,7 +19,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 log = logging.getLogger("sharever_connect.network")
@@ -90,6 +90,9 @@ class WorldNetwork:
     local_ports: tuple = ()       # guest only: (local, remote) port pairs netd actually mirrors on this PC
     backend_error: str | None = None  # sharever.app's short error code for this world, None when fine
     copy: bool = False            # joined only to copy a save (role "guest" in netd): never a visit
+    # Packets carried for this world since it was joined, None when netd doesn't say. It grows all the time, so it
+    # never makes two statuses differ (the pages would be told at every read).
+    game_packets: int | None = field(default=None, compare=False)
 
     def local_port(self, remote):
         """The port on this PC that mirrors the friend's ``remote`` port (the same one when not moved)."""
@@ -160,6 +163,39 @@ def guest_port_map(remote_ports, busy):
     if local_query is None:
         local_query = query + MIRROR_OFFSET if query + MIRROR_OFFSET <= 65535 else query - MIRROR_OFFSET
     return f"{local_game}={game},{local_game + 1}={second},{local_query}={query}"
+
+
+def open_ark_port_map(remote_ports, own):
+    """(port map, whether ARK can list the world) for an ARK that is already open.
+
+    ARK's LAN search asks only the query ports 27015-27020, so the mirror has to answer on one of them. The open game
+    itself may hold one (after a single-player or own hosted game): the mirror then takes the next free one."""
+    busy = set(own) | ports_in_use()
+    query = remote_ports[2]
+    if query not in STEAM_LAN_QUERY_PORTS:
+        busy.add(query)
+    ports = guest_port_map(remote_ports, busy)
+    local = query if ports is None else int(ports.rsplit(",", 1)[1].split("=")[0])
+    return ports, local in STEAM_LAN_QUERY_PORTS
+
+
+def ports_in_use():
+    """UDP ports programs on this PC hold now, Sharever Network's own left out (it frees them as it moves on)."""
+    import psutil
+
+    names, used = {}, set()
+    try:
+        for item in psutil.net_connections("udp4"):
+            if item.pid not in names:
+                try:
+                    names[item.pid] = psutil.Process(item.pid).name().casefold() if item.pid else ""
+                except psutil.Error:
+                    names[item.pid] = ""
+            if item.laddr and not names[item.pid].startswith("sharever-netd"):
+                used.add(item.laddr.port)
+    except (psutil.Error, OSError):
+        return set()
+    return used
 
 
 def _int(value, low=0, high=100_000):
@@ -261,6 +297,7 @@ def summarize(raw):
         worlds.append(WorldNetwork(
             world=world, role=item["role"], members=own, game_traffic=traffic,
             active_game_sessions=_int(session.get("activeGameSessions")) or 0,
+            game_packets=_int(session.get("gamePackets"), high=2**63),
             problem=_world_problem(traffic, item.get("backendError"), item["role"]) if state == "running" else "",
             members_connected=sum(member.state == "connected" for member in own),
             host_name=host.name if host is not None else None,

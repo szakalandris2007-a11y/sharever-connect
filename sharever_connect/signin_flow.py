@@ -60,6 +60,14 @@ BANNERS = {
 }
 
 
+def tell_name(device, name):
+    """A display name was just saved: the sidebar and everything else that shows it takes it now, not at the next
+    heartbeat's answer. ``device``: the device session."""
+    saved = getattr(device, "name_saved", None)
+    if name and callable(saved):
+        saved(name)
+
+
 class SignInFlow:
     def __init__(self, auth, device, run, after, *, now=time.monotonic, open_url=lambda url: True, reason=None,
                  pairing=None, account=None, code_entry=None):
@@ -623,6 +631,7 @@ class SignInFlow:
                 return
             self.username_busy = False
             if error is None:
+                tell_name(self.device, name)
                 self._finished()
                 return
             code = PROFILE_ERRORS.get(getattr(error, "code", ""), "SV-AUTH-033")
@@ -656,7 +665,8 @@ class SignInFlow:
             if error is not None or (isinstance(handle, str) and handle):
                 if error is None and self.created and self.display_name:
                     name = self.display_name
-                    self.run(lambda: account.set_profile(display_name=name), lambda *_: None)
+                    self.run(lambda: account.set_profile(display_name=name),
+                             lambda _, failed: failed is None and tell_name(self.device, name))
                 self._finished()
                 return
             shown = profile.get("displayName") if isinstance(profile, dict) else ""

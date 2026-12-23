@@ -173,6 +173,16 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.account.profile_doc["displayName"], "New Name")
         self.assertEqual(self.settings.display_name(), "New Name")
 
+    def test_a_saved_name_reaches_the_sidebar_at_once_and_a_failed_one_does_not(self):
+        told = []
+        self.device.name_saved = told.append
+        self.settings.save_display_name("New Name", self.got)
+        self.assertEqual(told, ["New Name"])
+        self.account.errors["set_profile"] = SocialError("network")
+        self.settings.save_display_name("Lost Name", self.got)
+        self.settings.save_username("other_name", self.got)
+        self.assertEqual(told, ["New Name"])
+
     def test_username_rule_and_a_taken_name(self):
         self.settings.load()
         self.assertFalse(self.settings.save_username("ab", self.got))

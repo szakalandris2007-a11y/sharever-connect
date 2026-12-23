@@ -1,6 +1,8 @@
 """Native Windows shell: sidebar navigation, pages, notification-area lifecycle."""
 
 import logging
+import math
+import sys
 import time
 from dataclasses import replace
 from enum import Enum
@@ -125,14 +127,44 @@ def tray_icon(base, tone=None):
     return icon
 
 
-def opening_geometry(default, minimum, area=None):
-    """(x, y, width, height) the window opens at: ``default``, made to fit the work ``area`` (x, y, width, height)
-    but never below ``minimum``, centred in it. Without an area (no real screen) it sits at 0, 0."""
+ROOMY = 0.95        # the default size opens as it is while it takes at most this much of the work area …
+SMALL_SCREEN = 0.9   # … on a smaller screen the window takes this much of it, so the desktop shows around it
+
+
+def opening_geometry(default, minimum, area=None, frame=(0, 0, 0, 0)):
+    """(x, y, width, height) of the window's inside when it opens: ``default``, centred in the work ``area`` (x, y,
+    width, height) together with its ``frame`` (left, top, right, bottom: Windows' title bar and borders). A screen
+    without comfortable room for that gets 90% of its work area, never below ``minimum`` unless the area itself is
+    smaller. The whole window, title bar included, always fits: on a small laptop the bar with Minimize and Close
+    used to open above the screen's top edge. Without an area (no real screen) it sits at 0, 0."""
     if area is None:
         return (0, 0, *default)
-    width = max(minimum[0], min(default[0], area[2]))
-    height = max(minimum[1], min(default[1], area[3]))
-    return (area[0] + max(0, (area[2] - width) // 2), area[1] + max(0, (area[3] - height) // 2), width, height)
+    left, top, right, bottom = frame
+    around = (left + right, top + bottom)
+    room = (max(1, area[2] - around[0]), max(1, area[3] - around[1]))
+    size = tuple(default)
+    if any(default[i] + around[i] > area[2 + i] * ROOMY for i in (0, 1)):
+        size = tuple(min(room[i], max(minimum[i], min(default[i], int(area[2 + i] * SMALL_SCREEN) - around[i])))
+                     for i in (0, 1))
+    return (area[0] + left + (room[0] - size[0]) // 2, area[1] + top + (room[1] - size[1]) // 2, *size)
+
+
+def native_frame(scale):
+    """(left, top, right, bottom) Windows puts around a normal window on a screen with this ``scale``, in Qt's own
+    pixels, asked before the window exists. The usual sizes where Windows can't say."""
+    usual = (8, 31, 8, 8)
+    if sys.platform != "win32":
+        return usual
+    import ctypes
+    from ctypes import wintypes
+    try:
+        box = wintypes.RECT(0, 0, 0, 0)
+        style = 0x00CF0000   # WS_OVERLAPPEDWINDOW
+        if not ctypes.windll.user32.AdjustWindowRectExForDpi(ctypes.byref(box), style, False, 0, round(96 * scale)):
+            return usual
+    except (AttributeError, OSError):
+        return usual
+    return tuple(math.ceil(abs(side) / scale) for side in (box.left, box.top, box.right, box.bottom))
 
 
 # Status words too long for the sidebar's Hosting item; the tooltip keeps the full word.
@@ -1975,25 +2007,63 @@ class MainWindow(QMainWindow):
         screen = app.primaryScreen() if app is not None and app.platformName() not in ("offscreen", "minimal") \
             else None
         area = screen.availableGeometry().getRect() if screen is not None else None
-        self.setGeometry(*opening_geometry(tuple(settings["defaultWindow"]), tuple(settings["minimumWindow"]),
-                                           area))
+        x, y, width, height = opening_geometry(tuple(settings["defaultWindow"]), tuple(settings["minimumWindow"]),
+                                               area, self.frame_around(screen))
+        self.setMinimumSize(min(width, settings["minimumWindow"][0]), min(height, settings["minimumWindow"][1]))
+        self.setGeometry(x, y, width, height)
+
+    def frame_around(self, screen):
+        """What Windows draws around the window on ``screen``; nothing with Connect's own title bar."""
+        if screen is None or title_bar.wanted(getattr(self.ui, "custom_title_bar", False)):
+            return (0, 0, 0, 0)
+        return native_frame(screen.devicePixelRatio())
 
     def keep_opening_size_as_minimum(self):
-        """build13 (the owner): the window can't be made smaller than the size it opens at: 1360 x 900, or the
-        screen's work area where that is smaller. Minimize, maximize and close work as always. Called by the app's
-        start (tests size their windows freely); a move to another screen sets it again for that screen."""
+        """build13 (the owner): the window can't be made smaller than the size it opens at: 1360 x 900, or what fits
+        a smaller screen. Minimize, maximize and close work as always. Called by the app's start (tests size their
+        windows freely); a move to another screen, or a new scaling or taskbar there, sets it again."""
         self.lock_minimum()
+        self.watched_screen = None
+        self.watch_screen()
         handle = self.windowHandle()
+        if handle is None:   # the native window comes with the first show
+            self.winId()
+            handle = self.windowHandle()
         if handle is not None:
-            handle.screenChanged.connect(lambda _screen: self.lock_minimum())
+            handle.screenChanged.connect(lambda _screen: (self.watch_screen(), self.lock_minimum()))
 
-    def lock_minimum(self, area=None):
+    def watch_screen(self):
+        screen = self.screen()
+        if screen is self.watched_screen:
+            return
+        if self.watched_screen is not None:
+            try:
+                self.watched_screen.availableGeometryChanged.disconnect(self.screen_resized)
+            except (RuntimeError, TypeError):   # that screen was unplugged
+                pass
+        self.watched_screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self.screen_resized)
+
+    def screen_resized(self, *_):
+        """The same screen got another scaling, resolution or taskbar: the window fits it again if it doesn't."""
+        self.lock_minimum()
+        screen = self.screen()
+        if screen is None or self.isMaximized() or self.isFullScreen() or self.isMinimized():
+            return
+        if not screen.availableGeometry().contains(self.frameGeometry()):
+            settings = TOKENS["desktop"]
+            self.setGeometry(*opening_geometry(tuple(settings["defaultWindow"]), tuple(settings["minimumWindow"]),
+                                               screen.availableGeometry().getRect(), self.frame_around(screen)))
+
+    def lock_minimum(self, area=None, frame=(0, 0, 0, 0)):
         settings = TOKENS["desktop"]
         if area is None:
             screen = self.screen()
             area = screen.availableGeometry().getRect() if screen is not None else None
+            frame = self.frame_around(screen)
         _, _, width, height = opening_geometry(tuple(settings["defaultWindow"]), tuple(settings["minimumWindow"]),
-                                               area)
+                                               area, frame)
         self.setMinimumSize(width, height)
 
     # Notification area -----------------------------------------------------------------------

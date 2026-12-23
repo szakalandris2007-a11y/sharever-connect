@@ -1,0 +1,1 @@
+Small fixes for 0.5.0: Connect fits small screens again, and searching a world's settings finds what you mean.

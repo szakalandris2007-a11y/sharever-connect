@@ -497,9 +497,14 @@ class ScreenTests(Case):
         calls = len(self.fake.calls)
         view.filter.setText("dan")
         self.assertEqual(set(view.board.cards), {DANI})
+        self.assertFalse(view.add_typed.isVisibleTo(view))
         view.filter.setText("zzz")
         self.assertTrue(view.no_match.isVisibleTo(view))
         self.assertEqual(len(self.fake.calls), calls)
+        self.assertTrue(view.add_typed.isVisibleTo(view))
+        view.add_typed.click()
+        self.assertEqual(view.add_dialog.field.text(), "zzz", "the name goes along to Add friend")
+        view.add_dialog.close()
 
     def test_requests_tab_flags_and_seen(self):
         window = self.make_window()
@@ -542,6 +547,7 @@ class ScreenTests(Case):
         view = self.open_friends(window)
         self.assertEqual(view.eyebrow.text(), "NO FRIENDS YET")
         self.assertTrue(view.empty.isVisibleTo(view))
+        self.assertFalse(view.filter.isVisibleTo(view), "nobody to look through: no search box")
         self.assertFalse(view.board.isVisibleTo(view))
         self.assertEqual(view.tabs.tabs["friends"].text(), "Friends")
         window.grab()

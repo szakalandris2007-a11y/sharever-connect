@@ -1405,21 +1405,31 @@ class JoinNeverDeadTests(unittest.TestCase):
         jobs.join_stage = JoinStage.IN_GAME
         self.assertFalse(HostingJobs.request_join_friend(jobs, other))  # another world: never two at once
 
-    def test_join_waits_while_ark_is_open_and_says_why(self):
+    def test_join_stays_on_while_ark_is_open(self):
+        """0.5.2: a friend with ARK open couldn't press Join, so ARK never found the world."""
         from types import SimpleNamespace as NS
         crew = NS(target=lambda: object(), world_id="W1", name="test5")
         world = {"worldId": "w1", "name": "test5", "role": "owner", "status": "running"}
         with self.assertLogs("sharever_connect.worlds", "INFO") as logs:
             here = self.make(guest_world="W1", joining=True, crew=crew, ark_open=True).join_button(world)
         self.assertEqual(here.text(), "Join")
-        self.assertFalse(here.isEnabled())
-        self.assertEqual(here.property("why"), "ARK is already open. You’re in this world.")
+        self.assertTrue(here.isEnabled())
         self.assertIn("J08", logs.output[0])
         self.doCleanups()
-        other = self.make(crew=crew, ark_open=True).join_button(world)
-        self.assertEqual(other.property("why"), "ARK is already open. Close ARK, then press Join.")
+        fresh = self.make(crew=crew, ark_open=True).join_button(world)
+        self.assertTrue(fresh.isEnabled())
+        self.assertIn("ARK stays open", fresh.toolTip())
         self.doCleanups()
-        self.assertTrue(self.make(crew=crew).join_button(world).isEnabled())   # back once ARK closes
+        self.assertTrue(self.make(crew=crew).join_button(world).isEnabled())
+        self.doCleanups()
+        # Another world's visit isn't cut under an open game; with ARK closed Join switches worlds as before.
+        other = self.make(guest_world="W2", crew=crew, ark_open=True).join_button(world)
+        self.assertFalse(other.isEnabled())
+        self.assertIn("Leave it first", other.property("why"))
+        self.doCleanups()
+        self.assertTrue(self.make(guest_world="W2", crew=crew).join_button(world).isEnabled())
+        self.doCleanups()
+        self.assertFalse(self.make(crew=None, ark_open=True).join_button(world).isEnabled())   # no ports yet
 
     def test_the_poll_follows_ark_opening_and_closing(self):
         from sharever_connect.ark_join import ClientState

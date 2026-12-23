@@ -89,6 +89,7 @@ class DeviceSession:
         self.presence_mode = None   # 0.5.0 heartbeat presenceMode: online | invisible | offline; None from an older site
         self.host_opt_out = None   # contract 2.7: crew worlds kept off this player's PCs
         self.account_display_name = None  # in memory only; never persisted or logged
+        self._names_saved = 0             # a heartbeat sent before the last saved name doesn't bring the old one back
         self._credential = None
         self._pairing = None
         # Why the last pairing ended without a key, for signing in (signin_pairing): "start_rate_limited",
@@ -275,6 +276,14 @@ class DeviceSession:
         if name != self.account_display_name:
             self.account_display_name = name
             self.on_change(self.connection)
+
+    def name_saved(self, name):
+        """This PC's player just saved a new display name on sharever.app: show it at once, everywhere."""
+        shown = account_display_name({"account": {"displayName": name}})
+        if self._credential is None or shown is None:
+            return
+        self._names_saved += 1
+        self._set_account(shown)
 
     def _publish(self, state, detail, code=None):
         current = Connection(state, detail, code)
@@ -533,10 +542,11 @@ class DeviceSession:
                 reported["replicas"] = replicas
         self._beat_seq += 1
         seq = self._beat_seq
+        names = self._names_saved
 
         def done(reply):
             try:
-                self._heartbeat_done(reply)
+                self._heartbeat_done(reply, names)
             finally:
                 self._release_beats(seq, not reply.error)
 
@@ -551,7 +561,7 @@ class DeviceSession:
                 and not self.crew_refused and not self.requests_refused
                 and (self.site_minor or 0) >= PARITY_MINOR)
 
-    def _heartbeat_done(self, reply):
+    def _heartbeat_done(self, reply, names=None):
         if reply.error in ("unauthorized", "forbidden", "expired"):
             if (getattr(reply, "reason", None) == "expired" and self._credential is not None
                     and not self._credential.rotation_pending):
@@ -628,7 +638,8 @@ class DeviceSession:
         self._retry = 5
         self._verified_until = self.now() + interval + AUTHORIZATION_GRACE
         self._publish(ConnectionState.CONNECTED, "This PC is linked to your Sharever account.")
-        self._set_account(account_display_name(data))
+        if names is None or names == self._names_saved:
+            self._set_account(account_display_name(data))
         # Only before the credential runs out (0.4.8): sharever.app revokes the old token at once, so a rotation
         # whose answer is lost costs the link and, after a re-link, the device id. An update never rotates.
         rotation_due = seconds_left < 14 * 86400

@@ -428,6 +428,25 @@ class CreateScreenTests(GateWindow, unittest.TestCase):
         self.assertIn("SV‑AUTH‑008", screen.c_email_error.words.text())
         self.assertIs(self.window.focusWidget(), screen.c_email)
         self.assertEqual(screen.c_password.text(), PASSWORD, "an error keeps what was typed on the form")
+        self.assertTrue(screen.c_taken.isVisible(), "the ways in to the account that exists")
+        screen.c_taken_forgot.click()
+        self.assertEqual((screen.flow.screen, screen.flow.email), ("reset", EMAIL))
+
+    def test_the_ways_in_show_only_for_a_taken_email(self):
+        self.to_create()
+        screen = self.screen
+        self.assertFalse(screen.c_taken.isVisible())
+        self.auth.sign_up_error = AuthError("user_exists", 422, "op")
+        screen.c_name.setText(NAME)
+        screen.c_email.setText(EMAIL)
+        screen.c_password.setText(PASSWORD)
+        screen.submit_create()
+        self.gate.wait(150)
+        self.assertTrue(screen.c_taken.isVisible())
+        screen.c_email.setFocus()
+        from PySide6.QtTest import QTest
+        QTest.keyClicks(screen.c_email, "x")
+        self.assertFalse(screen.c_taken.isVisible(), "typing again clears it")
 
     def test_screen_reader_names(self):
         self.to_create()

@@ -1082,9 +1082,7 @@ class SettingsEditor(QWidget):
             if self.category is not None:
                 return self.show_category(self.category)
             return self.show_home(animate=False)
-        found = [item for item in self.settings()
-                 if needle in (item.label or "").casefold() or needle in item.key.casefold()
-                 or needle in (item.help or "").casefold()]
+        found = search_settings(self.settings(), needle)
         shown = found[:SEARCH_LIMIT]
         engram = engram_matches(needle)
         count = len(found) + engram
@@ -1140,11 +1138,35 @@ class SettingsEditor(QWidget):
             self.show_list()
 
 
-def engram_matches(needle):
+def match_rank(words, label_text, key, help_text):
+    """How well a setting answers a search (0 best), or None: its name with the words as typed, its name with all
+    of them, ARK's own name with or without spaces ("dino count" finds DinoCountMultiplier), then the help line.
+    ``words``: the search in small letters, split at its spaces; they may stand apart and in any order."""
+    if not words:
+        return None
+    name, own, text = label_text.casefold(), key.casefold(), help_text.casefold()
+    if " ".join(words) in name:
+        return 0
+    if all(word in name for word in words):
+        return 1
+    if "".join(words) in own:
+        return 2
+    if all(word in own for word in words):
+        return 3
+    return 4 if all(word in name or word in own or word in text for word in words) else None
+
+
+def search_settings(settings, typed):
+    """The ``settings`` a search finds, best match first."""
+    words = typed.casefold().split()
+    ranked = [(match_rank(words, item.label or "", item.key, item.help or ""), item) for item in settings]
+    return [item for rank, item in sorted((pair for pair in ranked if pair[0] is not None), key=lambda pair: pair[0])]
+
+
+def engram_matches(typed):
     """A search finds Engram points per level by its name, its key or its Help line."""
     item = catalog().setting(ENGRAM_KEY)
-    return bool(needle) and (needle in (item.label or "").casefold() or needle in item.key.casefold()
-                             or needle in EngramRow.HELP.casefold())
+    return match_rank(typed.casefold().split(), item.label or "", item.key, EngramRow.HELP) is not None
 
 
 def start_value(setting, base):

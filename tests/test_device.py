@@ -115,6 +115,20 @@ class DeviceTests(unittest.TestCase):
         self.heartbeat(5, minor=4)
         self.assertEqual(len(changes), before)
 
+    def test_a_name_saved_here_shows_at_once_and_an_older_answer_does_not_undo_it(self):
+        self.seed()
+        self.heartbeat(5, account={"displayName": "Old Name"})
+        changes = []
+        self.session.on_change = changes.append
+        self.f.advance(5)                         # a heartbeat is on its way
+        self.session.name_saved("New Name")
+        self.assertEqual((self.session.account_display_name, len(changes)), ("New Name", 1))
+        self.heartbeat(5, account={"displayName": "Old Name"})   # it left before the save
+        self.assertEqual(self.session.account_display_name, "New Name")
+        self.f.advance(5)
+        self.heartbeat(5, account={"displayName": "Web Name"})   # changed on the website later
+        self.assertEqual(self.session.account_display_name, "Web Name")
+
     def test_account_name_from_heartbeat_is_optional_validated_and_memory_only(self):
         changes = []
         self.session.on_change = changes.append

@@ -28,9 +28,42 @@ class WindowRuleTests(unittest.TestCase):
     def test_opens_at_the_default_size_centred(self):
         self.assertEqual(opening_geometry((1360, 900), (800, 600), (0, 0, 1920, 1040)), (280, 70, 1360, 900))
 
-    def test_fits_a_small_screen_but_never_below_the_minimum(self):
-        self.assertEqual(opening_geometry((1360, 900), (800, 600), (0, 0, 1280, 680)), (0, 0, 1280, 680))
-        self.assertEqual(opening_geometry((1360, 900), (800, 600), (0, 0, 700, 500)), (0, 0, 800, 600))
+    def test_a_small_screen_keeps_some_desktop_around_the_window(self):
+        self.assertEqual(opening_geometry((1360, 900), (800, 600), (0, 0, 1280, 680)), (64, 34, 1152, 612))
+        self.assertEqual(opening_geometry((1360, 900), (800, 600), (0, 0, 700, 500)), (0, 0, 700, 500))
+
+    def test_the_whole_window_with_its_title_bar_fits_every_screen(self):
+        """23 Dec: on a 1080p laptop at 125% the title bar opened above the screen's top edge, so Minimize and
+        Close were out of reach. Work areas in Qt's pixels (screen / scaling, minus a 48 px taskbar)."""
+        frame = (8, 31, 8, 8)
+        areas = {"1080p 100%": (0, 0, 1920, 1032), "1080p 125%": (0, 0, 1536, 816), "1080p 150%": (0, 0, 1280, 672),
+                 "1080p 175%": (0, 0, 1097, 569), "1366x768": (0, 0, 1366, 720), "1280x720": (0, 0, 1280, 672),
+                 "1366x768 125%": (0, 0, 1093, 566), "1440p": (0, 0, 2560, 1392), "4K 150%": (0, 0, 2560, 1392),
+                 "taskbar on top": (0, 48, 1536, 816), "taskbar left": (62, 0, 1474, 864),
+                 "second screen, left and above": (-1536, -300, 1536, 816)}
+        for name, area in areas.items():
+            for around in (frame, (0, 0, 0, 0)):   # Windows' title bar, and Connect's own
+                with self.subTest(name, frame=around):
+                    x, y, width, height = opening_geometry((1360, 900), (800, 600), area, around)
+                    left, top = x - around[0], y - around[1]
+                    right, bottom = x + width + around[2], y + height + around[3]
+                    self.assertGreaterEqual((left, top), (area[0], area[1]))
+                    self.assertGreaterEqual(top, area[1], "the title bar is on the screen")
+                    self.assertLessEqual(right, area[0] + area[2])
+                    self.assertLessEqual(bottom, area[1] + area[3])
+                    self.assertLessEqual(abs((left - area[0]) - (area[0] + area[2] - right)), 1, "centred")
+                    if min(area[2] * 0.9 - 16, area[3] * 0.9 - 39) >= 600 and area[2] * 0.9 - 16 >= 800:
+                        self.assertGreaterEqual(height, 600)
+                        self.assertGreaterEqual(width, 800)
+        for name in ("1080p 100%", "1440p", "4K 150%"):
+            self.assertEqual(opening_geometry((1360, 900), (800, 600), areas[name], frame)[2:], (1360, 900), name)
+        self.assertLess(opening_geometry((1360, 900), (800, 600), areas["1080p 125%"], frame)[3], 816 * 0.9)
+
+    def test_windows_says_how_big_its_frame_is(self):
+        from sharever_connect.window import native_frame
+        for scale in (1.0, 1.25, 1.5, 2.0):
+            left, top, right, bottom = native_frame(scale)
+            self.assertTrue(20 <= top <= 48 and 0 < left < 20 and left == right and 0 < bottom < 20, (scale, top))
 
     def test_follows_the_work_area_offset(self):
         self.assertEqual(opening_geometry((1360, 900), (800, 600), (1920, 40, 2560, 1400)),
