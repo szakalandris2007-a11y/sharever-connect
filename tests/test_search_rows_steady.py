@@ -46,7 +46,7 @@ class SearchRowsTests(test_ui.ScreenTests):
                         painted_half.append((text, words.full, words.width()))
             self.settle(0.05)
             for result in drop.results:
-                key = (result.title_text, result.line_text, result.tag_text)
+                key = (result.title_text, result.line_text, result.kind)
                 if key in seen:
                     self.assertIs(seen[key], result, f"{result.title_text!r} was built again at {text!r}")
                 seen[key] = result

@@ -7,11 +7,11 @@ the automatic steps, and never two at once for one world.
 """
 
 from ..components import confirm
-from .. import save_tools
+from ..popover import refuse
+from .. import save_guard, save_tools
 
-RESET_TEXT = ("Clears this PC’s local state of this world: a copy or send under way, its steps, waiting notes "
-              "and its Sharever Network session. Then it reads everything again from sharever.app and from "
-              "disk.\n\nIt never touches a save, a backup or a package, and never stops a server.")
+RESET_TEXT = ("Clears what this PC remembers of this world’s copies and steps, then reads everything again.\n\nSaves "
+              "and backups stay, and no server stops.")
 
 
 def busy(crew, world_id):
@@ -21,6 +21,15 @@ def busy(crew, world_id):
     sending = getattr(sender, "sending", None)
     return bool((crew.starting is not None and str(crew.starting).lower() == world_id)
                 or (callable(sending) and sending(world_id) is not None))
+
+
+def busy_words(crew, world_id):
+    """Why the save actions wait while ``busy``, or ""."""
+    if not busy(crew, world_id):
+        return ""
+    if crew.starting is not None and str(crew.starting).lower() == str(world_id).lower():
+        return "This PC is getting or starting this world right now."
+    return "This PC is sending a save of this world right now."
 
 
 def holds_newest(crew, world_id):
@@ -34,8 +43,8 @@ def holds_newest(crew, world_id):
 
 
 def only_newest_here(crew, world_id):
-    """True when this PC holds the newest save of a crew world and no crew PC has confirmed having it: deleting
-    this PC's copy could lose the world's only newest save (21 Dec: one PC must never lose it)."""
+    """True when this PC has a package of a crew world to send and no crew PC has confirmed having it. False says
+    nothing about a save that isn't packed or can't be read: leaving and deleting ask save_guard.newest instead."""
     world_id = str(world_id or "").lower()
     if crew is None or not world_id:
         return False
@@ -43,11 +52,7 @@ def only_newest_here(crew, world_id):
         if not holds_newest(crew, world_id):
             return False
         mine = ((getattr(crew.sender, "latest", None) or {}).get(world_id) or {}).get("sha256")
-        log = getattr(crew, "log", None)
-        entry = (getattr(log, "worlds", None) or {}).get(world_id) or {}
-        same = bool(mine) and entry.get("sha256") == mine
-        confirmed = same and any(step.get("step") == "confirmed" for step in log.steps(world_id))
-        return not confirmed
+        return not save_guard.crew_has(crew, world_id, mine)
     except Exception:   # noqa: BLE001  unsure: keep the save (offer Send first, never Delete)
         return True
 
@@ -60,30 +65,29 @@ def add_save_actions(menu, page, world, name):
     if crew is None or not world_id:
         return
     menu.addSeparator()
-    running = busy(crew, world_id)
-    if running:
+    why = busy_words(crew, world_id)
+    if why:
         menu.addAction("Cancel the copy").triggered.connect(lambda checked=False: cancel(page, world_id, name))
     if holds_newest(crew, world_id) and not save_tools.running_here(crew.engine, world_id):
         send = menu.addAction("Send save to…")
         send.setToolTip("Send this PC’s newest save of the world to the crew PCs you choose.")
-        send.setEnabled(not running)
+        refuse(send, why)
         send.triggered.connect(lambda checked=False: send_to(page, world_id, name))
     elif page.web.can_get_latest(world):
         latest = (crew.known.get(world_id) or {}).get("latest")
         if not (latest and crew.has_save(world_id, latest.get("sha256"))):
             get = menu.addAction("Get newest save")
-            get.setToolTip("Ask the PC that has the newest save to send it here, check it and keep it. Doesn’t "
-                           "start the world.")
-            get.setEnabled(not running)
+            get.setToolTip("Asks the PC with the newest save to send it here. Doesn’t start the world.")
+            refuse(get, why)
             get.triggered.connect(lambda checked=False, w=world: page.web.get_latest(w))
     check = menu.addAction("Check save")
-    check.setToolTip("Compare this PC’s copy with the newest save sharever.app lists, byte for byte.")
-    check.setEnabled(not running)
+    check.setToolTip("Checks whether this PC’s copy is the newest save.")
+    refuse(check, why)
     check.triggered.connect(lambda checked=False: check_save(page, world_id, name))
     latest = (crew.known.get(world_id) or {}).get("latest")
     if save_tools.restorable(crew, world_id, latest) is not None:
         back = menu.addAction("Restore previous save…")
-        back.setEnabled(not running)
+        refuse(back, why)
         back.triggered.connect(lambda checked=False: restore(page, world_id, name))
     menu.addAction("Reset status…").triggered.connect(lambda checked=False: reset(page, world_id, name))
 
@@ -109,14 +113,14 @@ def _latest(page, world_id, then):
     from .web_worlds import newest_save
     social = page.web.social
     if social is None:
-        then(None, "Sign in to your Sharever account first.")
+        then(None, "Sign in to Sharever first.")
         return
 
     def listed(reply, error, code):
         then(None if error else newest_save(reply), error)
 
     if not social.call("worlds/snapshots", {"worldId": world_id}, listed, "check this world’s saves"):
-        then(None, "Connect couldn’t ask sharever.app right now. Try again in a moment.")
+        then(None, "Connect couldn’t ask Sharever right now. Try again in a moment.")
 
 
 def check_save(page, world_id, name):
@@ -144,8 +148,7 @@ def check_save(page, world_id, name):
 def restore(page, world_id, name):
     crew = page.ctx.crew
     if not confirm(page.window(), f"Restore the previous save of {name}?",
-                   "A copy kept on this PC that is exactly the newest save sharever.app lists becomes this PC’s "
-                   "copy again. It is checked byte for byte first. Nothing is deleted.", "Restore"):
+                   "Puts the newest save back from a copy kept on this PC. Nothing is deleted.", "Restore"):
         return
 
     def got(latest, error):

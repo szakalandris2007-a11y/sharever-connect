@@ -24,7 +24,7 @@ W1 = "11111111-1111-4111-8111-111111111111"
 W2 = "22222222-2222-4222-8222-222222222222"
 LIST_ID = "33333333-3333-4333-8333-333333333333"
 S_PLUS, SPYGLASS, STRUCT = "731604991", "793605978", "1999447172"
-DOWN = "Couldn’t reach sharever.app. Check your internet connection."
+DOWN = "Couldn’t reach Sharever. Check your internet connection."
 
 # sharever.app bumps revision by exactly 1 on a change to these (and on a Game Studio catalog upgrade);
 # status, saves and heartbeats leave it alone.
@@ -538,7 +538,7 @@ class OwnPathTests(Case):
         """worlds/host-mods (what the host runs) rode on the minute worlds/get until build23."""
         asked = []
         sync = SimpleNamespace(host_asked={}, now=lambda: self.clock[0], scan_work=lambda *args: None,
-                               scanned=lambda scan: None, adjust=lambda world_id, states: states)
+                               scanned=lambda scan: None, extras=lambda world_id: (), adjust=lambda world_id, states: states)
 
         def listed(world_id, force=False):   # as SmartSync.listed: at most every HOST_REFRESH
             at = sync.host_asked.get(world_id)

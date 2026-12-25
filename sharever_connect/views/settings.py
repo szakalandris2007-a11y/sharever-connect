@@ -1,52 +1,51 @@
 """Settings: what this PC does. Your profile, PCs, worlds and crews live on sharever.app."""
 
+import shutil
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QSize, QUrl, Qt
+from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from ..theme import Select
+from ..theme import Select, SmoothScroll
+from ..background import read_later
 from ..crash_guard import guarded
-from ..components import (BrokenPart, COLORS, AccordionRow, FoldCard, IconTile, SettingRow, Toggle, button, dialog,
-                          divider, hint, icon, label, repolish, section)
+from ..components import (Avatar, BrokenPart, COLORS, FoldCard, SettingRow, Toggle, button, dialog,
+                          plain_tip, set_shown)
+from .. import map_art
+from ..ark_worlds import CHECK_TITLE
 from ..device_protocol import AGENT_VERSION
-from ..device_session import ConnectionState
-from ..pages import Columns, header, page
-from .common import LinkCard
+from ..pages import header, page
+from .common import HOST_TITLE, LinkCard
 from . import shutdown
 from .support import SOURCE_URL, SUPPORT_LINKS
 from .mods import ModsSection
+from .my_game import MyGame
+from .parts import GAP, Dial, say, tile
+from ..layouts import layout_at
+from .setting_rows import OpenCard, PageCard, Row
+from .settings_tiles import ActionTile, Beside, PictureCard, PictureRow, RowTile, SwitchBox, TileCard, WarmCard
 from .state import size_text
 from .removal import RemovalJob, RemoveDialog, remove_connect
 from .ui_state import AUTO_STOP_CHOICES
 
 __all__ = ["RemovalJob", "RemoveDialog", "SettingsView", "remove_connect"]
 
-# Settings' home (build13 plan): seven big cards, each opening its own page with Back. A page holds the folding
-# groups of its part (key, icon, name, one line, groups).
-SECTIONS = (
-    ("general", "gear", "General", "Updates, what's new and the setup guide", ("App and updates",)),
-    ("account", "user", "Account", "Your Sharever account and your PCs", ("Account and PCs",)),
-    ("worlds", "pc", "Worlds and hosting", "How this PC hosts, its server files and mods",
-     ("Hosting on this PC", "Storage and games", "Mods on this PC")),
-    ("network", "globe", "Network", "Who can join your worlds, and crew hosting", ("Network",)),
-    ("notifications", "bell", "Notifications", "What Connect tells you, and when", ("Notifications",)),
-    ("appearance", "moon", "Appearance", "The title bar and motion", ("Appearance",)),
-    ("privacy", "shield", "Privacy and data", "Diagnostics and source code", ("About",)),
-    # Removing Connect on a card of its own (the owner, 20 Dec), so nobody finds it by surprise among the rest.
-    ("remove", "logout", "Remove Connect", "Uninstall Connect from this PC", ("Remove Connect",)),
-)
-SECTION_COLUMNS = 3   # cards a line on a wide page; two below SECTION_TWO, one below SECTION_ONE
-SECTION_TWO = 900
-SECTION_ONE = 560
+# One page (0.5.6): what people change stands on it in four open cards; everything else is one press away under More
+# settings, in folding groups.
+ACCOUNT = "Account and PCs"
 BACK_TEXT = "Settings"
+# Where other pages ask to go, by the words they use: (Settings' page or None for the first one, the group to open).
+PLACES = {"general": (None, None), "network": (None, None), "notifications": (None, None), "appearance": (None, None),
+          "worlds": ("more", "ARK and server files"), "mods": ("more", "Mods on this PC"),
+          "privacy": ("more", "About Connect"), "remove": (None, "Remove Connect")}
 
 
 class OnePage(QWidget):
-    """Settings' home or one of its pages, the others hidden: unlike a stacked widget, only the page shown
-    decides the height, so the home grid never scrolls through the tallest page's room."""
+    """Settings' first page or one of its others, the rest hidden: unlike a stacked widget, only the page shown
+    decides the height."""
 
     def __init__(self):
         super().__init__()
@@ -74,95 +73,11 @@ class OnePage(QWidget):
         return self.current
 
 
-class SectionCard(QFrame):
-    """A big card on Settings' home: its icon, its name and one line. A click opens its page."""
-
-    def __init__(self, glyph, title, line, action):
-        super().__init__()
-        self.setObjectName("card")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAccessibleName(title)
-        self.setAccessibleDescription(line)
-        self.action = action
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)   # the same hover as every card you can open (20 Dec)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(20, 18, 20, 18)
-        row.setSpacing(14)
-        self.tile = IconTile(glyph, 44)
-        row.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignTop)
-        words = QVBoxLayout()
-        words.setSpacing(4)
-        self.title = label(title, "row-heading", wrap=True)
-        words.addWidget(self.title)
-        self.line = label(line, "small", wrap=True)
-        words.addWidget(self.line)
-        words.addStretch(1)
-        row.addLayout(words, 1)
-
-    def sizeHint(self):
-        # As tall as the words at the card's real width: the grid sized rows from the words wrapped at their
-        # narrowest, and on a 4K screen every card had an empty half (step 8, 4K pass).
-        hint = super().sizeHint()
-        if self.width() > 120 and self.layout() is not None:
-            return QSize(hint.width(), self.layout().totalHeightForWidth(self.width()))
-        return hint
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if event.oldSize().width() != event.size().width():
-            self.updateGeometry()
-
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        self.setProperty("hover", True)
-        repolish(self)
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self.setProperty("hover", False)
-        repolish(self)
-
-    def mousePressEvent(self, event):
-        self._pressed = event.button() == Qt.MouseButton.LeftButton
-        event.accept()
-
-    def mouseReleaseEvent(self, event):
-        pressed, self._pressed = getattr(self, "_pressed", False), False
-        if pressed and self.rect().contains(event.position().toPoint()):
-            self.action()
-        event.accept()
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.action()
-            return
-        super().keyPressEvent(event)
-
-
-def rows_body(rows):
-    """An AccordionRow's body: setting rows with thin dividers, their words lined up with the row's title."""
-    body = QWidget()
-    layout = QVBoxLayout(body)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(0)
-    for index, item in enumerate(rows):
-        if index and not item.property("subrow"):
-            layout.addWidget(divider())
-        layout.addWidget(item)
-    return body
-
-
-def group_row(glyph, title, detail, rows, expanded=False):
-    row = AccordionRow(glyph, title, detail, rows_body(rows), expanded)
-    row.body.setContentsMargins(54, 0, 0, 10)   # the rows' own 16 px brings their words under the title
-    return row
-
 # Where the bundled third-party license texts may sit. The MSI installs packaging/Third-party licenses
 # as INSTALLDIR\Third-party licenses; the other names are accepted too. A folder wins over a single file.
 LICENSE_FOLDERS = ("Third-party licenses", "licenses")
 LICENSE_FILES = ("THIRD_PARTY_NOTICES.txt", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES")
-LICENSES_MISSING = ("License texts weren’t found in this install. Reinstall Connect to get them back, or read them "
-                    "on GitHub.")
+LICENSES_MISSING = ("The license texts are missing. Reinstall Connect to get them back, or read them on GitHub.")
 
 
 def license_roots():
@@ -200,16 +115,14 @@ def open_licenses(path):
 
 
 class LinkRow(SettingRow):
-    """A setting row with a leading line icon and one quiet button on the right."""
+    """A setting row with its picture and one quiet button on the right."""
 
-    GLYPH = 18
+    GLYPH = 32
 
     def __init__(self, glyph, title, detail, action_text, action, action_icon="External"):
         super().__init__(title, detail)
-        self.glyph = QLabel()
-        self.glyph.setPixmap(icon(glyph, "secondary", self.GLYPH).pixmap(self.GLYPH, self.GLYPH))
-        self.glyph.setFixedWidth(self.GLYPH)
-        self.layout().insertWidget(0, self.glyph, 0, Qt.AlignmentFlag.AlignTop)
+        self.layout().setAlignment(layout_at(self.layout(), 0), Qt.AlignmentFlag.AlignVCenter)
+        self.glyph = self.lead(glyph)
         self.button = self.add(button(action_text, action, "ghost", action_icon))
 
     def fit_words(self):
@@ -221,16 +134,19 @@ class LinkRow(SettingRow):
                  - (controls + layout.spacing() if controls else 0))
         changed = False
         for text in (self.title, self.detail):
-            needed = text.heightForWidth(width) if width > 0 and text.text() else 0
-            if needed > 0 and needed != text.minimumHeight():
-                text.setMinimumHeight(needed)
-                changed = True
+            if not (width > 0 and text.text()):
+                continue
+            kept = text.minimumHeight()
+            text.setMinimumHeight(0)   # heightForWidth never answers less than the minimum: a row only grew
+            needed = text.heightForWidth(width)
+            text.setMinimumHeight(needed if needed > 0 else kept)
+            changed |= text.minimumHeight() != kept
         if changed:
             self.updateGeometry()
 
 
 COPYRIGHT = "© 2026 Sharever"
-SOURCE_LINE = f"Free software under GPL-3.0 · Version {AGENT_VERSION} · {COPYRIGHT}"
+SOURCE_LINE = f"GPL-3.0 · Version {AGENT_VERSION} · {COPYRIGHT}"
 
 
 def article_dialog(parent, slug):
@@ -246,9 +162,9 @@ def article_dialog(parent, slug):
 
 def privacy_row(parent_of):
     """About: what Connect sends to sharever.app, and what stays on this PC (the Help article)."""
-    row = LinkRow("Shield", "What Connect sends", "What sharever.app sees, and what stays on your PCs", "Read",
+    row = LinkRow("Shield", "What Connect sends", "", "Read",
                   lambda: _show(article_dialog(parent_of(), "what-does-connect-send")), "Document")
-    row.button.setAccessibleName("Read what Connect sends to sharever.app")
+    row.button.setAccessibleName("Read what Connect sends to Sharever")
     return row
 
 
@@ -267,13 +183,13 @@ def open_source_rows(open_url, licenses=None):
                      lambda: open_url(SOURCE_URL))
     source.button.setToolTip(SOURCE_URL)
     source.button.setAccessibleName("View the source code on GitHub in your browser")
-    sponsor = LinkRow("Heart", "Support Sharever", "Sponsoring is a thank-you only. Everyone gets the same Sharever.",
+    sponsor = LinkRow("Heart", "Support Sharever", "",
                       "GitHub Sponsors", lambda: open_url(sponsors_url))
     sponsor.button.setToolTip(sponsors_url)
     sponsor.button.setAccessibleName("Open GitHub Sponsors in your browser")
     found = find_licenses() if licenses is None else licenses
     single_file = found is not None and found.name in LICENSE_FILES
-    notices = LinkRow("Document", "Open-source licenses", "License texts of the software Connect is built with",
+    notices = LinkRow("Document", "Open-source licenses", "",
                       "Open", lambda: open_licenses(found), "External" if single_file else "Folder")
     notices.button.setAccessibleName("Open the open-source license texts")
     notices.licenses = found
@@ -284,37 +200,38 @@ def open_source_rows(open_url, licenses=None):
     return [source, sponsor, notices]
 
 
-REMOVE_TIP = ("Uninstalls Connect and removes everything it added to this PC: its settings, this PC’s sign-in, "
-              "the firewall rules and Sharever Network. It asks before removing any world saves or the ARK server "
-              "files. Your worlds on sharever.app aren’t affected.")
-FAMILY_TIP = ("On by default. When on, friends who borrow ARK from someone else’s Steam library through Steam "
-              "Family Sharing can join your worlds. When off, only players who own ARK themselves can join. This "
-              "applies to worlds made on this PC; worlds from sharever.app use the setting chosen there.")
-AUTO_STOP_TIP = ("Off by default. When on, Connect stops your world once nobody has played for the time you pick "
-                 "(30 minutes unless you change it). The timer starts when the last player leaves. Connect warns "
-                 "you 2 minutes before stopping, "
-                 "then saves the world (about 10–30 seconds) and stops it. If anyone joins in the meantime, the stop "
-                 "is cancelled.")
-OPT_OUT_TIP = ("By default, your PCs can host your crew’s worlds. Turn this on if you don’t want that, for "
-               "example on a slow laptop. Crew worlds will then only run on other crew members’ PCs. You can still "
-               "join and play as usual. This applies to every PC linked to your account.")
+CHECK_LINE = "Checks and updates the ARK server files. Worlds and saves stay."
+# What each "?" says: at most two sentences, and what it is when nobody touched it.
+TRAY_WHY = "On by default. Connect stays by the clock, so your worlds keep running."
+LID_WHY = ("Your own lid setting comes back when hosting ends.")
+AUTO_STOP_WHY = ("Off by default. You get a 2-minute warning. It waits while ARK is open here or a friend is "
+                 "joining.")
+SHUTDOWN_WHY = ("Off by default. You get a 60-second warning you can cancel. Never while ARK is open or a program "
+                "is full screen.")
+FAMILY_WHY = ("On by default. Friends who borrow ARK through Steam Family Sharing can join.")
+CREW_WHY = ("On by default, for all your PCs. Off: crew worlds run only on other members’ PCs, and you can still "
+            "play.")
+STORAGE_TITLE = "Server storage"
+STORAGE_WHY = ("Move takes everything to another drive. Delete removes only what Steam can download again: worlds "
+               "and saves stay.")
+WINDOW_WHY = ("For a world that gets stuck loading. Always use Save and stop: closing that window ends the world "
+              "without saving.")
+REMOVE_WHY = ("It asks before removing world saves or the ARK server files. Your worlds on Sharever stay.")
 
 
 def update_summary(updates):
-    """App and updates' one line: "Sharever Connect 0.4.9 · Up to date", or what is happening to an update."""
-    current = f"Sharever Connect {updates.current}"
+    """The version row's line: "Up to date", or what is happening to an update."""
     if updates.update is not None:
         state = updates.state
         if state == "downloading":
-            return f"{current} · Downloading {updates.update.version}… {int(updates.progress * 100)}%"
+            return f"Downloading {updates.update.version}… {int(updates.progress * 100)}%"
         if state == "ready":
-            return f"{current} · {updates.update.version} is ready to install"
+            return f"{updates.update.version} is ready to install"
         if state == "failed":
-            return f"{current} · {updates.update.version} didn’t download"
-        return f"{current} · Update available ({updates.update.version})"
-    return f"{current} · " + {"checking": "Checking for updates…", "current": "Up to date",
-                              "unpublished": "Up to date", "failed": "Couldn’t check for updates"}.get(
-        updates.checked, "Free and community-driven")
+            return f"{updates.update.version} didn’t download"
+        return f"Update available ({updates.update.version})"
+    return {"checking": "Checking for updates…", "current": "Up to date", "unpublished": "Up to date",
+            "failed": "Couldn’t check for updates"}.get(updates.checked, "")
 
 
 class SettingsView(QWidget):
@@ -325,285 +242,357 @@ class SettingsView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        _, _, actions = header(layout, "Settings",
-                               "Everything about this PC and your account, in clear groups.")
         self.controls = {}
-        ui = ctx.ui
-        prep = ctx.preparation
+        self.change_preference = change_preference
+        self.section = None      # the page that is open, None on the first one
+        self.section_pages = {}  # key -> its page
+        self.groups = {}         # title -> its card
+        self.places = {}         # title -> the page it is on (None: the first one)
+        self.finds = []   # (words, line, page, widget) of the pages that aren't made of setting rows (add_page)
+        self.pages = OnePage()
+        self.home = QWidget()
+        self.home.settings_page = True   # hidden while another page is open, still searched
+        self.column = QVBoxLayout(self.home)
+        self.column.setContentsMargins(0, 0, 0, 0)
+        self.column.setSpacing(GAP)
+        self.heading, _, _ = header(self.column, "Settings")
+        self.pages.addWidget(self.home)
 
-        # Round 2: one column of seven folding groups, all closed when Settings first opens. Each group's header
-        # sums up what is inside; every setting inside is a plain row (title, one grey line, control on the right).
-        this_pc = []        # Hosting on this PC
-        network_rows = []   # Network: who can join, crew hosting
-        look_rows = []      # Appearance
-        storage_rows = []   # Storage and games
-        mods_rows = []      # Mods on this PC
-        notify_rows = []    # Notifications
-        about_rows = []     # About
-        tray = Toggle("Keep running when the window is closed")
-        tray.setChecked(preferences.keep_in_tray)
-        tray.toggled.connect(lambda value: change_preference("keep_in_tray", value))
-        self.controls["keep_in_tray"] = tray
-        tray_row = SettingRow("Keep running when the window is closed",
-                              "On by default. Closing the window keeps Connect in the notification area.", tray)
-        tray_row.why("So your worlds keep running.")
-        this_pc.append(tray_row)
-        if ui is not None and ctx.hosting is not None and self._has_lid():
-            this_pc.append(self._lid_row(ui))
-        if prep is not None:
-            if ui is not None and ctx.hosting is not None:
-                this_pc.append(self._auto_stop_row(ui))
-                this_pc.append(self._shutdown_row(ui))   # a sub-row: no divider above it
-                this_pc.append(self._server_window_row(ui))
-            self.sharing = Toggle("Steam Family Sharing")
-            self.sharing.setChecked(prep.jobs.allow_steam_family_sharing)
-            self.sharing.toggled.connect(lambda value: prep.set_sharing(value, self.window()))
-            sharing_row = SettingRow("Steam Family Sharing", "On by default. When on, friends who borrow ARK "
-                                                             "through Steam can join.",
-                                     self.sharing)
-            # Its help line explains the row: no "?" (Mossort review). The longer words are the control's tip.
-            self.sharing.setToolTip(FAMILY_TIP)
-            network_rows.append(sharing_row)   # it is about who can join (round 2 review)
-            self.storage = SettingRow("Server storage", "", button("Change…", lambda: prep.choose_storage(self.window())))
-            self.storage.add(hint("The ARK server files take up about 36 GB. Moving them to another folder "
-                                  "copies everything once, which takes about 5–15 minutes on an SSD."))
-            self.game = SettingRow("ARK: Survival Evolved", "")
-            self.game.add(button("Scan again", prep.scan, "ghost"))
-            self.game.add(button("Locate…", lambda: prep.choose_installation(self.window())))
-            storage_rows.extend([self.storage, self.game])
-            prep.changed.connect(self.refresh)
-        self.mods = None
-        if ctx.client_mods is not None:
-            self.mods = ModsSection(ctx)
-            mods_rows.extend(self.mods.rows)
+        self.you = WarmCard("user", "Account", picture=self._face())
+        self.you.clicked.connect(lambda: self.open_section("account"))
+        self.column.addWidget(self.you)
+        self.links = QVBoxLayout()   # pages other parts of Connect add (add_page)
+        self.links.setSpacing(GAP)
+        links = QWidget()
+        links.setLayout(self.links)
+        self.links.setContentsMargins(0, 0, 0, 0)
+        self.column.addWidget(Beside(links, self._facts()))
+        self.game_page = guarded("My game", lambda: MyGame(self.ctx), lambda: BrokenPart("My game"))
+        self.add_page("game", "controller", "My game", "", self.game_page,
+                      [(tile.row.label, tile.row.why, tile) for tile in getattr(self.game_page, "tiles", ())],
+                      art=map_art.scene("settings-my-game", "ark"))
+        for glyph, title, rows in (("globe", "Hosting", self._hosting_rows()),
+                                   ("bell", "Notifications", self._notification_rows()),
+                                   ("gear", "App", self._app_rows(preferences))):
+            if rows:
+                self.column.addWidget(self._tiles(glyph, title, rows, None))
+        self.more = PageCard("wrench", "More settings", "")
+        self.more.clicked.connect(lambda: self.open_section("more"))
+        self.column.addWidget(self.more)
+        remove = self._remove_rows()   # last on the first page, in sight (the owner, 20 and 25 Dec)
+        self.column.addWidget(self._tiles("logout", "Remove Connect", remove, None, named=False))
 
-        # Account: this PC's link, and what your account lets your PCs do. With the sign-in (step 7) the group
-        # is the account itself (main-7): name, username, e-mail, password, PCs, sign out, delete.
-        account = []
-        self.account_rows = None
-        if getattr(ctx, "account", None) is not None:
-            from .account import AccountRows
-            self.account_rows = AccountRows(ctx, ctx.account)
-            account.extend(self.account_rows.rows)
-            previous = ctx.account.on_change
-            ctx.account.on_change = lambda: (previous(), self.refresh_summaries())
-        elif ctx.device is not None and getattr(ctx.window, "signin_auth", None) is None:
-            link = LinkCard(ctx, compact=True)   # without the sign-in screens (tests, tools): the old link card
-            link.setObjectName("plain")   # a row of the card, not a card of its own
-            self.account_row = link
-            account.append(link)
-        if ctx.social is not None and prep is not None:   # hosting crew worlds: only a PC that can host
-            network_rows.append(self._crew_host_row())
-
-        # App: this version and its updates, notifications, and Connect itself.
-        # The version and its update live on the group's header: its summary says the version and whether it's
-        # up to date, and its buttons check (or, once one is offered, update). No row repeats the version.
-        self.update_summary = ""
-        self.update_button = button("Update now", self.start_update, "primary")
-        self.update_button.setAccessibleName("Update Sharever Connect")
-        # On the group's header row: opens the update card (a click on it never folds the group).
-        self.check_button = button("Check for updates", self.check_updates, "secondary", "Refresh")
-        self.check_button.setToolTip("Checks sharever.app for a newer version of Sharever Connect.")
-        self.update_actions = QWidget(self)   # never a window of its own before its group holds it
-        actions_line = QHBoxLayout(self.update_actions)
-        actions_line.setContentsMargins(0, 0, 0, 0)
-        actions_line.setSpacing(8)
-        actions_line.addWidget(self.update_button)
-        actions_line.addWidget(self.check_button)
-        if ctx.updates is not None:
-            ctx.updates.changed.connect(self.refresh_update)
-        self.refresh_update()
-        app = []
-        if ui is not None:
-            self.notifications = Toggle("Notifications")
-            self.notifications.setChecked(ui.notifications)
-            self.players = Toggle("Notify when players join or leave")
-            self.players.setChecked(ui.notify_players)
-            self.players.setEnabled(ui.notifications)
-            self.notifications.toggled.connect(self.set_notifications)
-            self.players.toggled.connect(lambda value: ui.set(notify_players=value))
-            self.holiday = Toggle("Show holiday messages")
-            self.holiday.setChecked(ui.holiday_messages)
-            self.holiday.toggled.connect(self.set_holiday)
-            notify_row = SettingRow("Notifications", "On by default. Windows tells you when a world is ready, saved "
-                                                     "or has a problem.", self.notifications)
-            notify_row.why("Never over a game.")
-            notify_rows += [notify_row,
-                    SettingRow("Notify when players join or leave",
-                               "On by default. You’re told when someone joins or leaves your world.", self.players),
-                    SettingRow("Show holiday messages",
-                               "On by default. A short message from Sharever over the holidays.", self.holiday)]
-            if sys.platform == "win32":
-                self.title_bar = Toggle("Try the new title bar")
-                self.title_bar.setChecked(bool(getattr(ui, "custom_title_bar", False)))
-                self.title_bar.toggled.connect(lambda value: ui.set(custom_title_bar=value))
-                bar_row = SettingRow("Try the new title bar",
-                                     "Off by default. Connect’s top bar becomes the window’s title bar.", self.title_bar)
-                bar_row.why("Applies the next time Connect starts.")
-                look_rows.append(bar_row)
-            motion = Toggle("Reduce motion")
-            motion.setChecked(bool(getattr(preferences, "reduce_motion", False)))
-            motion.toggled.connect(lambda value: change_preference("reduce_motion", value))
-            self.controls["reduce_motion"] = motion
-            self.reduce_motion = motion
-            look_rows.append(SettingRow("Reduce motion", "Off by default. Folds, slides and fades happen at once.",
-                                        motion))
-            app.append(SettingRow("Setup guide", "Sign in, find ARK, get the server files and invite your "
-                                                 "friends",
-                                  button("Open", lambda: ctx.window.open_guide(0), "secondary")))
-        app.append(SettingRow("What's new", "What changed in each version",
-                              button("Open", lambda: ctx.open_web("/releases"), "secondary", "External")))
-        self.open_source = open_source_rows(self.open_url)
-        about_rows.extend(self.open_source)
-        self.privacy = privacy_row(self.window)
-        about_rows.append(self.privacy)
-        self.about_row = self.open_source[0]
-        if getattr(ctx, "window", None) is not None:
-            from .common import DIAGNOSTICS
-            about_rows.insert(0, SettingRow("Diagnostics", "What Connect noted on this PC, with passwords, keys and "
-                                                           "addresses left out",
-                                            button("Open", lambda: ctx.window.open_view(DIAGNOSTICS), "secondary")))
-        self.remove = button("Remove Sharever Connect…", self.remove_everything, "quiet-danger")
-        self.remove.setAccessibleName("Remove Sharever Connect from this PC")
-        remove_row = SettingRow("Remove Connect from this PC", "Uninstall Connect and what it added.", self.remove)
-        remove_row.why("Connect asks before removing any world saves.")
-        self.remove.setToolTip(REMOVE_TIP)
-
-        groups = (
-            ("pc", "Hosting on this PC", this_pc, None),
-            ("drive", "Storage and games", storage_rows, None),
-            ("puzzle", "Mods on this PC", mods_rows, None),
-            ("globe", "Network", network_rows, None),
-            ("bell", "Notifications", notify_rows, None),
-            ("moon", "Appearance", look_rows, None),
-            ("user", "Account and PCs", account, None),
-            ("update", "App and updates", app, self.update_actions),
-            ("info", "About", about_rows, None),
-            ("logout", "Remove Connect", [remove_row], None),
-        )
-        self.groups = {}
-        for glyph, title, rows, extra in groups:
-            if not rows:
-                continue
-            group = guarded(f"The {title} group", lambda: FoldCard(glyph, title, rows=rows, extra=extra),
-                            lambda: FoldCard(glyph, title, rows=[BrokenPart(title)]))
-            self.groups[title] = group
+        account = self._account_rows()
+        self.you.setVisible(bool(account))
+        if account:
+            self._page("account", "Account", [self._group(ACCOUNT, "account", lambda: OpenCard("user", ACCOUNT, account),
+                                                         lambda: OpenCard("user", ACCOUNT, [BrokenPart(ACCOUNT)]))])
+        more = [self._tiles(glyph, title, rows, "more", named)
+                for glyph, title, rows, named in (("drive", "ARK and server files", self._storage_rows(), True),
+                                                  ("gear", "Other switches", self._other_rows(), True),
+                                                  ("activity", "Setup and checks", self._setup_rows(), True)) if rows]
+        for glyph, title, rows in (("puzzle", "Mods on this PC", self._mod_rows()),
+                                   ("info", "About Connect", self._about_rows())):
+            if rows:
+                more.append(self._group(title, "more", lambda: FoldCard(glyph, title, rows=rows),
+                                        lambda: FoldCard(glyph, title, rows=[BrokenPart(title)])))
+        self._page("more", "More settings", more)
         self.cards = tuple(self.groups.values())
-        self.build_sections(layout)
-        for toggle in [getattr(self, name, None) for name in ("auto_stop", "notifications", "players", "holiday",
-                                                               "server_window", "sharing", "title_bar",
-                                                               "reduce_motion", "crew_host")] + [tray]:
+        layout.addWidget(self.pages)
+
+        for toggle in [getattr(self, name, None) for name in ("server_window", "holiday", "title_bar")]:
             if toggle is not None:
                 toggle.toggled.connect(lambda *_: self.refresh_summaries())
-        if getattr(self, "auto_stop_time", None) is not None:
-            self.auto_stop_time.currentIndexChanged.connect(lambda *_: self.refresh_summaries())
         if self.mods is not None and self.mods.model() is not None:
             self.mods.model().changed.connect(self.refresh_summaries)
         if ctx.device is not None and hasattr(ctx.device, "changed"):
             ctx.device.changed.connect(lambda *_: self.refresh_summaries())
+        if ctx.updates is not None:
+            ctx.updates.changed.connect(self.refresh_update)
+        if ctx.preparation is not None:
+            ctx.preparation.changed.connect(self.refresh)
+            if ctx.hosting is not None:
+                ctx.hosting.changed.connect(self.refresh_check)
         layout.addWidget(state_error)
         layout.addStretch()
         self.refresh()
-        self.refresh_summaries()
+        self.refresh_update()
 
-    # Home and pages ----------------------------------------------------------------------------
-    def build_sections(self, layout):
-        """Settings' home: a grid of seven cards. Each opens a page with Back and its folding groups, opened
-        for you; changes apply at once, there is no Save."""
-        self.pages = OnePage()
-        self.home = QWidget()
-        self.grid = QGridLayout(self.home)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSpacing(16)
-        self.pages.addWidget(self.home)
-        self.section_cards = {}
-        self.section_pages = {}
-        self.section_of = {}   # group title -> section key
-        for key, glyph, title, line, names in SECTIONS:
-            shown = [self.groups[name] for name in names if name in self.groups]
-            if not shown:
-                continue
-            self.section_cards[key] = SectionCard(glyph, title, line, lambda k=key: self.open_section(k))
-            sub = QWidget()
-            column = QVBoxLayout(sub)
-            column.setContentsMargins(0, 0, 0, 0)
-            column.setSpacing(12)
-            top = QHBoxLayout()
-            top.setSpacing(12)
-            back = button(BACK_TEXT, self.close_section, "ghost", "Back")
-            back.setAccessibleName("Back to Settings")
-            top.addWidget(back, 0, Qt.AlignmentFlag.AlignVCenter)
-            top.addWidget(label(title, "card-title"), 1, Qt.AlignmentFlag.AlignVCenter)
-            column.addLayout(top)
-            for group in shown:
-                column.addWidget(group)
-                self.section_of[group.title.text()] = key
-                # A group opened from anywhere (a link, Help's Take me there) brings its page with it.
-                group.toggled.connect(lambda opened, k=key: opened and self.open_section(k, open_groups=False))
-            column.addStretch(1)
-            sub.back = back
-            sub.settings_page = True   # hidden while closed, still searched (overlays.shown_in_page)
-            self.pages.addWidget(sub)
-            self.section_pages[key] = sub
-        self.section = None
-        self.lay_out_cards()
-        layout.addWidget(self.pages)
+    # The first page's rows ---------------------------------------------------------------------
+    def _facts(self):
+        """Beside My game: the drive with the server files, and how this PC is. Each opens its place."""
+        made = []
+        self.drive_tile = self.checks_tile = None
+        if self.ctx.preparation is not None:
+            self.drive_tile = tile("Server files", "drive", "Server files", "",
+                                   lambda _tile: self.open_section("worlds"), mark=Dial("drive", warns=True))
+            made.append(self.drive_tile)
+        if getattr(self.ctx, "window", None) is not None:
+            from .common import DIAGNOSTICS
+            self.checks_tile = tile("This PC", "pc", "This PC", "",
+                                    lambda _tile: self.ctx.window.open_view(DIAGNOSTICS), mark=Dial("pc"))
+            made.append(self.checks_tile)
+        return made
 
-    def lay_out_cards(self):
-        width = self.width() or 1200
-        columns = 1 if width < SECTION_ONE else 2 if width < SECTION_TWO else SECTION_COLUMNS
-        if getattr(self, "_columns", None) == columns:
-            return
-        self._columns = columns
-        for card in self.section_cards.values():
-            self.grid.removeWidget(card)
-        for index, card in enumerate(self.section_cards.values()):
-            self.grid.addWidget(card, index // columns, index % columns)
-        for column in range(SECTION_COLUMNS):
-            self.grid.setColumnStretch(column, 1 if column < columns else 0)
-        rows = -(-len(self.section_cards) // columns)
-        for row in range(len(self.section_cards) + 1):   # spare height goes under the cards, never into them
-            self.grid.setRowStretch(row, 1 if row == rows else 0)
+    def _tray_row(self, preferences):
+        tray = Toggle("Keep running when the window is closed")
+        tray.setChecked(preferences.keep_in_tray)
+        tray.toggled.connect(lambda value: self.change_preference("keep_in_tray", value))
+        self.controls["keep_in_tray"] = tray
+        return SwitchBox("window", "Keep running when the window is closed", tray, TRAY_WHY)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.lay_out_cards()
+    def _hosting_rows(self):
+        ctx, prep, rows = self.ctx, self.ctx.preparation, []
+        if prep is None:
+            return rows
+        if ctx.ui is not None and ctx.hosting is not None:
+            rows += [self._auto_stop_row(ctx.ui), self._shutdown_row(ctx.ui)]   # the second belongs to the first
+        self.sharing = Toggle("Steam Family Sharing")
+        self.sharing.setChecked(prep.jobs.allow_steam_family_sharing)
+        self.sharing.toggled.connect(lambda value: prep.set_sharing(value, self.window()))
+        self.sharing_row = SwitchBox("users", "Steam Family Sharing", self.sharing, FAMILY_WHY)
+        rows.append(self.sharing_row)
+        if ctx.social is not None:   # only a PC that can host
+            rows.append(self._crew_host_row())
+        if ctx.ui is not None and ctx.hosting is not None and self._has_lid():
+            rows.append(self._lid_row(ctx.ui))
+        return rows
 
-    def open_section(self, key, open_groups=True):
-        page = self.section_pages.get(key)
-        if page is None:
-            return
-        if self.section != key:
-            self.section = key
-            self.pages.setCurrentWidget(page)
-            if open_groups:   # the page's groups open with it, so its settings are right there
-                for group in self.groups.values():
-                    if self.section_of.get(group.title.text()) == key and not group.expanded:
-                        group.set_expanded(True, animate=False)
-            scroll = self.parentWidget()
-            while scroll is not None and not hasattr(scroll, "verticalScrollBar"):
-                scroll = scroll.parentWidget()
-            if scroll is not None:
-                scroll.verticalScrollBar().setValue(0)
-            from ..components import slide_in
-            slide_in(self.pages, 1)   # in from the right, mirrored on the way back
+    def _notification_rows(self):
+        ui = self.ctx.ui
+        if ui is None:
+            return []
+        self.notifications = Toggle("Notifications")
+        self.notifications.setChecked(ui.notifications)
+        self.players = Toggle("Notify when players join or leave")
+        self.players.setChecked(ui.notify_players)
+        self.players.setEnabled(ui.notifications)
+        self.notifications.toggled.connect(self.set_notifications)
+        self.players.toggled.connect(lambda value: ui.set(notify_players=value))
+        return [SwitchBox("bell", "Notifications", self.notifications,
+                          "On by default. When a world is ready, saved or has a problem. Never over a game."),
+                SwitchBox("door", "When players join or leave", self.players)]
 
-    def close_section(self):
-        if self.section is None:
+    def _app_rows(self, preferences):
+        rows = []
+        self.update_button = button("Update now", self.start_update, "primary")
+        self.update_button.setAccessibleName("Update Sharever Connect")
+        self.check_button = button("Check for updates", self.check_updates, "secondary", "Refresh")
+        self.version = RowTile("update", f"Sharever Connect {AGENT_VERSION}", self.check_button)
+        self.version.setProperty("whole", True)
+        self.version.add(self.update_button)
+        rows += [self.version, self._tray_row(preferences)]
+        if self.ctx.ui is not None:
+            motion = Toggle("Reduce motion")
+            motion.setChecked(bool(getattr(preferences, "reduce_motion", False)))
+            motion.toggled.connect(lambda value: self.change_preference("reduce_motion", value))
+            self.controls["reduce_motion"] = self.reduce_motion = motion
+            rows.append(SwitchBox("fade", "Reduce motion", motion, "Off by default. Folds, slides and fades happen at once."))
+        return rows
+
+    # Account -----------------------------------------------------------------------------------
+    def _face(self):
+        self.face = Avatar(52)
+        return self.face
+
+    def _account_rows(self):
+        """This PC's link, and with the sign-in the account itself: name, username, e-mail, password, PCs, sign out,
+        delete."""
+        ctx, self.account_rows = self.ctx, None
+        if getattr(ctx, "account", None) is not None:
+            from .account import AccountRows
+            self.account_rows = AccountRows(ctx, ctx.account)
+            previous = ctx.account.on_change
+            ctx.account.on_change = lambda: (previous(), self.refresh_summaries())
+            return list(self.account_rows.rows)
+        if ctx.device is not None and getattr(ctx.window, "signin_auth", None) is None:
+            link = LinkCard(ctx, compact=True)   # without the sign-in screens (tests, tools): the old link card
+            link.setObjectName("plain")
+            self.account_row = link
+            return [link]
+        return []
+
+    def account_words(self):
+        """(name, line) of the card at the top: who is signed in here, and on which PCs."""
+        if self.account_rows is not None:
+            account = self.ctx.account
+            line = " · ".join(part for part in (account.handle() and f"@{account.handle().lstrip('@')}",
+                                                account.pcs_line() if account.pcs is not None else "") if part)
+            return account.display_name() or "Your account", line
+        try:
+            headline, detail, _tone = self.ctx.device.summary()
+            return getattr(self.ctx.device, "account_name", None) or "Your account", f"{headline} · {detail}"
+        except Exception:   # noqa: BLE001 - a line is never worth an error
+            return "Your account", ""
+
+    # More settings -----------------------------------------------------------------------------
+    def _storage_rows(self):
+        prep = self.ctx.preparation
+        if prep is None:
+            return []
+        self.storage_ring = Dial("drive", warns=True)
+        self.storage = ActionTile("drive", STORAGE_TITLE, STORAGE_WHY, head=self.storage_ring)
+        self.storage.setProperty("whole", True)
+        self.storage.add(button("Open folder", lambda: prep.open_storage(self.window()), "secondary", "Folder"))
+        self.move_files = self.storage.add(button("Change…", self.move_storage))
+        self.delete_files = self.storage.add(button(
+            "Delete…", lambda: prep.ask_delete(self.window(), self.ctx.hosting), "ghost"))
+        self.delete_files.setAccessibleName("Delete the ARK server files")
+        self.game = ActionTile("controller", "ARK: Survival Evolved")
+        self.game.add(button("Locate…", lambda: prep.choose_installation(self.window())))
+        self.game.add(button("Scan again", prep.scan, "ghost"))
+        return [self.storage, self.game, self._check_row()]
+
+    def _mod_rows(self):
+        self.mods = ModsSection(self.ctx) if self.ctx.client_mods is not None else None
+        if self.mods is None:
+            return []
+        self.mods.summary.title.setText("ARK’s Mods folder")   # the group says "Mods on this PC"
+        return list(self.mods.rows)
+
+    def _other_rows(self):
+        ui, rows = self.ctx.ui, []
+        if ui is None:
+            return rows
+        if self.ctx.preparation is not None and self.ctx.hosting is not None:
+            rows.append(self._server_window_row(ui))
+        self.holiday = Toggle("Show holiday messages")
+        self.holiday.setChecked(ui.holiday_messages)
+        self.holiday.toggled.connect(self.set_holiday)
+        rows.append(SwitchBox("gift", "Show holiday messages", self.holiday))
+        if sys.platform == "win32":
+            self.title_bar = Toggle("Try the new title bar")
+            self.title_bar.setChecked(bool(getattr(ui, "custom_title_bar", False)))
+            self.title_bar.toggled.connect(lambda value: ui.set(custom_title_bar=value))
+            rows.append(SwitchBox("window", "Try the new title bar", self.title_bar,
+                                  "Off by default. Connect’s top bar becomes the window’s title bar from the next start."))
+        return rows
+
+    def _setup_rows(self):
+        """Pictures that open the setup guide, Diagnostics and What's new. Each is a row too, for the search."""
+        ctx, rows = self.ctx, []
+        if ctx.ui is not None:
+            rows.append(PictureRow(map_art.scene("settings-setup", "island"), "Setup guide", lambda: ctx.window.open_guide(0)))
+        if getattr(ctx, "window", None) is not None:
+            from .common import DIAGNOSTICS
+            rows.append(PictureRow(map_art.scene("settings-diagnostics", "genesis-2"), "Diagnostics", lambda: ctx.window.open_view(DIAGNOSTICS)))
+        rows.append(PictureRow(map_art.scene("settings-new", "center"), "What's new", lambda: ctx.open_web("/releases")))
+        return rows
+
+    def _about_rows(self):
+        self.open_source = open_source_rows(self.open_url)
+        self.privacy = privacy_row(self.window)
+        self.about_row = self.open_source[0]
+        return [self.privacy, *self.open_source]
+
+    def _remove_rows(self):
+        self.remove = button("Remove…", self.remove_everything, "quiet-danger")
+        self.remove.setAccessibleName("Remove Sharever Connect from this PC")
+        return [RowTile("logout", "Remove Connect from this PC", self.remove, REMOVE_WHY)]
+
+    # The pages ---------------------------------------------------------------------------------
+    def _group(self, title, place, build, broken):
+        """One card, on the page ``place``. One that can't be built says so, and the others still work."""
+        card = guarded(f"The {title} group", build, broken)
+        self.groups[title], self.places[title] = card, place
+        if isinstance(card, OpenCard):
+            card.on_screen = lambda: self.section == place
+        # Opened from anywhere (the search, Help's Take me there), a card brings its page with it.
+        card.toggled.connect(lambda opened: opened and self._show_page(place))
+        return card
+
+    def _tiles(self, glyph, title, rows, place, named=True):
+        """An open card of tiles on the page ``place``."""
+        most = 3 if title == "Setup and checks" else 2
+        return self._group(title, place, lambda: TileCard(glyph, title, rows, most, named),
+                           lambda: TileCard(glyph, title, [BrokenPart(title)]))
+
+    def _page(self, key, title, parts):
+        """A page of its own: Back, its name as the title (as a world's page and New world have it) and ``parts``."""
+        sub = QWidget()
+        column = QVBoxLayout(sub)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(GAP)
+        back = button(BACK_TEXT, self.close_section, "link", "Back")
+        back.setAccessibleName("Back to Settings")
+        column.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
+        sub.heading = header(column, title)[0]
+        for part in parts:
+            column.addWidget(part)
+        column.addStretch(1)
+        sub.back = back
+        sub.settings_page = True   # hidden while closed, still searched (overlays.shown_in_page)
+        self.pages.addWidget(sub)
+        self.section_pages[key] = sub
+        return sub
+
+    def add_page(self, key, glyph, title, line, content, finds=(), art=None):
+        """A page another part of Connect owns, like the player's own ARK: a card under the account that opens it.
+        ``content``: its SettingRows in a list (the search finds them), or one widget that is the whole page, with
+        ``finds``: [(words, line, widget)] of what the search finds on it. ``art``: its card is that picture. Returns
+        the card."""
+        if isinstance(content, QWidget):
+            self._page(key, title, [content])
+        else:
+            self._page(key, title, [self._group(title, key, lambda: OpenCard(glyph, title, list(content)),
+                                                lambda: OpenCard(glyph, title, [BrokenPart(title)]))])
+            self.cards = tuple(self.groups.values())
+        self.finds.extend((words, more, key, widget) for words, more, widget in finds)
+        link = PageCard(glyph, title, line) if art is None else PictureCard(art, title, line)
+        link.clicked.connect(lambda: self.open_section(key))
+        self.links.addWidget(link)
+        return link
+
+    def _show_page(self, key):
+        """Settings' page ``key`` (None: the first one), at its top; a closed page's groups fold again."""
+        if self.section == key or (key is not None and key not in self.section_pages):
             return False
-        key, self.section = self.section, None
-        for group in self.groups.values():
-            if self.section_of.get(group.title.text()) == key and group.expanded:
-                blocked = group.blockSignals(True)
-                group.set_expanded(False, animate=False)
-                group.blockSignals(blocked)
-        self.pages.setCurrentWidget(self.home)
+        left, self.section = self.section, key
+        for title, card in self.groups.items():
+            if self.places[title] == left and not isinstance(card, OpenCard) and card.expanded:
+                blocked = card.blockSignals(True)
+                card.set_expanded(False, animate=False)
+                card.blockSignals(blocked)
+        self.pages.setCurrentWidget(self.home if key is None else self.section_pages[key])
+        scroll = self.parentWidget()
+        while scroll is not None and not hasattr(scroll, "verticalScrollBar"):
+            scroll = scroll.parentWidget()
+        if scroll is not None:
+            SmoothScroll.to_top(scroll)
         from ..components import slide_in
-        slide_in(self.pages, -1)
+        slide_in(self.pages, -1 if key is None else 1)   # in from the right, mirrored on the way back
         return True
 
+    def open_section(self, key, open_groups=True):
+        """Open a page by its key, or the place another page asks for (``PLACES``) with its group open."""
+        place, title = PLACES.get(key, (key, None))
+        self._show_page(place)
+        group = self.groups.get(title)
+        if open_groups and group is not None and not group.expanded:
+            group.set_expanded(True, animate=False)
+
+    standing = False
+    AHEAD = ("game", "more")   # the pages big enough to be drawn once before the first press (window.warm_pages)
+
+    @contextmanager
+    def standing_on(self, key):
+        """Page ``key`` in the first page's place for a moment, while Settings isn't on screen. False: it can't."""
+        there = self.section is None and key in self.section_pages and not self.isVisible()
+        try:
+            if there:
+                self.standing = True
+                self.pages.setCurrentWidget(self.section_pages[key])
+            yield there
+        finally:
+            if there:
+                self.pages.setCurrentWidget(self.home)
+                self.standing = False
+
+    def close_section(self):
+        return self.section is not None and self._show_page(None)
+
     def back_one(self):
-        """The mouse's back button: from a page back to Settings' home first."""
+        """The mouse's back button: from a page back to Settings' first one."""
         return self.close_section()
 
     def keyPressEvent(self, event):
@@ -613,6 +602,12 @@ class SettingsView(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self.standing:   # nobody sees it: nothing to read
+            return
+        if self.section != "game" and hasattr(self.game_page, "look"):
+            self.game_page.look(ahead=True)
+        self.refresh_storage()
+        self.refresh_check()
         if self.mods is not None:
             self.mods.load()
         if self.account_rows is not None:
@@ -621,6 +616,90 @@ class SettingsView(QWidget):
     def open_url(self, url):
         if not QDesktopServices.openUrl(QUrl(url)):
             dialog(self.window(), "Couldn’t open your browser", f"Open {url} in your browser.", warning=True)
+
+    def move_storage(self):
+        """Move… and Change… pick another drive; while a move runs, the same button cancels it."""
+        prep = self.ctx.preparation
+        if prep.busy and prep.work:
+            prep.cancel()
+        else:
+            prep.choose_storage(self.window(), self.ctx.hosting)
+
+    def refresh_storage(self):
+        """The row's words and buttons: where the files are, or how far their move is. Its buttons need a look at the
+        folder: only while Settings is open (showEvent asks again)."""
+        prep = self.ctx.preparation
+        if prep is None or not hasattr(self, "storage"):
+            return
+        working = prep.busy and bool(prep.work)
+        if working:
+            from .hosting import prep_line
+            stage = (prep.progress.stage if prep.progress else prep.doing()).rstrip(".…")
+            line = prep_line(prep.progress, prep.left_text())
+            words = f"{stage} · {line}" if line else f"{stage}…"
+        else:
+            words = prep.storage_text()
+        # A folder path has no spaces to wrap at: let it break after each "\" so a long one can't push the
+        # whole page wider than the window.
+        self.storage.set_detail(words.replace("\\", "\\\u200b"))
+        if not self.isVisible():
+            return
+        self.move_files.setText("Cancel" if working else "Move…" if prep.to_move(self.ctx.hosting) else "Change…")
+        self.move_files.setAccessibleName("Cancel the move" if working else "Another drive for the server files")
+        self.move_files.setEnabled(prep.can_cancel if working else True)
+        set_shown(self.delete_files, not working and self.ctx.hosting is not None and prep.installed)
+
+    def _check_row(self):
+        """Check server files: the one place that repairs and updates server files that are here already."""
+        self.check_files = button("Check files", self.run_check, "secondary")
+        self.check_row = ActionTile("shield", CHECK_TITLE, CHECK_LINE)
+        self.check_row.add(self.check_files)
+        return self.check_row
+
+    def run_check(self):
+        prep = self.ctx.preparation
+        if prep.busy:
+            prep.cancel()
+        elif prep.ready or prep.installed:
+            prep.check_files(self.ctx.hosting)
+        else:
+            prep.prepare(self.window())
+        self.refresh_check()
+
+    def refresh_check(self, *_):
+        """The row's words and its one button: check, cancel, or why not now. Quiet while Settings is closed
+        (hosting changes often); showEvent asks again."""
+        prep = self.ctx.preparation
+        if prep is None or not hasattr(self, "check_row") or not self.isVisible():
+            return
+        ready = prep.ready
+        here = ready or prep.installed
+        blocked = "" if prep.busy else prep.check_blocked(self.ctx.hosting)
+        moving = prep.busy and bool(prep.work)   # said at Server storage, right above
+        if moving:
+            words = ""
+        elif prep.busy:
+            from .hosting import prep_line
+            stage = (prep.progress.stage if prep.progress else "Checking the server files").rstrip(".…")
+            line = prep_line(prep.progress, prep.left_text())
+            words = f"{stage} · {line}" if line else f"{stage}…"
+        elif blocked and here:
+            words = blocked   # what it does is behind the "?"
+        elif prep.checking and prep.result and not prep.work:
+            words = prep.result
+        elif not here:
+            words = f"The ARK server files aren’t on this PC yet. {blocked}".rstrip()
+        elif not ready:
+            words = f"The last check didn’t finish, so worlds can’t start on this PC. {CHECK_LINE}"
+        else:
+            words = ""
+        if words != (self.check_row.detail.text() if self.check_row.detail.isVisibleTo(self.check_row) else ""):
+            self.check_row.set_detail(words)
+        self.check_files.setText("Cancel" if prep.busy and not moving else "Check files" if here or moving else "Download…")
+        self.check_files.setAccessibleName("Cancel the check of the server files" if prep.busy and not moving else
+                                           CHECK_TITLE if here else "Download the ARK server files")
+        self.check_files.setEnabled(not moving and (not prep.jobs.cancel.is_set() if prep.busy else not blocked))
+        self.check_files.setToolTip(plain_tip(blocked))
 
     def _auto_stop_row(self, ui):
         self.auto_stop = Toggle("Stop when nobody’s playing")
@@ -634,12 +713,9 @@ class SettingsView(QWidget):
         self.auto_stop.toggled.connect(self.set_auto_stop)
         self.auto_stop_time.currentIndexChanged.connect(
             lambda index: ui.set(auto_stop_minutes=self.auto_stop_time.itemData(index)))
-        row_widget = SettingRow("Stop when nobody’s playing",
-                                "Off by default. Saves and stops the world when nobody has played for a while.",
-                                self.auto_stop_time)
-        row_widget.why("Connect warns you 2 minutes before, so anyone still there can stay.")
-        row_widget.add(self.auto_stop)
-        self.auto_stop.setToolTip(AUTO_STOP_TIP)
+        row_widget = SwitchBox("clock", "Stop when nobody’s playing", self.auto_stop, AUTO_STOP_WHY)
+        row_widget.controls.insertWidget(0, self.auto_stop_time)
+        row_widget.setProperty("whole", True)
         row_widget.title.setBuddy(self.auto_stop)
         return row_widget
 
@@ -647,12 +723,7 @@ class SettingsView(QWidget):
         self.server_window = Toggle("Show the game server window")
         self.server_window.setChecked(bool(getattr(ui, "server_window", False)))
         self.server_window.toggled.connect(lambda value: ui.set(server_window=value))
-        row_widget = SettingRow("Show the game server window",
-                                "Off by default. The game's server window opens on this PC instead of staying hidden.",
-                                self.server_window)
-        row_widget.why("Turn it on if worlds get stuck loading on this PC. It doesn't take the focus. Applies from the "
-                       "next Start.")
-        row_widget.title.setBuddy(self.server_window)
+        row_widget = SwitchBox("code", "Show the game server window", self.server_window, WINDOW_WHY)
         return row_widget
 
     @staticmethod
@@ -667,22 +738,14 @@ class SettingsView(QWidget):
         self.lid = Toggle("Keep running when the lid is closed while hosting")
         self.lid.setChecked(getattr(ui, "lid_while_hosting", "ask") == "yes")
         self.lid.toggled.connect(lambda value: ui.set(lid_while_hosting="yes" if value else "no"))
-        row_widget = SettingRow("Keep running when the lid is closed while hosting",
-                                "While a world runs here, closing the lid doesn’t put this laptop to sleep.",
-                                self.lid)
-        row_widget.why("So your friends can keep playing. Your own lid setting comes back when hosting ends.")
-        row_widget.title.setBuddy(self.lid)
+        row_widget = SwitchBox("laptop", "Keep running when the lid is closed while hosting", self.lid, LID_WHY)
         return row_widget
 
     def _crew_host_row(self):
         """Account-wide (contract 2.7): keep your crew's worlds from starting on your PCs."""
-        self.crew_host = Toggle("Don’t host on my PCs")
-        self.crew_host.toggled.connect(self.set_crew_host_opt_out)
-        self.crew_host_row = SettingRow("Don’t host on my PCs",
-                                        "Off by default. When on, crew worlds run only on other crew members’ PCs.",
-                                        self.crew_host)
-        self.crew_host.setToolTip(OPT_OUT_TIP)
-        self.crew_host_row.title.setBuddy(self.crew_host)
+        self.crew_host = Toggle(HOST_TITLE)
+        self.crew_host.toggled.connect(lambda on: self.set_crew_host_opt_out(not on))
+        self.crew_host_row = SwitchBox("pc", HOST_TITLE, self.crew_host, CREW_WHY)
         self.crew_host_busy = False
         if self.ctx.device is not None and hasattr(self.ctx.device, "changed"):
             self.ctx.device.changed.connect(lambda *_: self.refresh_crew_host())
@@ -695,8 +758,9 @@ class SettingsView(QWidget):
         self.crew_host_row.setVisible(usable)
         if usable and not self.crew_host_busy:
             self.crew_host.blockSignals(True)
-            self.crew_host.setChecked(getattr(social.session, "host_opt_out", None) is True)
+            self.crew_host.setChecked(getattr(social.session, "host_opt_out", None) is not True)
             self.crew_host.blockSignals(False)
+            self.crew_host_row.show_on()
 
     def set_crew_host_opt_out(self, value):
         social = self.ctx.social
@@ -720,16 +784,11 @@ class SettingsView(QWidget):
             self.refresh_crew_host()
 
     def _shutdown_row(self, ui):
-        """Indented under auto-stop: only meaningful once the idle stop is on."""
+        """Beside auto-stop: only meaningful once the idle stop is on."""
         self.shutdown_pc = Toggle("Then shut down this PC")
         self.shutdown_pc.setChecked(shutdown.enabled(ui))
         self.shutdown_pc.toggled.connect(lambda value: shutdown.set_enabled(ui, value))
-        self.shutdown_row = SettingRow(
-            "Then shut down this PC",
-            "Off by default. Windows shuts down after Connect saves and stops your world.", self.shutdown_pc)
-        self.shutdown_row.why("You get a 60-second warning and can cancel it.")
-        self.shutdown_row.layout().setContentsMargins(40, 0, 16, 12)
-        self.shutdown_row.setProperty("subrow", True)
+        self.shutdown_row = SwitchBox("power", "Then shut down this PC", self.shutdown_pc, SHUTDOWN_WHY)
         self.sync_shutdown(ui.auto_stop)
         return self.shutdown_row
 
@@ -740,7 +799,6 @@ class SettingsView(QWidget):
         self.shutdown_row.setProperty("dimmed", not auto_stop)
         muted = "" if auto_stop else f"color: {COLORS['muted']};"
         self.shutdown_row.title.setStyleSheet(muted)
-        self.shutdown_row.detail.setStyleSheet(muted)
         tip = "" if auto_stop else "Turn on “Stop when nobody’s playing” first."
         self.shutdown_row.setToolTip(tip)
         self.shutdown_pc.setToolTip(tip)
@@ -771,24 +829,21 @@ class SettingsView(QWidget):
             return
         updates = self.ctx.updates
         if updates is not None and not updates.check() and updates.checked != "checking":
-            self.update_summary = f"Sharever Connect {AGENT_VERSION} · Update checks are off in this copy"
-            self.refresh_summaries()
+            self.version.set_detail("Update checks are off in this copy")
 
     def refresh_update(self):
         updates = self.ctx.updates
         state = updates.state if updates is not None else "none"
-        if updates is not None:
-            self.update_summary = update_summary(updates)
-        else:
-            self.update_summary = f"Sharever Connect {AGENT_VERSION}"
+        words = update_summary(updates) if updates is not None else ""
+        if words != self.version.detail.text():
+            self.version.set_detail(words)
         self.update_button.setVisible(state in ("available", "downloading", "ready", "failed"))
         self.check_button.setVisible(updates is not None)
         self.check_button.setEnabled(updates is not None and updates.checked != "checking")
         self.update_button.setEnabled(state != "downloading")
         self.update_button.setText({"ready": "Install update", "downloading": "Downloading…",
                                     "failed": "Try again"}.get(state, "Update now"))
-        self.update_button.setToolTip("Save and stop your world first. Connect then closes, installs the "
-                                      "update and opens again, in about a minute.")
+        self.update_button.setToolTip("Save and stop your world first. Updating takes about a minute.")
         self.refresh_summaries()
 
     def refresh_summaries(self):
@@ -802,69 +857,69 @@ class SettingsView(QWidget):
                 continue
             text = guarded(f"The {title} summary", line, lambda: "")
             groups[title].set_summary(text if isinstance(text, str) else "")
+        guarded("The facts", self.refresh_facts, lambda: None)
+        name, line = guarded("The account card", self.account_words, lambda: ("Your account", ""))
+        self.you.set_words(name, line)
+        known = getattr(self.ctx.device, "account_name", None) if self.account_rows is None else self.ctx.account.display_name()
+        self.face.set_person(known if isinstance(known, str) and known else "S", "success")
+
+    def refresh_facts(self):
+        """The two tiles beside My game and the ring at Server storage."""
+        prep = self.ctx.preparation
+        if prep is not None and self.drive_tile is not None:
+            free = prep.free_bytes_shown() if hasattr(prep, "free_bytes_shown") else None
+            here = prep.ready or prep.installed
+            line = "" if here else "No server files yet"
+            say(self.drive_tile, f"{size_text(free)} free" if free is not None else "Server files", line)
+            self.show_drive(free)
+        if self.checks_tile is not None:
+            from .common import DIAGNOSTICS
+            views = getattr(self.ctx.window, "views", ())
+            checks = views[DIAGNOSTICS] if len(views) > DIAGNOSTICS else None
+            if hasattr(checks, "glance"):
+                words, share, fine = checks.glance()
+                say(self.checks_tile, words, "")
+                self.checks_tile.glyph.set_share(share)
+                self.checks_tile.glyph.set_icon("pc" if fine else "Alert")
+
+    def show_drive(self, free):
+        """How full the drive is, once its size is known; that is read off the UI thread, once per folder."""
+        root = self.ctx.preparation.jobs.root
+        if getattr(self, "_drive", (None, None))[0] != root:
+            self._drive = (root, None)
+
+            def size():
+                place = Path(root)
+                while not place.exists() and place != place.parent:
+                    place = place.parent
+                return root, shutil.disk_usage(place).total
+
+            def known(answer):
+                self._drive = answer
+                self.show_drive(self.ctx.preparation.free_bytes_shown())
+            read_later(self, "drive-size", size, known, lambda _error: None)
+        total = self._drive[1]
+        share = 1 - free / total if free is not None and total else None
+        self.drive_tile.glyph.set_share(share)
+        self.storage_ring.set_share(share)
 
     def summary_lines(self):
-        ui = self.ctx.ui
-
-        def hosting():
-            parts = []
-            tray = self.controls.get("keep_in_tray")
-            if tray is not None:
-                parts.append("Keeps running when closed" if tray.isChecked() else "Quits when closed")
-            if getattr(self, "auto_stop", None) is not None:
-                parts.append(f"stops {self.auto_stop_time.currentText()} with nobody playing"
-                             if self.auto_stop.isChecked() else "never stops on its own")
-            return " · ".join(parts)
-
         def storage():
             prep = self.ctx.preparation
-            if prep is None:
-                return ""
             free = prep.free_bytes_shown() if hasattr(prep, "free_bytes_shown") else None
             place = f"{size_text(free)} free" if free is not None else "server files on this PC"
-            return f"{(self.game.detail.text() or 'ARK').rstrip('.')} · {place}"
+            return f"{(self.game.detail.text().strip() or 'ARK').rstrip('.')} · {place}"
 
-        def mods():
-            return self.mods.summary.detail.text() if self.mods is not None else ""
+        def others():
+            names = ((getattr(self, "server_window", None), "game server window"),
+                     (getattr(self, "holiday", None), "holiday messages"),
+                     (getattr(self, "title_bar", None), "new title bar"))
+            on = [words for toggle, words in names if toggle is not None and toggle.isChecked()]
+            return f"On: {', '.join(on)}" if on else "All off"
 
-        def notifications():
-            if ui is None or not hasattr(self, "notifications"):
-                return ""
-            if not self.notifications.isChecked():
-                return "Off"
-            return "On · players joining or leaving " + ("on" if self.players.isChecked() else "off")
-
-        def network():
-            parts = []
-            if getattr(self, "sharing", None) is not None:
-                parts.append("Family Sharing " + ("on" if self.sharing.isChecked() else "off"))
-            if getattr(self, "crew_host", None) is not None:
-                parts.append("crew worlds " + ("not hosted here" if self.crew_host.isChecked() else "can run here"))
-            return " · ".join(parts)
-
-        def appearance():
-            parts = []
-            if getattr(self, "title_bar", None) is not None:
-                parts.append("New title bar " + ("on" if self.title_bar.isChecked() else "off"))
-            if getattr(self, "reduce_motion", None) is not None:
-                parts.append("reduced motion" if self.reduce_motion.isChecked() else "full motion")
-            return " · ".join(parts)
-
-        def account():
-            if self.account_rows is not None:
-                return self.ctx.account.summary()
-            try:
-                headline, detail, _ = self.ctx.device.summary()
-                return f"{headline} · {detail}"
-            except Exception:   # noqa: BLE001 - a summary is never worth an error
-                return "Your profile and PCs on sharever.app"
-
-        return (("Hosting on this PC", hosting), ("Storage and games", storage), ("Mods on this PC", mods),
-                ("Notifications", notifications), ("Account and PCs", account),
-                ("Network", network), ("Appearance", appearance),
-                ("App and updates", lambda: self.update_summary),
-                ("About", lambda: "Diagnostics · source code · open-source licenses · what Connect sends"),
-                ("Remove Connect", lambda: "Uninstall Connect and what it added to this PC"))
+        return (("ARK and server files", storage),
+                ("Mods on this PC", lambda: self.mods.summary.detail.text()),
+                ("Other switches", others))
 
     def remove_everything(self):
         hosting = self.ctx.hosting
@@ -876,12 +931,11 @@ class SettingsView(QWidget):
         prep = self.ctx.preparation
         if prep is None:
             return
-        # A folder path has no spaces to wrap at: let it break after each "\" so a long one can't push the
-        # whole page wider than the window.
-        self.storage.set_detail(prep.storage_text().replace("\\", "\\\u200b"))
-        self.storage.setEnabled(not prep.busy)
-        self.game.set_detail(prep.inventory_text())
+        self.refresh_storage()
+        self.refresh_check()
+        self.game.set_detail("" if prep.client_found() is True else prep.inventory_text())   # its place, only when it is missing
         blocked = self.sharing.blockSignals(True)
         self.sharing.setChecked(prep.jobs.allow_steam_family_sharing)
         self.sharing.blockSignals(blocked)
+        self.sharing_row.show_on()
         self.refresh_summaries()

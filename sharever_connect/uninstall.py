@@ -44,7 +44,8 @@ log = logging.getLogger("sharever_connect.uninstall")
 # creates itself (its "Allow access" prompt) after the program, so those are matched by the program's
 # folder instead (firewall_script).
 FIREWALL_NAME = "Sharever"
-DEVICE_FILES = ("device-v2.dpapi",)
+# This PC's key, the keys it replaced, and one that waits to take its place (device_store)
+DEVICE_FILES = ("device-v2.dpapi", "device-v2.old.dpapi", "device-v2.before.dpapi", "device-v2.next.dpapi")
 JOURNAL_FILES = ("commands-v2.sqlite3", "commands-v2.sqlite3-wal", "commands-v2.sqlite3-shm",
                  "commands-v2.sqlite3-journal")
 # Sharever Connect 0.2 kept these in %LOCALAPPDATA%\Sharever, next to today's Connect folder.
@@ -53,8 +54,7 @@ LEGACY_FILES = ("desktop-window.ini", "preferences.json", "tutorial-progress.jso
 # host and the crew copies it keeps. They stay with the worlds (keep_worlds), so a Connect installed again
 # finds them, and this PC can say again that it holds a world's newest save (0.4.8: a reinstall on the
 # laptop lost TEST2's only save record with them). The MSI uninstall keeps the same (packaging/make-msi.py).
-SAVE_KNOWLEDGE = ("ark-local-worlds.json", "world-access.dpapi", "handover")
-DEVICES_PAGE = "sharever.app/link"   # the account part there lists this account's PCs
+SAVE_KNOWLEDGE = ("ark-local-worlds.json", "world-access.dpapi", "wild-respawn.json", "handover")
 # plan() stops measuring folder sizes after this many seconds; the rest show no size.
 MEASURE_SECONDS = 8.0
 ERROR_CANCELLED = 1223   # the Windows (UAC) prompt was declined
@@ -610,8 +610,8 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
     except Exception:  # noqa: BLE001 - unknown state must block, never proceed
         running = True
     if running:
-        done("hosting", False, "A world is running or its state is unknown. Use Save and stop, then try again. "
-                               "Nothing was removed.")
+        done("hosting", False, "A world may still be running. Use Save and stop, then try again. Nothing was "
+                               "removed.")
         return results
     done("hosting", True, "No world is running.")
     forgotten = False
@@ -622,7 +622,7 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
             pass
     # Without it, a later install links this PC again as a second PC of the account.
     account = ("It was also removed from your Sharever account." if forgotten else
-               f"Also remove the PC at {DEVICES_PAGE}, or it shows twice after you install Connect again.")
+               "This PC is still on your list: remove it there from another PC.")
 
     root = env.connect_root()
     roots = _owned_roots(env)
@@ -646,15 +646,14 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
         elif env.remove_firewall_rules(rules) and not env.firewall_rules():
             done("firewall", True, f"Removed {len(rules)} Sharever firewall rule(s).")
         else:
-            done("firewall", False, "Windows didn’t remove the Sharever firewall rules. You can remove them in "
-                                    f"Windows Defender Firewall: {', '.join(rules)}.")
+            done("firewall", False, "Windows didn’t remove Sharever’s firewall rules. You can do it in Windows "
+                                    f"Defender Firewall: {', '.join(rules)}.")
     except ElevationDeclined:
-        done("firewall", False, "The Windows prompt was declined, so the Sharever firewall rules stay. Run Remove "
-                                "again and choose Yes, or remove them in Windows Defender Firewall: "
-                                f"{', '.join(rules)}.")
+        done("firewall", False, "You didn’t allow it, so Sharever’s firewall rules stay. Run Remove again and "
+                                f"choose Yes, or remove them in Windows Defender Firewall: {', '.join(rules)}.")
     except Exception:  # noqa: BLE001 - reported per step; the details go to the log
         log.exception("Firewall clean-up failed")
-        done("firewall", False, "Connect couldn’t check Windows Firewall for Sharever rules"
+        done("firewall", False, "Connect couldn’t check Windows Firewall for Sharever’s rules"
                                 + (f": {', '.join(rules)}." if rules else ". ")
                                 + "You can remove rules with “Sharever” in their name in Windows Defender Firewall.")
 
@@ -716,8 +715,8 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
         for folder in folders:
             _remove_empty(folder)
     if later:
-        done("app_data", None, "Connect’s settings and world list were removed. Its own open log and lock files "
-                               "will be deleted right after Connect closes.")
+        done("app_data", None, "Connect’s settings and world list were removed. Its log goes right after Connect "
+                               "closes.")
     elif existed:
         done("app_data", True, "Connect’s settings, world list and logs were removed.")
     else:
@@ -732,8 +731,7 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
                 leftover.append(("file" if child.is_file() else "tree", child))
         if leftover:
             deferred += [*leftover, ("empty", network), ("empty", network.parent)]
-            done("network", None, "Sharever Network’s key and token were removed. Its open log will be deleted "
-                                  "right after Connect closes.")
+            done("network", None, "Sharever Network’s key was removed. Its log goes right after Connect closes.")
         else:
             _remove_empty(network)
             _remove_empty(network.parent)
@@ -749,8 +747,8 @@ def run(keep_worlds, progress=None, *, env=None, before_removal=None):
         except OSError:
             scheduled = False
         if not scheduled:
-            done("program", False, "Connect couldn’t start the final clean-up. After it closes, delete "
-                                   f"{root} and uninstall “Sharever Connect” in Windows Settings → Apps.")
+            done("program", False, f"Connect couldn’t start the final clean-up. Close it, delete {root} and "
+                                   "uninstall “Sharever Connect” in Windows Settings → Apps.")
         elif installed is not None:
             done("program", None, "Windows will uninstall the Sharever Connect app after Connect closes.")
         else:

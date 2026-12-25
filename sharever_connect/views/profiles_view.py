@@ -1,32 +1,26 @@
-"""Profiles on screen (plan M1, 20 Dec): import, the one review screen, the library, mod settings and View as INI.
+"""Profiles on screen (plan M1, 20 Dec): import, the one review screen, the library and mod settings.
 
 Everything here works on ark_profiles.Profile; New world turns its draft into one and back (create_world). The
 dialogs never write a world themselves: they return what the player chose, and the draft takes it, with Undo.
 """
 
-from dataclasses import replace
-
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QGuiApplication
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
 
 from .. import ark_profiles as profiles
-from .settings_editor import NUMBERS
-from ..components import Dialog, IconTile, OneLine, Reveal, Toggle, button, divider, label, repolish
+from .mod_form import ModFieldsDialog   # noqa: F401 - one mod's settings, opened from here too
+from ..components import MEDIUM, Dialog, IconTile, OneLine, Reveal, button, divider, label, repolish
 
 IMPORT_TITLE = "Import settings"
 IMPORT_LINE = "Drop or pick a ZIP, Game.ini, GameUserSettings.ini or a sharever world file."
 PASTE_TITLE = "Paste settings"
 PASTE_HINT = "Paste INI lines, an ActiveMods line, or Workshop IDs and links."
 REVIEW_TITLE = "Review import"
-REVIEW_LINE = "Nothing changes until you press Use."
 FILE_FILTER = "Settings (*.zip *.ini *.json *.sharever.world *.txt);;All files (*)"
-SAVE_TITLE = "Save as a profile"
-VIEW_TITLE = "View as INI"
-VIEW_LINE = "Read-only. These are the lines this world’s settings make."
-NO_PROFILES = "No saved profiles yet. Save one from New world, or import a file."
-LIBRARY_TITLE = "Profiles on this PC"   # build26: picked under New world's "Use one of my lists"; managed here
+NO_PROFILES = "No profiles on this PC any more. Your lists are under Mods."
+LIBRARY_TITLE = "Profiles on this PC"   # managed here; picked only in New world's "Start from one of your lists"
+LIBRARY_LINE = "To use one, pick it in New world."
 FILE_LIMIT = 8 * 1024 ** 2
 
 
@@ -43,6 +37,19 @@ def choose_file(parent):
     """The file the player picks, or "" (Windows' own picker; nothing is read until they choose)."""
     path, _filter = QFileDialog.getOpenFileName(parent, IMPORT_TITLE, "", FILE_FILTER)
     return path
+
+
+def choose_files(parent):
+    """[path] of the ZIP or INI files the player picks together (a server's two INI files are one import)."""
+    paths, _filter = QFileDialog.getOpenFileNames(parent, IMPORT_TITLE, "", FILE_FILTER)
+    return list(paths)
+
+
+def clipboard_settings():
+    """The clipboard's text when it looks like settings or Workshop mods, else "" (never anything else he copied)."""
+    clipboard = QGuiApplication.clipboard()
+    text = clipboard.text()[:200_000] if clipboard is not None else ""
+    return text if profiles.INI_LINE.search(text) or profiles.workshop_ids(text[:2000]) else ""
 
 
 class UseSkip(QWidget):
@@ -106,7 +113,7 @@ class GroupRow(QWidget):
         lines.setContentsMargins(48, 0, 0, 0)
         lines.setSpacing(2)
         for row in group.rows[:60]:
-            text = f"{row.label}: {row.value}" + (f"  (now {row.now})" if row.now and row.differs else "")
+            text = (f"{row.value} {row.label}" if group.key == "mods" else f"{row.label}: {row.value}") + (f"  (now {row.now})" if row.now and row.differs else "")
             item = label(("● " if row.changed and not group.key.startswith(("mods", "map")) else "") + text,
                          "small", wrap=True)
             lines.addWidget(item)
@@ -157,7 +164,6 @@ class ReviewPanel(QWidget):
         words = QVBoxLayout()
         words.setSpacing(1)
         words.addWidget(OneLine(imported.source or "Pasted settings", "row-title"))
-        words.addWidget(label(REVIEW_LINE, "small", wrap=True))
         source.addLayout(words, 1)
         column.addLayout(source)
         for title, prefixes in SECTIONS:
@@ -221,92 +227,26 @@ class ReviewPanel(QWidget):
 
 class PasteDialog(Dialog):
     def __init__(self, parent):
-        super().__init__(parent, PASTE_TITLE, PASTE_HINT, confirm="Read", cancel="Cancel", header_icon="Copy")
+        super().__init__(parent, PASTE_TITLE, confirm="Read", cancel="Cancel", header_icon="Copy", why=PASTE_HINT)
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText("ActiveMods=839162288,1681125667\nXPMultiplier=2.0")
         self.text.setFixedHeight(180)
         self.text.setAccessibleName("Settings to paste")
-        clip = QGuiApplication.clipboard().text() if QGuiApplication.clipboard() is not None else ""
-        if clip and profiles.INI_LINE.search(clip[:200_000]) or profiles.workshop_ids(clip[:2000]):
-            self.text.setPlainText(clip[:200_000])
+        self.text.setPlainText(clipboard_settings())
         self.body.addWidget(self.text)
 
 
-PC_LINE = "Saved on this PC. Export it to share it."
-ACCOUNT_LINE = "Saved to My lists, under Mods. Share or publish it from there."
-
-
-class SaveDialog(Dialog):
-    """Name a profile and pick what it keeps: the mod list, the settings, or the whole world."""
-
-    def __init__(self, parent, name="", line=PC_LINE):
-        super().__init__(parent, SAVE_TITLE, line, confirm="Save", cancel="Cancel", header_icon="save")
-        from ..components import line_edit
-        self.name = line_edit("Profile name")
-        self.name.setMaxLength(profiles.NAME_LIMIT)
-        self.name.setText(name)
-        self.name.setAccessibleName("Profile name")
-        self.body.addWidget(self.name)
-        self.kinds = {}
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        for kind, words in profiles.KINDS.items():
-            choice = button(words, lambda _=False, k=kind: self.pick(k), "secondary")
-            choice.setCheckable(True)
-            self.kinds[kind] = choice
-            row.addWidget(choice)
-        row.addStretch(1)
-        self.body.addLayout(row)
-        self.kind_help = label("", "small", wrap=True)   # what the picked kind keeps, in one line
-        self.body.addWidget(self.kind_help)
-        self.kind = None
-        self.pick("world")
-
-    def pick(self, kind):
-        from .mods_parts import KIND_HELP
-        self.kind = kind
-        self.kind_help.setText(KIND_HELP.get(kind, ""))
-        for key, choice in self.kinds.items():
-            choice.setChecked(key == kind)
-            choice.setProperty("kind", "primary" if key == kind else "secondary")
-            repolish(choice)
-
-
-class ViewIniDialog(Dialog):
-    WIDTH = 640
-    MAX_WIDTH = 720
-
-    def __init__(self, parent, profile):
-        super().__init__(parent, VIEW_TITLE, VIEW_LINE, confirm="Close", cancel=None, header_icon="file")
-        self.texts = {}
-        for file_name in (profiles.GUS, profiles.GAME):
-            self.body.addWidget(label(file_name, "row-title"))
-            text = QPlainTextEdit()
-            text.setReadOnly(True)
-            text.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # no focus ring before a click
-            text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-            text.setPlainText(profiles.ini_text(profile, file_name) or "; Nothing set here.")
-            font = QFont("Consolas")
-            font.setPixelSize(12)
-            text.setFont(font)
-            text.setFixedHeight(170)
-            text.setAccessibleName(f"{file_name}, read-only")
-            self.texts[file_name] = text
-            self.body.addWidget(text)
-
-
 class LibraryDialog(Dialog):
-    """Saved profiles: Use one, export it, or delete it."""
+    """The profiles saved on this PC: share, export or delete one. No Use (build27): New world's card is the one
+    place to pick from."""
 
-    WIDTH = 560
+    WIDTH = MEDIUM
 
     def __init__(self, parent, library, share=None):
         """``share(profile, name)``: Share puts a profile on sharever.app (Mods, My lists); no Share without it."""
-        super().__init__(parent, LIBRARY_TITLE, "Profiles saved on this PC.", confirm="Close", cancel=None,
-                         header_icon="save")
+        super().__init__(parent, LIBRARY_TITLE, confirm="Close", cancel=None, header_icon="save", why=LIBRARY_LINE)
         self.library = library
         self.share = share
-        self.chosen = None
         self.list = QVBoxLayout()
         self.list.setSpacing(0)
         self.body.addLayout(self.list)
@@ -329,32 +269,26 @@ class LibraryDialog(Dialog):
             line.setSpacing(8)
             words = QVBoxLayout()
             words.setSpacing(1)
-            words.addWidget(OneLine(profile.name or path.stem, "row-title"))
+            words.addWidget(label(profile.name or path.stem, "row-title", wrap=True))
             counts = profile.counts()
             words.addWidget(OneLine(f"{profiles.KINDS[profile.kind]} · {counts['settings']} settings · "
                                     f"{counts['mods']} mods", "small"))
             line.addLayout(words, 1)
-            use = button("Use", lambda _=False, p=profile: self.use(p), "primary")
-            use.setProperty("scale", "small")
-            line.addWidget(use)
             if self.share is not None:
                 shared = button("Share", lambda _=False, p=profile, n=profile.name or path.stem: self.share(p, n),
                                 "secondary", "share")
                 shared.setProperty("scale", "small")
                 shared.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                shared.setAccessibleName(f"Share {profile.name or path.stem} on sharever.app")
+                shared.setAccessibleName(f"Share {profile.name or path.stem} on Sharever")
                 line.addWidget(shared)
             export = button("Export…", lambda _=False, p=path: self.export(p), "secondary")
             export.setProperty("scale", "small")
             line.addWidget(export)
-            delete = button("", lambda _=False, p=path, n=profile.name: self.delete(p, n), "ghost", "Close")
+            delete = button("Delete", lambda _=False, p=path, n=profile.name: self.delete(p, n), "ghost", "trash")
+            delete.setProperty("scale", "small")
             delete.setAccessibleName(f"Delete {profile.name or path.stem}")
             line.addWidget(delete)
             self.list.addWidget(row)
-
-    def use(self, profile):
-        self.chosen = profile
-        self.accept()
 
     def export(self, path):
         target, _filter = QFileDialog.getSaveFileName(self, "Export profile", path.name, "sharever world (*.sharever.world)")
@@ -368,83 +302,3 @@ class LibraryDialog(Dialog):
                    "keep their settings.", "Delete", destructive=True):
             self.library.delete(path)
             self.fill()
-
-
-class ModFieldsDialog(Dialog):
-    """One mod's settings as switches and numbers, from the descriptor. Saves into the profile only."""
-
-    WIDTH = 560
-    MAX_WIDTH = 640
-
-    def __init__(self, parent, info, values, features_available=False):
-        detail = "These values came with your profile. The mod’s own defaults aren’t known, so Connect doesn’t " \
-                 "guess them."
-        super().__init__(parent, info.name, detail, confirm="Save", cancel="Discard", header_icon="puzzle")
-        self.info = info
-        self.values = dict(values)
-        self.controls = {}
-        if not features_available:
-            self.body.addWidget(label(profiles.GATED, "small", wrap=True))
-        if info.in_game_note:
-            self.body.addWidget(label(info.in_game_note, "small", wrap=True))
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        inner = QWidget()
-        box = QVBoxLayout(inner)
-        box.setContentsMargins(0, 0, 8, 0)
-        box.setSpacing(0)
-        for index, field in enumerate(info.fields):
-            if index:
-                box.addWidget(divider())
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 6, 0, 6)
-            words = QVBoxLayout()
-            words.setSpacing(1)
-            words.addWidget(label(field.label, "row-title", wrap=True))
-            if field.hint:
-                words.addWidget(label(field.hint, "small", wrap=True))
-            row.addLayout(words, 1)
-            text = self.values.get(field.key)
-            if field.type == "bool":
-                control = Toggle(field.label)
-                control.setChecked(profiles.switch_shows(field, text) if text is not None else self._start(field))
-            else:
-                control = QSpinBox()
-                control.setLocale(NUMBERS)
-                control.setGroupSeparatorShown(False)
-                control.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # no focus ring before a click
-                control.setFixedWidth(120)
-                control.setRange(field.low, 2_000_000_000)
-                control.setValue(int(float(text)) if text not in (None, "") else int(field.default or 0))
-                control.setAccessibleName(field.label)
-                if field.unit == "seconds":
-                    control.setSuffix(" s")
-            row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.controls[field.key] = control
-            holder = QWidget()
-            holder.setLayout(row)
-            box.addWidget(holder)
-        box.addStretch(1)
-        scroll.setWidget(inner)
-        scroll.setMinimumHeight(min(420, 64 * len(info.fields) + 20))
-        self.body.addWidget(scroll)
-
-    def result_values(self):
-        """{key: text} for every field, an existing line in its own form (only lines the player touched or
-        that were there change; untouched new fields stay absent)."""
-        out = dict(self.values)
-        for field in self.info.fields:
-            control = self.controls[field.key]
-            old = self.values.get(field.key)
-            value = control.isChecked() if field.type == "bool" else control.value()
-            new = profiles.written(field, value, old)
-            if old is None and new == profiles.written(field, self._start(field)):
-                continue   # never write a default the player didn't set
-            out[field.key] = new
-        return out
-
-    def _start(self, field):
-        if field.type == "bool":
-            return (not field.default) if field.invert and field.default is not None else bool(field.default)
-        return int(field.default or 0)

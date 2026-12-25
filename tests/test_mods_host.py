@@ -84,7 +84,7 @@ class Case(unittest.TestCase):
         self.model = ClientModsModel(self.social, self.root / "tools", find_game=lambda: None, details=details,
                                      server_root=lambda: self.install,
                                      server_engine=lambda root: ServerMods(root, server_running=lambda: self.running))
-        self.addCleanup(self.model.close)
+        self.addCleanup(self.close, self.model)
         self.hosting = FakeHosting()
         self.worker = SimpleNamespace(closed=False, identity="device", reports={}, now=lambda: 100.0)
         self.toasts = []
@@ -163,7 +163,13 @@ class Case(unittest.TestCase):
         while self.updates.job is not None and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(0.005)
-        self.updates.close()
+        self.close(self.updates)
+
+    def close(self, model):
+        """Closed, and its workers done: one still writing (mod-sizes.json) kept the folder from going."""
+        model.close()
+        model.quick.shutdown(wait=True)
+        model.slow.shutdown(wait=True)
 
     def banner(self):
         return banner_words(self.updates, WORLD, "Ragnarok Trio")
@@ -421,8 +427,8 @@ class RollBackTests(Case):
         words = self.banner()
         self.assertEqual((words.kind, words.title, words.actions),
                          ("problem", "Primal Fear couldn’t go back", (DOCTOR,)))
-        self.assertEqual(words.text, "Its kept files changed on this PC, so Connect removed them. Nothing else "
-                                     "changed. (code M56)")
+        self.assertEqual(words.text, "The files kept for it changed on this PC, so Connect removed them. Nothing "
+                                     "else changed. (code M56)")
 
     def test_a_start_that_stopped_before_the_mods_ran_isnt_the_updates_doing(self):
         self.updated()
@@ -541,8 +547,7 @@ class PanelTests(Case):
         self.assertFalse(panel.isHidden())
         self.assertTrue(panel.banner.isHidden(), "nothing to say yet")
         self.assertTrue(panel.card.auto.isChecked())
-        self.assertEqual(panel.card.store_text.text(), "0 MB of 10 GB on this PC. Installed mods don’t count.")
-        self.assertEqual(panel.card.local.text(), "For now this choice is kept on this PC only.")
+        self.assertEqual(panel.card.store_text.text(), "0 MB of 10 GB on this PC")
         panel.card.ask.click()
         self.settle(lambda: Choices(self.install).mode(WORLD) == ASK)
         self.look()

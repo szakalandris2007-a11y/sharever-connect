@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from PySide6.QtCore import QEventLoop, QPoint, QTimer
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
 from sharever_connect import components, frame_clock
@@ -38,8 +38,16 @@ def every_frame(clock):
     return mock.patch.multiple(clock, big_every=1, flush_ms=0.0, seen={})
 
 
+UNPAINTED = QColor(255, 0, 255)   # under every fresh render: no page is this pink, so a pixel left unpainted shows
+
+
+def rounding(p, q):
+    return all(abs((p >> bits & 255) - (q >> bits & 255)) <= 1 for bits in (0, 8, 16))
+
+
 def differing(a, b, step=2):
-    """How many pixels (every ``step``-th, on every ``step``-th row) differ between two RGB32 images."""
+    """How many pixels (every ``step``-th, on every ``step``-th row) differ between two RGB32 images. One level of a
+    colour is rounding (a button's gradient drawn at another scroll place), not something seen."""
     if a == b:   # the usual case, compared in C++: no pixel walk
         return 0
     width, height = min(a.width(), b.width()), min(a.height(), b.height())
@@ -50,7 +58,7 @@ def differing(a, b, step=2):
         row_a = bits_a[y * line_a:y * line_a + width]
         row_b = bits_b[y * line_b:y * line_b + width]
         if row_a != row_b:   # rows compared whole first: a 4K frame with a small change stays fast
-            count += sum(1 for p, q in zip(row_a[::step], row_b[::step]) if p != q)
+            count += sum(1 for p, q in zip(row_a[::step], row_b[::step]) if p != q and not rounding(p, q))
     return count
 
 
@@ -84,6 +92,12 @@ class FoldFrameTests(test_ui.ScreenTests):
         clock = frame_clock.clock()
         held = [frame_clock.FrameClock.now()]
         stale, ys = [], [below.mapTo(window, QPoint(0, 0)).y()] if below is not None else []
+        # The fresh render of each step is drawn into one picture, as window.grab() draws it into a new one
+        # (the same pixels, every one of them, and painted over the colour below first: a pixel the window
+        # left out would differ). A new 2560 x 1440 picture for each of 12 000 steps was 3 ms of every 17.
+        ratio = window.devicePixelRatioF()
+        fresh = QImage(window.size() * ratio, QImage.Format.Format_RGB32)
+        fresh.setDevicePixelRatio(ratio)
         with mock.patch.object(frame_clock.FrameClock, "now", staticmethod(lambda: held[0])), every_frame(clock):
             toggle()
             frames = 0
@@ -97,7 +111,8 @@ class FoldFrameTests(test_ui.ScreenTests):
                 QApplication.processEvents()
                 frames += 1
                 shown = screen.grabWindow(window.winId()).toImage().convertToFormat(QImage.Format.Format_RGB32)
-                fresh = window.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
+                fresh.fill(UNPAINTED)
+                window.render(fresh)
                 stale.append(differing(shown, fresh))
                 if below is not None:
                     y = below.mapTo(window, QPoint(0, 0)).y()
@@ -133,7 +148,8 @@ class FoldFrameTests(test_ui.ScreenTests):
 
     def run_folds(self, window, place, view):
         folds = [c for c in view.findChildren(components.QWidget)
-                 if isinstance(c, (FoldCard, Collapsible, components.AccordionRow)) and c.isVisible()][:3]
+                 if isinstance(c, (FoldCard, Collapsible, components.AccordionRow)) and c.isVisible()
+                 and c.header.isVisible()][:3]
         for index, fold in enumerate(folds):
             click = fold.header.click if isinstance(fold, Collapsible) else fold.header.clicked.emit
             for run in ("first", "back", "rapid"):
@@ -192,7 +208,7 @@ class FoldFrameTests(test_ui.ScreenTests):
                 world.show_tab(tab)
                 wait(400)
                 count += self.run_folds(window, f"{size} world/{tab}", world)
-            self.assertGreaterEqual(count, 10, "the folds were found")
+            self.assertGreaterEqual(count, 8, "the folds were found")
             window.close()
             self.retire(window)   # deleted now: the next window doesn't run alongside it
 
@@ -233,8 +249,8 @@ class FoldFrameTests(test_ui.ScreenTests):
         view = window.views[V.DIAGNOSTICS]
         calls = []
         with mock.patch.object(view, "refresh", side_effect=lambda *_: calls.append(time.perf_counter())):
-            view.all_checks.header.click()
-            self.assertTrue(view.all_checks.motion.running)
+            view.all_checks.header.clicked.emit()
+            self.assertTrue(view.all_checks.motion.running or view.all_checks._shot is not None)
             view.refresh_soon()   # what a hosting or connection change does
             self.assertEqual(calls, [], "not while the fold moves")
             wait(900)

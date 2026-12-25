@@ -571,7 +571,7 @@ class PromptTests(unittest.TestCase):
         from sharever_connect.views.damaged_save import DamagedSavePrompt
         prompt = DamagedSavePrompt(self.view, self.ctx)
         prompt.start_from_copy(SuspectSave(KEY, 5, "2026-12-23T13:05:00Z", "D3", studio=True))
-        self.hosting.completed.emit((), "That saved copy could not be found.", True)
+        self.hosting.completed.emit((), "Connect couldn’t find that saved copy.", True)
         self.view.web.start.assert_not_called()
 
 

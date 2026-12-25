@@ -89,7 +89,7 @@ class BrandTests(test_ui.ScreenTests):
         for _ in range(6):
             self.app.processEvents()
         card = view.rows_by_key()[window.views[HOSTING].running_key()]
-        self.assertEqual(card.tag.text.text(), "Running on this PC")   # the state model's words, as the header
+        self.assertEqual(card.tag.text.text(), "Running")   # short beside the name; the line under it says where
 
     def test_cards_of_a_line_share_its_height(self):
         window = self.make(test_ui.LIVE)
@@ -116,16 +116,12 @@ class BrandTests(test_ui.ScreenTests):
         page = window.views[HOSTING]
         other = next(k for k in view.rows_by_key() if k != page.running_key())
         view.select(other)
-        # Round 2: Status and Latest save are two of the four quick facts, always there.
+        # Round 2: the latest save is one of the quick facts, always there.
         tiles = {w.property("quickFact"): w.text() for w in page.overview.findChildren(QLabel)
                  if w.property("quickFact")}
-        self.assertEqual(list(tiles), ["Right now", "Latest save", "People", "Mods"])
-        self.assertEqual(tiles["Right now"], "Not running")
-        self.assertTrue(tiles["Latest save"])
-        names = [w.text() for w in page.overview.findChildren(QLabel) if w.property("role") == "fact-label"]
-        self.assertNotIn("Host", names)   # only while it runs
-        buttons = {b.accessibleName() for b in page.overview.findChildren(type(page.main))}   # in its closed card
-        self.assertIn("Server password and players", buttons)   # backups: the Saves tab (build13)
+        self.assertEqual(list(tiles), ["People", "Saves", "Mods", "Settings"])
+        self.assertTrue(page.state.text.text(), "the header says how it is")
+        self.assertTrue(tiles["Saves"])
         self.assertLessEqual(page.why.maximumWidth(), 420)   # round 3 banner: one short line under the buttons
 
     def test_start_hugs_its_words_over_a_wider_reason(self):
@@ -144,8 +140,19 @@ class BrandTests(test_ui.ScreenTests):
         self.assertLess(page.main.width(), 200)
         self.assertLessEqual(abs(page.main.width() - page.main.sizeHint().width()), 2)
         left = lambda widget: widget.mapTo(page, widget.rect().topLeft()).x()
-        self.assertLessEqual(abs(left(page.main) - left(page.why)), 1)   # round 3 banner: both left, under the words
-        self.assertGreater(page.why.y(), page.main.y())
+        # 0.5.6: a low banner, the button at its right and the reason under the world's name.
+        self.assertGreater(left(page.main), left(page.why) + page.why.width())
+        self.assertLessEqual(abs(left(page.why) - left(page.title)), 1)
+        self.assertLessEqual(page.banner.height(), 130)
+        window.resize(900, 640)   # both still fit: beside, so the banner stays low
+        for _ in range(8):
+            self.app.processEvents()
+        self.assertGreater(left(page.main), left(page.why) + page.why.width())
+        self.assertLessEqual(page.banner.height(), 130)
+        window.resize(780, 600)   # narrower: under the words again
+        for _ in range(8):
+            self.app.processEvents()
+        self.assertLessEqual(abs(left(page.actions) - left(page.title)), 1)
 
     def test_the_new_title_bar_is_a_settings_switch_from_the_next_start(self):
         self.assertTrue(valid_preference("custom_title_bar", True))
@@ -181,15 +188,15 @@ class BrandTests(test_ui.ScreenTests):
         window.guide.close_guide()
         source = (ROOT / "sharever_connect" / "components.py").read_text(encoding="utf-8")
         self.assertIn('QLabel[role="pill"][big="true"] {{ font-size: 15px; color: {c[\'text\']}; }}', source)
-        self.assertIn('QFrame#pill[big="true"] {{ border: 1px solid rgba(255, 255, 255, 0.09)', source)   # round 2
         home = window.views[HOME]
         window.open_view(HOME)
         for _ in range(6):
             self.app.processEvents()
         # Round 2: no world rows on Home; the running world's slim bar carries the play button.
-        self.assertTrue(home.hero.isVisibleTo(home))
-        self.assertIn(home.primary.text(), ("Join world", "Start world", "Start"))
-        self.assertFalse(home.primary.icon().isNull())
+        # 0.5.6: it is on the big card.
+        self.assertTrue(home.again.isVisibleTo(home))
+        self.assertEqual(home.again.card.go.text(), "Join")
+        self.assertFalse(home.again.card.go.icon().isNull())
         self.assertFalse(home.welcome.start.icon().isNull())
 
 

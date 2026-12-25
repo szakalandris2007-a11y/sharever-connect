@@ -1,0 +1,28 @@
+{
+  "new": [
+    "Easy settings for more mods, such as Ark Eternal, Primal Fear, Super Structures and Dino Storage v2.",
+    "You're an admin in ARK in the worlds you make, and on the People tab you can make players admins too.",
+    "Respawn the wild creatures or set the time in your running world, from Live.",
+    "Link a Steam collection to your world, so friends get all its mods in one place.",
+    "Check server files, in Settings, finds and repairs damaged ARK server files. You can also pick their folder.",
+    "Delete a crew you own, in Friends > Crews. Its worlds and saves stay with whoever made them.",
+    "F11 for full screen, F5 or Refresh to read everything again, and Ctrl+F to search the page."
+  ],
+  "improved": [
+    "Mod Doctor shows the right load order, puts your mods in it, then checks again.",
+    "The Modpack Builder keeps all your mods, has Undo and fits small windows.",
+    "Leaving a world or a crew is simpler, and Connect offers to send the newest save first.",
+    "A new world name shows everywhere right away. ARK's own server list follows at the next start.",
+    "Connect asks before a change would stop a world that is starting.",
+    "Mod downloads show the time left, and use mods that are already on your PC."
+  ],
+  "fixed": [
+    "Using a settings file in a world no longer removes the world's mods.",
+    "Each world keeps its own settings, bans and admins.",
+    "A world you delete for everyone, or a mod list you delete, is gone from every page at once.",
+    "A slow firewall check no longer stops a running world.",
+    "Sliders show a setting's real value after an import.",
+    "A map's picture no longer blinks when its size changes.",
+    "The sign-in page fits small laptop screens, and the Worlds page no longer turns black."
+  ]
+}

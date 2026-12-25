@@ -24,7 +24,7 @@ Pop-Location
 ```
 
 The version it prints is `version` in `sharever_network/netd/main.go` (0.5.0 for Connect 0.5.0 to
-0.5.2: nothing in it changed).
+0.5.3: nothing in it changed).
 
 ## 2. Application bundle
 

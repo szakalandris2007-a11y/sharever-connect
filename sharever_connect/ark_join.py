@@ -7,6 +7,7 @@ from enum import Enum
 import psutil
 
 from .game_discovery import ASE_CLIENT
+from .ark_worlds import session_name
 from .server_preparation import BRANCH
 
 STEAM_LAUNCH = f"steam://rungameid/{ASE_CLIENT}"
@@ -26,34 +27,38 @@ class JoinStage(Enum):
     CHECKING = ("checking", "Checking the world and your ARK install…")
     WORLD_CHANGED = ("world_changed", "The world stopped or changed. Wait until it’s ready, then try again.")
     SERVER_NOT_READY = ("server_not_ready", "The world isn’t ready yet. Try again in a moment.")
-    QUERY_UNVERIFIED = ("query_unverified", "ARK didn’t answer as this world yet. Give it a moment and try again.")
-    SOCKETS_UNVERIFIED = ("sockets_unverified", "Couldn’t check the world’s network connection. Try again in a "
-                                                "moment, or look it up in Help.")
-    CONTENT_UNVERIFIED = ("content_unverified", "Couldn’t check which mods the world is running. Try again in a "
-                                                "moment, or look it up in Help.")
-    NOT_AUTHORIZED = ("not_authorized", "Sign in to Sharever again to join this world from Connect.")
-    FIREWALL_UNVERIFIED = ("firewall_unverified", "Windows couldn’t confirm the firewall rules for this world. Try again or check Help.")
+    QUERY_UNVERIFIED = ("query_unverified", "The world isn’t answering yet. Try again in a moment.")
+    SOCKETS_UNVERIFIED = ("sockets_unverified", "Couldn’t check the world’s connection. Try again in a moment.")
+    CONTENT_UNVERIFIED = ("content_unverified", "Couldn’t check which mods the world runs. Try again in a moment.")
+    NOT_AUTHORIZED = ("not_authorized", "Sign in to Sharever again to join this world.")
+    FIREWALL_UNVERIFIED = ("firewall_unverified", "Windows couldn’t confirm this world’s firewall rules. Try again.")
     CLIENT_NOT_FOUND = ("client_not_found", "Install ARK: Survival Evolved in Steam, then choose Scan again.")
-    CLIENT_INCOMPATIBLE = ("client_incompatible", "Your ARK is a beta (test) version. In Steam, open ARK’s "
-                                                  "Properties → Betas, choose None, let ARK update, then try again.")
+    CLIENT_INCOMPATIBLE = ("client_incompatible", "Your ARK is a beta version. In Steam, open ARK’s Properties → "
+                                                  "Betas and choose None. Once ARK has updated, try again.")
     STEAM_UNAVAILABLE = ("steam_unavailable", "Couldn’t open Steam. Open it yourself and try again.")
     # Steam was asked to open ARK (or it is already open); the player picks the world in ARK.
-    IN_GAME = ("in_game", "In ARK, choose Join ARK and pick {session} from the LAN list. "
-                          "The first join can take a few minutes while ARK loads. It hasn’t frozen.")
+    IN_GAME = ("in_game", "In ARK, choose Join ARK and pick {session} from the LAN list. The first join can take a "
+                          "few minutes.")
+    # ARK is open but the player isn't in after JOIN_WAIT: nothing is wrong, and Connect keeps looking.
+    STILL_LOADING = ("still_loading", "Waiting for you to join. With many mods, ARK can load for 10 minutes or "
+                                      "more. In its menu, pick {session} from the LAN list.")
+    GAME_CLOSED = ("game_closed", "ARK closed before you joined. Press Join again. If it closes again, restart this "
+                                  "PC and let Steam check ARK’s files.")
+    ARK_NOT_OPEN = ("ark_not_open", "ARK didn’t open. Open it from Steam, then press Join again.")
     # ARK was already open when Join was pressed (0.5.2): first the friend's world has to be reachable from this PC,
     # then ARK's next Refresh lists it. Its session filter can't be preset: ARK writes its settings when it closes.
     OPEN_CONNECTING = ("open_connecting", "Connecting this PC to the world. ARK can stay open.")
-    IN_OPEN_ARK = ("in_open_ark", "ARK is open. In ARK, go to the main menu and choose Join ARK. Set Session Filter to "
-                                  "LAN, press Refresh and pick {session}.")
-    NO_LAN_PORT = ("no_lan_port", "ARK can’t show this world while it’s open, because other programs use the ports it "
-                                  "searches. Close ARK, then press Join.")
-    JOIN_UNCONFIRMED = ("join_unconfirmed", "Couldn’t confirm you joined. Check ARK for a connection message.")
-    JOINED = ("joined", "You’re in! The world saw your Steam account join.")
+    IN_OPEN_ARK = ("in_open_ark", "In ARK’s main menu, choose Join ARK. Set Session Filter to LAN, press Refresh "
+                                  "and pick {session}.")
+    NO_LAN_PORT = ("no_lan_port", "Close ARK, then press Join. It can’t show this world while it’s open.")
+    JOIN_UNCONFIRMED = ("join_unconfirmed", "Connect couldn’t confirm that you joined. If ARK shows a connection "
+                                            "message, close it and press Join again.")
+    JOINED = ("joined", "You’re in!")
     CANCELLED = ("cancelled", "Stopped checking this join.")
     # A friend's world, reached through Sharever Network.
-    NETWORK_UNAVAILABLE = ("network_unavailable", "Couldn’t reach your friend’s PC. Their router or firewall may "
-                                                  "be blocking the connection. Try again, or look it up in Help.")
-    CONNECTED = ("connected", "You’re in! You’re playing on your friend’s world.")
+    NETWORK_UNAVAILABLE = ("network_unavailable", "Couldn’t reach your friend’s PC. A router or firewall may be in "
+                                                  "the way. Try again.")
+    CONNECTED = ("connected", "You’re in!")
 
     @property
     def message(self):
@@ -77,6 +82,7 @@ class JoinTarget:
     # A friend's world on another PC, mirrored here by Sharever Network. ``world`` is then the
     # Sharever world id, and the ports are the host's.
     remote: bool = False
+    running_name: str = ""   # a friend's world renamed while it runs: the name it was started under, when known
 
     def __post_init__(self):
         ports = (self.game_port, self.query_port)
@@ -88,7 +94,9 @@ class JoinTarget:
     @property
     def listed_name(self):
         """The name ARK shows in its LAN list: the mirror of a friend's world is tagged " [Sharever]"."""
-        return f"{self.session}{MIRROR_TAG}" if self.remote else self.session
+        if not self.remote:
+            return self.session   # what this PC's server was started with
+        return f"{session_name(self.running_name or self.session, self.world.replace('-', ''))}{MIRROR_TAG}"
 
     @property
     def remote_ports(self):

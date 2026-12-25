@@ -19,7 +19,7 @@ class NeedsByName(ModsPageBase):
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(list(dialog.keep), [ETERNAL, STRANGER])
         names = [switch.accessibleName() for switch in dialog.keep.values()]
-        self.assertEqual(names, ["Add ARK Eternal with this mod", f"Add Workshop item {STRANGER} with this mod"])
+        self.assertEqual(names, ["Add ARK Eternal with this mod", f"Add Mod {STRANGER} with this mod"])
         self.assertIn("with 2 mods it needs", dialog.what.text.text())
         dialog.keep[STRANGER].setChecked(False)
         self.assertIn("with 1 mod it needs", dialog.what.text.text())
@@ -64,7 +64,8 @@ class WorldRowsKeepTheirHeight(ModsPageBase):
             QApplication.processEvents()
         for row in dialog.rows.values():
             self.assertGreaterEqual(row.height(), row.minimumSizeHint().height(), row.title.text())
-            self.assertGreaterEqual(row.title.y() + row.title.height(), row.title.y() + row.title.sizeHint().height())
+            wanted = row.title.heightForWidth(row.title.width())   # its words at this width, as sizeHint() may not be
+            self.assertGreaterEqual(row.title.height(), wanted if wanted > 0 else row.title.sizeHint().height())
         layout = dialog.layout()
         self.assertGreaterEqual(dialog.height(), layout.totalHeightForWidth(dialog.width()), "as tall as it needs")
 

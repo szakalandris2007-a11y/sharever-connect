@@ -383,6 +383,38 @@ class StartKeepsHeldModsTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.acquire.call_args_list], [PRIMAL, STRUCT])
         self.assertEqual([item["version"] for item in receipt["mods"]], ["999", "999"])
 
+    def test_a_restart_brings_the_version_steam_has_now_and_asks_only_for_that_mod(self):
+        self.prepare()
+        self.installed = {PRIMAL: {"id": PRIMAL, "version": "999"}, STRUCT: {"id": STRUCT, "version": "999"}}
+        self.acquire.reset_mock()
+        self.prepare()
+        self.acquire.assert_not_called()          # same plan, and nobody can say what is newest: as it was
+        self.engine.newest = lambda numbers: {PRIMAL: "1000", STRUCT: "999"}
+        self.acquire.side_effect = lambda number, *_: {"id": number, "version": "1000"}
+        receipt = self.prepare()
+        self.assertEqual([call.args[0] for call in self.acquire.call_args_list], [PRIMAL])
+        self.assertEqual([item["version"] for item in receipt["mods"]], ["1000", "999"])
+
+    def test_the_world_still_starts_when_the_newer_version_doesnt_arrive(self):
+        self.prepare()
+        self.installed = {PRIMAL: {"id": PRIMAL, "version": "999"}, STRUCT: {"id": STRUCT, "version": "999"}}
+        self.engine.newest = lambda numbers: {PRIMAL: "1000", STRUCT: "999"}
+        self.acquire.side_effect = PrepareError("Steam is busy")
+        self.assertEqual([item["version"] for item in self.prepare()["mods"]], ["999", "999"])
+        self.engine.newest = lambda numbers: 1 / 0
+        self.assertEqual([item["version"] for item in self.prepare()["mods"]], ["999", "999"])
+
+    def test_a_held_mod_isnt_updated_by_a_restart(self):
+        self.prepare()
+        self.installed = {PRIMAL: {"id": PRIMAL, "version": "999"}, STRUCT: {"id": STRUCT, "version": "999"}}
+        Choices(self.root).set_mode(WORLD, ASK)
+        asked = []
+        self.engine.newest = lambda numbers: asked.append(numbers) or {PRIMAL: "1000"}
+        self.acquire.reset_mock()
+        self.prepare()
+        self.acquire.assert_not_called()
+        self.assertEqual(asked, [])
+
     def test_ask_first_keeps_every_installed_mod(self):
         Choices(self.root).set_mode(WORLD, ASK)
         receipt = self.prepare()

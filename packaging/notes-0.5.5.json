@@ -1,0 +1,32 @@
+{
+  "new": [
+    "Creatures: choose which species live in your world, ARK's own and the ones from mods, each with its own switch.",
+    "Easy settings for more mods, such as Ark Eternal, Primal Fear, Super Structures and Dino Storage v2.",
+    "You're an admin in ARK in the worlds you make, and on the People tab you can make players admins too.",
+    "Respawn the wild creatures now, every few hours, or once after the next start. Players get a warning first.",
+    "Free up memory: see which open programs use the most, and close the ones you tick. Programs can still ask to save.",
+    "Paste settings lines into a world, and see what changes before you save.",
+    "Delete a world in one go, or a crew you own. A backup of your world is kept.",
+    "Link a Steam collection to your world, so friends get all its mods in one place."
+  ],
+  "improved": [
+    "Save changes stays in sight while a world has unsaved changes, and Connect asks before they are lost.",
+    "Mod Doctor puts your mods in the right load order, and the Modpack Builder keeps them all and has Undo.",
+    "Mod downloads show the time left, can be paused, and use mods that are already on your PC.",
+    "Before a start, Connect checks the free memory against what this world used on this PC before.",
+    "Check server files, in Settings, finds and repairs damaged ARK server files.",
+    "Leaving a world or a crew is simpler, and Connect offers to send the newest save first.",
+    "F11 for full screen, F5 to read everything again, and Ctrl+F to search the page.",
+    "A world file goes in with one step: its settings, mods, creatures and levels together."
+  ],
+  "fixed": [
+    "Shutting down this PC when nobody plays no longer closes your programs by force, and waits while you play.",
+    "Friends show as playing only in a world that really runs.",
+    "Using a settings file in a world no longer removes the world's mods.",
+    "Each world keeps its own settings, bans and admins.",
+    "A new world name shows everywhere right away, and a deleted world or mod list is gone everywhere at once.",
+    "A slow firewall check no longer stops a running world.",
+    "Settings show ARK's real defaults, and sliders show the real value after an import.",
+    "The sign-in page fits small laptop screens, and the Worlds page no longer turns black."
+  ]
+}

@@ -1,26 +1,24 @@
 """ARK mods on this PC: the line under a friend's world, the check before Join, and Settings → ARK mods."""
 
-from PySide6.QtCore import Signal
+from dataclasses import replace
+
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ..client_mods import BY_CONNECT, BY_GAME, BY_STEAM
 from ..client_mods_qt import SERVER, count_text, server_offer, server_status, size_text
 from ..components import plain_tip
-from ..components import Dialog, Meter, SettingRow, button, hint, label, set_shown
-from ..steam_get import page_words
+from ..components import IconTile, Meter, OneLine, SettingRow, button, hint, label, set_shown
+from ..steam_get import CollectionPlace, page_words
 
-MODS_TIP = ("ARK needs the same mods as the world, and it only takes mods your own Steam has. Get them in Steam opens "
-            "each missing mod in Steam, and you press Subscribe there. Steam downloads them, and ARK installs them in "
-            "its main menu. Without this, ARK downloads them when you join, which can take a long time or time out.")
-# Before Join (0.5.0). Joining is never blocked by it.
-STEAM_FIRST = ("Get them in Steam first, or let ARK download them when you join. ARK may time out while it does. "
-               "Then wait until it’s done and join again.")
+MODS_TIP = ("ARK only takes mods your own Steam has. Get them in Steam opens each missing one, and you press "
+            "Subscribe there. ARK installs them in its main menu.")
+# On the world card. Before Join itself, views/join_gate.py asks.
+STEAM_FIRST = "Get them in Steam. You can join as soon as Steam and ARK have them."
 ARK_INSTALLS = ("Steam has them or is downloading them. Open ARK and wait in its main menu until it has installed them, "
-                "then join. If you join now, ARK may time out. Then wait until it’s done and join again.")
-SERVER_TIP = ("This PC hosts this world. Its server needs the same mods, and the first Start downloads them, "
-              "which can take a while. Get ready now downloads them ahead, into the ARK server files on this PC. "
-              "Nothing starts and nothing changes in the world: the mods are only used when you press Start. "
-              "They come from Steam, so how fast they download depends on Steam.")
+                "then join.")
+SERVER_TIP = ("Downloads the server’s mods now instead of at the first Start. Nothing starts and nothing changes in "
+              "the world.")
 NO_ARK = "ARK: Survival Evolved wasn’t found on this PC, so there’s no Mods folder yet."
 FOLDER_TIP = "Opens ARK’s Mods folder (ShooterGame\\Content\\Mods) in File Explorer."
 STATE_WORDS = {"ready": "on this PC", "update": "update available", "missing": "not on this PC yet"}
@@ -58,6 +56,7 @@ class ModsLine(QWidget):
         actions.addWidget(self.tip)
         actions.addStretch()
         layout.addLayout(actions)
+        layout.addStretch(1)   # room a taller card gives goes below the lines, never between them
         self.refresh()
 
     def model(self):
@@ -91,14 +90,19 @@ class ModsLine(QWidget):
         """Through Steam: how many are missing, or the mod whose page is open in Steam."""
         place, wanted = model.steam.place(self.world_id), len(mods.not_in_steam)
         offer = bool(wanted) and place is None and model.should_offer(self.world_id)
-        self.status.setText(page_words(place) if place else f"{count_text(wanted)} not in your Steam yet" if wanted
-                            else f"ARK still has to install {count_text(len(mods.needed))}")
+        from .mods_ready import names_text
+        named = names_text(_titles(mods.not_in_steam or mods.needed))
+        self.status.setText(page_words(place) if place else
+                            f"{count_text(wanted)} not in your Steam yet: {named}" if wanted
+                            else f"ARK still has to install {count_text(len(mods.needed))}: {named}")
         self.offer.setText("" if place else STEAM_FIRST if offer else ARK_INSTALLS if not wanted else "")
         self.offer.setVisible(bool(self.offer.text()))
         self.meter.setVisible(False)
         self.error.setText(model.steam.problem)
         self.error.setVisible(bool(model.steam.problem))
-        self.download.setText("Next mod" if place else "Get them in Steam")
+        everything = wanted > 1 and bool(model.collections.get(self.world_id))
+        self.download.setText("One by one" if isinstance(place, CollectionPlace) else "Next mod" if place else
+                              "Get all in Steam" if everything else "Get them in Steam")
         self.download.setVisible(bool(place or wanted))
         self.later.setVisible(offer)
         self.stop.setVisible(bool(place))
@@ -134,11 +138,15 @@ class ModsLine(QWidget):
         self.later.setVisible(offer)
         self.stop.setVisible(busy or queued)
         self.tip.setVisible(needed or busy or queued)
-        self.status.setToolTip(plain_tip("\n".join(f"{item.title or 'Workshop item ' + item.id}: "
+        self.status.setToolTip(plain_tip("\n".join(f"{item.title or 'Mod ' + item.id}: "
                                                    f"{STATE_WORDS[item.state]}" for item in mods.states)))
         self.setAccessibleName(f"Mods for {self.name}: {self.status.text()}")
         # All there and nothing going on: no line at all (0.4.8 feedback: "Mods ready ✓" on every row).
         set_shown(self, not (mods.ready and not busy and not queued and not mods.error))
+
+
+SERVER_FILES_TOO = " + the ARK server files, about 36 GB"
+WORLD_RUNS = "It can go on once no world runs on this PC."
 
 
 class ServerLine(QWidget):
@@ -147,10 +155,14 @@ class ServerLine(QWidget):
     def __init__(self, ctx, world_id, name):
         super().__init__()
         self.ctx, self.world_id, self.name = ctx, world_id, name
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(6)
-        self.status = label("", "small", wrap=True)
+        across = QHBoxLayout(self)
+        across.setContentsMargins(0, 4, 0, 0)
+        across.setSpacing(14)
+        across.addWidget(IconTile("puzzle", 40), 0, Qt.AlignmentFlag.AlignTop)   # a card of its own on the Overview
+        layout = QVBoxLayout()
+        layout.setSpacing(8)
+        across.addLayout(layout, 1)
+        self.status = label("", "row-title", wrap=True)
         layout.addWidget(self.status)
         self.offer = label("", "muted", wrap=True)
         layout.addWidget(self.offer)
@@ -164,13 +176,16 @@ class ServerLine(QWidget):
         self.ready.setAccessibleName(f"Get the server ready for {name}")
         self.later = button("Later", self.dismiss, "ghost")
         self.later.setToolTip("Hide this for now. Start still downloads what’s missing.")
+        self.pause = button("Pause", self.hold, "ghost")
+        self.pause.setToolTip("Continue gets the rest later. What is already downloaded stays on this PC.")
         self.stop = button("Cancel", self.cancel, "ghost")
         self.stop.setToolTip("Stop the download. Mods that already finished stay on this PC.")
         self.tip = hint(SERVER_TIP)
-        for widget in (self.ready, self.later, self.stop, self.tip):
+        for widget in (self.ready, self.later, self.pause, self.stop, self.tip):
             actions.addWidget(widget)
         actions.addStretch()
         layout.addLayout(actions)
+        layout.addStretch(1)   # room a taller card gives goes below the lines, never between them (as in ReadyLine)
         self.refresh()
 
     def model(self):
@@ -191,10 +206,25 @@ class ServerLine(QWidget):
         if model is not None:
             model.later(self.world_id, SERVER)
 
-    def cancel(self):
+    def hold(self):
         model = self.model()
         if model is not None:
-            model.cancel()
+            model.pause(self.world_id, SERVER)
+
+    def cancel(self):
+        model = self.model()
+        if model is None:
+            return
+        if self.paused(model) is not None:
+            model.dismiss_offer(self.world_id, SERVER)
+        else:
+            model.cancel(self.world_id, SERVER)
+
+    def paused(self, model):
+        """(Run, the mods left) while this world's download is paused, else None."""
+        look = getattr(model, "offer_of", None)
+        held = look(self.world_id, SERVER) if callable(look) else None
+        return held if held is not None and held[0].paused and not model.under_way(self.world_id, SERVER) else None
 
     def refresh(self):
         model = self.model()
@@ -202,13 +232,20 @@ class ServerLine(QWidget):
         set_shown(self, mods is not None)
         if mods is None:
             return
-        busy = mods.job is not None
+        held = self.paused(model)
+        busy = mods.job is not None and held is None
         queued = model.queued(self.world_id, SERVER)
         files = model.server_files_ready()
-        offer = model.should_offer(self.world_id, SERVER)
-        self.status.setText("Waiting for the other download to finish…" if queued else server_status(mods))
-        self.offer.setText(server_offer(mods, files) if offer else "")
-        self.offer.setVisible(offer)
+        offer = model.should_offer(self.world_id, SERVER) and held is None
+        done = model.just_finished(self.world_id, SERVER) if mods.ready and not busy and not queued else ""
+        words = "Waiting for the other download to finish…" if queued else server_status(mods) \
+            if held is None else f"Server: mod download paused · {left_text(*held)}"
+        self.status.setText(words + SERVER_FILES_TOO if offer and not files else words)
+        self.ready.setToolTip(plain_tip(server_offer(mods, files)) if offer else "")   # the line above has the number and the size
+        active = getattr(getattr(self.ctx, "hosting", None), "active", None)
+        waits = held is not None and callable(active) and active() is True   # the server folder is in use
+        self.offer.setText(WORLD_RUNS if waits else f"Finished: {done}." if done else "")
+        self.offer.setVisible(bool(self.offer.text()))
         hold_height(self.status, busy)
         if self.meter.isVisibleTo(self) != busy:
             self.meter.setVisible(busy)
@@ -217,12 +254,20 @@ class ServerLine(QWidget):
         self.error.setVisible(bool(mods.error) and not busy)
         needed = bool(mods.needed)
         self.ready.setVisible(needed and not busy and not queued)
-        self.ready.setText("Try again" if mods.error else "Get ready now")
+        self.ready.setText("Continue" if held is not None else "Try again" if mods.error else "Get ready now")
+        self.ready.setEnabled(not waits)
         self.later.setVisible(offer)
-        self.stop.setVisible(busy or queued)
+        self.pause.setVisible(busy or queued)
+        self.stop.setVisible(busy or queued or held is not None)
         self.tip.setVisible(needed or busy or queued)
         self.setAccessibleName(f"Server for {self.name}: {self.status.text()}")
-        set_shown(self, not (mods.ready and not busy and not queued and not mods.error))
+        # All there: no line, but for a while after a download it says how that ended.
+        set_shown(self, not (mods.ready and not busy and not queued and not mods.error and not done))
+
+
+def left_text(run, rest):
+    """How much of a download is left: "2 of 5 mods left"."""
+    return f"{len(rest)} of {len(run.mods)} mods left" if len(run.mods) > 1 else "1 mod left"
 
 
 def hold_height(words, busy):
@@ -257,47 +302,37 @@ def join_own(ctx):
 def check_before_join(ctx, world_id, name, parent):
     """True when Join may go ahead. When mods are missing or downloading, ask first."""
     model = getattr(ctx, "client_mods", None)
+    if through_steam(model):   # the app: Join starts only when every mod is really ready (views/join_gate.py)
+        from .join_gate import may_join
+        return may_join(ctx, world_id, name, parent)
     fresh = getattr(model, "is_fresh", None)
     if callable(fresh) and world_id in getattr(model, "lists", {}) and not fresh(world_id):
         model.reread(world_id)   # 0.4.9: the offer goes by the newest list from the next answer on
     # Mods part D hook: Smart Mod Sync knows when only the host's restart helps; say so before ARK can't join.
-    from .mods_ready import restart_first
+    from .mods_ready import ask_to_join, restart_first
     if not restart_first(ctx, world_id, name, parent):
         return False
     mods = model.world(world_id) if model is not None else None
     if mods is None or not mods.needed:
         return True
-    if through_steam(model):
-        wanted = len(mods.not_in_steam)
-        if not wanted:
-            box = Dialog(parent, f"ARK still has to install {count_text(len(mods.needed))}", ARK_INSTALLS,
-                         confirm="Join anyway", cancel="Wait")
-            joins = box.exec() == Dialog.DialogCode.Accepted
-            model.steam.follow()
-            return joins
-        verb = "isn’t" if wanted == 1 else "aren’t"
-        box = Dialog(parent, f"{count_text(wanted)} {verb} in your Steam yet", STEAM_FIRST,
-                     confirm="Get them in Steam", cancel="Join anyway")
-        if box.exec() == Dialog.DialogCode.Accepted:
-            model.download(world_id)
-            return False
-        model.steam.follow()   # ARK gets them now: say when they are there
-        return True
     if mods.job is not None:
-        box = Dialog(parent, "The mods are still downloading",
-                     f"{mods.status()}. If you join now, ARK downloads the rest itself, which can take a long time "
-                     "or fail. You can join as soon as the download finishes.", confirm="Join anyway", cancel="Wait")
-        return box.exec() == Dialog.DialogCode.Accepted
+        return ask_to_join(
+            parent, "The mods are still downloading",
+            f"{mods.status()}. If you join now, ARK downloads the rest itself, which can take a long time or fail. "
+            "You can join as soon as the download finishes.", "Wait", "downloading", len(mods.needed)) == "join"
     size = size_text(mods.size)
     what = count_text(len(mods.needed)) + (f" ({size})" if size else "")
-    box = Dialog(parent, f"{name} needs {what} you don’t have yet",
-                 "If you join now, ARK downloads them when you connect, which can take a long time or fail. "
-                 "Connect can download them first. Then press Join again.",
-                 confirm="Download first", cancel="Join anyway")
-    if box.exec() == Dialog.DialogCode.Accepted:
+    answer = ask_to_join(
+        parent, f"{name} needs {what} you don’t have yet",
+        "If you join now, ARK downloads them when you connect, which can take a long time or fail. Connect can "
+        "download them first. Then press Join again.", "Download first", "missing", len(mods.needed))
+    if answer == "first":
         model.download(world_id)
-        return False
-    return True
+    return answer == "join"
+
+
+def _titles(states):
+    return [item.title or f"Mod {item.id}" for item in states]
 
 
 class ModsSection:
@@ -315,9 +350,10 @@ class ModsSection:
         self.list_layout.setContentsMargins(0, 0, 0, 0)
         self.list_layout.setSpacing(0)
         # Mods part D hook: the old mod files kept for switching back (mod_store), and Clear.
-        from .mods_ready import StoreRow
+        from .mods_ready import LeftoverRow, StoreRow
         self.store = StoreRow(ctx)
-        self.rows = [self.summary, self.store, self.list]
+        self.leftover = LeftoverRow(ctx)
+        self.rows = [self.summary, self.store, self.leftover, self.list]
         self.shown = None
         model = self.model()
         if model is not None:
@@ -336,6 +372,7 @@ class ModsSection:
         model = self.model()
         if model is not None:
             model.read_inventory()
+            self.leftover.load()
             self.store.load()
 
     def refresh(self):
@@ -373,7 +410,7 @@ class ModsSection:
                 continue
             parts = [size_text(size) or "0 MB", SOURCE_WORDS.get(source, "Added outside Connect")]
             parts.append(("Used by " + ", ".join(used[:3])) if used else "Not used by your worlds")
-            row = SettingRow(title or f"Workshop item {number}", " · ".join(parts))
+            row = SettingRow(title or f"Mod {number}", " · ".join(parts))
             row.setAccessibleName(f"Mod {title or number}")
             self.list_layout.addWidget(row)
 
@@ -382,6 +419,9 @@ MOD_STATES = {"ready": "Installed and up to date", "update": "Update available",
 
 
 NOT_IN_STEAM = "Not in your Steam yet"
+# A mod the player's Steam has, by what it still waits for (client_mods.ModState.why).
+STEAM_WORDS = {"install": "In Steam, ARK still has to install it", "download": "Steam still has to download it",
+               "repair": "ARK’s copy is damaged"}
 
 
 def mod_state_text(item, mods, steam=False):
@@ -391,26 +431,21 @@ def mod_state_text(item, mods, steam=False):
         return "Comes with ARK"
     job = mods.job
     if job is not None and item.id in job.numbers:
-        position = job.numbers.index(item.id)
-        if position == job.index:
-            if job.checking:
-                return "Checking…"
-            if job.installing:
-                return "Installing · a big mod can take a few minutes"
-            part = int(min(1.0, job.done / item.size) * 100) if item.size else None
-            return f"Downloading {part}%" if part is not None else "Downloading…"
-        if position > job.index:
-            return "Waiting to download"
+        if job.numbers.index(item.id) >= job.index:
+            words = job.row_words(item.id, item.size)
+            return {"Checking": "Checking…", "Waiting": "Waiting to download", "Downloading": "Downloading…"}.get(
+                words, words)
     if mods.error and item.state != "ready":
         return f"Failed (code M20) – {mods.error}"
     if steam and item.state != "ready":
-        return "In Steam, ARK still has to install it" if item.source == BY_STEAM else NOT_IN_STEAM
+        return STEAM_WORDS.get(item.why, STEAM_WORDS["install"]) if item.source == BY_STEAM else NOT_IN_STEAM
     return MOD_STATES.get(item.state, item.state)
 
 
 class ModsPanel(QWidget):
     """A world's Mods section (0.4.9): every mod in sharever.app's current list with its state on this PC,
-    its size and when it was checked; mods here that no world uses any more; Check mods now; Download again.
+    its size and when it was checked; Check mods now; Download again. Only the world's own mods, in its load order:
+    others on this PC, listed under them, were taken for mods of the world (24 Dec). Settings shows those.
     Values change in place: rows are only added or removed when the list itself changes (no flicker)."""
 
     summary_changed = Signal(str)   # "1 of 1 ready on this PC · checked 21:14", for a folding card's header
@@ -428,7 +463,7 @@ class ModsPanel(QWidget):
         self.header = label("", "group")
         top.addWidget(self.header, 1)
         self.check = button("Check mods now", self.check_now, "ghost", "Refresh")
-        self.check.setToolTip("Reads the world’s mods from sharever.app again and looks at the Mods folder on "
+        self.check.setToolTip("Reads the world’s mods from Sharever again and looks at the Mods folder on "
                               "this PC.")
         top.addWidget(self.check, 0)
         layout.addLayout(top)
@@ -442,7 +477,7 @@ class ModsPanel(QWidget):
         self.rows_box = QVBoxLayout()
         self.rows_box.setSpacing(4)
         layout.addLayout(self.rows_box)
-        self.rows = {}      # (mod id, leftover) -> (state label, size label, Download again)
+        self.rows = {}      # mod id -> (name, state label, size label, Download again)
         self.shown_ids = None
         model = self.model()
         if model is not None:
@@ -492,10 +527,16 @@ class ModsPanel(QWidget):
         if model is not None:
             model.download_mod(self.world_id, number, SERVER if self.kind == SERVER else "game")
 
-    def _row(self, number, title, leftover):
+    @staticmethod
+    def mod_words(number, title):
+        """"Primal Fear · 839162288": the name the world's own list has while Steam's details aren't here."""
+        from ..workshop_search import shown_title
+        return f"{title or shown_title(number) or 'Workshop item'} · {number}"
+
+    def _row(self, number, title):
         line = QHBoxLayout()
         line.setSpacing(10)
-        name = label(f"{title or 'Workshop item'} · {number}", "body", wrap=True)
+        name = OneLine(self.mod_words(number, title))   # cut with …, whole in its tooltip
         line.addWidget(name, 3)
         state = label("", "small", wrap=True)
         line.addWidget(state, 3)
@@ -508,7 +549,7 @@ class ModsPanel(QWidget):
         again.setVisible(False)
         line.addWidget(again, 0)
         self.rows_box.addLayout(line)
-        self.rows[(number, leftover)] = (name, state, size, again)
+        self.rows[number] = (name, state, size, again)
 
     def _clear(self):
         while self.rows_box.count():
@@ -521,6 +562,19 @@ class ModsPanel(QWidget):
                     widget.deleteLater()
         self.rows = {}
 
+    def why_no_states(self, model):
+        """What is true while no mod here has a state: the list isn't read, it is empty, ARK isn't on this PC, or
+        nobody has looked yet."""
+        listed = model.lists.get(self.world_id)
+        if listed is None:
+            return "Mods: reading the list from Sharever…"
+        count = len(listed[0])
+        if not count:
+            return "This world uses no mods"
+        no_ark = getattr(model, "looked", False) and getattr(model, "game", None) is None
+        return f"{count} mod{'' if count == 1 else 's'} · " + (
+            "ARK wasn’t found on this PC" if no_ark else "not checked yet")
+
     def refresh(self):
         model = self.model()
         mods = self.mods()
@@ -528,22 +582,17 @@ class ModsPanel(QWidget):
         if model is None or not self.world_id:
             return
         states = tuple(mods.states) if mods is not None else ()
-        leftovers = model.leftovers(self.world_id) if hasattr(model, "leftovers") else []
         steam = through_steam(model) and not self.for_server()
         place = "for the server" if through_steam(model) and not steam else "on this PC"
-        ids = (steam,) + tuple((item.id, False) for item in states) + tuple(
-            (number, True) for number, _, _ in leftovers)
+        ids = (steam,) + tuple(item.id for item in states)
         if ids != self.shown_ids:   # the list itself changed: rows added or removed once, not per tick
             self._clear()
             for item in states:
-                self._row(item.id, item.title, False)
-            for number, _, title in leftovers:
-                self._row(number, title, True)
+                self._row(item.id, item.title)
             self.shown_ids = ids
         ready = sum(1 for item in states if item.state == "ready")
         if mods is None:
-            self.header.setText("Mods: reading the list from sharever.app…" if model.lists.get(self.world_id) is None
-                                else "This world uses no mods")
+            self.header.setText(self.why_no_states(model))
         else:
             self.header.setText(f"{ready} of {len(states)} mod{'' if len(states) == 1 else 's'} ready {place}")
         when = getattr(model, "checked_wall", {}).get(self.world_id)
@@ -556,21 +605,19 @@ class ModsPanel(QWidget):
             summary = f"{ready} of {len(states)} ready {place}"
         if self.checked.text() == "Checking…":
             summary += " · checking…"
-        elif when:
+        elif when and (mods is not None or not model.lists.get(self.world_id, ((),))[0]):
             import time as _time
             summary += " · checked " + _time.strftime("%H:%M", _time.localtime(when))
         if summary != self.summary:
             self.summary = summary
             self.summary_changed.emit(summary)
         for item in states:
-            name, state, size, again = self.rows[(item.id, False)]
-            name.setText(f"{item.title or 'Workshop item'} · {item.id}")
+            name, state, size, again = self.rows[item.id]
+            name.setText(self.mod_words(item.id, item.title))
+            if steam and item.source is None and item.id in model.steam.have:
+                item = replace(item, source=BY_STEAM)   # it arrived in Steam a moment ago
             words = mod_state_text(item, mods, steam)
             state.setText(words)
             size.setText(size_text(item.size) or "—")
             busy = mods.job is not None and item.id in mods.job.numbers
             again.setVisible(not busy and words.startswith(("Failed", "Needs download", "Update available", NOT_IN_STEAM)))
-        for number, bytes_, title in leftovers:
-            name, state, size, again = self.rows[(number, True)]
-            state.setText("Not used by this world")
-            size.setText(size_text(bytes_) or "—")

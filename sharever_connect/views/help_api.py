@@ -18,8 +18,9 @@ from datetime import datetime, timezone
 from PySide6.QtCore import QObject, Signal
 
 from .. import SITE_ORIGIN
+from ..background import NewestRead
 from ..assistant import (  # noqa: F401  (re-exported for the Help page)
-    CODE, FIREWALL, HOSTING_STATES, LOG_MAX, MOD_LIMIT, PAGES, PATHS, QUERY_MAX, QUESTION_MAX, SEARCH_LIMIT,
+    AssistantClient, CODE, FIREWALL, HOSTING_STATES, LOG_MAX, MOD_LIMIT, PAGES, PATHS, QUERY_MAX, QUESTION_MAX, SEARCH_LIMIT,
     SETTINGS_LIMIT, allowed_link, build_context, clean_settings, log_tail, request_body, scrub, valid_conversation)
 
 BROWSE_URL = f"{SITE_ORIGIN}/help"
@@ -32,13 +33,13 @@ OFFLINE = "Can’t reach Sharever right now. Check your internet and try again."
 COMING_SOON = "Sharever Help is coming soon."
 RELINK = "Sign in again to ask Sharever Help."
 FALLBACKS = {
-    "daily_limit": "You’ve used today’s help questions. They reset {when}. The help pages are always free.",
-    "monthly_limit": "Sharever Help’s free monthly budget is used up. It’s back next month. Until then, search the "
-                     "help pages or ask on Discord: uborka.a.",
+    "daily_limit": "You’ve used today’s questions. They reset {when}. The articles still work.",
+    "monthly_limit": "Sharever Help is used up for this month. The articles still work, or ask on Discord: "
+                     "uborka.a.",
     "unauthorized": RELINK,
     "invalid_request": "Couldn’t send that. Try a shorter question or untick world info.",
     "too_large": "Couldn’t send that. Try a shorter question or untick world info.",
-    "ai_unavailable": "Sharever Help isn’t available right now. Try again in a few minutes.",
+    "ai_unavailable": "Sharever Help isn’t available right now. The articles still work.",
     "rate_limited": "Lots of questions right now. Try again in a moment.",
     "not_found": COMING_SOON,
     "offline": OFFLINE,
@@ -298,6 +299,7 @@ class EngineHelpBackend(HelpBackend):
         super().__init__(parent)
         self.hosting = hosting
         self.asking = 0
+        self.searching = NewestRead(self, "help search")
 
     @property
     def can_ask(self):
@@ -311,6 +313,18 @@ class EngineHelpBackend(HelpBackend):
     def search(self, query):
         query = query.strip()[:QUERY_MAX]
         self.query, self.search_state = query, "busy"
+        site = getattr(self.hosting, "assistant", None)
+        if isinstance(site, AssistantClient) and not getattr(self.hosting, "closed", False):
+            # Its own thread per search: HostingJobs has two for everything asked of the site, so two slow old
+            # searches (or a long question) held up the new one.
+            def work():
+                try:
+                    return site.search(query)
+                except Exception:   # noqa: BLE001 - no answer is an answer: the page says the site is away
+                    return 0, None
+
+            self.searching.ask(work, lambda reply: self._searched(query, *reply))
+            return
         search = getattr(self.hosting, "search", None)   # an engine without help search: the site is "away"
         started = callable(search) and search(query, lambda status, doc: self._searched(query, status, doc))
         if not started:

@@ -9,14 +9,14 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect
 from PySide6.QtGui import QImage
 
 from tests.test_feel import FRAME_BUDGET_S
-from tests.test_signin_frames import SignInFrameTests
+from tests import test_signin_frames   # by its module: a test class imported by name runs again here
 from tests.test_signin_gate import GateWindow
 
 
 @unittest.skipUnless(os.environ.get("QT_QPA_PLATFORM") == "offscreen", "offscreen Qt only")
 class SignInGlowTests(GateWindow, unittest.TestCase):
-    run_frames = SignInFrameTests.run_frames
-    check = SignInFrameTests.check
+    run_frames = test_signin_frames.SignInFrameTests.run_frames
+    check = test_signin_frames.SignInFrameTests.check
     rows = []
 
     def screen(self, size=(1360, 900)):
@@ -29,7 +29,7 @@ class SignInGlowTests(GateWindow, unittest.TestCase):
         from sharever_connect.views.signin import WELCOME_TEXT, WELCOME_TITLE
         window, screen = self.screen()
         self.assertEqual(WELCOME_TITLE, "Share your worlds!")
-        self.assertEqual(WELCOME_TEXT, "Your PCs, your friends, no rented servers.")
+        self.assertEqual(WELCOME_TEXT, "Pick a name. Friends find you by it.")
         frame = screen.frame
         self.assertTrue(frame.isVisible())
         self.assertTrue(frame.isAncestorOf(screen.forms))

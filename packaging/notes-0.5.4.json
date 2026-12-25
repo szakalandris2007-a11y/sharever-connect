@@ -1,0 +1,17 @@
+{
+  "new": [
+    "Delete a world in one go: everywhere, or only from this PC. A backup is kept.",
+    "Paste settings lines into a world, on its Mods tab. See what changes before you save, and undo it after.",
+    "Pause a server's mod download and continue it later.",
+    "Respawn the wild creatures every 6, 12 or 24 hours, or once after the next start. Players get a warning first.",
+    "Free up memory: see which open programs use the most, and close the ones you tick. Programs can still ask to save."
+  ],
+  "improved": [
+    "Before a start, Connect checks the free memory against what this world used on this PC before."
+  ],
+  "fixed": [
+    "Friends show as playing only in a world that really runs.",
+    "The automatic stop waits while ARK is open on this PC or a friend is joining, and never shuts down the PC then.",
+    "Shutting down this PC no longer closes your programs by force, and the countdown can always be closed."
+  ]
+}

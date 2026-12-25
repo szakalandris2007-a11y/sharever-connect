@@ -1,0 +1,1 @@
+Wild creatures respawn on a schedule, close programs to free up memory, and delete a world in one go.

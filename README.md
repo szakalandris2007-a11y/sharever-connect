@@ -36,7 +36,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m sharever_connect
 ```
 
-Sign in with email or Google in the app; that links this PC to your account. Your linked PCs are
+Pick a name in the app, or sign in with Google; that links this PC to your account. Your linked PCs are
 under **Settings > Account**.
 Preferences and redacted diagnostics live under `%LOCALAPPDATA%\Sharever\Connect`.
 
@@ -48,7 +48,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 ```
 
 The frame-timing tests are budgeted for a 240 Hz PC and can fail on a slower one. `scripts/release_gate.py` runs
-everything a release needs: the version, the contract, this suite and the engine's tests.
+everything a release needs: the version, the contract, this suite and the engine's tests. It runs the suite in parts
+side by side (`--parts 3`), then the modules that measure time on their own; `scripts/suite_parts.py` says which is where.
 
 The network engine has its own Go tests (Go 1.26 or later):
 
@@ -67,7 +68,8 @@ per-user MSI.
 Sharever Connect and Sharever Network are free software: you can redistribute them and/or modify
 them under the terms of the GNU General Public License, version 3 (GPL-3.0), as published by the Free
 Software Foundation. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
-Sharever's own map and hero pictures are the exception: they are not covered by the GPL (see `NOTICE`).
+Sharever's own artwork (map, hero and page pictures, creature drawings) is the exception: it is not covered by the GPL
+(see `NOTICE`).
 
 Third-party components keep their own licenses; the texts are in
 [`packaging/Third-party licenses`](packaging/Third-party%20licenses/).

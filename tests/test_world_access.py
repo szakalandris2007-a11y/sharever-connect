@@ -12,9 +12,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from sharever_connect import ark_hosting
-from sharever_connect.ark_hosting import ArkHosting, Phase, Ports, Run
+from sharever_connect.ark_hosting import ArkHosting, Evidence, Phase, Ports, Run
 from sharever_connect.ark_studio_config import Scope
 from sharever_connect.ark_worlds import World
+from sharever_connect.world_truth import WorldTruth
 from sharever_connect.world_access import (NEW_LOCAL_WORLD, Access, WorldAccess, play_settings, read_play,
                                            valid_password)
 
@@ -97,14 +98,15 @@ class PlayStyleTests(unittest.TestCase):
         self.assertEqual(play_text((False, False, False)), "PvP · Gamma off")
         self.assertEqual(play_text(None), "")
         world = World(KEY, "TheIsland", "Island", "C:/x")
-        lines = dict(details_lines(world, {"created": None, "size": 2 * 1024**3, "backups": 3},
-                                   Access("Raptor-42"), (True, True, False), [("731604991", "Structures Plus")]))
+        hosting = SimpleNamespace(world_access=lambda _: Access("Raptor-42"), play_style=lambda _: (True, True, False))
+        facts = {"created": None, "size": 2 * 1024**3, "backups": 3}
+        lines = dict(details_lines(world, facts, WorldTruth(world, None, hosting, files=facts)))
         self.assertEqual(lines["Most players"], "4")
         self.assertEqual(lines["Password"], "On")
         self.assertEqual(lines["Play"], "PvE (together)")
         self.assertEqual(lines["Damage numbers"], "Hidden")
         self.assertEqual(lines["Size on disk"], "2.0 GB")
-        self.assertEqual(lines["Mods"], "1")
+        self.assertEqual(lines["Mods"], "None")   # a world made on this PC runs without mods
         self.assertNotIn("Raptor-42", str(lines))
 
 
@@ -256,7 +258,7 @@ class HeartbeatTests(unittest.TestCase):
         jobs.timer.stop()
         jobs.fence_identity = "device-1"
         hosting.engine.run = SimpleNamespace(studio_scope=Scope(WEB, 3, 2), server_key="protected")
-        hosting.evidence = SimpleNamespace(phase=Phase.PLAYING)
+        hosting.evidence = Evidence(phase=Phase.PLAYING)
         device.site_minor = 4
         self.assertNotIn("passwordProtected", jobs.reported_worlds()[WEB])     # older site: not sent
         device.site_minor = 5
@@ -290,21 +292,21 @@ class HeartbeatTests(unittest.TestCase):
         jobs.timer.stop()
         jobs.fence_identity = "device-1"
         hosting.engine.run = SimpleNamespace(studio_scope=Scope(WEB, 3, 2), server_key=None)
-        hosting.evidence = SimpleNamespace(phase=Phase.PLAYING)
+        hosting.evidence = Evidence(phase=Phase.PLAYING)
         jobs._report_changes()
         device.report_now.assert_not_called()                  # the first look only sets the baseline
-        hosting.evidence = SimpleNamespace(phase=Phase.STOPPING)
+        hosting.evidence = Evidence(phase=Phase.STOPPING)
         jobs._report_changes()
         self.assertEqual(jobs.reported_worlds()[WEB]["process"], "stopping")
         device.report_now.assert_called_once()
         hosting.engine.run = None                              # stopped from Connect
-        hosting.evidence = SimpleNamespace(phase=Phase.STOPPED)
+        hosting.evidence = Evidence(phase=Phase.STOPPED)
         jobs._report_changes()
         self.assertEqual(device.report_now.call_count, 2)
         worlds = jobs.reported_worlds()
         self.assertEqual(worlds[WEB], {"process": "stopped", "appliedRevision": 3})
         validate("Heartbeat", {"contract": 2, "agentVersion": "0.3.7", "reported": {"worlds": worlds}})
-        hosting.evidence = SimpleNamespace(phase=Phase.CRASHED)
+        hosting.evidence = Evidence(phase=Phase.CRASHED)
         self.assertEqual(jobs.reported_worlds()[WEB]["process"], "crashed")
         jobs.fences = {WEB: 4}                                 # another PC took it over: only it reports
         self.assertNotIn(WEB, jobs.reported_worlds())
@@ -339,7 +341,7 @@ class HeartbeatTests(unittest.TestCase):
         jobs.fence_identity = "device-1"
         jobs.fences = {moved: 3}
         hosting.engine.run = SimpleNamespace(studio_scope=Scope(WEB, 3, 2), server_key=None)
-        hosting.evidence = SimpleNamespace(phase=Phase.PLAYING)
+        hosting.evidence = Evidence(phase=Phase.PLAYING)
         worlds = jobs.reported_worlds()
         self.assertEqual(worlds[WEB]["process"], "running")
         self.assertEqual(worlds[other], {"process": "stopped"})
@@ -407,9 +409,9 @@ class DialogTests(unittest.TestCase):
         QApplication.instance() or QApplication([])
         web = World(uuid.UUID(WEB).hex, "TheIsland", "Web", "C:/x", studio=True)
         hosting = SimpleNamespace(world_facts=lambda world: {"created": 1.7e9, "saved": None, "size": None, "backups": 0},
-                                  world_access=lambda world: Access())
-        dialog = DetailsDialog(None, SimpleNamespace(hosting=hosting), web,
-                               [("731604991", "<b>Structures</b>"), ("bad", "x")], None)
+                                  world_access=lambda world: Access(),
+                                  world_mods=lambda world: [("731604991", "<b>Structures</b>"), ("bad", "x")])
+        dialog = DetailsDialog(None, SimpleNamespace(hosting=hosting), web)
         self.addCleanup(dialog.deleteLater)
         texts = [label.text() for label in dialog.findChildren(QLabel)]
         link = next(text for text in texts if "731604991" in text)
@@ -418,7 +420,7 @@ class DialogTests(unittest.TestCase):
         self.assertFalse(any("id=bad" in text for text in texts))
         self.assertIn("On its Settings tab", texts)
         hosting.web_max_players = lambda world: 3
-        dialog = DetailsDialog(None, SimpleNamespace(hosting=hosting), web, [], None)
+        dialog = DetailsDialog(None, SimpleNamespace(hosting=hosting), web)
         self.addCleanup(dialog.deleteLater)
         self.assertIn("3", [label.text() for label in dialog.findChildren(QLabel)])
 

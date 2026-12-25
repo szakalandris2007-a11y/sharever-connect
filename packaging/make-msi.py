@@ -50,6 +50,36 @@ def bundle_licenses(folder):
         assert any((folder / "Third-party licenses").glob("Wintun*")), "add Wintun's license to Third-party licenses"
 
 
+# Files older installers put into Connect's folder that Connect no longer has. An update leaves them there: Windows
+# Installer counts a folder's files as one component, which the new version still has. So each is removed by name,
+# from its own folder below INSTALLFOLDER, and nothing else ever is. The two OpenSSL libraries came along by
+# accident once (0.4.8, from Git's folder on the build PC's PATH), and Qt went on using them wherever they lay.
+GONE = (
+    "_internal/libcrypto-3-x64.dll",
+    "_internal/libssl-3-x64.dll",
+    "_internal/PySide6/plugins/tls/qopensslbackend.dll",
+    "_internal/sharever_connect/assets/ark-creatures-v1.json",
+    "_internal/sharever_connect/assets/sharever-mark.svg",
+    "_internal/sharever_connect/assets/hero/signin-scene-1920.jpg",
+    "_internal/sharever_connect/assets/hero/signin-scene-2880.jpg",
+    "_internal/sharever_connect/assets/hero/signin-scene-3840.jpg",
+    *(f"_internal/sharever_connect/assets/hero/art-{page}-dusk@{size}x.png" for page in ("home", "support")
+      for size in ("1", "1.5", "2", "3")),   # up to 0.5.2
+    *(f"_internal/sharever_connect/assets/scenes/vote-{game}.jpg" for game in ("minecraft", "palworld", "terraria",
+                                                                               "valheim")),   # 0.5.6's first builds
+    "Third-party licenses/pyside6_essentials-6.12.1-LicenseRef-Qt-Commercial.txt.txt",
+    "Third-party licenses/shiboken6-6.12.1-LicenseRef-Qt-Commercial.txt.txt",
+)
+
+
+def without_qt_openssl(folder):
+    """Qt talks to sharever.app through Windows' own TLS (Schannel). Its OpenSSL plugin only looks for an OpenSSL that
+    happens to lie around on the PC, of any age, so it isn't shipped."""
+    tls = folder / "_internal" / "PySide6" / "plugins" / "tls"
+    assert (tls / "qschannelbackend.dll").is_file(), "Qt's Schannel plugin is missing: no connection would work"
+    (tls / "qopensslbackend.dll").unlink(missing_ok=True)
+
+
 root = ET.Element(f"{{{namespace}}}Wix")
 product = node(root, "Product", Id="*", Name="Sharever Connect", Language="1033",
                Version=AGENT_VERSION, Manufacturer="Sharever", UpgradeCode=str(identity))
@@ -137,6 +167,12 @@ def add_payload(path, directory):
     key = path.relative_to(payload).as_posix()
     element = component(directory, "files/" + key)
     node(element, "RemoveFolder", Id=stable_id("R_", key), On="uninstall")
+    for gone in GONE:
+        folder, _, name = gone.rpartition("/")
+        if folder == key:
+            assert not (path / name).exists(), f"{gone} is shipped again: take it off GONE"
+            node(element, "RemoveFile", Id=stable_id("G_", gone), Name=name, On="install")
+            removed.add(gone)
     for item in sorted(path.iterdir()):
         relative = item.relative_to(payload).as_posix()
         if item.is_dir():
@@ -151,7 +187,10 @@ assert (payload / "Sharever Connect.exe").is_file()
 assert (payload / "network" / "sharever-netd.exe").is_file(), "copy sharever-netd.exe (serve mode) to network\\"
 assert (art / "banner.bmp").is_file() and (art / "dialog.bmp").is_file(), "run scripts/make_installer_art.py"
 bundle_licenses(payload)
+without_qt_openssl(payload)
+removed = set()
 add_payload(payload, install)
+assert removed == set(GONE), f"no folder to remove {set(GONE) - removed} from"
 shortcut = component(program_menu, "shortcut")
 link = node(shortcut, "Shortcut", Id="ConnectShortcut", Name="Sharever Connect",
             Target="[INSTALLFOLDER]Sharever Connect.exe", WorkingDirectory="INSTALLFOLDER", Icon="ConnectIcon")
@@ -175,9 +214,10 @@ ET.register_namespace("util", UTIL)
 CLEANUP = (("SC_STATE", "StateFolder", r"[LocalAppDataFolder]Sharever\Connect\state"),
            ("SC_LOGS", "LogsFolder", r"[LocalAppDataFolder]Sharever\Connect\logs"),
            ("SC_RUNTIME", "RuntimeFolder", r"[LocalAppDataFolder]Sharever\Connect\runtime"),
+           ("SC_CREATURES", "CreaturesFolder", r"[LocalAppDataFolder]Sharever\Connect\creatures"),
            ("SC_NETWORK", "NetworkFolder", r"[AppDataFolder]Sharever\Network"))
-STATE_REMOVED = ("device-v2.dpapi", "commands-v2.sqlite3*", "claims.json", "start-steps.json",
-                 "startup-times.json", "preferences.json", "*.tmp")
+STATE_REMOVED = ("own-steam.dpapi", "commands-v2.sqlite3*", "claims.json", "start-steps.json",
+                 "startup-times.json", "world-memory.json", "preferences.json", "*.tmp")
 INSTALLER_KEY = r"Software\Sharever\ConnectInstaller"
 cleanup = component(install, "cleanup")
 for prop, name, value in CLEANUP:
@@ -188,7 +228,9 @@ for prop, name, value in CLEANUP:
         # Not the whole state folder: what Connect knows about the worlds on this PC (which folder is
         # which world, the saves it packed as host, the crew copies) stays with the kept saves, so a
         # Connect installed again finds them (0.4.8: a reinstall lost TEST2's only save record). The
-        # sign-in, the command journal and per-run state go. uninstall.SAVE_KNOWLEDGE lists what stays.
+        # command journal and per-run state go. uninstall.SAVE_KNOWLEDGE lists what stays. So does this PC's key
+        # (0.5.6): it may be the only thing that opens the account, Windows Settings can't warn about that, and only
+        # this Windows user can read it. Settings > Remove in Connect takes it too, after saying what that means.
         for pattern in STATE_REMOVED:
             node(cleanup, "RemoveFile", Id=stable_id("F_", pattern), Property=prop, Name=pattern, On="uninstall")
         continue

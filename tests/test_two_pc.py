@@ -5,6 +5,7 @@ import os
 import subprocess
 import unittest
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -156,6 +157,47 @@ class WebWorldTests(Engine):
         self.assertTrue(self.host.note_web_world(self.install, other, "TheIsland", None))
         self.assertEqual(self.host.worlds[uuid.UUID(other.world_id).hex].title, "Sharever world")
 
+    def test_a_world_that_never_started_follows_the_server_files_to_another_folder(self):
+        """23 Dec: another folder picked in the download question left the record in the first one: 36 GB came down
+        and Start said "This save belongs to a different world"."""
+        scope, key, other = Scope(WEB, 3, 1), uuid.UUID(WEB).hex, self.root / "other"
+        self.host.note_web_world(self.install, scope, "Ragnarok", "Crew Ragnarok")
+        self.assertIsNone(self.host.web_world_folder(WEB))
+        with patch.object(self.host, "_write", side_effect=OSError), self.assertRaises(OSError):
+            self.host.note_web_world(other, scope, "Ragnarok", "Crew Ragnarok")
+        self.assertEqual(self.host.worlds[key].install, str(self.install))
+        self.assertTrue(self.host.note_web_world(other, scope, "Ragnarok", "Crew Ragnarok"))
+        world = self.reread().worlds[key]
+        self.assertEqual((world.install, world.title, world.map), (str(other), "Crew Ragnarok", "Ragnarok"))
+
+    def test_a_world_with_a_save_or_a_trace_of_one_stays_in_its_folder(self):
+        scope, key, other = Scope(WEB, 3, 1), uuid.UUID(WEB).hex, self.root / "other"
+        self.host.note_web_world(self.install, scope, "Ragnarok", "Crew Ragnarok")
+        listed = self.host.worlds[key]
+        kept = self.install / "worlds" / key / "snapshots" / "000001-x" / "Ragnarok.ark"
+        live = listed.directory / "Ragnarok.ark"
+
+        def stays():
+            self.assertEqual(self.host.web_world_folder(WEB), self.install)
+            self.assertFalse(self.host.note_web_world(other, scope, "Ragnarok", "Crew Ragnarok"))
+            self.assertEqual(self.host.worlds[key].install, str(self.install))
+            self.assertFalse(other.exists())
+
+        for path in (kept, live):
+            with self.subTest(path=path.name + " in " + path.parent.name):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"save")
+                stays()
+                self.assertEqual(path.read_bytes(), b"save")
+                path.unlink()
+        for change in ({"managed_epoch": 3}, {"has_verified_save": True}, {"studio": False}):
+            with self.subTest(change=change):
+                self.host.worlds[key] = replace(listed, **change)
+                stays()
+        self.host.worlds[key] = replace(listed, install="Q:\\ShareverServers")   # its drive is away: nobody knows
+        with patch.object(Path, "is_dir", return_value=False):
+            self.assertEqual(self.host.web_world_folder(WEB), Path("Q:/ShareverServers"))
+
     def test_a_superseded_world_is_not_listed(self):
         scope = Scope(WEB, 3, 2)
         self.host.mark_superseded({WEB: 2})
@@ -163,6 +205,25 @@ class WebWorldTests(Engine):
 
 
 class WebWorldCommandTests(unittest.TestCase):
+    def test_prepare_in_a_folder_without_the_worlds_saves_ends_before_the_download(self):
+        from unittest.mock import MagicMock
+
+        from sharever_connect import command_execution
+        from sharever_connect.command_execution import OTHER_FOLDER, Execution, Lease
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        host = SimpleNamespace(storage_available=True, _superseded=lambda scope: False, web_deleted=lambda world: False,
+                               _need_idle=lambda: None, note_web_world=MagicMock(),
+                               web_world_folder=lambda world: root / "first")
+        claim = SimpleNamespace(kind="world.prepare", scope=Scope(WEB, 3, 1), world_name="Crew")
+        with patch.object(command_execution, "prepare_server") as download, \
+                self.assertRaises(PrepareError) as raised:
+            Execution(host, root / "second")._perform(claim, SimpleNamespace(map_id="Ragnarok"), Lease(),
+                                                      allow_install=True)
+        self.assertEqual(str(raised.exception), OTHER_FOLDER)
+        download.assert_not_called()
+        host.note_web_world.assert_not_called()
+
     def test_prepare_lists_the_world_and_never_fails_because_of_it(self):
         from sharever_connect.command_execution import Execution
 
@@ -247,7 +308,7 @@ class CompleteUninstallTests(unittest.TestCase):
 
     def test_the_installer_cleans_up_even_when_connect_cannot_start(self):
         source = (ROOT / "packaging" / "make-msi.py").read_text(encoding="utf-8")
-        for name in ("StateFolder", "LogsFolder", "RuntimeFolder", "NetworkFolder"):
+        for name in ("StateFolder", "LogsFolder", "RuntimeFolder", "CreaturesFolder", "NetworkFolder"):
             self.assertIn(f'"{name}"', source)
         self.assertIn("RemoveFolderEx", source)
         self.assertIn('"On": "uninstall"', source)

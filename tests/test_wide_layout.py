@@ -84,15 +84,16 @@ class ReadingPagesTests(test_layout_048.Scenes):
         window, view = self.worlds_window()
         window.guide.close_guide()
         self.at(window, 1920, 1080, HELP)
-        self.assertEqual(window.views[HELP].topics.columns, 3)
+        self.assertEqual(window.views[HELP].tiles.columns, 4)
         self.at(window, 1920, 1080, SUPPORT)
         page = window.views[SUPPORT]
         # build13: support so far and the ways to help share one line as wide as the hero; the folds below
         # are full width, one under the other.
         self.assertEqual({fold.width() for fold in page.folds}, {page.hero.width()})
-        pair = (page.report_card, page.help_card)
-        self.assertEqual(len({card.y() for card in pair}), 1)
-        self.assertEqual(sum(card.width() for card in pair) + page.top.spacing(), page.hero.width())
+        line = page.top.tiles   # 25 Dec: the ring, Patreon and Buy Me a Coffee; the free ways under them
+        self.assertEqual(len({card.y() for card in line}), 1)
+        self.assertEqual({page.top.width(), page.help_card.width()}, {page.hero.width()})
+        self.assertEqual(max(card.geometry().right() for card in line) + 1, page.hero.width())
 
     def test_diagnostics_marks_are_icons(self):
         from sharever_connect.views.diagnostics import CheckRow
@@ -109,9 +110,9 @@ class ReadingPagesTests(test_layout_048.Scenes):
 class WorldCardFootTests(test_ui.ScreenTests):
     locals().update({n: None for n in dir(test_ui.ScreenTests) if n.startswith("test_")})
 
-    def test_a_card_has_no_buttons_and_its_tag_ends_at_the_content_edge(self):
-        """build13 feedback: no main button and no "…" on a Worlds card; the whole card opens the world's page.
-        The state tag ends at the right edge of the card's content."""
+    def test_a_card_has_one_button_and_its_tag_ends_at_the_content_edge(self):
+        """0.5.6: one main button on a Worlds card and no "…" (a right-click opens the menu); the rest of the card
+        opens the world's page. The state tag ends at the right edge of the card's content."""
         from PySide6.QtWidgets import QPushButton
         from sharever_connect.views.common import WORLDS
         window = self.make(test_ui.LIVE)
@@ -127,7 +128,9 @@ class WorldCardFootTests(test_ui.ScreenTests):
         self.assertTrue(rows)
         for row in rows.values():
             line = row.line
-            self.assertFalse([b for b in line.findChildren(QPushButton) if b.isVisible()], "no button on a card")
+            shown = [b for b in line.findChildren(QPushButton) if b.isVisible()]
+            self.assertEqual(len(shown), 1, "one button on every card")
+            self.assertTrue(shown == [row.go] or row.go is None and shown[0].text() == "Open world", shown[0].text())
             self.assertEqual(line.cursor().shape(), Qt.CursorShape.PointingHandCursor, "the card is the button")
             if row.tag is not None:
                 right = row.tag.mapTo(line, row.tag.rect().topRight()).x()

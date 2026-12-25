@@ -1,4 +1,4 @@
-"""A world's Settings tab (build13 feedback): every setting of the world, in foldable categories, with a search,
+"""A world's Settings tab: the settings board (Simple, All, Changed and one search) on a world's own values,
 checked as you type and kept by one Save changes.
 
 The world's settings live on sharever.app: the tab reads them with ``worlds/get`` and saves only what you
@@ -8,28 +8,38 @@ save; anyone else sees the values. Changes apply the next time the world starts.
 """
 
 import shiboken6
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from ..ark_catalog import CATEGORIES, catalog, engram_in_text, text_with_engram
-from ..components import Collapsible, button, label
+from .. import level_lines, matching
+from ..ark_catalog import catalog, engram_in_text, text_with_engram
+from ..components import button, label, set_shown
 from ..parity import SECRET_KEYS
 from ..social_qt import NOT_CONNECTED
-from .settings_editor import (ENGRAM_CATEGORY, LEFT_OUT, NEEDS_UPDATE, PREBUILD_ROWS, REMOVED, SEARCH_DELAY_MS,
-                              SEARCH_LIMIT, EngramRow, SettingEditRow, engram_matches, search_settings,
-                              start_value)
+from .parts import TabHead
+from .server_password import KNOWN, TITLE as PASSWORD
+from .settings_board import PICTURE, SIDE, SettingsBoard
+from .settings_editor import NEEDS_UPDATE, REMOVED, start_value
 
 READ_ONLY = "Only the world’s owner can change its settings."   # owner-only on sharever.app since 20 Dec
-STALE = ("Someone else changed this world meanwhile. Connect loaded its newest version and kept your changes: "
-         "press Save changes again.")
-APPLIES = "They apply the next time the world starts."
+STALE = ("Someone else changed this world meanwhile. Your changes are kept: press Save changes again.")
 GAME_INI = "gameIniOverrides"   # where a world's raw Game.ini lines live on sharever.app
 INI_LIMIT = 200000              # characters it holds (parity.INI_OVERRIDE_MAX)
 NO_LINES_YET = "Sharever’s server can’t store these lines for this world yet."
+FOLD_OPENS_MS = 320   # a category has folded open by now: where Mod Doctor's Open setting scrolls to its row
 _CATALOG = None
 # Emptying a saved setting sends null for it (worlds/update takes the key away). Until sharever.app's database
 # takes nulls it answers 400 {field "config", reason "database_check"}: then none is sent for the rest of the run.
 NULLS = {"refused": False}
+
+
+SERVER = "Server"   # the group of simple_settings whose card has the server password
+COUNTS = "A change counts from the world’s next start."
+
+
+def applies(count):
+    """After "1 setting changed." or "3 changes to save."."""
+    return f"{'It applies' if count == 1 else 'They apply'} the next time the world starts."
 
 
 def shared_catalog():
@@ -40,25 +50,32 @@ def shared_catalog():
     return _CATALOG
 
 
-class WorldSettingsTab(QWidget):
+class WorldSettingsTab(SettingsBoard):
     """``source`` is ("web", summary). ``call(path, body, then, action)`` reaches sharever.app;
-    ``toast(title, body, tone)`` says how it went."""
+    ``toast(title, body, tone)`` says how it went. ``password(**look)`` makes the server password's row
+    (server_password.PasswordRow), or None when this PC can't host the world. ``respawn()`` makes the place of its
+    respawn rows (wild_respawn.RespawnPlace)."""
 
     saved = Signal()
+    waiting = Signal()   # what waits for Save changes was shown again (views/unsaved.py)
 
-    def __init__(self, source, call, toast, running=False):
+    def __init__(self, source, call, toast, running=False, password=lambda **_look: None,
+                 respawn=None):
         super().__init__()
+        self.password, self.password_row, self.password_found = password, None, None
+        self.respawn, self.respawn_place = respawn, None
         self.source, self.call, self.toast, self.running = source, call, toast, running
         self.world_id = str(source[1].get("worldId") or "")
-        self.base, self.edits, self.rows = {}, {}, {}
         self.kept = set()   # settings whose reset the site refused: their rows say why the value stayed
         # Engram points per level are raw Game.ini lines, not a setting: the world's own text, what it holds
         # now, and the change waiting for Save (None: no change).
         self.game_ini, self.lines_storable = "", False
-        self.engram_start, self.engram_edit, self.engram_row = [], None, None
+        self.engram_start, self.engram_edit = [], None
         self.revision = None
         self.can_edit = False
+        self.removal = "send"
         self.saving = False   # a save is on its way: Save stays off until its reply
+        self.outdated = False   # its values changed from another page: the rows are made again when it shows
         self.map_id = source[1].get("mapId")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -76,49 +93,20 @@ class WorldSettingsTab(QWidget):
         column = QVBoxLayout(self.main)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(12)
+        self.title = TabHead("Settings", COUNTS)
+        column.addWidget(self.title)
         self.status = label("Loading this world’s settings…", "small", wrap=True)
         column.addWidget(self.status)
-        self.import_row = QWidget()
-        imports = QHBoxLayout(self.import_row)
-        imports.setContentsMargins(0, 0, 0, 0)
-        imports.setSpacing(8)
-        imports.addWidget(label("Settings from another server", "row-title"), 1)
-        self.import_button = button("Import settings…", self.import_file, "secondary", "Upload")
-        self.paste_button = button("Paste", self.paste_settings, "secondary", "Copy")
-        imports.addWidget(self.import_button)
-        imports.addWidget(self.paste_button)
-        self.import_row.hide()
-        column.addWidget(self.import_row)
         self.retry = button("Try again", self.load, "secondary")
         self.retry.hide()
         column.addWidget(self.retry, 0, Qt.AlignmentFlag.AlignLeft)
 
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search all settings")
-        self.search.setAccessibleName("Search all settings")
-        self.search.setClearButtonEnabled(True)
-        self.search.hide()
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(SEARCH_DELAY_MS)
-        self.timer.timeout.connect(self.show_search)
-        self.search.textChanged.connect(lambda _text: self.timer.start())
-        column.addWidget(self.search)
-        self.found_note = label("", "small")
-        self.found_note.hide()
-        column.addWidget(self.found_note)
-        self.found = QWidget()
-        self.found_layout = QVBoxLayout(self.found)
-        self.found_layout.setContentsMargins(0, 0, 0, 0)
-        self.found_layout.setSpacing(0)
-        self.found.hide()
-        column.addWidget(self.found)
-        self.folds_holder = QWidget()
-        self.folds_layout = QVBoxLayout(self.folds_holder)
-        self.folds_layout.setContentsMargins(0, 0, 0, 0)
-        self.folds_layout.setSpacing(12)
-        column.addWidget(self.folds_holder)
-        self.folds = {}       # category -> (Collapsible, its body layout, built?)
+        self.make_board(column)
+        self.import_button = self.title.add(button("Import", self.choose_import, "secondary", "Upload"))
+        self.import_button.setAccessibleName("Import settings")
+        self.import_button.hide()
+        self.head_holder.hide()   # until the world's settings are here
+        self.simple.hide()
 
         bar = QHBoxLayout()
         bar.setSpacing(10)
@@ -134,16 +122,55 @@ class WorldSettingsTab(QWidget):
         column.addWidget(self.bar)
         self.load()
 
+    def place_views(self):
+        """On the tab's own line, like every other tab's buttons."""
+        self.title.add(self.views).hide()
+
+    def groups(self):
+        """What concerns the server first: who may come in, and how many."""
+        return sorted(super().groups(), key=lambda group: group[0] != SERVER)
+
+    def more_rows(self, title):
+        if title != SERVER:
+            return ()
+        self.password_row = self.password(picture=PICTURE, margins=(SIDE, 12, SIDE, 12))
+        return (self.password_row,) if self.password_row is not None else ()
+
+    def last_rows(self, title):
+        if title != SERVER or self.respawn is None:
+            return ()
+        self.respawn_place = self.respawn()
+        return () if self.respawn_place is None else (self.respawn_place,)
+
+    def found_first(self, needle):
+        """The server password isn't one of ARK's settings; the search finds it all the same."""
+        if not (self.password_row is not None and matching.rank(needle, PASSWORD, KNOWN) is not None):
+            return []
+        if self.password_found is None:
+            self.password_found = self.password(picture=PICTURE, margins=(0, 12, 0, 12))
+        self.password_found.renew()
+        return [self.password_found]
+
+    def show_search(self):
+        super().show_search()
+        if self.password_row is not None and not self.search.text().strip():
+            self.password_row.renew()   # changed in what the search found
+
     # Reading -----------------------------------------------------------------------------------
     def load(self):
         self.retry.hide()
-        self.status.setText("Loading this world’s settings…")
+        self.say("Loading this world’s settings…")
         if not self.world_id or not self.call("worlds/get", {"worldId": self.world_id}, self.loaded,
                                               "read this world’s settings"):
             self.failed("")
 
+    def say(self, words):
+        """What the tab has to say above the board: nothing, most of the time."""
+        self.status.setText(words)
+        self.status.setVisible(bool(words))
+
     def failed(self, error):
-        self.status.setText(f"Connect couldn’t read this world’s settings. {error}".strip())
+        self.say(f"Connect couldn’t read this world’s settings. {error}".strip())
         self.retry.show()
 
     def loaded(self, reply, error, _code=None):
@@ -160,169 +187,106 @@ class WorldSettingsTab(QWidget):
         # The field is only in the reply once sharever.app stores INI lines (server_features); until then the
         # engram editor shows and says so, and nothing is sent.
         self.lines_storable = GAME_INI in reply
-        self.game_ini = reply.get(GAME_INI) or ""
-        self.engram_start, self.engram_edit = engram_in_text(self.game_ini), None
+        self.engram_edit = None
+        self.read_lines(reply.get(GAME_INI) or "")
         self.build()
 
+    def read_lines(self, text):
+        """The world's Game.ini lines, and what of them the board shows: engram points and the highest levels."""
+        self.game_ini, self.engram_start = text, engram_in_text(text)
+        for key in level_lines.KEYS:
+            self.base.pop(key, None)
+        if self.lines_storable:
+            self.base.update(level_lines.in_text(text))
+
     def settings(self):
-        return [item for item in shared_catalog().form(self.map_id) if item.key not in LEFT_OUT
-                and item.key not in SECRET_KEYS]
+        return [item for item in shared_catalog().form(self.map_id) if item.key not in SECRET_KEYS] \
+            + (list(level_lines.SETTINGS.values()) if self.lines_storable else [])
 
     def build(self):
-        for row in self.rows.values():
-            row.hide()
-            row.deleteLater()
-        self.rows = {}
-        if self.engram_row is not None:
-            self.engram_row.hide()
-            self.engram_row.deleteLater()
-            self.engram_row = None
-        while self.folds_layout.count():
-            widget = self.folds_layout.takeAt(0).widget()
-            if widget is not None:
-                widget.hide()
-                widget.deleteLater()
-        self.folds = {}
-        settings = self.settings()
-        for name in CATEGORIES:
-            count = sum(1 for item in settings if item.category == name) + (name == ENGRAM_CATEGORY)
-            if not count:
-                continue
-            body = QWidget()
-            body_layout = QVBoxLayout(body)
-            body_layout.setSpacing(0)
-            fold = Collapsible(f"{name} · {count}".replace("&", "&&"), body)   # "&" would be a shortcut mark
-            fold.header.setAccessibleName(f"{name} · {count}")
-            fold.toggled.connect(lambda opened, n=name: opened and self.fill_category(n))
-            self.folds_layout.addWidget(fold)
-            self.folds[name] = [fold, body_layout, False]
-        self.status.setText(APPLIES if self.can_edit else READ_ONLY)
-        self.import_row.setVisible(self.can_edit)
-        self.search.show()
-        self.bar.setVisible(self.can_edit)
+        """The board for a world just read."""
+        self.removal = "refused" if NULLS["refused"] else "send"
+        self.build_board()
+        self.say("" if self.can_edit else READ_ONLY)   # a save's toast says when it applies
+        self.import_button.setVisible(self.can_edit)
+        self.views.show()
+        self.head_holder.show()
+        self.simple.setVisible(self.view == "simple" and not self.search.text().strip())
         self.show_changes()
-        self.prebuild()
+        if self.wanted == PASSWORD:
+            self.show_password()
+        elif self.wanted is not None:   # Mod Doctor's Open setting came before the settings were read
+            self.highlight_settings(self.wanted)
 
-    def prebuild(self):
-        """Build the rows a few at a time while nothing moves, so a category folds open without first building
-        its rows (72 for Stats) in the fold's first frame. Rows wait hidden until their fold takes them."""
-        from ..frame_clock import when_idle
-        generation = self._generation = getattr(self, "_generation", 0) + 1
+    def show_password(self):
+        """The search's Server password: this tab with only that row, once the world's settings are read."""
+        if not self.folds:
+            self.wanted = PASSWORD
+        else:
+            self.wanted = None
+            self.search_for(PASSWORD)
 
-        def step():
-            if generation != self._generation or not shiboken6.isValid(self):
-                return
-            missing = [item for item in self.settings() if item.key not in self.rows][:PREBUILD_ROWS]
-            if not missing:
-                return
-            for item in missing:
-                self.row(item)
-            QTimer.singleShot(0, lambda: when_idle(("world settings prebuild", id(self)), step))
+    wanted = None   # the settings to light once the tab has read the world (highlight_settings), or PASSWORD
 
-        QTimer.singleShot(0, lambda: when_idle(("world settings prebuild", id(self)), step))
+    def highlight_settings(self, keys):
+        """Mod Doctor's Open setting (SettingsBoard's). Before the world's settings are read the keys wait for them:
+        None then, and while Review import is open over the tab."""
+        if not self.folds:
+            self.wanted = tuple(keys or ())
+            return None
+        self.wanted = None
+        return None if self.reviewing is not None else super().highlight_settings(keys)
 
-    def row(self, setting):
-        row = self.rows.get(setting.key)
-        if row is None:
-            row = SettingEditRow(setting, start_value(setting, self.base), self.edits.get(setting.key), self,
-                                 unset=setting.key not in self.base,
-                                 removal="refused" if NULLS["refused"] else "send")
-            if setting.key in self.kept:
-                row.show_hint(NEEDS_UPDATE)
-            row.hide()
-            row.edited.connect(self.take)
-            taken = row.take   # a refused value shows its reason under the row and holds Save back
+    def renew(self):
+        """The board after a save, Discard or an import: in place, so nothing on screen folds or jumps."""
+        self.removal = "refused" if NULLS["refused"] else "send"
+        self.resync()
+        for key in self.kept:
+            if key in self.rows:
+                self.rows[key].show_hint(NEEDS_UPDATE)
+        self.show_changes()
 
-            def take(value, taken=taken):
-                taken(value)
-                self.show_changes()
+    def row_made(self, row):
+        if row.setting.key in self.kept:
+            row.show_hint(NEEDS_UPDATE)
+        taken = row.take   # a refused value shows its reason under the row and holds Save back
 
-            row.take = take
-            row.setEnabled(self.can_edit)
-            self.rows[setting.key] = row
-        return row
+        def take(value, taken=taken):
+            taken(value)
+            self.show_changes()
 
-    def engram_editor(self):
-        """Engram points per level: its own row, built once; off when the world can't keep its lines."""
-        if self.engram_row is None:
-            row = self.engram_row = EngramRow(self.engram_start, self.engram_edit, self)
-            row.hide()
-            row.edited.connect(self.take_engram)
-            changed = row.changed_now   # an unfinished table shows what is missing and holds Save back
+        row.take = take
 
-            def changed_now(changed=changed):
-                changed()
-                self.show_changes()
+    def engram_points(self):
+        return self.engram_start, self.engram_edit
 
-            row.changed_now = changed_now
-            row.setEnabled(self.can_edit and self.lines_storable)
-            if self.can_edit and not self.lines_storable:
-                row.summary.setText(NO_LINES_YET)
-        return self.engram_row
+    def engram_made(self, row):
+        changed = row.changed_now   # an unfinished table shows what is missing and holds Save back
+
+        def changed_now(changed=changed):
+            changed()
+            self.show_changes()
+
+        row.changed_now = changed_now
+        row.setEnabled(self.can_edit and self.lines_storable)
+        if self.can_edit and not self.lines_storable:
+            row.summary.setText(NO_LINES_YET)
 
     def take_engram(self, points):
         self.engram_edit = None if list(points) == self.engram_start else list(points)
+        self.show_counts()
         self.show_changes()
 
-    def fill_category(self, name):
-        fold = self.folds.get(name)
-        if fold is None or fold[2]:
-            return
-        fold[2] = True
-        body, margins = fold[1].parentWidget(), fold[1].contentsMargins()
-        inner = body.contentsMargins()   # the fold's own padding round its body
-        width = ((body.width() if body.width() > 100 else self.folds_holder.width()) - inner.left() - inner.right()
-                 - margins.left() - margins.right())
-        for setting in self.settings():
-            if setting.category == name:
-                row = self.row(setting)
-                row.fit_width(width)   # its heights for this width before the fold measures it
-                fold[1].addWidget(row)
-                row.setVisible(True)
-        if name == ENGRAM_CATEGORY:
-            row = self.engram_editor()
-            fold[1].addWidget(row)
-            row.setVisible(True)
-
-    def show_search(self):
-        needle = self.search.text().strip().casefold()
-        searching = bool(needle)
-        # The rows of the search before leave first, also those whose category was never opened: they stayed on top
-        # of the new matches (23 Dec). Then rows go back to their own categories (those built).
-        while self.found_layout.count():
-            row = self.found_layout.takeAt(0).widget()
-            if row is not None:
-                row.hide()
-        for name, fold in self.folds.items():
-            if fold[2]:
-                for setting in self.settings():
-                    if setting.category == name and setting.key in self.rows:
-                        fold[1].addWidget(self.rows[setting.key])
-                        self.rows[setting.key].show()
-                if name == ENGRAM_CATEGORY and self.engram_row is not None:
-                    fold[1].addWidget(self.engram_row)
-                    self.engram_row.show()
-        self.folds_holder.setVisible(not searching)
-        self.found.setVisible(searching)
-        self.found_note.setVisible(searching)
-        if not searching:
-            return
-        matches = search_settings(self.settings(), needle)
-        engram = engram_matches(needle)
-        count = len(matches) + engram
-        self.found_note.setText("Nothing matches that." if not count else
-                                f"{count} match{'' if count == 1 else 'es'}" +
-                                (f", the first {SEARCH_LIMIT} shown" if len(matches) > SEARCH_LIMIT else ""))
-        for setting in matches[:SEARCH_LIMIT]:
-            row = self.row(setting)
-            self.found_layout.addWidget(row)
-            row.show()
-        if engram:
-            row = self.engram_editor()
-            self.found_layout.addWidget(row)
-            row.show()
-
     # Import (plan M1) --------------------------------------------------------------------------
+    def choose_import(self):
+        """One Import: a settings file, or settings copied from somewhere."""
+        from ..popover import PopMenu
+        menu = PopMenu(self.import_button)
+        menu.addAction("From a file…").triggered.connect(lambda _=False: self.import_file())
+        menu.addAction("From copied text…").triggered.connect(lambda _=False: self.paste_settings())
+        self.import_menu = menu
+        menu.open()
+
     def import_file(self):
         from .profiles_view import choose_file
         path = choose_file(self.window())
@@ -360,7 +324,8 @@ class WorldSettingsTab(QWidget):
         values.update(self.edits)
         values = {key: value for key, value in values.items() if value is not REMOVED}
         return Profile(settings=tuple((key, ("True" if value else "False") if isinstance(value, bool) else str(value))
-                                      for key, value in values.items() if key not in SECRET_KEYS))
+                                      for key, value in values.items()
+                                      if key not in SECRET_KEYS and key not in level_lines.KEYS))
 
     def review(self, imported):
         """Review import as this tab's sub-page: Back returns, Use turns the kept settings into changes to save
@@ -375,8 +340,7 @@ class WorldSettingsTab(QWidget):
         self.sub_box.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
         self.sub_box.addWidget(label(REVIEW_TITLE, "panel-title"))
         panel = ReviewPanel(imported, self.current_profile(), only=("general:",),
-                            note="This tab takes settings only. Mods go on the Mods tab; mod settings and "
-                                 "resource rates come with a new world.")
+                            note="Only settings go here. Mods go on the Mods tab.")
         self.sub_box.addWidget(panel)
         bar = QHBoxLayout()
         bar.addStretch(1)
@@ -421,7 +385,9 @@ class WorldSettingsTab(QWidget):
         from ..ark_catalog import typed_value
         from ..ark_profiles import apply
         chosen = apply(self.current_profile(), panel.imported, panel.keep())
+        from .settings_editor import switch_settings
         known = {item.key: item for item in self.settings()}
+        known.update(switch_settings())   # an import's PvE and Steam Family Sharing go to their switches
         taken = 0
         for key, text in dict(chosen.settings).items():
             setting = known.get(key)
@@ -436,29 +402,27 @@ class WorldSettingsTab(QWidget):
             elif self.edits.get(key) != value:
                 self.edits[key] = value
                 taken += 1
-        self.build()
+        self.renew()
+        if self.view == "changed":
+            self.show_search()
         if taken:
-            self.toast("Settings imported", f"{taken} change{'' if taken == 1 else 's'} to save. {APPLIES}",
+            self.toast("Settings imported", f"{taken} change{'' if taken == 1 else 's'} to save. {applies(taken)}",
                        "success")
 
     def back_one(self):
-        """The mouse's back button on this tab: out of Review import first."""
+        """The mouse's back button on this tab: out of Review import, or out of a search."""
         if self.reviewing is not None:
             self.leave_review()
             return True
-        return False
+        return self.leave_search()
 
     # Changing ----------------------------------------------------------------------------------
-    def take(self, key, value):
-        if value is None:
-            self.edits.pop(key, None)
-        else:
-            self.edits[key] = value
+    def after_take(self):
         self.show_changes()
 
     def problems(self):
-        rows = [*self.rows.values(), *([self.engram_row] if self.engram_row is not None else [])]
-        return [row for row in rows if row.problem.isVisibleTo(row)]
+        rows = [*self.rows.values(), *self.simple_made, *([self.engram_row] if self.engram_row is not None else [])]
+        return [row for row in rows if not row.problem.isHidden()]
 
     def show_changes(self):
         count = len(self.edits) + (self.engram_edit is not None)
@@ -472,34 +436,56 @@ class WorldSettingsTab(QWidget):
             self.changes.setText("Saving…")
         self.save.setEnabled(self.can_edit and bool(count) and not wrong and not self.saving)
         self.discard.setEnabled((bool(count) or bool(wrong)) and not self.saving)
+        set_shown(self.bar, self.can_edit and (self.changed() or self.saving))   # nothing to save: nothing to press
+        self.waiting.emit()
+
+    def change_count(self):
+        return len(self.edits) + (self.engram_edit is not None)
+
+    def changed(self):
+        """Something here waits for Save changes, also a value its row refuses."""
+        return bool(self.change_count() or self.problems())
+
+    def stale(self):
+        """The last save met a newer version of the world: Save changes has to be pressed again."""
+        return self.status.text() == STALE
 
     def discard_changes(self):
-        for row in self.rows.values():
-            row.problem.hide()
-        self.edits = {}
-        self.kept = set()
-        self.engram_edit = None
-        self.build()
+        self.edits, self.kept, self.engram_edit = {}, set(), None
+        self.renew()
 
     def save_changes(self):
+        from ..ini_safety import save_problem
+        from .mods_parts import world_refusal
         lines = self.engram_edit if self.lines_storable else None
+        levels = {key: None if value is REMOVED else value for key, value in self.edits.items()
+                  if key in level_lines.KEYS}
         if self.saving or not self.can_edit or not (self.edits or lines is not None) or self.problems():
             return
         if not isinstance(self.revision, int) or isinstance(self.revision, bool):
-            self.status.setText("Connect couldn’t tell this world’s version. Try again.")
+            self.say("Connect couldn’t tell this world’s version. Try again.")
             self.load()
             return
         sent = dict(self.edits)
         # An emptied field goes as null: sharever.app takes the stored key away.
         changes = {key: None if value is REMOVED else value for key, value in sent.items()
-                   if key not in SECRET_KEYS}
+                   if key not in SECRET_KEYS and key not in levels}
+        for key, value in levels.items():
+            cap = level_lines.CAPS[key]
+            if value is not None and (cap in self.base or changes.get(cap) is not None):
+                changes[cap] = level_lines.cap(key, value)   # typed, it would win over the line and hold them back
         body = {"worldId": self.world_id, "expectedRevision": self.revision}
-        if changes or lines is None:
+        if changes or lines is None and not levels:
             body["settings"] = changes
         text = None
-        if lines is not None:
-            # The world's Game.ini lines with the engram lines replaced, in level order: never a setting.
-            text = text_with_engram(self.game_ini, lines)
+        if lines is not None or levels:
+            # The world's Game.ini lines with the engram and the level lines replaced, in order: never settings.
+            text = self.game_ini if lines is None else text_with_engram(self.game_ini, lines)
+            text = level_lines.text_with(text, levels) if levels else text
+            problem = save_problem(self.game_ini, text, False)
+            if problem is not None:
+                self.toast("Settings weren’t saved", world_refusal(("Game.ini", *problem)), "error")
+                return
             if len(text) > INI_LIMIT:
                 self.toast("Settings weren’t saved", "This world’s Game.ini lines would be too long.", "error")
                 return
@@ -528,7 +514,7 @@ class WorldSettingsTab(QWidget):
                 for key in self.kept:
                     if self.edits.get(key) is REMOVED:
                         self.edits.pop(key)
-                self.build()
+                self.renew()
                 self.toast("Settings weren’t saved", NEEDS_UPDATE, "error")
                 return
             self.toast("Settings weren’t saved", READ_ONLY if code == "forbidden" else error, "error")
@@ -545,14 +531,50 @@ class WorldSettingsTab(QWidget):
         for key, value in (sent if sent is not None else dict(self.edits)).items():
             if self.edits.get(key) == value:
                 self.edits.pop(key)
-        if lines[0] is not None:
-            self.game_ini, self.engram_start = lines[1], list(lines[0])
-            if self.engram_edit == lines[0]:
+        if lines[1] is not None:
+            self.read_lines(lines[1])
+            if lines[0] is not None and self.engram_edit == lines[0]:
                 self.engram_edit = None
-        self.build()
-        count = len(changes) + (lines[0] is not None)
-        self.toast("Settings saved", f"{count} setting{'' if count == 1 else 's'} changed. {APPLIES}", "success")
+        self.renew()
+        count = len(sent if sent is not None else changes) + (lines[0] is not None)
+        self.toast("Settings saved", f"{count} setting{'' if count == 1 else 's'} changed. {applies(count)}", "success")
         self.saved.emit()
+
+    def world_updated(self, body, reply):
+        """A worlds/update from another page (Use in a world, the Mods tab): its values show here, and what the
+        player changed here and didn't save yet stays."""
+        if self.saving or self.revision is None or not isinstance(body, dict) \
+                or str(body.get("worldId") or "").lower() != self.world_id.lower():
+            return   # a save of this tab answers in saved_reply
+        settings = body.get("settings") if isinstance(body.get("settings"), dict) else {}
+        self.base.update({key: value for key, value in settings.items() if value is not None})
+        for key, value in settings.items():
+            if value is None:
+                self.base.pop(key, None)
+        moved = body.get("mapId") not in (None, "", self.map_id)
+        self.map_id = body.get("mapId") or self.map_id
+        if isinstance(body.get(GAME_INI), str):
+            self.read_lines(body[GAME_INI])
+        revision = reply.get("revision") if isinstance(reply, dict) else None
+        if type(revision) is int and body.get("expectedRevision") == self.revision:
+            self.revision = revision   # else something changed that this tab never read: its Save reads again
+        self.edits = {key: value for key, value in self.edits.items() if self.base.get(key, REMOVED) != value}
+        if moved:   # another map has other settings: the board is made again
+            self.build()
+        elif settings or GAME_INI in body:
+            self.outdated = True
+            if self.isVisible():
+                self.showEvent(None)
+        self.show_changes()   # fewer may wait now
+
+    def showEvent(self, event):   # noqa: N802 - Qt's name
+        if event is not None:
+            super().showEvent(event)
+            if self.password_row is not None:
+                self.password_row.renew()   # it can be set in the world's menu too
+        if self.outdated:   # changed from another page while this one was out of sight
+            self.outdated = False
+            self.renew()
 
     def refresh_revision(self):
         def got(reply, error, _code=None):
@@ -564,7 +586,11 @@ class WorldSettingsTab(QWidget):
                            "error")
             else:
                 self.revision = revision
-                self.status.setText(STALE)
+                if GAME_INI in reply:
+                    # The newest lines with it: an engram change is written into them. With the lines read
+                    # before, the next save took back what was changed meanwhile (the world's creatures).
+                    self.read_lines(reply.get(GAME_INI) or "")
+                self.say(STALE)
             self.show_changes()
 
         if not self.call("worlds/get", {"worldId": self.world_id}, got, "read this world"):

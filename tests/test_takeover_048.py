@@ -83,7 +83,7 @@ class C3CrewReportTests(unittest.TestCase):
         self.reports.crew_copy(WORLD, fingerprint(SHA_A, epoch=1), SOURCE_ID)
         self.reports.source(WORLD, fingerprint(SHA_B, epoch=1), final=True)
         self.reports.epoch_now(WORLD, 2)
-        self.assertEqual(self.reports.pending(WORLD), [], "sharever.app would answer conflict to both")
+        self.assertEqual(self.reports.pending(WORLD), [], "Sharever would answer conflict to both")
         # Handover safety (20 Dec): an old epoch's save is never queued again once a newer epoch is known.
         self.assertFalse(self.reports.source(WORLD, fingerprint(SHA_A, epoch=1), final=True))
         self.assertFalse(self.reports.crew_copy(WORLD, fingerprint(SHA_A, epoch=1), SOURCE_ID))
@@ -397,14 +397,15 @@ class H4OnePackageTests(unittest.TestCase):
 
 # H5 – the claim goes out after a heartbeat, with what this PC holds and one key per attempt ----
 
-from tests.test_device import DeviceTests  # noqa: E402
+from tests import test_device, test_web_start  # noqa: E402 - by module: classes imported by name run again here
 from tests.test_social import client as social_client, WORLD as SOCIAL_WORLD  # noqa: E402
 
 
 class H5HeartbeatFirstTests(unittest.TestCase):
     """A heartbeat that left after the call: only its answer lets the claim go."""
 
-    setUp, seed, heartbeat, reply = DeviceTests.setUp, DeviceTests.seed, DeviceTests.heartbeat, DeviceTests.reply
+    setUp, seed = test_device.DeviceTests.setUp, test_device.DeviceTests.seed
+    heartbeat, reply = test_device.DeviceTests.heartbeat, test_device.DeviceTests.reply
 
     def test_waits_for_a_heartbeat_sent_after_the_call(self):
         self.seed()
@@ -636,7 +637,7 @@ class H6WaitingLockTests(unittest.TestCase):
     def test_a_start_waits_says_for_what_and_the_download_yields(self):
         self.hold()
         said = []
-        with server_preparation.lock_policy("Start", wait=True, report=said.append):
+        with server_preparation.lock_policy("Start", wait=True, report=said.append, start=True):
             with server_preparation.install_lock(self.root):
                 pass
         self.assertTrue(self.yielded.is_set())
@@ -676,7 +677,7 @@ class H6WaitingLockTests(unittest.TestCase):
         waiter.join(5)
 
     def _wait_as_start(self):
-        with server_preparation.lock_policy("Start", wait=True, timeout=5):
+        with server_preparation.lock_policy("Start", wait=True, timeout=5, start=True):
             with server_preparation.install_lock(self.root):
                 pass
 
@@ -696,13 +697,16 @@ class H6WaitingLockTests(unittest.TestCase):
 # H6 – the start card says where a start stopped, why, and offers Try again ----------------------
 
 from tests.test_social import QtCase  # noqa: E402
-from tests.test_web_start import FRESH, StartTests  # noqa: E402
+from tests.test_web_start import FRESH  # noqa: E402
 
 
 class H6StartCardTests(QtCase):
-    make, buttons, web_starts, drain, parity_window = (StartTests.make, StartTests.buttons, StartTests.web_starts,
-                                                       StartTests.drain, StartTests.parity_window)
-    card, calls = StartTests.card, StartTests.calls
+    make = test_web_start.StartTests.make
+    buttons = test_web_start.StartTests.buttons
+    web_starts = test_web_start.StartTests.web_starts
+    drain = test_web_start.StartTests.drain
+    parity_window = test_web_start.StartTests.parity_window
+    card, calls = test_web_start.StartTests.card, test_web_start.StartTests.calls
 
     def test_a_failed_claim_shows_a_failed_card_not_asking(self):
         from sharever_connect.social import SocialError
@@ -714,7 +718,7 @@ class H6StartCardTests(QtCase):
         view.refresh_steps()
         steps = view.steps
         self.assertFalse(steps.widget.isHidden())
-        self.assertNotIn("Asking sharever.app", steps.detail.text())
+        self.assertNotIn("Asking Sharever", steps.detail.text())
         self.assertEqual(steps.states[0].text(), "Didn’t finish")
         self.assertTrue(steps.detail.text())
         self.assertFalse(steps.retry.isHidden())
@@ -920,14 +924,15 @@ class M10ForkTests(unittest.TestCase):
         process = SimpleNamespace(kill=lambda: self.events.append("kill"), wait=lambda seconds: 0)
         engine._process = lambda run, w: process
 
-        def save(run, w, guard):
+        def save(run, w, *, moved=False):
+            self.assertTrue(moved, "this save goes ahead although another PC has the world")
             if save_fails:
                 raise PrepareError("no answer")
             self.events.append("save")
             return run, ("stamp",)
 
         engine._save = save
-        engine._snapshot = lambda w, reason, stamp: self.events.append(("snapshot", reason))
+        engine._snapshot = lambda w, reason, stamp: self.events.append(("snapshot", reason)) or True
         engine._write = lambda **kw: None
         engine._emit = lambda *a, **kw: None
         run = SimpleNamespace(world=KEY, pid=1, started=0, studio_scope=SimpleNamespace(world_id=WORLD_ID, epoch=4))
@@ -952,7 +957,8 @@ class M10ForkTests(unittest.TestCase):
 # A1 – an update never rotates the device credential (a lost answer would cost the device id) ----
 
 class A1NoRotationOnUpdateTests(unittest.TestCase):
-    setUp, seed, heartbeat, reply = DeviceTests.setUp, DeviceTests.seed, DeviceTests.heartbeat, DeviceTests.reply
+    setUp, seed = test_device.DeviceTests.setUp, test_device.DeviceTests.seed
+    heartbeat, reply = test_device.DeviceTests.heartbeat, test_device.DeviceTests.reply
 
     def test_a_new_version_keeps_its_credential(self):
         self.seed(version="0.1.0")                 # stored by an older Connect
@@ -1033,14 +1039,11 @@ class QuitWarningTests(unittest.TestCase):
                                ctx=SimpleNamespace(crew=SimpleNamespace(unsent_last_saves=lambda: [WORLD])),
                                crew_can_host=lambda worlds: None)   # not known: asks, to be safe
 
-        class Stay:
-            def __init__(self, parent, title, detail, **kw):
-                asked.append(title)
+        def stay(parent, title, detail, action, **kw):
+            asked.append(title)
+            return False   # "Keep Connect open"
 
-            def exec(self):
-                return 1   # "Keep Connect open"
-
-        with patch.object(window_module, "Dialog", Stay):
+        with patch.object(window_module, "confirm", stay):
             window_module.MainWindow.request_exit(fake)
         self.assertEqual(asked, ["Your crew doesn’t have the last save yet"])
 
@@ -1278,7 +1281,7 @@ class CrewCopyCadenceTests(unittest.TestCase):
         self.assertEqual(ark_hosting.AUTO_SAVE_SECONDS, 10 * 60)
         self.assertEqual(replication.REPLICA_INTERVAL, 10 * 60)
         self.assertLessEqual(replication.MIN_GAP, 2 * 60, "a save soon after the last copy still goes out")
-        self.assertEqual(save_reports.RUNNING_GAP, 10 * 60, "sharever.app hears of each copy-worthy save")
+        self.assertEqual(save_reports.RUNNING_GAP, 10 * 60, "Sharever hears of each copy-worthy save")
 
 
 class NetdOfferAccessTests(unittest.TestCase):
@@ -1289,7 +1292,7 @@ class NetdOfferAccessTests(unittest.TestCase):
         base = {"deviceId": "d1", "displayName": "Anna", "role": "guest", "publicKey": "k", "endpoints": []}
         self.assertIs(_peer({**base, "mayHost": True})["mayHost"], True)
         self.assertIs(_peer({**base, "mayHost": False})["mayHost"], False)
-        self.assertNotIn("mayHost", _peer(base), "an older sharever.app says nothing")
+        self.assertNotIn("mayHost", _peer(base), "an older Sharever says nothing")
         self.assertNotIn("mayHost", _peer({**base, "mayHost": "yes"}))
 
     def test_netd_moves_every_package_connect_may_report(self):

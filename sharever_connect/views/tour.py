@@ -8,13 +8,14 @@ the close button stop it where it is, and it carries on from there next time (Ui
 from dataclasses import dataclass
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QEvent, QRect, QRectF, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
-from ..components import COLORS, button, icon, label, reduces_motion
-from .common import FRIENDS, GAMES, HELP, HOME, SETTINGS, SUPPORT, WORLDS
+from ..components import COLORS, button, icon, label, reduces_motion, set_shown
+from .common import FRIENDS, HELP, HOME, MODS, SETTINGS, SUPPORT, WORLDS
 from ..painting import ends_painters
+from .picture_tiles import ScenePicture
 
 TITLE = "Take the Sharever tour"
 CARD_WIDTH = 380
@@ -22,6 +23,9 @@ GAP = 16          # between the lit control and the card
 EDGE = 16         # the card keeps this far from the window's edges
 HALO = 8          # the light reaches this far around the control
 MOVE_MS = 300     # the light and the card glide to the next control
+PICTURE = 118     # the height of the card's picture, shown in a window at least this tall
+PICTURE_FROM = 700
+SETTLED_MS = 60   # after the window's last change of size, the light finds its control again
 
 
 @dataclass(frozen=True)
@@ -30,6 +34,12 @@ class Step:
     page: int | None     # the page to open first (None: stay where the tour is)
     title: str
     text: str
+    glyph: str = ""      # the sign on the card while the step has no picture of its own (assets/scenes/tour-<key>)
+
+    @property
+    def scene(self):
+        """The name of its own picture in assets/scenes."""
+        return f"tour-{self.key.removeprefix('your-')}"
 
 
 @dataclass(frozen=True)
@@ -42,37 +52,37 @@ class WalkStep(Step):
     hold: bool = False
 
 
-STEPS = (   # wording reviewed with the owner's feedback (20 Dec): plain, one sentence, nothing it can't keep
+STEPS = (   # wording reviewed with the owner's feedback (20 Dec; shorter 25 Dec): one sentence, nothing it can't keep
     Step("welcome", HOME, "Welcome to Sharever",
-         "Play ARK with your friends on your own PCs, with no rented server needed."),
+         "Play ARK with your friends on your own PCs, with no rented server.", "game"),
     Step("how", HOME, "How it works",
-         "One of you presses Start, and friends join through the Sharever network, with no port forwarding."),
+         "One of you presses Start, the others press Join.", "play"),
     Step("server", HOME, "What's a dedicated server?",
-         "ARK's own server program, which keeps your world open for everyone while it runs."),
+         "ARK's own server program: your world stays open for everyone while it runs.", "window"),
     Step("private", HOME, "Between your PCs",
-         "Your saves and game traffic travel encrypted between your PCs, and sharever.app never sees them."),
+         "Saves and game traffic travel encrypted, and Sharever never sees them.", "Lock"),
     Step("your-pc", HOME, "It runs on your PC",
-         "A running world uses some memory and upload, and Connect can save and stop it when nobody plays."),
+         "Connect can save and stop your world by itself when nobody plays.", "pc"),
     Step("ready", HOME, "Get this PC ready",
-         "Connect checks your sign-in, ARK and the server files here, and green means this PC can host."),
+         "All green means this PC can host.", "Check"),
     Step("worlds", WORLDS, "Worlds",
-         "Your worlds and the ones friends share with you: start, join and change them here."),
+         "Start, join and change your worlds and your friends' worlds here.", "globe"),
     Step("new-world", WORLDS, "New world",
-         "Pick a map, how you want to play and any mods, and your world is ready to start."),
+         "Pick a map, how you play and any mods, and it's ready to start.", "Plus"),
     Step("friends", FRIENDS, "Friends",
-         "Add friends by their username, then invite them to your worlds or your crew."),
-    Step("games", GAMES, "Games",
-         "ARK: Survival Evolved on Steam works today, and the vote for the next game is one press away."),
+         "Add friends by name, then invite them to a world or your crew.", "users"),
+    Step("mods", MODS, "Mods",
+         "Find mods, make your own pack and use it in any world.", "puzzle"),
     Step("help", HELP, "Help",
-         "Search any question, or let Help walk you through a fix step by step."),
+         "Search any question, or be walked through a fix.", "help"),
     Step("settings", SETTINGS, "Settings",
-         "How Connect runs on this PC: startup, notifications, storage and server files."),
+         "Startup, notifications, storage and server files on this PC.", "gear"),
     Step("support", SUPPORT, "Support Sharever",
-         "If you'd like to help keep Sharever running, this is where you can chip in."),
+         "If you'd like to help keep Sharever running, chip in here.", "Heart"),
     Step("later", HOME, "What's coming",
-         "See what's planned next for games, features and the community."),
+         "See what's planned and vote for the next game.", "rocket"),
     Step("done", HOME, "That's the tour!",
-         "Have fun out there, and take the tour again any time from Home or Help."),
+         "Have fun, and take it again any time from Help.", "star"),
 )
 
 
@@ -81,11 +91,13 @@ def target(window, key):
     views = getattr(window, "views", ())
     nav = getattr(window, "nav", {})
     home = views[HOME] if len(views) > HOME else None
+    again = getattr(home, "again", None)   # someone who has played before: their last world is the hero
+    again = again.card if again is not None and not again.isHidden() else None
     if key in ("welcome", "private"):
-        return getattr(home, "welcome", None)
+        return again or getattr(home, "welcome", None)
     if key == "how":
-        welcome = getattr(home, "welcome", None)
-        return getattr(welcome, "start", None)
+        return again.go if again is not None and not again.go.isHidden() else \
+            again or getattr(getattr(home, "welcome", None), "start", None)
     if key == "ready":
         setup = getattr(home, "setup", None)
         if setup is not None and setup.isVisible():
@@ -96,14 +108,48 @@ def target(window, key):
     if key == "new-world":
         worlds = views[WORLDS] if len(views) > WORLDS else None
         return getattr(worlds, "new_world", None)
-    if key == "games":
-        return window.nav.get(GAMES)
+    if key == "mods":
+        return nav.get(MODS)
     page = {"friends": FRIENDS, "help": HELP, "settings": SETTINGS, "support": SUPPORT}.get(key)
     if page is not None:
         return nav.get(page)
     if key == "later":
-        return getattr(home, "roadmap", None)
+        roadmap = getattr(home, "roadmap", None)   # its card alone: folded, the room left under it isn't lit
+        return getattr(roadmap, "fold", roadmap)
     return None
+
+
+class TourPicture(ScenePicture):
+    """The step's picture, with the card's own corners."""
+
+    def shape(self):
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()).adjusted(0, 0, 0, 18), 17, 17)
+        return path
+
+
+class Steps(QWidget):
+    """How far the tour is: one short bar a step, crimson up to this one."""
+
+    def __init__(self):
+        super().__init__()
+        self.now, self.all = 0, 1
+        self.setFixedHeight(4)
+
+    def set_place(self, now, all_):
+        if (now, all_) != (self.now, self.all):
+            self.now, self.all = now, all_
+            self.update()
+
+    @ends_painters
+    def paintEvent(self, _event):   # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        wide = (self.width() - 4 * (self.all - 1)) / self.all
+        for place in range(self.all):
+            painter.setBrush(QColor(COLORS["accentHighlight"]) if place <= self.now else QColor(255, 255, 255, 36))
+            painter.drawRoundedRect(QRectF(place * (wide + 4), 0, wide, 4), 2, 2)
 
 
 class Tour(QWidget):
@@ -130,14 +176,26 @@ class Tour(QWidget):
         self.glide.setStartValue(0.0)
         self.glide.setEndValue(1.0)
         self._glide_from = self._glide_to = QRectF()
+        self.settled = QTimer(self)
+        self.settled.setSingleShot(True)
+        self.settled.setInterval(SETTLED_MS)
+        self.settled.timeout.connect(self._aim_again)
         self.glide.valueChanged.connect(self._glided)
 
         self.card = QFrame(self)
         self.card.setObjectName("guide")
         self.card.setFixedWidth(CARD_WIDTH)
-        column = QVBoxLayout(self.card)
-        column.setContentsMargins(22, 16, 22, 18)
+        whole = QVBoxLayout(self.card)
+        whole.setContentsMargins(1, 1, 1, 0)
+        whole.setSpacing(0)
+        self.picture = TourPicture(height=PICTURE)
+        whole.addWidget(self.picture)
+        column = QVBoxLayout()
+        column.setContentsMargins(21, 14, 21, 18)
         column.setSpacing(6)
+        whole.addLayout(column)
+        self.progress = Steps()
+        column.addWidget(self.progress)
         top = QHBoxLayout()
         self.count = label("", "eyebrow")
         top.addWidget(self.count, 1)
@@ -185,7 +243,6 @@ class Tour(QWidget):
         moves on. It never closes by itself: the last step waits for Done, and Close is always there
         (21 Dec, the owner). A guide already done shows again from its first step. It keeps no place: the tour's
         own progress is left as it was."""
-        from PySide6.QtCore import QTimer
         self.steps, self.find, self.walk = tuple(steps), find, name
         self.index = next((i for i, s in enumerate(self.steps) if not (s.done and s.done())), 0)
         self.setAccessibleName(f"Guide: {name}")
@@ -321,6 +378,7 @@ class Tour(QWidget):
             self.close_button.setToolTip("Close the tour. It carries on from here next time.")
             self.close_button.setAccessibleName("Close the tour")
         self.back.setVisible(self.index > 0)
+        self._dress()
         self.card.adjustSize()
         goal = self.goal()
         if animate and not reduces_motion() and not self.light.isEmpty() and not goal.isEmpty():
@@ -330,7 +388,16 @@ class Tour(QWidget):
         else:
             self._moved(goal)
 
+    def _dress(self):
+        """The picture on the tour's own card; a low window and Help's guides keep the card small."""
+        shown = self.walk is None and bool(self.step.glyph) and self.height() >= PICTURE_FROM
+        set_shown(self.picture, shown)
+        set_shown(self.progress, self.height() >= 600)   # a very low one needs every line for what is lit
+        if shown:
+            self.picture.set_scene(self.step.scene, self.step.glyph)
+
     def _count(self):
+        self.progress.set_place(self.index, len(self.steps))
         words = f"{self.index + 1} OF {len(self.steps)}"
         if self.walk is not None and self.step_done():
             words += " · DONE ✓"
@@ -346,6 +413,30 @@ class Tour(QWidget):
         scroll = self.window.stack.currentWidget()
         if isinstance(scroll, QScrollArea) and scroll.widget() is not None and scroll.widget().isAncestorOf(widget):
             scroll.ensureWidgetVisible(widget, 0, 2 * HALO + GAP)
+            light = self.around(widget)
+            if self.beside(light, *self.card_size()) is None:
+                # No room beside it (a small window): scrolled to the page's top when the card hides less of it there.
+                bar = scroll.verticalScrollBar()
+                was, hidden = bar.value(), self.corner(light)[1]
+                bar.setValue(was + widget.mapTo(scroll.viewport(), widget.rect().topLeft()).y() - HALO)
+                if self.corner(self.around(widget))[1] >= hidden:
+                    bar.setValue(was)
+                self._room_above(widget, bar)
+        return self.around(widget)
+
+    def _room_above(self, widget, bar):
+        """The card would cover words or buttons of ``widget`` in every corner: scroll it a little further down, so
+        the card fits above it. Only when most of it stays in sight."""
+        light, height = self.around(widget), self.card_size()[1]
+        if self.corner(light)[1][0] <= 0:
+            return
+        was = bar.value()
+        bar.setValue(was - round(self.area().top() + height + GAP - light.top()) - 1)
+        light = self.around(widget)
+        if self.beside(light, *self.card_size()) is None or light.height() < 0.8 * (widget.height() + 2 * HALO):
+            bar.setValue(was)
+
+    def around(self, widget):
         corner = widget.mapTo(self.parentWidget(), widget.rect().topLeft())
         rect = QRectF(QRect(corner, widget.size())).adjusted(-HALO, -HALO, HALO, HALO)
         return rect.intersected(QRectF(self.rect()).adjusted(2, 2, -2, -2))
@@ -366,27 +457,59 @@ class Tour(QWidget):
             # window cost a frame of 8 ms per glide step (build14 audit: 80 steps a second at 240 Hz).
             self.update(old.united(self.light).adjusted(-3, -3, 3, 3).toAlignedRect())
 
-    def place_card(self):
-        """Beside the light where there is room: right, below, left, above; else in the middle."""
-        width = CARD_WIDTH
+    def hidden_by(self, at, width, height, light=None):
+        """How much of the light a card at ``at`` would cover: of its buttons and words first, then of the rest."""
+        card = QRectF(at[0], at[1], width, height)
+
+        def covered(rect):
+            both = rect.intersected(card)
+            return both.width() * both.height() if both.isValid() else 0
+
+        lit = self.find(self.window, self.step.key)
+        parts = [part for kind in (QAbstractButton, QLabel) for part in (lit.findChildren(kind) if lit is not None else ())
+                 if part.isVisible()]
+        return (sum(covered(QRectF(QRect(part.mapTo(self.parentWidget(), part.rect().topLeft()), part.size())))
+                    for part in parts), covered(self.light if light is None else light))
+
+    def card_size(self):
         layout = self.card.layout()   # its wrapped words at the card's own width, never the last step's height
-        height = layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else self.card.sizeHint().height()
-        area = QRectF(self.rect()).adjusted(EDGE, EDGE, -EDGE, -EDGE)
+        return CARD_WIDTH, (layout.totalHeightForWidth(CARD_WIDTH) if layout.hasHeightForWidth()
+                            else self.card.sizeHint().height())
+
+    def area(self):
+        return QRectF(self.rect()).adjusted(EDGE, EDGE, -EDGE, -EDGE)
+
+    def beside(self, light, width, height):
+        """Where the card has room beside ``light``: right, below, left or above it; None when no side has."""
+        area = self.area()
+        if light.right() + GAP + width <= area.right():
+            return light.right() + GAP, light.top()
+        if light.bottom() + GAP + height <= area.bottom():
+            return light.left(), light.bottom() + GAP
+        if light.left() - GAP - width >= area.left():
+            return light.left() - GAP - width, light.top()
+        if light.top() - GAP - height >= area.top():
+            return light.left(), light.top() - GAP - height
+        return None
+
+    def corner(self, light):
+        """The corner where the card hides least of ``light``, and how much that is."""
+        area, (width, height) = self.area(), self.card_size()
+        corners = [(left, top) for top in (area.bottom() - height, area.top())
+                   for left in (area.left(), area.right() - width)]
+        return min(((at, self.hidden_by(at, width, height, light)) for at in corners), key=lambda found: found[1])
+
+    def place_card(self):
+        """Beside the light where there is room: right, below, left, above; without a light in the middle."""
+        width, height = self.card_size()
+        area = self.area()
         light = self.light
         if self.away:   # out of the player's way, bottom right
             x, y = area.right() - width, area.bottom() - height
         elif light.isEmpty():
             x, y = area.center().x() - width / 2, area.center().y() - height / 2
-        elif light.right() + GAP + width <= area.right():
-            x, y = light.right() + GAP, light.top()
-        elif light.bottom() + GAP + height <= area.bottom():
-            x, y = light.left(), light.bottom() + GAP
-        elif light.left() - GAP - width >= area.left():
-            x, y = light.left() - GAP - width, light.top()
-        elif light.top() - GAP - height >= area.top():
-            x, y = light.left(), light.top() - GAP - height
-        else:
-            x, y = area.center().x() - width / 2, area.bottom() - height
+        else:   # no side has room (a small window): the corner where it hides least of what is lit
+            x, y = self.beside(light, width, height) or self.corner(light)[0]
         x = min(max(x, area.left()), area.right() - width)
         y = min(max(y, area.top()), area.bottom() - height)
         self.card.setGeometry(round(x), round(y), width, round(height))
@@ -397,9 +520,16 @@ class Tour(QWidget):
     def eventFilter(self, watched, event):
         if watched is self.parentWidget() and event.type() == QEvent.Type.Resize and self.isVisible():
             self.cover()
+            self._dress()
             self.glide.stop()
             self._moved(QRectF() if self.away else self.goal())
+            self.settled.start()   # the page under it finds its new places a few layout rounds later
         return False
+
+    def _aim_again(self):
+        if self.isVisible() and not self.away:
+            self.glide.stop()
+            self._moved(self.goal())
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:

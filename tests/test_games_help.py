@@ -3,10 +3,11 @@
 import unittest
 from unittest.mock import patch
 
+from PySide6.QtCore import QPoint, QRect
 from PySide6.QtWidgets import QLabel, QPushButton
 
 from sharever_connect.components import SettingRow
-from sharever_connect.views import games, help as help_view
+from sharever_connect.views import games, help as help_view, help_answers
 from sharever_connect.views.common import DIAGNOSTICS, GAMES, HELP, HOME, SETTINGS
 from tests import test_ui
 
@@ -16,19 +17,30 @@ class GamesTests(test_ui.ScreenTests):
 
     def test_games_is_a_page_with_one_big_ark_card(self):
         window = self.make(test_ui.IDLE)
-        self.assertIn(GAMES, window.nav)
-        self.assertTrue(window.nav[GAMES].isEnabled())
+        self.assertNotIn(GAMES, window.nav, "one game: no page of its own in the sidebar (0.5.6); Help opens it")
         window.open_view(GAMES)
         view = window.views[GAMES]
         words = [w.text() for w in view.findChildren(QLabel)]
         self.assertIn(games.GAME, words)
         self.assertIn(games.MORE, words)
-        self.assertIn(games.STEAM_ONLY, words)   # the owner: if it is Steam only, say so big
-        self.assertTrue(view.steam_only.isVisibleTo(view))
+        self.assertEqual(view.steam_only.tip_text, games.STEAM_ONLY)   # the owner, 25 Dec: the why is behind "?"
+        self.assertTrue(view.steam_pill.isVisibleTo(view))
         self.assertEqual(view.steam_pill.text.text(), "Steam only")
         self.assertEqual(len(games.DOES), 3)
         self.assertEqual(len(games.NEEDS), 3)
         self.assertIn(view.status.text.text(), ("Ready", "Found in Steam", "Checking…", "Not found", "Not checked"))
+
+    def test_the_settings_button_never_covers_the_name_in_a_small_window(self):
+        window = self.make(test_ui.IDLE)
+        window.resize(966, 527)
+        window.show()
+        window.open_view(GAMES)
+        for _ in range(4):
+            self.app.processEvents()
+        view = window.views[GAMES]
+        place = lambda widget: QRect(widget.mapTo(view, QPoint(0, 0)), widget.size())
+        for part in (view.title, view.status, view.steam_pill, view.steam_only):
+            self.assertFalse(place(part).intersects(place(view.settings_button)))
 
     def test_more_about_ark_opens_in_folds(self):
         window = self.make(test_ui.IDLE)
@@ -74,7 +86,7 @@ class GamesTests(test_ui.ScreenTests):
         self.assertNotIn("ark", window.ui.folded_games)
 
     def test_no_future_game_is_named(self):
-        text = " ".join([games.TITLE, games.SUBTITLE, games.GAME_LINE, games.MORE, games.STEAM_ONLY, *games.DOES,
+        text = " ".join([games.TITLE, games.MORE, games.STEAM_ONLY, *games.DOES,
                          *games.NEEDS, *(" ".join((t, s, *lines)) for _g, t, s, lines in games.DETAILS)])
         for name in ("Rust", "Valheim", "Minecraft", "Palworld", "Ascended", "Conan", "7 Days"):
             self.assertNotIn(name, text)
@@ -167,12 +179,13 @@ class GamesTests(test_ui.ScreenTests):
 class TakeMeThereTests(test_ui.ScreenTests):
     locals().update({n: None for n in dir(test_ui.ScreenTests) if n.startswith("test_")})
 
-    def test_every_common_problem_has_take_me_there(self):
+    def test_what_is_asked_most_shows_the_way_there(self):
         window = self.make(test_ui.IDLE)
         page = window.views[HELP]
-        texts = [b.text() for g in page.answer_groups for row in g.rows for b in row.findChildren(QPushButton)]
-        self.assertEqual(len(texts), sum(len(titles) for *_, titles in help_view.ANSWER_GROUPS))
-        self.assertEqual(set(texts), {help_view.TAKE_ME_THERE})
+        for row in page.answers.rows:
+            if row.article.slug in help_answers.PLACES:
+                self.assertEqual(row.there.text(), help_view.TAKE_ME_THERE)
+        self.assertGreaterEqual(sum(row.there is not None for row in page.answers.rows), 3)
 
     def test_every_help_target_lights_a_visible_control(self):
         # Coordinator check of the owner's ask (20 Dec): every Take me there and popular topic goes to the exact
@@ -181,13 +194,13 @@ class TakeMeThereTests(test_ui.ScreenTests):
         window.resize(1360, 900)
         window.show()
         pages = {title: page for _, title, _, page in help_view.IN_APP}
-        answers = [t for *_, titles in help_view.ANSWER_GROUPS for t in titles]
-        topics = [help_view.TOPIC_ANSWERS.get(t, t) for t, *_ in help_view.TOPICS]
         with patch.object(type(window), "report_problem") as reported:
-            for title in dict.fromkeys(answers + topics + [t for _, t, _, _ in help_view.IN_APP]):
+            for title in pages:
                 window.open_view(HELP)
                 spot = window.take_me_there(pages[title], help_view.TARGETS.get(title))
                 self.app.processEvents()
+                if help_view.TARGETS.get(title) == "tour":
+                    continue   # the tour itself opens (tests/test_help_page.py)
                 if help_view.TARGETS.get(title) == "report":
                     self.assertTrue(reported.called, title)
                     continue
@@ -201,18 +214,18 @@ class TakeMeThereTests(test_ui.ScreenTests):
     def test_a_setting_answer_opens_its_settings_page_and_lights_the_row(self):
         window = self.make(test_ui.IDLE)
         window.resize(1360, 900)
-        spot = window.take_me_there(SETTINGS, "setting:Notify when players join or leave")
+        spot = window.take_me_there(SETTINGS, "setting:When players join or leave")
         self.assertIsInstance(spot, SettingRow)
         self.assertEqual(window.stack.currentIndex(), SETTINGS)
-        self.assertEqual(window.views[SETTINGS].section, "notifications")
+        self.assertIsNone(window.views[SETTINGS].section, "on the first page")
         self.assertTrue(window.views[SETTINGS].groups["Notifications"].expanded)
         self.app.processEvents()
 
-    def test_check_for_updates_lights_the_button_on_general(self):
+    def test_check_for_updates_lights_the_button(self):
         window = self.make(test_ui.IDLE)
         spot = window.take_me_there(SETTINGS, "check-updates")
         self.assertIs(spot, window.views[SETTINGS].check_button)
-        self.assertEqual(window.views[SETTINGS].section, "general")
+        self.assertIsNone(window.views[SETTINGS].section)
 
     def test_diagnostics_and_account(self):
         window = self.make(test_ui.IDLE)

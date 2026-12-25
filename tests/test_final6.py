@@ -32,7 +32,7 @@ class SaveWaitWordsTests(unittest.TestCase):
         self.assertEqual(self.crew(True).no_peer_text("w", "Anna", NotReachable()), connecting_text("Anna"))
         online = self.crew(True).no_peer_text("w", "Anna", NotOffered())
         self.assertEqual(online, ask_send_text("Anna"))
-        self.assertIn("is online", online)
+        self.assertIn("Ask them to send it", online)
         self.assertEqual(self.crew(True).no_peer_text("w", "Anna"), waiting_text("Anna"))
         for online in (None, True):
             for failure in (None, NotOffered(), NotReachable()):

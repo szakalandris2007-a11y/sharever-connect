@@ -11,14 +11,14 @@ from PySide6.QtWidgets import QApplication
 
 from sharever_connect.views import mods_dialogs
 from sharever_connect.views import mods_follow as follow_view
-from tests.test_mods_follow import FollowAtStart
+from tests import test_mods_follow   # by its module: a test class imported by name runs again here
 from tests.test_mods_page import ETERNAL, PRIMAL, S_PLUS, WORLD
 
 APP = QApplication.instance() or QApplication([])
 
 
-class FollowConsent(FollowAtStart):
-    locals().update({name: None for name in dir(FollowAtStart) if name.startswith("test_")})
+class FollowConsent(test_mods_follow.FollowAtStart):
+    locals().update({name: None for name in dir(test_mods_follow.FollowAtStart) if name.startswith("test_")})
 
     def setUp(self):
         super().setUp()
@@ -100,8 +100,8 @@ class FollowConsent(FollowAtStart):
         self.assertNotIn("until you apply", words["follow"])
 
 
-class StepAlwaysEnds(FollowAtStart):
-    locals().update({name: None for name in dir(FollowAtStart) if name.startswith("test_")})
+class StepAlwaysEnds(test_mods_follow.FollowAtStart):
+    locals().update({name: None for name in dir(test_mods_follow.FollowAtStart) if name.startswith("test_")})
 
     def test_an_odd_answer_still_starts_the_world(self):
         self.link()

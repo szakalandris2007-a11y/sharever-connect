@@ -15,12 +15,13 @@ from PySide6.QtWidgets import QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
 from .. import workshop_search as ws
 from ..background import read_later
-from ..components import Dialog, OneLine, button, label, set_shown
+from ..components import Dialog, button, label, set_shown
 from .mods_parts import ChoiceRow, NoteLine, plural
 
 WORLD_LIMIT = 200
-COLLECTION_LIMIT = 50
-WHEN = "When: at the world’s next start. Friends download new mods when they join."
+COLLECTION_LIMIT = WORLD_LIMIT   # a list and a world hold as many
+LOOKUP_BATCH = 50   # mods/lookup answers for at most this many at once
+WHEN = "From the world’s next start. Friends download new mods when they join."
 NEEDS_SHOWN = 50   # the most needed mods a server answer may bring along, each shown by name
 NO_WORLDS = "You don’t have a world to add it to yet. Make one under Worlds first."
 COLLECTION = re.compile(r"\s*(?:(?:https?://)?(?:www\.)?steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/?\?"
@@ -39,8 +40,11 @@ def collection_id(text):
 class AddToWorld(Dialog):
     """Which of your worlds gets the mod, and what changes, before anything is done."""
 
-    def __init__(self, parent, model, item, toast, needs=None):
+    def __init__(self, parent, model, item, toast, needs=None, world=None, added=None):
+        """``world``: the id of the one already chosen; ``added(world id, name, ids)`` hears what went in, in place
+        of this dialog's own message."""
         worlds = model.worlds()
+        self.added = added
         super().__init__(parent, f"Add {item.title[:60]} to a world", confirm="Add to world",
                          cancel="Cancel" if worlds else None, header_icon="Worlds", close_x=not worlds)
         self.model, self.item, self.toast = model, item, toast
@@ -70,6 +74,8 @@ class AddToWorld(Dialog):
             self.body.addWidget(part)
         if len(worlds) == 1:
             next(iter(self.rows.values())).setChecked(True)
+        elif world in self.rows:
+            self.rows[world].setChecked(True)
         self.show_what()
 
     def need_name(self, need):
@@ -78,7 +84,7 @@ class AddToWorld(Dialog):
             return need.title
         details = getattr(getattr(getattr(self.model, "ctx", None), "client_mods", None), "details", None) or {}
         known = getattr(details.get(need.id), "title", None)
-        return known if isinstance(known, str) and known else f"Workshop item {need.id}"
+        return known if isinstance(known, str) and known else f"Mod {need.id}"
 
     def needs_part(self):
         """0.5.0: every mod the server says it needs, by name, each with its own "Add with it" (like the sheet's):
@@ -93,10 +99,8 @@ class AddToWorld(Dialog):
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             line.setSpacing(8)
-            words = OneLine(name, "body")
-            words.setProperty("elides", True)
+            words = label(name, "body", wrap=True)
             line.addWidget(words, 1)
-            line.addWidget(label("Add with it", "small"), 0, Qt.AlignmentFlag.AlignVCenter)
             switch = Toggle(f"Add {name} with this mod")
             switch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             switch.setChecked(True)
@@ -130,9 +134,14 @@ class AddToWorld(Dialog):
         world_id, name = chosen
 
         import shiboken6
+        went = []
 
         def done(words, added=0):
             if not shiboken6.isValid(self):   # closed meanwhile: the answer has nowhere to go
+                return
+            if words is None and callable(self.added):
+                self.added(world_id, name, tuple(went))
+                Dialog.accept(self)
                 return
             if words is None:
                 what = f"{self.item.title} and {plural(added, 'mod')} it needs" if added else self.item.title
@@ -144,25 +153,27 @@ class AddToWorld(Dialog):
             if self.isVisible():
                 self.fit()
 
-        add_to_world(self.model, world_id, self.item, done, needs=self.chosen_needs())
+        add_to_world(self.model, world_id, self.item, done, needs=self.chosen_needs(), went=went)
 
 
-def add_to_world(model, world_id, item, done, retried=False, needs=()):
+def add_to_world(model, world_id, item, done, retried=False, needs=(), went=None):
     """worlds/get, then worlds/update with ``item`` after the world's mods, each of ``needs`` the world lacks just
-    above it; ``done(None, needs added)`` or ``done(words)``."""
+    above it; ``done(None, needs added)`` or ``done(words)``. ``went`` (a list) is given the ids that went
+    in, for Undo."""
     call = model.world_call()
     if call is None:
-        done("Connect couldn’t reach sharever.app. Try again in a moment.")
+        done("Connect couldn’t reach Sharever. Try again in a moment.")
         return False
 
     def read(reply, error, _code=None):
         revision = reply.get("revision") if isinstance(reply, dict) else None
-        if error or not isinstance(revision, int) or isinstance(revision, bool):
+        if error or not isinstance(revision, int) or isinstance(revision, bool) \
+                or not isinstance(reply.get("mods"), list):   # without its mods a save would drop them
             done(error or "Connect couldn’t read the world. Try again.")
             return
         from ..parity import mod_entry   # always with a label: the site refuses a mod without one
         mods = [mod if isinstance(mod.get("label"), str) else {**mod, "label": mod_entry(mod["id"])["label"]}
-                for mod in reply.get("mods") or () if isinstance(mod, dict) and isinstance(mod.get("id"), str)]
+                for mod in reply["mods"] if isinstance(mod, dict) and isinstance(mod.get("id"), str)]
         if any(mod["id"] == item.id for mod in mods):
             done(f"{item.title} is already in this world.")
             return
@@ -178,10 +189,12 @@ def add_to_world(model, world_id, item, done, retried=False, needs=()):
         for need in fresh:   # a mod loads after the mods it needs
             mods.append(mod_entry(need.id, need.title))
         added[0] = len(fresh)
+        if went is not None:
+            went[:] = [*(need.id for need in fresh), item.id]
         mods.append(mod_entry(item.id, item.title))
         if not call("worlds/update", {"worldId": world_id, "expectedRevision": revision, "mods": mods}, updated,
                     "add a mod to this world"):
-            done("Connect couldn’t reach sharever.app. Try again in a moment.")
+            done("Connect couldn’t reach Sharever. Try again in a moment.")
 
     added = [0]
 
@@ -189,18 +202,72 @@ def add_to_world(model, world_id, item, done, retried=False, needs=()):
         if not error:
             done(None, added[0]) if added[0] else done(None)
         elif code == "stale_revision" and not retried:
-            add_to_world(model, world_id, item, done, retried=True, needs=needs)
+            add_to_world(model, world_id, item, done, retried=True, needs=needs, went=went)
         else:
             done("The world changed meanwhile. Try again." if code == "stale_revision" else error)
 
     if not call("worlds/get", {"worldId": world_id}, read, "read this world"):
-        done("Connect couldn’t reach sharever.app. Try again in a moment.")
+        done("Connect couldn’t reach Sharever. Try again in a moment.")
         return False
     return True
 
 
+def take_from_world(model, world_id, mod_ids, done, retried=False):
+    """Undo of an Add: the world's mods without ``mod_ids``, the rest in their order. ``done(None)`` or
+    ``done(words)``."""
+    call = model.world_call()
+    offline = "Connect couldn’t reach Sharever. Try again in a moment."
+    if call is None:
+        done(offline)
+        return False
+
+    def read(reply, error, _code=None):
+        revision = reply.get("revision") if isinstance(reply, dict) else None
+        if error or not isinstance(revision, int) or isinstance(revision, bool) \
+                or not isinstance(reply.get("mods"), list):
+            done(error or "Connect couldn’t read the world. Try again.")
+            return
+        from ..parity import mod_entry
+        held = [mod for mod in reply["mods"] if isinstance(mod, dict) and isinstance(mod.get("id"), str)]
+        kept = [mod if isinstance(mod.get("label"), str) else {**mod, "label": mod_entry(mod["id"])["label"]}
+                for mod in held if mod["id"] not in mod_ids]
+        if len(kept) == len(held):
+            done(None)
+            return
+        if not call("worlds/update", {"worldId": world_id, "expectedRevision": revision, "mods": kept}, updated,
+                    "take a mod out of this world"):
+            done(offline)
+
+    def updated(_reply, error, code=None):
+        if not error:
+            done(None)
+        elif code == "stale_revision" and not retried:
+            take_from_world(model, world_id, mod_ids, done, retried=True)
+        else:
+            done("The world changed meanwhile. Try again." if code == "stale_revision" else error)
+
+    if not call("worlds/get", {"worldId": world_id}, read, "read this world"):
+        done(offline)
+        return False
+    return True
+
+
+def left_out(ids, taken):
+    """What a collection held that isn't in the list below, or "": a mod never goes missing without a word."""
+    said = []
+    unknown = min(len(ids), COLLECTION_LIMIT) - taken
+    if unknown > 0:
+        said.append(f"{plural(unknown, 'item')} left out: Steam doesn’t confirm {'it' if unknown == 1 else 'them'} as "
+                    f"{'an ARK mod' if unknown == 1 else 'ARK mods'}.")
+    if len(ids) > COLLECTION_LIMIT:
+        said.append(f"This collection holds {len(ids)}. Only the first {COLLECTION_LIMIT} are taken.")
+    return " ".join(said)
+
+
 class ImportCollection(Dialog):
     """Paste a Steam collection's link or ID, see its ARK mods and their count, then add them to a list."""
+
+    NAMES_HEIGHT = 240   # the most height the names take; more scroll
 
     def __init__(self, parent, workshop, add_mods):
         super().__init__(parent, "Import a Steam Collection", confirm="Add to list", cancel="Cancel",
@@ -225,10 +292,14 @@ class ImportCollection(Dialog):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.scroll.setMaximumHeight(240)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # The dialog's own colour behind the names, not the page's black, clear of the scroll bar
+        self.scroll.viewport().setStyleSheet("QWidget#qt_scrollarea_viewport { background: transparent; }")
         holder = QWidget()
+        holder.setObjectName("clearScroll")
+        holder.setStyleSheet("QWidget#clearScroll { background: transparent; }")
         self.rows = QVBoxLayout(holder)
-        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setContentsMargins(0, 0, self.SCROLL_ROOM, 0)
         self.rows.setSpacing(4)
         self.scroll.setWidget(holder)
         self.scroll.hide()
@@ -254,16 +325,21 @@ class ImportCollection(Dialog):
             try:
                 ids = reader(number) if callable(reader) else None
                 if ids is None:
-                    return number, None
-                items = workshop.items(ids[:COLLECTION_LIMIT]) if ids else {}
+                    return number, None, ()
+                wanted, items = ids[:COLLECTION_LIMIT], {}
+                for start in range(0, len(wanted), LOOKUP_BATCH):
+                    part = workshop.items(wanted[start:start + LOOKUP_BATCH])
+                    if start and not part:   # Steam stopped answering halfway: never half a collection in silence
+                        return number, None, ()
+                    items.update(part)
             except ws.SearchUnavailable:
-                return number, None
-            return number, [items[i] for i in ids[:COLLECTION_LIMIT] if i in items]
+                return number, None, ()
+            return number, [items[i] for i in wanted if i in items], ids
 
         read_later(self, "collection", work, self.arrived)
 
     def arrived(self, answer):
-        number, items = answer
+        number, items, ids = answer
         self.look.setEnabled(True)
         self.look.setText("Look up")
         if number != self.asked:
@@ -274,6 +350,7 @@ class ImportCollection(Dialog):
             return self.say(NO_COLLECTION)
         self.found = items
         self.show_found()
+        self.say(left_out(ids, len(items)))
 
     def say(self, words):
         self.note.set("Alert", words, "warning")
@@ -286,7 +363,9 @@ class ImportCollection(Dialog):
             if widget is not None:
                 widget.deleteLater()
         for item in self.found:
-            self.rows.addWidget(OneLine(item.title, "body"))
+            self.rows.addWidget(label(item.title, "body", wrap=True))
+        words = self.WIDTH - 44 - self.scroll.verticalScrollBar().sizeHint().width()
+        self.scroll.setFixedHeight(min(self.NAMES_HEIGHT, self.rows.totalHeightForWidth(words)))   # as tall as they are
         self.count.setText(f"{plural(len(self.found), 'mod')} to add")
         set_shown(self.count, bool(self.found))
         set_shown(self.scroll, bool(self.found))

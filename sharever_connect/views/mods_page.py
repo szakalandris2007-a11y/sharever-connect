@@ -17,38 +17,40 @@ Builder's buttons): each part replaces one in its own marked block."""
 import logging
 import time
 from collections import deque
+from dataclasses import replace
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QMenu, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import mod_pictures
+from .. import list_changes, list_pictures, matching, mod_pictures
 from ..background import read_later
-from ..components import IconTile, OneLine, Pill, Skeleton, button, confirm, label, set_shown
-from ..mods_api import MAX_MODS, WORLD_INI_MAX, ModEntry, ModList, ModsApi, ModsError
+from ..components import OneLine, Pill, Skeleton, button, confirm, hint, icon, label, set_shown
+from ..mods_api import MAX_MODS, WORLD_INI_MAX, ListPage, ModEntry, ModList, ModsApi, ModsError
 from ..mods_follow import CHECK_MOST, GONE_CODES, FollowCache, world_mods
+from ..pack_keeper import world_loses
 from ..pages import header, page
+from ..popover import PopMenu, refuse
 from ..theme import TabStrip
-from .mods_dialogs import AddToList, CodeDialog, ModDetail, NameDialog, NewListDialog, ShareDialog, UseInWorld
-from .mods_parts import KIND_ICONS, EmptyState, FactsLine, badge, list_line, no_longer_shared, plural
-from .workshop_results import WorkshopResults
+from .mods_dialogs import AddToList, CodeDialog, NameDialog, NewListDialog, ShareDialog, UseInWorld
+from .mods_art import PressCard, RedTile
+from .mods_grid import ModsGrid
+from .mods_parts import (KIND_ICONS, KIND_WORDS, EmptyState, FactsLine, no_longer_shared, plural,
+                         set_tab_words, shelf_badge, shelf_line)
 
 log = logging.getLogger("sharever.mods_page")
 
-SUBTITLE = "Find mods, keep them in lists and share a list with a code."
-TABS = (("browse", "Browse"), ("mine", "My lists"), ("following", "Following"), ("community", "Community"))
-NOT_YET = ("Shared mod lists aren’t on sharever.app yet. Browse works now; lists, codes and following turn on by "
-           "themselves when sharever.app has them.")
-FOLLOW_LINE = "Following never changes a world. A new version waits until the world’s creator applies it."
-LISTS_LINE = "A list is a set of mods in order. A world that uses one keeps its own copy."
-BROWSE_NOTE = "Mods are other people’s code from the Steam Workshop. Connect checks each one arrives intact."
-SEARCH_FIRST = ("Find a mod", "Type a mod’s name above. Its picture, size and subscribers come from the Steam "
-                "Workshop.")
+WHAT = "Extras made by players. Add one to a world, and friends get it when they join."
+TABS = (("browse", "Browse"), ("mine", "My lists"), ("community", "Community"))   # the followed ones: under My lists
+NOT_YET = ("Shared mod lists aren’t on Sharever yet. Browse works now; lists, codes and following turn on by "
+           "themselves when Sharever has them.")
+FOLLOW_HINT = "Following never changes a world. A new version waits until the world’s creator applies it."
+SEARCH_FIRST = ("Find a mod",)   # the field above says how
 EMPTY = {"mine": ("Puzzle", "No lists yet", "Start one here, or add mods from Browse."),
          "following": ("Users", "Not following anything yet", "Type a code from a friend to follow their list.")}
-OFFLINE = ("You are offline", "Connect couldn’t reach sharever.app. The mods on this PC still work.")
-ERRORS = {"network": "Connect couldn’t reach sharever.app. It tries again when you open this tab.",
+OFFLINE = ("You are offline", "Connect couldn’t reach Sharever. The mods on this PC still work.")
+ERRORS = {"network": "Connect couldn’t reach Sharever. It tries again when you open this tab.",
           "unauthorized": "Sign in to your Sharever account to see your lists.",
-          "rate_limited": "sharever.app asked Connect to slow down. Try again in a minute.",
+          "rate_limited": "Sharever asked Connect to slow down. Try again in a minute.",
           "not_found": "That code doesn’t match a list. Check it and try again.",
           "limit_reached": "You have as many lists as an account can keep. Delete one to make room.",
           "conflict": "This list changed meanwhile. Open it again to see the newest version.",
@@ -57,8 +59,36 @@ WORLD_CHANGED = "The world changed meanwhile. Try again."
 OWNER_ONLY = "Only the world’s owner can change its mods and settings."
 TOO_LONG_FOR_WORLD = ("These settings are longer than a world can hold (200,000 characters in each file). Shorten "
                       "them first.")
-PROFILES_ROW = ("Settings and world profiles", "{count}. They are shared and followed the same way.")
-NARROW = 940   # a page narrower than this puts a list card's buttons under its words (board M23)
+NO_MODS_TO_USE = "This list has no mods, so the world keeps its own."
+KEPT_AND_NOTHING = "Nothing changed: the world keeps its mods, and this profile has no settings."
+NOTHING_TO_USE = "There’s nothing in this profile to use: no mods and no settings."
+# What Import takes: (mods_import's source, its words in the menu, their icon)
+IMPORTS = (("collection", "A Steam collection", "Puzzle"), ("files", "A file", "Document"),
+           ("folder", "A folder", "Folder"), ("paste", "Pasted text", "Copy"))
+MORE_ICONS = {"Open": "Puzzle", "Check": "Sparkle", "Rename": "edit", "Duplicate": "Copy", "Save a copy": "Copy",
+              "Share": "share", "Use in a world": "Worlds", "See what changed": "swap", "Remove": "trash",
+              "Delete": "trash", "Unfollow": "Close"}
+LAST = ("Delete", "Unfollow", "Remove")   # under a line of their own
+PARTS = {"mods": "Mod lists", "world": "World profiles", "settings": "Settings profiles"}   # My lists' parts, in order
+HANDFUL = 5    # more lists than this and My lists gets a search field
+FIND_LIST = "Find a list"
+NARROW = 720   # a page narrower than this keeps only More on a list's row: its other buttons are in that menu
+
+
+def world_after(world, full):
+    """``world`` (a worlds/get reply) with the map it has once ``full`` is in: some settings belong to one map."""
+    map_id = full.settings.map_id if full.kind == "world" and full.settings is not None else None
+    return {**(world or {}), **({"mapId": map_id} if map_id else {})}
+
+
+def delete_words(item):
+    """What deleting one of your lists does, for its question (My lists, and the list's own page)."""
+    words = "It’s gone for good. Worlds that use it keep their mods."
+    if item.visibility == "public" or item.hidden is not None:
+        words += " It also goes from Community."
+    if item.followers:
+        words += f" Its {plural(item.followers, 'follower')} see “No longer shared”."
+    return words
 
 
 def unique(entries, held):
@@ -89,9 +119,23 @@ def needs_first(entries, needs, requires):
     return tuple(need for need in pending.values() if need.id not in done) + tuple(placed)
 
 
+def list_names(item, whole=None):
+    """What a list of yours is found by (matching.search): its name, then its mods' names and ids (``whole``: the
+    list with its mods, once read), then its kind and tags."""
+    mods = getattr(whole, "mods", ()) or ()
+    others = tuple(mod.label for mod in mods if mod.label) + tuple(mod.id for mod in mods)
+    words = (KIND_WORDS.get(item.kind, ""), *item.tags, getattr(whole, "description", "") or "")
+    return item.name, others, " ".join(word for word in words if word)
+
+
 def error_text(error):
     code = getattr(error, "code", "")
-    return ERRORS.get(code, "Something went wrong on sharever.app. Try again in a moment.")
+    return ERRORS.get(code, "Something went wrong on Sharever. Try again in a moment.")
+
+
+def same_world(one, other):
+    from .worlds import uuid_key
+    return one == other or bool(uuid_key(one)) and uuid_key(one) == uuid_key(other)
 
 
 def tab_text(words, count):
@@ -115,6 +159,7 @@ class ModsModel(QObject):
         self.gone = set()                # followed list ids sharever.app no longer has (deleted, or not shared)
         self._gone_checked = {}          # list id -> time.monotonic() it was last found gone
         self.lists = {scope: None for scope in ("mine", "following", "community")}
+        list_changes.changes.changed.connect(self.list_changed)   # what a write did, on whichever page it was pressed
         self.errors = {}
         self.error_codes = {}
         self.loading = set()
@@ -154,6 +199,10 @@ class ModsModel(QObject):
     def count(self, scope):
         return len(self.lists[scope].lists) if self.lists.get(scope) is not None else 0
 
+    def list_count(self):
+        """How many lists My lists shows as yours: all of them, whatever is in them."""
+        return self.count("mine")
+
     def changed_count(self):
         page = self.lists.get("following")
         return sum(1 for item in page.lists if item.changed) if page is not None else 0
@@ -188,7 +237,10 @@ class ModsModel(QObject):
             else:
                 found.pop(world_id, None)   # linked to another list (or none) since
         names = self.world_names() if found else {}
-        return [(world_id, names.get(world_id), revision, mode) for world_id, (revision, mode) in found.items()]
+        from ..social_qt import is_gone
+        social = getattr(self.ctx, "social", None)
+        return [(world_id, names.get(world_id), revision, mode) for world_id, (revision, mode) in found.items()
+                if not is_gone(social, world_id)]   # deleted, or left
 
     def remember_link(self, world_id, list_id, link=None, revision=None, sync=None):
         """A world was linked to a list from here (worlds/modlist answered ``link``)."""
@@ -279,6 +331,18 @@ class ModsModel(QObject):
         """Your lists known to hold ``mod_id`` (from lists read on this screen)."""
         return [item for item in self.known.values() if item.mine and any(e.id == mod_id for e in item.mods)]
 
+    def list_changed(self, list_id, now):
+        """One of your lists was saved, published, unpublished, shared or deleted (list_changes)."""
+        page = self.lists.get("mine")
+        if now is None:
+            self.known.pop(list_id, None)   # Browse's "In 2 of your lists" stops counting it at once
+        if page is None:
+            return
+        lists = list_changes.apply(page.lists, list_id, now, new=True)
+        if lists != page.lists:
+            self.lists["mine"] = replace(page, lists=lists)
+            self.changed.emit()
+
     def load(self, scope):
         api = self.api
         if api is None or not self.live or scope in self.loading:
@@ -286,11 +350,13 @@ class ModsModel(QObject):
         self.loading.add(scope)
         self.changed.emit()
         cache = self.cache
-        known, read_disk = cache.ids(), not cache.loaded
+        known, read_disk, started = cache.ids(), not cache.loaded, list_changes.changes.serial
 
         def work():
             try:
                 page = api.lists(scope)
+                if scope == "mine":
+                    page = self.whole_page(api, page)
                 # Following: the followed lists this PC kept, for the gone check after page 1 is shown
                 stored = cache.read() if scope == "following" and read_disk else None
             except ModsError as error:
@@ -304,6 +370,8 @@ class ModsModel(QObject):
             scope, page, error, stored = answer
             self.loading.discard(scope)
             if error is None:
+                if scope == "mine":
+                    page = replace(page, lists=list_changes.catch_up(page.lists, started, new=True))
                 self.lists[scope] = page
                 self.errors.pop(scope, None)
                 self.error_codes.pop(scope, None)
@@ -326,6 +394,25 @@ class ModsModel(QObject):
 
         read_later(self, f"modlists {scope}", work, done)
         return True
+
+    MINE_PAGES_MOST = 5     # an account keeps at most 50 lists, 24 to a page
+
+    @classmethod
+    def whole_page(cls, api, page):
+        """Your lists with their later pages (worker): a list the page never read can't be opened or found. A
+        later page that fails leaves the ones before it."""
+        lists, number = list(page.lists), page.next_page
+        for _ in range(cls.MINE_PAGES_MOST - 1):
+            if number is None:
+                break
+            try:
+                more = api.lists("mine", page=number)
+            except ModsError as error:
+                log.info("A later page of your lists couldn't be read: %s", error.code)
+                break
+            lists += [item for item in more.lists if item.id not in {held.id for held in lists}]
+            number = more.next_page
+        return ListPage(tuple(lists), number)
 
     GONE_RECHECK_S = 3600   # a list known gone is asked about again at most once an hour
     FOLLOW_PAGES_MOST = 10  # Following's later pages read before a list counts as missing from it
@@ -391,9 +478,11 @@ class ModsModel(QObject):
         read_later(self, "followed gone", work, done)
 
     def keep_followed(self):
-        """Write the kept followed lists to disk, off the UI thread."""
-        cache, docs = self.cache, dict(self.cache.docs)
-        read_later(self, "followed lists", lambda: cache.write(docs), lambda _done: None)
+        """Write the kept followed lists to disk, off the UI thread. While the ones on disk weren't read yet (What
+        changed on a world's page) they stay: the copy of a list its owner deleted is nowhere else."""
+        cache, docs, whole = self.cache, dict(self.cache.docs), self.cache.loaded
+        read_later(self, "followed lists", lambda: cache.write(docs if whole else {**cache.read(), **docs}),
+                   lambda _done: None)
 
     def gone_items(self):
         """The followed lists that aren't shared any more, as kept on this PC (gone, read only)."""
@@ -515,7 +604,7 @@ class ModsModel(QObject):
 
     def delete(self, item, then=None):
         def done(_result=None):
-            self.known.pop(item.id, None)   # Browse's "In 2 of your lists" stops counting it at once
+            self.known.pop(item.id, None)
             self.changed.emit()
             self.reload(("mine",), then)
 
@@ -621,7 +710,8 @@ class ModsModel(QObject):
         return self.act("publish", publish, lambda now: (self.reload(("mine",)), then(now)), on_error=on_error)
 
     def unpublish(self, full, then, on_error=None):
-        """Take your list out of Community (modlists/unpublish), then read it again."""
+        """Take your list out of Community (modlists/unpublish), then read it again. ``on_error`` hears not_found
+        when the list doesn't exist any more: it is out of every page's lists already."""
         def unpublish(api):
             answer = api.unpublish(full.id)
             return answer if answer is not None else api.get(full.id)
@@ -657,19 +747,23 @@ class ModsModel(QObject):
         call = getattr(getattr(self.ctx, "social", None), "call", None)
         return call if callable(call) else None
 
-    def use_in_world(self, world_id, full, sync, then, on_error, retried=False):
+    def use_in_world(self, world_id, full, sync, then, on_error, retried=False, ask=None):
         """The world's mods become the list's (worlds/get, then worlds/update at that revision), then the world
-        is linked to the list (worlds/modlist, ``sync`` follow or pinned). ``on_error(words)``."""
+        is linked to the list (worlds/modlist, ``sync`` follow or pinned). ``on_error(words)``. ``ask({id: name})``
+        says yes or no when the world would lose mods; after a no nothing changes and ``on_error("")`` is called."""
         call = self.world_call()
         if call is None:
             on_error(ERRORS["network"])
             return False
         mods = world_mods(full)   # each with a label: the site refuses a mod without one
+        if not mods:   # never an empty list into a world: that would take all its mods
+            on_error(NO_MODS_TO_USE)
+            return False
 
         def updated(reply, error, code=None):
             if error:
                 if code == "stale_revision" and not retried:
-                    self.use_in_world(world_id, full, sync, then, on_error, retried=True)
+                    self.use_in_world(world_id, full, sync, then, on_error, retried=True, ask=ask)
                 else:
                     on_error(WORLD_CHANGED if code == "stale_revision" else error)
                 return
@@ -681,6 +775,13 @@ class ModsModel(QObject):
             revision = reply.get("revision") if isinstance(reply, dict) else None
             if error or not isinstance(revision, int) or isinstance(revision, bool):
                 on_error(error or "Connect couldn’t read the world. Try again.")
+                return
+            if not isinstance(reply.get("mods"), list):   # what it would lose isn't known: nothing is written
+                on_error("Connect couldn’t read the world’s mods. Try again.")
+                return
+            goes = world_loses(reply.get("mods"), full.mods) if callable(ask) else {}
+            if goes and not ask(goes):
+                on_error("")
                 return
             if not call("worlds/update", {"worldId": world_id, "expectedRevision": revision, "mods": mods}, updated,
                         "set this world’s mods"):
@@ -713,11 +814,16 @@ class ModsModel(QObject):
             return False
         return True
 
-    def use_profile_in_world(self, world_id, full, revision, then, on_error, sync="follow", map_change=False):
-        """A settings or world profile in a world, after its preview (read at ``revision``): the world's INI lines
-        become the profile's (worlds/update iniOverrides and gameIniOverrides at that revision; a world changed
-        meanwhile is never written over, the preview is read again). A world profile also sets the world's mods
-        (and its map when ``map_change``), then links the world to it (worlds/modlist)."""
+    def use_profile_in_world(self, world_id, full, revision, then, on_error, sync="follow", map_change=False,
+                             keep_mods=False, take_out=(), world=None, applied=lambda: None):
+        """A settings or world profile in a world, after its preview (``world``: the reply it showed, read at
+        ``revision``): ARK's ordinary settings go in as the world's own settings, the profile's other lines become
+        the world's (profile_in_world.plan; one worlds/update at that revision; a world changed meanwhile is never
+        written over, the preview is read again). A file the profile has no other lines for stays as the world has
+        it, unless the player chose to take the world's lines out (``take_out``: its names). A world
+        profile also sets the world's mods (and its map when ``map_change``), then links the world to it
+        (worlds/modlist); one without mods, or with ``keep_mods``, leaves the world's mods and its link alone.
+        ``applied()``: the world has it, whatever comes of the link."""
         call = self.world_call()
         settings = full.settings
         if call is None or settings is None:
@@ -736,16 +842,29 @@ class ModsModel(QObject):
             log.info("A profile was refused before it reached a world: %s", problem[1])
             on_error(world_refusal(problem))
             return False
-        body = {"worldId": world_id, "expectedRevision": revision, "iniOverrides": ini, "gameIniOverrides": game}
-        if full.kind == "world":
+        from ..profile_in_world import plan
+        found = plan(ini, game, world_after(world, full), take_out)
+        if any(len(text) > WORLD_INI_MAX for text in found.texts.values()):   # with the world's lines that stay
+            on_error(TOO_LONG_FOR_WORLD)
+            return False
+        body = {"worldId": world_id, "expectedRevision": revision, **found.texts}
+        if found.settings:
+            body["settings"] = found.settings
+        sets_mods = full.kind == "world" and bool(full.mods) and not keep_mods
+        if sets_mods:
             body["mods"] = world_mods(full)
-            if map_change and settings.map_id:
-                body["mapId"] = settings.map_id
+        if full.kind == "world" and map_change and settings.map_id:
+            body["mapId"] = settings.map_id
+        if len(body) == 2:
+            on_error(KEPT_AND_NOTHING if keep_mods else NOTHING_TO_USE)
+            return False
 
         def updated(_reply, error, code=None):
             if error:
                 on_error(WORLD_CHANGED if code == "stale_revision" else error)
-            elif full.kind == "world":
+                return
+            applied()
+            if sets_mods:
                 self.act("link", lambda api: api.link_world(world_id, full.id, revision=full.revision, sync=sync),
                          lambda link: (self.remember_link(world_id, full.id, link, full.revision, sync), then(link)),
                          on_error=lambda failure: on_error(error_text(failure)))
@@ -771,7 +890,7 @@ def community_panel(view):
 def list_tools(view):
     """Extra buttons on a list's screen after its own, as factories (list screen) -> widget (board M04): Publish
     (or Unpublish) through Community's own flow, and Check list, which opens Mod Doctor for the list as shown."""
-    return [publish_tool, check_tool]
+    return [publish_tool, check_tool, report_tool]
 
 
 def tool_button(words, action, kind, glyph, name=None):
@@ -781,6 +900,19 @@ def tool_button(words, action, kind, glyph, name=None):
     return control
 
 
+def in_community(screen):
+    """The Community tab, for somebody else's list that is in it; else None."""
+    full = screen.full
+    if full is None or full.mine or full.visibility != "public" or no_longer_shared(full):
+        return None
+    return getattr(screen.view, "community", None)
+
+
+def report_tool(screen):
+    community = in_community(screen)
+    return tool_button("Report", lambda: community.report(screen.full), "secondary", "Flag") if community else None
+
+
 def publish_tool(screen):
     """Publish (your list, not in Community yet) or Unpublish (in it): the Community tab's own dialogs."""
     full, view = screen.full, screen.view
@@ -788,13 +920,14 @@ def publish_tool(screen):
     if full is None or not full.mine or full.hidden is not None or community is None:
         return None
     if full.visibility == "public":
-        return tool_button("Unpublish", lambda: community.unpublish(full, then=screen.load), "secondary", "Upload")
+        return tool_button("Unpublish", lambda: community.unpublish(full, then=screen.read_again), "secondary",
+                           "Upload")
     if full.kind != "settings" and not full.mods:
         return None
 
     def publish():
         from .mods_community import PublishDialog
-        PublishDialog(screen.window(), community.model, view.toast, item=full, after=screen.load).exec()
+        PublishDialog(screen.window(), community.model, view.toast, item=full, after=screen.read_again).exec()
     return tool_button("Publish", publish, "secondary", "Upload")
 
 
@@ -812,7 +945,8 @@ def check_tool(screen):
         from dataclasses import replace
         from .mods_doctor import DoctorPanel, ListSubject
         shown = replace(screen.full, mods=tuple(screen.draft))
-        ai.show(DoctorPanel(ListSubject(api, shown, screen=screen, back=ai.close), api, ai.toast), screen.full.name)
+        ai.show(DoctorPanel(ListSubject(api, shown, screen=screen, back=ai.close, saved=screen.doctor_saved), api,
+                            ai.toast), screen.full.name)
     return tool_button("Check list", check, "secondary", "Sparkle")
 
 
@@ -829,34 +963,35 @@ def mod_detail_extras(view):
 
 
 # The page ---------------------------------------------------------------------------------------------------
-class ListCard(QFrame):
-    """One list: its kind's tile, name and badge, the line under it, and its actions on the right (under it in a
-    small window). A press on the card opens the list; "More" holds the rarer actions."""
+class ListCard(PressCard):
+    """One list as one row: its red tile, its name, one line of facts, Use in a world and More. A press on it
+    opens the list. A pill only when there is something to say: it is shared, or a followed one changed."""
 
-    def __init__(self, item, actions, more=(), open_=None, used=()):
+    def __init__(self, item, actions, more=(), open_=None, used=(), api=None):
         super().__init__()
         self.item = item
         self.used = tuple(used)
         self.open_ = open_
+        self.narrow = False
+        self.first_actions = [(words, action) for words, action, _kind, _icon in actions]
         self.more_actions = list(more)
-        self.setObjectName("card")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        if open_ is not None:
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.flow = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
-        self.flow.setContentsMargins(20, 16, 20, 16)
-        self.flow.setSpacing(14)
-        head = QHBoxLayout()
-        head.setSpacing(14)
-        head.addWidget(IconTile(KIND_ICONS.get(item.kind, "Puzzle"), 44), 0, Qt.AlignmentFlag.AlignVCenter)
+        if open_ is None:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 13, 16, 13)
+        row.setSpacing(14)
+        self.picture = RedTile(KIND_ICONS.get(item.kind, "Puzzle"))
+        list_pictures.shared().want(self.picture, api, item)
+        row.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignVCenter)
         words = QVBoxLayout()
-        words.setSpacing(2)
+        words.setSpacing(3)
+        words.addStretch(1)
         top = QHBoxLayout()
         top.setSpacing(10)
         self.name = OneLine(item.name, "row-title")
         self.name.setProperty("elides", True)   # a list's name: the whole of it on hover
         top.addWidget(self.name)
-        text, tone = badge(item)
+        text, tone = shelf_badge(item)
         self.badge = Pill(text, tone)
         # Its one short word whole, always: squeezed beside a long name it was a dot with no word (22 Dec)
         self.badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -864,98 +999,57 @@ class ListCard(QFrame):
         top.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addStretch(1)
         words.addLayout(top)
-        # Its facts wrap onto a second line rather than end in "revis…" beside the buttons (22 Dec)
-        self.line = FactsLine(list_line(item, used=self.used))   # a separator never ends a line (22 Dec)
+        self.line = FactsLine(shelf_line(item, self.used))   # a separator never ends a line (22 Dec)
         words.addWidget(self.line)
-        head.addLayout(words, 1)
-        self.flow.addLayout(head, 1)
-        self.actions = QHBoxLayout()
-        self.actions.setSpacing(8)
+        words.addStretch(1)
+        row.addLayout(words, 1)
         self.buttons = {}
         for words_, action, kind, icon_name in actions:
             control = button(words_, action, kind, icon_name)
             control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             control.setAccessibleName(f"{words_}: {item.name}")
             self.buttons[words_] = control
-            self.actions.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-        if self.more_actions:
-            more_button = button("More", self.show_more, "ghost", "More")
-            more_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            more_button.setAccessibleName(f"More for {item.name}")
-            self.buttons["More"] = more_button
-            self.actions.addWidget(more_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.flow.addLayout(self.actions)
-        self.setAccessibleName(f"{item.name}, {list_line(item, used=self.used)}")
+            row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.more_button = button("More", self.show_more, "ghost", "More")
+        self.more_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.more_button.setAccessibleName(f"More for {item.name}")
+        set_shown(self.more_button, bool(self.more_actions))
+        self.buttons["More"] = self.more_button
+        row.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.setAccessibleName(f"{item.name}, {self.line.text()}")
+
+    def in_menu(self):
+        """What More holds: the rarer actions, and in a small window the row's own as well."""
+        return (self.first_actions if self.narrow else []) + self.more_actions
 
     def show_more(self):
-        menu = QMenu(self)
-        for words, action in self.more_actions:
-            menu.addAction(words, action)
-        control = self.buttons["More"]
-        menu.exec(control.mapToGlobal(control.rect().bottomLeft()))
+        menu = self.menu = PopMenu(self.more_button, name="listCardMore")
+        for words, action in self.in_menu():
+            if words in LAST and not menu.isEmpty():
+                menu.addSeparator()
+            menu.addAction(icon(MORE_ICONS.get(words, "Info"), "secondary", 16), words, action)
+        menu.open(align="right")
 
     def more(self, words):
         """Run a "More" action by its words (what a pick in the menu does)."""
-        for name, action in self.more_actions:
+        for name, action in self.in_menu():
             if name == words:
                 action()
                 return True
         return False
 
     def set_narrow(self, narrow):
-        """A small window: the buttons go under the words (board M23)."""
-        direction = QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
-        if self.flow.direction() != direction:
-            self.flow.setDirection(direction)
-            self.actions.setAlignment(Qt.AlignmentFlag.AlignLeft if narrow else Qt.AlignmentFlag.AlignRight)
-            self.updateGeometry()
+        """A small window: the words get the room, and the row's buttons are in More."""
+        if narrow != self.narrow:
+            self.narrow = narrow
+            for words, _action in self.first_actions:
+                set_shown(self.buttons[words], not narrow)
+            set_shown(self.more_button, bool(self.in_menu()))
 
     def mousePressEvent(self, event):   # noqa: N802
         if self.open_ is not None and event.button() == Qt.MouseButton.LeftButton:
             event.accept()
             self.open_(self.item)
-            return
-        super().mousePressEvent(event)
-
-
-class ProfilesRow(QFrame):
-    """My lists' row for settings and world profiles (board M03): a press shows them under it, another hides them."""
-
-    def __init__(self, toggle):
-        super().__init__()
-        self.toggle = toggle
-        self.open = False
-        self.setObjectName("card")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(20, 14, 20, 14)
-        row.setSpacing(14)
-        row.addWidget(IconTile(KIND_ICONS["settings"], 44), 0, Qt.AlignmentFlag.AlignVCenter)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        self.title = OneLine(PROFILES_ROW[0], "row-title")
-        self.line = OneLine("", "small")
-        words.addWidget(self.title)
-        words.addWidget(self.line)
-        row.addLayout(words, 1)
-        self.button = button("Show", lambda checked=False: self.toggle(), "ghost", "Expand")
-        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        row.addWidget(self.button, 0, Qt.AlignmentFlag.AlignVCenter)
-
-    def set(self, count, open_):
-        self.open = open_
-        self.line.setText(PROFILES_ROW[1].format(count=plural(count, "profile")))
-        self.button.setText("Hide" if open_ else "Show")
-        from ..components import icon
-        self.button.setIcon(icon("Collapse" if open_ else "Expand", "secondary", 16))
-        self.button.setAccessibleName(f"{'Hide' if open_ else 'Show'} settings and world profiles")
-        self.setAccessibleName(f"{PROFILES_ROW[0]}, {self.line.text()}")
-
-    def mousePressEvent(self, event):   # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
-            event.accept()
-            self.toggle()
             return
         super().mousePressEvent(event)
 
@@ -968,14 +1062,13 @@ class ModsView(QWidget):
         self.ctx = ctx
         self.tab = "browse"
         self.model = model or ModsModel(ctx)
-        self.model.changed.connect(self.render)
+        self.model.changed.connect(self.redraw)
         # A method, not a lambda: the model's connection to a lambda that holds this page kept the page (and its
         # window) alive after it was deleted.
         self.model.failed.connect(self.model_failed)
         self.pictures = mod_pictures.shared()
         self.screen = None   # an open list's ListScreen
         self.sheet = None    # a mod's details sheet (views/mod_sheet.py) while it is open
-        self.profiles_open = False   # My lists: the settings and world profiles shown under their row
         widget, layout = page(roomy=True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -984,26 +1077,39 @@ class ModsView(QWidget):
         home = QVBoxLayout(self.home)
         home.setContentsMargins(0, 0, 0, 0)
         home.setSpacing(22)
-        self.heading, self.summary, actions = header(home, "Mods", SUBTITLE)
-        self.enter_code = button("Enter a code", self.open_code, "secondary", "Link")
-        self.enter_code.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        # build26: Import takes a ZIP, a folder, INI files or a Steam Collection, from any tab (views/mods_import)
-        self.import_any = button("Import", self.open_import_any, "secondary", "Download")
+        self.heading, self.summary, actions = header(home, "Mods")
+        from .friends import beside
+        beside(self.heading, hint(WHAT))   # the same place as on Friends
+        # One Import for everything that comes from elsewhere: a Steam collection, a file, a folder, text, a code
+        self.import_any = button("Import", self.open_import_menu, "secondary", "Link")
         self.import_any.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.import_any.setAccessibleName("Import a ZIP, a folder, INI files or a Steam Collection")
         actions.addWidget(self.import_any)
-        actions.addWidget(self.enter_code)
+        self.import_menu = None
+        from .mods_interrupted import InterruptedCard
+        self.interrupted = InterruptedCard(ctx, self.home, running=True)   # a server's mod download, running, paused or cut off
+        home.addWidget(self.interrupted)
         self.tabs = TabStrip()
         for key, words in TABS:
             self.tabs.add(key, words, lambda k=key: self.show_tab(k))
-        home.addWidget(self.tabs, 0, Qt.AlignmentFlag.AlignLeft)
+        strip = QHBoxLayout()
+        strip.setSpacing(12)
+        strip.addWidget(self.tabs)
+        strip.addStretch(1)
+        self.new_list = button("New list", self.start_list, "primary", "Plus")
+        self.new_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.new_list.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        keep = self.new_list.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)   # the tabs' line is as high on every tab
+        self.new_list.setSizePolicy(keep)
+        self.new_list.hide()
+        strip.addWidget(self.new_list, 0, Qt.AlignmentFlag.AlignVCenter)
+        home.addLayout(strip)
         self.tabs.select("browse", animate=False)
         self.panels = {"browse": self.build_browse()}
         home.addWidget(self.panels["browse"])
-        self.states, self.skeletons, self.lists, self.heads = {}, {}, {}, {}
-        for scope in ("mine", "following"):
-            self.panels[scope] = self.build_scope(scope)
-            home.addWidget(self.panels[scope])
+        self.states, self.skeletons, self.lists = {}, {}, {}
+        self.panels["mine"] = self.build_mine()
+        home.addWidget(self.panels["mine"])
         # Mods part C hook: the Community tab's content comes from community_panel (views/mods_community.py).
         self.panels["community"] = community_panel(self)
         home.addWidget(self.panels["community"])
@@ -1015,35 +1121,27 @@ class ModsView(QWidget):
         layout.addLayout(self.detail)
         layout.addStretch()
         self.cards = {scope: [] for scope in self.lists}
+        self.part_heads = {scope: [] for scope in self.lists}
         self.signatures = {}
         # Mods part B hook: Mod Doctor (a Check on each list) and Build a pack (views/mods_builder.py)
         from .mods_builder import AiScreens
         self.ai = AiScreens(self, actions)
-        # 22 Dec (board M01): Build a pack is Browse's main button beside the search, not a second one up top
-        self.ai.build_button.hide()
-        self.model.changed.connect(self.sync_browse_buttons)
+        actions.addWidget(self.ai.build_button)   # after Import
         mods_here = getattr(ctx, "client_mods", None)
         if mods_here is not None and hasattr(mods_here, "changed"):
-            mods_here.changed.connect(lambda: self.tab == "browse" and self.search.refresh_added())
-        self.sync_browse_buttons()
-        self.render()
+            mods_here.changed.connect(self.show_worlds)
+        self.redraw()
 
     def build_browse(self):
         browse = QWidget()
         box = QVBoxLayout(browse)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(14)
-        # 22 Dec: Browse lists mods at once (sort tabs, filters, pages loading as you scroll); see workshop_results
-        self.search = WorkshopResults(self.in_a_list, add_words="Add to list", details_words="Details", browse=True,
-                                      in_lists=self.lists_words, on_world=self.add_to_world,
-                                      installed=self.installed_here, lists_loading=self.lists_loading)
-        self.search.add.connect(self.add_mod)
+        self.added_now = {}     # world id -> mod ids added here, until that world's own list says so
+        self.world_mods = {}    # mod id -> the names of your worlds that have it
+        self.search = ModsGrid(self.worlds_with)
+        self.search.add.connect(self.add_anywhere)
         self.search.opened.connect(self.open_mod)
-        self.import_button = button("Import a Steam Collection", self.import_collection, "secondary", "Download")
-        self.build_button = button("Build a pack · Beta", lambda: self.ai.open_builder(), "primary", "Sparkle")
-        for control in (self.import_button, self.build_button):
-            control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.search.add_beside(control)
         self.browse_row = QHBoxLayout()
         self.browse_row.setSpacing(10)
         for widget in browse_tools(self):   # Mods part B hook point
@@ -1055,38 +1153,44 @@ class ModsView(QWidget):
         box.addWidget(self.intro)
         self.search.field.textChanged.connect(lambda _text: self.show_intro())
         self.search.browsing.connect(lambda _on: self.show_intro())
-        note = QHBoxLayout()
-        note.setSpacing(8)
-        glyph = label("", "small")
-        from ..components import icon
-        glyph.setPixmap(icon("Info", "secondary", 14).pixmap(14, 14))
-        note.addWidget(glyph)
-        note.addWidget(label(BROWSE_NOTE, "small", wrap=True), 1)
-        box.addLayout(note)
+        box.addStretch(1)   # a tall window's room goes under it all, not between the search and its card
         return browse
 
-    def build_scope(self, scope):
+    def build_mine(self):
+        """My lists: mod lists, world profiles and settings profiles, each its own part when there are any (the
+        ones a world uses first), then the lists you follow. Nothing here folds."""
         panel = QWidget()
         column = QVBoxLayout(panel)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(12)
+        self.list_filter = QLineEdit()   # only once there are more than a handful (render_scope)
+        self.list_filter.setPlaceholderText(FIND_LIST)
+        self.list_filter.setAccessibleName(FIND_LIST)
+        self.list_filter.setClearButtonEnabled(True)
+        self.list_filter.setMaxLength(80)
+        self.list_filter.addAction(icon("Search", "secondary", 16), QLineEdit.ActionPosition.LeadingPosition)
+        self.list_filter.textChanged.connect(lambda _text: self.redraw())
+        self.list_filter.hide()
+        column.addWidget(self.list_filter)
+        self.build_scope("mine", column)
+        self.follow_part = QWidget()
+        under = QVBoxLayout(self.follow_part)
+        under.setContentsMargins(0, 18, 0, 0)
+        under.setSpacing(12)
         head = QHBoxLayout()
-        head.setSpacing(10)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        title = label("", "section")
-        words.addWidget(title)
-        words.addWidget(label(LISTS_LINE if scope == "mine" else FOLLOW_LINE, "small", wrap=True))
-        head.addLayout(words, 1)
-        if scope == "mine":
-            self.import_list = button("Import", self.open_import, "secondary", "Download")
-            self.import_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            head.addWidget(self.import_list, 0, Qt.AlignmentFlag.AlignBottom)
-            self.new_list = button("New list", self.start_list, "primary", "Plus")
-            self.new_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            head.addWidget(self.new_list, 0, Qt.AlignmentFlag.AlignBottom)
-        column.addLayout(head)
-        self.heads[scope] = title
+        head.setSpacing(8)
+        self.follow_head = label("Following", "section")
+        head.addWidget(self.follow_head)
+        head.addWidget(hint(FOLLOW_HINT), 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch(1)
+        under.addLayout(head)
+        self.build_scope("following", under)
+        self.follow_part.hide()
+        column.addWidget(self.follow_part)
+        return panel
+
+    def build_scope(self, scope, column):
+        """The rows of one kind of list, and what stands in their place while there are none."""
         skeleton = Skeleton(3, "Loading lists")
         skeleton.hide()
         column.addWidget(skeleton)
@@ -1096,16 +1200,7 @@ class ModsView(QWidget):
         holder = QVBoxLayout()
         holder.setSpacing(10)
         column.addLayout(holder)
-        if scope == "mine":
-            # Board M03: settings and world profiles sit behind one row under the mod lists
-            self.profiles_row = ProfilesRow(self.toggle_profiles)
-            self.profiles_row.hide()
-            column.addWidget(self.profiles_row)
-            self.profile_holder = QVBoxLayout()
-            self.profile_holder.setSpacing(10)
-            column.addLayout(self.profile_holder)
         self.states[scope], self.skeletons[scope], self.lists[scope] = state, skeleton, holder
-        return panel
 
     def model_failed(self, words):
         self.toast("Couldn’t do that", words)
@@ -1124,16 +1219,18 @@ class ModsView(QWidget):
 
     # Tabs -------------------------------------------------------------------------------------------------
     def show_tab(self, key):
-        if self.screen is not None and not self.close_list():
+        key = "mine" if key == "following" else key   # the followed lists stand under yours
+        if self.screen is not None and not self.close_list(lambda: self.show_tab(key)):
             self.tabs.select(self.tab)
             return
         if key == "browse" and self.tab != "browse":
             self.model.browse_opened()
         self.tab = key
         self.tabs.select(key)
-        if key in ("mine", "following") and (self.model.lists.get(key) is None or key in self.model.errors):
-            self.model.load(key)
-        self.render()
+        for scope in ("mine", "following") if key == "mine" else ():
+            if self.model.lists.get(scope) is None or scope in self.model.errors:
+                self.model.load(scope)
+        self.redraw()
 
     def refresh(self):
         """The page is opening: read the open tab's lists, and Following for its count and dot."""
@@ -1145,7 +1242,7 @@ class ModsView(QWidget):
         self.model.load("following")
         if self.tab == "mine" or self.model.lists.get("mine") is None:
             self.model.load("mine")
-        self.render()
+        self.redraw()
 
     def back_one(self):
         """The mouse's back button: a mod's details sheet closes first, then an open list."""
@@ -1155,96 +1252,82 @@ class ModsView(QWidget):
 
     def set_tab_text(self, key, text, dot=False):
         """A tab's words, and (``dot``) the app's small red dot after them: a followed list changed."""
-        tab = self.tabs.tabs[key]
-        if tab.text() == text and bool(getattr(tab, "dot", None) and not tab.dot.isHidden()) == dot:
-            return
-        from PySide6.QtGui import QFont, QFontMetricsF
-        bold = QFont(tab.font())
-        bold.setWeight(QFont.Weight.DemiBold)   # the chosen tab is 600: room for it (as on Friends)
-        tab.setText(text)
-        if dot and getattr(tab, "dot", None) is None:
-            from ..components import Dot
-            row = QHBoxLayout(tab)
-            row.setContentsMargins(0, 0, 10, 0)
-            row.addStretch()
-            tab.dot = Dot("accent", 7)
-            row.addWidget(tab.dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        if getattr(tab, "dot", None) is not None:
-            set_shown(tab.dot, dot)
-        room = 16 if dot else 0   # the dot sits in the tab's right padding, after the centred words
-        tab.setMinimumWidth(round(QFontMetricsF(bold).horizontalAdvance(text)) + 2 * 14 + 2 + room)
-        self.tabs.follow()
+        set_tab_words(self.tabs, key, text, dot)
 
-    def render(self):
+    def redraw(self):
         model = self.model
-        self.enter_code.setEnabled(model.live)
-        self.set_tab_text("mine", tab_text("My lists", model.count("mine")))
-        following = tab_text("Following", model.count("following"))
-        self.set_tab_text("following", following, dot=bool(model.changed_count()))
-        self.tabs.tabs["following"].setAccessibleName(
-            following + (f", {model.changed_count()} changed" if model.changed_count() else ""))
+        mine, changed = tab_text("My lists", model.list_count()), model.changed_count()
+        self.set_tab_text("mine", mine, dot=bool(changed))
+        self.tabs.tabs["mine"].setAccessibleName(mine + (f", {changed} you follow changed" if changed else ""))
         set_shown(self.home, self.screen is None)
+        set_shown(self.new_list, self.tab == "mine" and model.live)
         if self.tab == "browse":
-            model.read_members()          # your lists' mods, for the cards' "In <list>" (once per revision)
-            self.search.refresh_added()   # "In My mods" on the cards follows the lists read meanwhile
+            model.read_members()   # your lists' mods, for a mod's own sheet (once per revision)
+            self.show_worlds()
         for key, panel in self.panels.items():
             set_shown(panel, key == self.tab)
-        if self.tab in ("mine", "following"):
-            self.render_scope(self.tab)
+        if self.tab == "mine":
+            self.render_scope("mine")
+            self.render_scope("following")
 
     def render_scope(self, scope):
         model = self.model
         page_ = model.lists.get(scope)
         count = len(page_.lists) if page_ is not None and model.live else 0
-        self.heads[scope].setText((plural(count, "list") if scope == "mine" else
-                                   f"Following {plural(count, 'list')}") if count else
-                                  ("Your lists" if scope == "mine" else "Lists you follow"))
         if scope == "mine":
-            set_shown(self.new_list, model.live)
-            set_shown(self.import_list, model.live)
+            many = count > HANDFUL
+            if not many and self.list_filter.text():
+                self.list_filter.clear()   # gone with its field: nothing stays filtered out of sight (redraws)
+            set_shown(self.list_filter, many)
+        typed = self.list_filter.text() if scope == "mine" else ""
+        found = matching.search(page_.lists, typed, lambda item: list_names(item, model.known.get(item.id))) \
+            if count and typed.strip() else None
         state = self.state_for(scope)
+        if state is None and found is not None and not found:
+            state = ("Search", f"No list of yours matches “{typed.strip()}”",
+                     "Try a list’s name, or a mod that is in it.",
+                     (("Clear the search", self.list_filter.clear, "secondary", "Close"),))
         loading = state == "loading"
         set_shown(self.skeletons[scope], loading)
         set_shown(self.states[scope], state is not None and not loading)
         if state is not None and not loading:
             self.states[scope].set(*state)
         items = page_.lists if page_ is not None and model.live else ()
+        used = {item.id: tuple(model.worlds_using(item.id)) for item in items} if scope == "mine" else {}
+        items = tuple(sorted(items, key=lambda item: not used.get(item.id)))   # a world uses it: first; else as saved
+        if found is not None:
+            items = tuple(found)   # the best match first
         if scope == "following" and model.live:
             items = items + model.gone_items()
-        profiles = ()
-        if scope == "mine":
-            # Profiles go behind their row when there are mod lists too; alone, they show as they are
-            lists_ = tuple(item for item in items if item.kind == "mods")
-            profiles = tuple(item for item in items if item.kind != "mods")
-            grouped = bool(lists_ and profiles)
-            set_shown(self.profiles_row, grouped)
-            if grouped:
-                self.profiles_row.set(len(profiles), self.profiles_open)
-                items = lists_ + (profiles if self.profiles_open else ())
-            profiles = profiles if grouped and self.profiles_open else ()
-        used = {item.id: tuple(model.worlds_using(item.id)) for item in items} if scope == "mine" else {}
+        if scope == "following":
+            # Shown once there is one. An error or a load says so only in place of lists that were there: the page
+            # has its own state above
+            set_shown(self.follow_part, bool(items))
+            self.follow_head.setText(f"Following · {len(items)}" if items else "Following")
         signature = (items, tuple(model.cache.whole(item.id) is not None for item in items if item.gone),
-                     tuple(sorted(used.items())))
+                     tuple(sorted(used.items())), found is not None)
         if self.signatures.get(scope) == signature:
             return
         self.signatures[scope] = signature
-        for old in self.cards[scope]:
+        for old in (*self.cards[scope], *self.part_heads[scope]):
             self.lists[scope].removeWidget(old)
-            if scope == "mine":
-                self.profile_holder.removeWidget(old)
             old.hide()
             old.deleteLater()
         self.cards[scope] = [ListCard(item, self.actions_for(scope, item), self.more_for(scope, item),
-                                      None if item.gone else self.open_list, used=used.get(item.id, ()))
+                                      None if item.gone else self.open_list, used=used.get(item.id, ()), api=self.model.api)
                              for item in items]
-        for widget in self.cards[scope]:
-            widget.set_narrow(self.width() < NARROW)
-            holder = self.profile_holder if scope == "mine" and widget.item in profiles else self.lists[scope]
-            holder.addWidget(widget)
-
-    def toggle_profiles(self):
-        self.profiles_open = not self.profiles_open
-        self.render()
+        self.part_heads[scope] = []
+        parts = PARTS if scope == "mine" and found is None else (None,)   # words typed: the best match first, no parts
+        for kind in parts:
+            part = [card for card in self.cards[scope] if kind in (None, card.item.kind)]
+            if part and kind is not None:
+                head = label(f"{PARTS[kind]} · {len(part)}", "section")
+                head.setContentsMargins(0, 14 if self.part_heads[scope] else 0, 0, 0)
+                self.part_heads[scope].append(head)
+                self.lists[scope].addWidget(head)
+            for widget in part:
+                widget.set_narrow(self.width() < NARROW)
+                self.lists[scope].addWidget(widget)
 
     def resizeEvent(self, event):   # noqa: N802
         narrow = event.size().width() < NARROW   # decided before the page lays its cards out
@@ -1257,7 +1340,7 @@ class ModsView(QWidget):
         """None (show the cards), "loading", or (glyph, title, detail, actions) for the tab's EmptyState."""
         model = self.model
         if not model.live:
-            return ("Info", "Not on sharever.app yet", NOT_YET, ())
+            return ("Info", "Not on Sharever yet", NOT_YET, ())
         page_ = model.lists.get(scope)
         code = model.error_codes.get(scope)
         retry = (("Try again", lambda: model.load(scope), "primary", "Refresh"),)
@@ -1266,7 +1349,7 @@ class ModsView(QWidget):
                 return ("Alert", OFFLINE[0], OFFLINE[1], retry)
             if code == "unauthorized":
                 return ("Lock", "Signed out", ERRORS["unauthorized"], ())
-            return ("Alert", "sharever.app isn’t answering", model.errors.get(scope, ""), retry)
+            return ("Alert", "Sharever isn’t answering", model.errors.get(scope, ""), retry)
         if page_ is None:
             return "loading"
         if not page_.lists and not (scope == "following" and model.gone_items()):
@@ -1283,7 +1366,7 @@ class ModsView(QWidget):
         if scope == "mine":
             first = (("Use in a world", lambda checked=False, i=item: self.use_item_in_world(i), "secondary",
                       "Worlds"),) if usable else ()
-            return first + (("Share", lambda checked=False, i=item: self.share(i), "secondary", "share"),)
+            return first
         remove = (("Remove", lambda checked=False, i=item: self.remove(i), "secondary", "trash"),)
         if item.gone:   # deleted by its owner: a copy of the last revision this PC got, if it kept one
             kept = model.cache.whole(item.id)
@@ -1294,33 +1377,39 @@ class ModsView(QWidget):
             if item.changed and not no_longer_shared(item) else ()
         world = (("Use in a world", lambda checked=False, i=item: self.use_item_in_world(i), "secondary",
                   "Worlds"),) if usable else ()
-        copy = (("Save a copy", lambda checked=False, i=item: model.save_copy(
-            i, then=lambda: self.toast("Copy saved", i.name)), "secondary", "Copy"),)
-        return first + copy + world + (remove if no_longer_shared(item) else ())
+        if no_longer_shared(item):   # the last chance to keep it: a button, not under More
+            copy = (("Save a copy", lambda checked=False, i=item: model.save_copy(
+                i, then=lambda: self.toast("Copy saved", i.name)), "secondary", "Copy"),)
+            return first + world + copy + remove
+        return first + world
 
     def more_for(self, scope, item):
         if scope == "mine":
-            return (("Open", lambda i=item: self.open_list(i)), ("Rename", lambda i=item: self.rename(i)),
+            return (("Open", lambda i=item: self.open_list(i)), ("Share", lambda i=item: self.share(i)),
+                    ("Rename", lambda i=item: self.rename(i)),
                     ("Duplicate", lambda i=item: self.model.save_copy(i, then=lambda: self.toast("Copy saved", i.name))),
                     ("Delete", lambda i=item: self.delete(i)))
         if item.gone:
             return ()
-        return (("Open", lambda i=item: self.open_list(i)), ("Unfollow", lambda i=item: self.unfollow(i)))
+        copy = () if no_longer_shared(item) else ((
+            "Save a copy", lambda i=item: self.model.save_copy(i, then=lambda: self.toast("Copy saved", i.name))),)
+        return (("Open", lambda i=item: self.open_list(i)), *copy, ("Unfollow", lambda i=item: self.unfollow(i)))
 
     # A list's own screen ----------------------------------------------------------------------------------
     def open_list(self, item, name="", kind="mods", back_words=None):
         from .mods_list import ListScreen
-        if self.screen is not None and not self.close_list():
+        if self.screen is not None and not self.close_list(lambda: self.open_list(item, name, kind, back_words)):
             return
-        back = back_words or ("Following" if item is not None and not item.mine else "My lists")
+        back = back_words or "My lists"
         self.screen = ListScreen(self, item, name=name, back_words=back, kind=kind)
         self.screen.closed.connect(self.list_closed)
         self.detail.addWidget(self.screen)
-        self.render()
+        self.redraw()
 
-    def close_list(self):
-        """Close the open list (asks first when it has unsaved changes); True when it closed."""
-        return self.screen is None or self.screen.close_screen()
+    def close_list(self, then=None):
+        """Close the open list (asks first when it has unsaved changes); True when it closed. While a save is on
+        its way it closes after the answer, and ``then`` runs once it did."""
+        return self.screen is None or self.screen.close_screen(then=then)
 
     def list_closed(self):
         screen, self.screen = self.screen, None
@@ -1328,8 +1417,12 @@ class ModsView(QWidget):
             self.detail.removeWidget(screen)
             screen.hide()
             screen.deleteLater()
+        if self.strip is not None:
+            self.strip.follow()
         self.model.reload(("mine", "following"))
-        self.render()
+        self.redraw()
+
+    strip = None   # the window's docked bar for an open list's changes (mods_list.ListStrip)
 
     def start_list(self):
         if not self.model.live:
@@ -1341,40 +1434,103 @@ class ModsView(QWidget):
             self.open_list(None, name=chosen[0], kind=chosen[1])
 
     # Actions ----------------------------------------------------------------------------------------------
-    def in_a_list(self, mod_id):
-        return False   # Browse adds to a list of your choice: the same mod can go into several
+    # Add: to a world, or to a list -------------------------------------------------------------------------
+    def worlds_with(self, mod_id):
+        return self.world_mods.get(mod_id, ())
 
-    def lists_loading(self):
-        """True while your lists, or their mods, are being read: Browse's first cards wait for them."""
-        return "mine" in self.model.loading or self.model.reading_members
+    def show_worlds(self):
+        """The cards' "In Ragnarok", from what this PC last read of your worlds and what was added here since."""
+        from .worlds import uuid_key
+        lists = {uuid_key(world_id): read[0] for world_id, read in (
+            getattr(getattr(self.ctx, "client_mods", None), "lists", None) or {}).items()}
+        found = {}
+        for world_id, name in self.model.worlds():
+            ids = {str(number) for number in lists.get(uuid_key(world_id)) or ()}
+            waiting = self.added_now.get(world_id)
+            if waiting is not None:
+                waiting -= ids   # its own list has them now
+                ids |= waiting
+            for mod_id in ids:
+                found.setdefault(mod_id, []).append(name)
+        self.world_mods = {mod_id: tuple(names) for mod_id, names in found.items()}
+        self.search.refresh_added()
 
-    def lists_words(self, mod_id):
-        """A Browse card's "In My mods" (or "In 2 of your lists"): from your lists as read on this screen
-        (ModsModel.read_members reads them for Browse); "" when none is known to hold it."""
-        holding = self.model.lists_with(mod_id)
-        if not holding:
-            return ""
-        name = holding[0].name if len(holding[0].name) <= 28 else holding[0].name[:27].rstrip() + "…"
-        return f"In {name}" if len(holding) == 1 else f"In {len(holding)} of your lists"
+    def add_anywhere(self, item):
+        """A card's Add. With one world the mod goes in at once; else a short list asks where."""
+        worlds = self.model.worlds()
+        inside = self.worlds_with(item.id)
+        if len(worlds) == 1 and not inside:
+            return self.put_in(worlds[0], item)
+        menu = self.add_menu(item, worlds, inside)
+        menu.open(align="left")
+        return menu
+
+    def add_menu(self, item, worlds, inside=()):
+        card = self.search.card_ids.get(item.id)
+        menu = PopMenu(card.button if card is not None else None, name="addMod")
+        for world in worlds:
+            action = menu.addAction(icon("Worlds", "secondary", 16), world[1], lambda w=world: self.put_in(w, item))
+            if world[1] in inside:
+                refuse(action, "Already there")
+        if not worlds and self.create_view() is not None:
+            menu.addAction(icon("Plus", "secondary", 16), "Make a world first", self.make_world)
+        if not menu.isEmpty():
+            menu.addSeparator()
+        menu.addAction(icon("Puzzle", "secondary", 16), "One of my lists", lambda: self.add_mod(item))
+        self.adding = menu
+        return menu
+
+    def make_world(self):
+        from .common import NEW_WORLD
+        self.ctx.window.open_view(NEW_WORLD)
+
+    def put_in(self, world, item):
+        """``item`` into one world. The mods it needs are named first; without any it goes in at this press."""
+        from .mods_browse import AddToWorld, add_to_world
+        world_id, name = world
+        if any(mod_id != item.id for mod_id in getattr(item, "requires", ()) or ()):
+            return AddToWorld(self.window(), self.model, item, self.toast, world=world_id,
+                              added=lambda w, n, ids: self.went_in(w, n, item, ids)).exec()
+        went = []
+
+        def done(words, _needs=0):
+            if words is None:
+                self.went_in(world_id, name, item, tuple(went))
+            else:
+                self.toast(f"{item.title} wasn’t added", words, "warning")
+        add_to_world(self.model, world_id, item, done, needs=(), went=went)
+
+    def went_in(self, world_id, name, item, ids):
+        self.added_now.setdefault(world_id, set()).update(ids)
+        self.show_worlds()
+        more = f" with {plural(len(ids) - 1, 'mod')} it needs" if len(ids) > 1 else ""
+        self.toast(f"Added to {name}", f"{item.title}{more}. It’s there from the world’s next start.", "success",
+                   ("Undo", lambda: self.take_out(world_id, name, item, ids)))
+
+    def take_out(self, world_id, name, item, ids):
+        from .mods_browse import take_from_world
+
+        def done(words):
+            if words is not None:
+                return self.toast(f"{item.title} is still in {name}", words, "warning")
+            self.added_now.get(world_id, set()).difference_update(ids)
+            here = getattr(self.ctx, "client_mods", None)
+            for known in tuple(getattr(here, "lists", None) or ()):
+                if same_world(known, world_id) and callable(getattr(here, "reread", None)):
+                    here.reread(known)   # it may have read the world while the mod was in
+            self.show_worlds()
+            self.toast(f"Taken out of {name}", item.title)
+        take_from_world(self.model, world_id, set(ids), done)
 
     def installed_here(self, mod_id):
         """Whether ARK's Mods folder on this PC has the mod (the folder as last read, never read here)."""
         inventory = getattr(getattr(self.ctx, "client_mods", None), "inventory", None)
         return any(entry[0] == mod_id for entry in inventory or ())
 
-    def sync_browse_buttons(self):
-        live = self.model.live
-        self.build_button.setEnabled(live and self.ai.api is not None)
-        self.import_button.setEnabled(live)
-
     def add_to_world(self, mod, needs=None):
         """Add to world; the mods it needs come along (``needs`` from the sheet, else its ``requires``)."""
         from .mods_browse import AddToWorld
         AddToWorld(self.window(), self.model, mod, self.toast, needs=needs).exec()
-
-    def import_collection(self):
-        from .mods_browse import ImportCollection
-        ImportCollection(self.window(), self.search.workshop, self.add_mods).exec()
 
     def show_intro(self):
         """"Find a mod" until there is something to see: hidden while mods are listed or words are typed."""
@@ -1460,10 +1616,7 @@ class ModsView(QWidget):
                 full, lambda saved: self.toast("Renamed", saved.name), name=name))
 
     def delete(self, item):
-        detail = "It’s gone for good. Worlds that use it keep their mods."
-        if item.followers:
-            detail += f" Its {plural(item.followers, 'follower')} see “No longer shared”."
-        if confirm(self.window(), f"Delete {item.name}?", detail, "Delete", destructive=True):
+        if confirm(self.window(), f"Delete {item.name}?", delete_words(item), "Delete", destructive=True):
             self.model.delete(item, lambda: self.toast("List deleted", item.name))
 
     def unfollow(self, item):
@@ -1522,18 +1675,24 @@ class ModsView(QWidget):
         view = self.create_view()
         return view is not None and view.start_from_profile(profile)
 
-    def open_import_any(self):
-        from .mods_import import open_import
-        return open_import(self, provider=self.search.workshop)
+    def open_import_menu(self):
+        menu = self.import_menu
+        if menu is None:
+            menu = self.import_menu = PopMenu(self.import_any, name="importMods")
+            for key, words, glyph in IMPORTS:
+                menu.addAction(icon(glyph, "secondary", 16), words, lambda k=key: self.open_import_any(k))
+            menu.addSeparator()
+            menu.code = menu.addAction(icon("Link", "secondary", 16), "A friend’s code", self.open_code)
+        refuse(menu.code, "" if self.model.live else NOT_YET)
+        menu.open(align="right")
+        return menu
 
-    def open_import(self):
-        """Import (board M03): a sharever.world file, Workshop IDs or links, or a Steam Collection becomes a new
-        private list, which opens."""
-        if not self.model.live:
-            return
-        from .mods_dialogs import ImportDialog
-        ImportDialog(self.window(), self.model, self.toast,
-                     opened=lambda full: (self.model.reload(("mine",)), self.open_list(full))).exec()
+    def open_import_any(self, start=None):
+        if start == "collection":   # its mods go straight into a list; it says what Steam left out
+            from .mods_browse import ImportCollection
+            return ImportCollection(self.window(), self.search.workshop, self.add_mods).exec()
+        from .mods_import import open_import
+        return open_import(self, provider=self.search.workshop, start=start)
 
     def open_code(self):
         if self.model.live:

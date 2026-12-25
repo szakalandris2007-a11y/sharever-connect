@@ -41,8 +41,8 @@ class StepFourTests(test_ui.ScreenTests):
         window.update_more_menu()
         texts = [action.text() for action in window.more_menu.actions() if action.text() and action.isVisible()]
         # build13 feedback: Save diagnostics, Activity log and Open logs folder are one Diagnostics item.
-        self.assertEqual(texts, ["Check for updates", "What's new", "Report a problem", "Diagnostics", "About",
-                                 "Quit Sharever"])
+        self.assertEqual(texts, ["Check for updates", "What's new", "Report a problem", "Diagnostics", "Full screen",
+                                 "About", "Quit Sharever"])
         caption = window.version_action.defaultWidget()
         self.assertIn("· Early test", caption.text())
         self.assertIs(window.more_menu.actions()[-1], window.version_action)
@@ -77,8 +77,8 @@ class StepFourTests(test_ui.ScreenTests):
         from sharever_connect.views.welcome import hero_title
         self.assertEqual(home.heading.text(), hero_title(window.ctx))   # a first hello, or Welcome back
         self.assertRegex(home.heading.text(), r"^(Hey, welcome aboard!|Welcome back(, .+)?) 🦖$")
-        from sharever_connect.views.welcome import hero_line
-        self.assertEqual(home.subtitle.text(), hero_line(window.ctx))   # what Sharever is, or the world here
+        from sharever_connect.views.welcome import HERO_LINE
+        self.assertEqual(home.subtitle.text(), HERO_LINE)   # what Sharever is
         self.assertFalse([c for c in home.findChildren(Collapsible) if c.isVisibleTo(home)])
         self.assertFalse(home.findChildren(AccordionRow))
         panel = home.connection.open_panel()
@@ -196,36 +196,59 @@ class StepFourTests(test_ui.ScreenTests):
         self.assertEqual((ROOT / "sharever_connect/assets/emblems/emblem-rex-small.svg").read_text().count("<path"), 9)
 
     # Settings ---------------------------------------------------------------------------------
-    def test_settings_is_one_column_of_folding_groups(self):
+    def test_settings_is_a_few_open_cards_and_the_rest_behind_more_settings(self):
+        """0.5.6: what is changed often is on the first page, open; the rest folds under More settings."""
+        from sharever_connect.views.setting_rows import OpenCard
         window = self.window()
         settings = window.views[SETTINGS]
         self.assertFalse(settings.findChildren(AccordionRow))
-        titles = [card.title.text() for card in settings.cards]
-        self.assertEqual(titles, ["Hosting on this PC", "Storage and games", "Network", "Notifications",
-                                  "Appearance", "Account and PCs", "App and updates",
-                                  "About", "Remove Connect"])   # + Mods on this PC where mods work
-        # build13 plan: Settings' home is seven cards; each opens a page with Back holding these groups.
-        self.assertEqual([c.title.text() for c in settings.section_cards.values()],
-                         ["General", "Account", "Worlds and hosting", "Network", "Notifications", "Appearance",
-                          "Privacy and data", "Remove Connect"])
+        first = [card.title.text() for card in settings.cards if settings.places[card.title.text()] is None]
+        self.assertEqual(first, ["Hosting", "Notifications", "App", "Remove Connect"])
+        more = [card for card in settings.cards if settings.places[card.title.text()] == "more"]
+        self.assertEqual([card.title.text() for card in more],
+                         ["ARK and server files", "Other switches", "Setup and checks", "About Connect"])   # + Mods on this PC where mods work
         for key in settings.section_pages:
             settings.open_section(key)
             self.assertTrue(settings.back_one(), key)
             self.assertIsNone(settings.section)
         self.assertTrue(all(isinstance(card, components.FoldCard) for card in settings.cards))
-        self.assertFalse(any(card.expanded for card in settings.cards), "all closed on first open")
-        self.assertTrue(all(card.summary.text() for card in settings.cards), "each says what is inside")
-        settings.open_section("worlds")
+        self.assertEqual([card.title.text() for card in more if not isinstance(card, OpenCard)], ["About Connect"],
+                         "tiles stand open, only the rare ones fold")
+        self.assertFalse(more[-1].expanded, "closed on first open")
+        settings.open_section("more")
         shown = [card for card in settings.cards if card.isVisibleTo(settings)]
         self.assertEqual(len({card.x() for card in shown}), 1, "one column on a page")
-        settings.close_section()
-        self.assertFalse(any(card.expanded for card in settings.cards), "closed again on the way back")
+
+    def test_nothing_from_the_old_settings_is_lost_and_the_search_finds_it(self):
+        """Every setting 0.5.5 had, by the name the search finds it under."""
+        from sharever_connect import overlays
+        window = self.window()
+        settings = window.views[SETTINGS]
         rows = {row.title.text() for row in settings.findChildren(SettingRow)}
         for needed in ("Keep running when the window is closed", "Stop when nobody’s playing",
-                       "Then shut down this PC", "Steam Family Sharing", "Server storage", "ARK: Survival Evolved",
-                       "Notifications", "Show holiday messages", "Setup guide", "What's new",
-                       "Remove Connect from this PC"):
-            self.assertIn(needed, rows)
+                       "Then shut down this PC", "Steam Family Sharing", "Show the game server window",
+                       "ARK: Survival Evolved", "Server storage", "Check server files",
+                       "Notifications", "When players join or leave", "Show holiday messages", "Reduce motion",
+                       "Setup guide", "Diagnostics", "What's new", "What Connect sends", "Source code",
+                       "Support Sharever", "Open-source licenses", "Remove Connect from this PC"):
+            with self.subTest(setting=needed):
+                self.assertIn(needed, rows)
+                self.assertIn(needed, [found[1] for found in overlays.find(window, needed) if found[3] == "Setting"])
+        for typed, wanted in (("lid", "Keep running when the lid is closed while hosting"), ("server window", "Show the game server window")):
+            if wanted in rows:
+                self.assertIn(wanted, [found[1] for found in overlays.find(window, typed)])
+
+    def test_another_part_can_add_its_own_page(self):
+        """The card "My game" comes from another part of 0.5.6 through this one call."""
+        window = self.window()
+        settings = window.views[SETTINGS]
+        row = SettingRow("Less grass", "Fewer frames lost")
+        settings.add_page("game", "game", "My game", "Only on this PC", [row])
+        settings.open_section("game")
+        self.assertEqual(settings.section, "game")
+        self.assertTrue(row.isVisibleTo(settings))
+        self.assertTrue(settings.back_one())
+        self.assertFalse(row.isVisibleTo(settings))
 
     # Review: bell, toasts, dialog, search, selects ----------------------------------------------
     def test_bell_rows_have_a_tile_and_a_crimson_unread_dot(self):
@@ -249,27 +272,18 @@ class StepFourTests(test_ui.ScreenTests):
         sheet = QApplication.instance().styleSheet()
         self.assertNotIn('QFrame#toast[tone="success"]', sheet)
 
-    def test_help_topics_are_cards_tall_enough_for_their_words(self):
+    def test_help_tiles_are_tall_enough_for_their_words(self):
         from sharever_connect.views.common import HELP
-        from sharever_connect.views.help import TopicCard
         window = self.window()
         window.resize(1360, 900)
         window.open_view(HELP)
         for _ in range(4):
             self.app.processEvents()
-        cards = window.views[HELP].topics.items   # the guides are TopicCards too, in their own grid
-        self.assertEqual(len(cards), 6)
-        for card in cards:
-            words = [item for item in card.findChildren(components.QLabel) if item.isVisibleTo(card)
-                     and item.objectName() != "iconTile"]
-            self.assertEqual(len(words), 2)
-            # Round 2: compact tiles that hug their words, but never cut them.
-            self.assertGreaterEqual(card.height(), card.heightForWidth(card.width()) - 1)
-            self.assertLessEqual(words[-1].mapTo(card, words[-1].rect().bottomLeft()).y(), card.height())
-        with patch.object(window, "open_view") as opened:
-            window.views[HELP].ctx.open_view = opened
-            cards[0].click()
-        opened.assert_called_once()
+        page = window.views[HELP]
+        for tile in page.tiles.items + page.around.items:
+            self.assertGreaterEqual(tile.height(), tile.layout().minimumSize().height())
+            words = tile.line or tile.title
+            self.assertLessEqual(words.mapTo(tile, words.rect().bottomLeft()).y(), tile.height() - 8)
 
     def test_only_a_real_delete_is_dark_red(self):
         window = self.window()

@@ -6,38 +6,47 @@ Get mods ready, Continue and Choose another folder are always the player's own c
 Mods folder moves while ARK is open.
 """
 
+import logging
 from datetime import datetime
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QDialog, QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..client_mods import ARK_OPEN
-from ..client_mods_qt import count_text, left_text, size_text, speed_text
+from ..client_mods import ARK_OPEN, DOWNLOAD
+from ..ark_workshop import missing_words
+from ..client_mods_qt import count_text, size_text
 from ..background import read_later
-from ..components import COLORS, Dialog, Meter, Pill, SettingRow, button, hint, icon_pixmap, label, set_shown, set_tip
-from ..mod_sync import (GETTING, HELD, HELD_CARD, MISSING_CARD, READY_CARD, RESTART, RESTARTS, SPACE, STOPPED, SWITCH,
-                        STEAM_CARD, WAITING)
-from ..steam_get import page_words
+from ..components import (COLORS, Dialog, Meter, Pill, SettingRow, button, hint, icon_pixmap, label, plain_tip,
+                          set_shown, set_tip)
+from ..mod_sync import (GETTING, HELD, HELD_CARD, IDLE, MISSING_CARD, READY_CARD, RESTART, RESTARTS, SPACE, STOPPED,
+                        STEAM_CARD, SWITCH, WAITING)
+from ..steam_get import CollectionPlace, page_words
 from ..words import pc_words
 from ..painting import ends_painters
 
+log = logging.getLogger(__name__)
+
 GET_READY, CANCEL, CONTINUE, CHOOSE, CHECK = "get", "cancel", "continue", "choose", "check"
+REPAIR = "repair"               # 0.5.6: take ARK's damaged copy away, ARK installs it again
 STEAM, NEXT = "steam", "next"   # 0.5.0: open the missing mods in Steam, one after another
+OPEN_ARK, DOWNLOADS = "open-ark", "downloads"   # 0.5.6: what is left happens in ARK, or in Steam
+STEAM_ALL, SINGLY = "steam-all", "singly"   # with a collection: its one page, or the mods one after another after all
 ACTION_WORDS = {STEAM: ("Get them in Steam", "Download", "primary"), NEXT: ("Next mod", "Play", "secondary"),
+                STEAM_ALL: ("Get all in Steam", "Download", "primary"), SINGLY: ("One by one", "Play", "secondary"),
                 GET_READY: ("Get mods ready", "Download", "primary"), CONTINUE: ("Continue", "Download", "primary"),
                 CANCEL: ("Cancel", None, "secondary"), CHOOSE: ("Choose another folder", "Folder", "secondary"),
-                CHECK: ("Check again", "Refresh", "secondary")}
+                OPEN_ARK: ("Open ARK", "Play", "primary"), DOWNLOADS: ("Show downloads", "Download", "secondary"),
+                CHECK: ("Check again", "Refresh", "secondary"), REPAIR: ("Repair", "Refresh", "primary")}
+CALM = (READY_CARD, HELD_CARD, IDLE)   # nothing to do before playing
 GONE = "Followed list: No longer shared. The world keeps its own mods."
 LATER = "Get them now and joining takes one click later."
 ALERT = {STOPPED: "warning", RESTARTS: "warning", SPACE: "error"}   # board 17: these sentences are in colour
-STORE_TIP = ("When an update replaces a mod, Connect keeps the old files on the same drive as ARK, so a world "
-             "whose host hasn’t restarted yet can still be joined without a download. One old version per mod: "
-             "a newer one replaces it. When keeping would go over the limit, Connect asks first.")
+STORE_TIP = ("Connect keeps the files an update replaces, one old version per mod, so friends can still join a "
+             "world that hasn’t restarted yet. Near the limit it asks first.")
 KEPT_ANYWAY = "The files a world last ran well with stay: {names}."
-READY_TIP = ("ARK needs the same mods, in the same versions, as the world’s server, and it only takes mods your own "
-             "Steam has. Connect compares them with what the host runs and opens the missing ones in Steam, where "
-             "you press Subscribe. ARK installs them in its main menu.")
+READY_TIP = ("ARK needs the same mods as the world’s server, from your own Steam. Connect opens the missing ones in "
+             "Steam, where you press Subscribe.")
 
 
 def whole_size(size):
@@ -66,6 +75,26 @@ def names_text(titles, most=2):
     return f"{', '.join(shown)} and {len(titles) - len(shown)} more"
 
 
+def missing_names(titles):
+    """ "Missing: Ark Eternal, S+ and 2 more. " before what to do about it; "" when no name is known."""
+    titles = [title for title in titles if title]
+    return f"Missing: {names_text(titles)}. " if titles else ""
+
+
+def ask_to_join(parent, title, detail, first, kind, count):
+    """The question before a Join that may fail: "join" only for a press on Join anyway, "first" for the button that
+    helps, "" when it was closed (Esc, the X). Enter never joins. The answer is logged, with counts only."""
+    box = Dialog(parent, title, detail, confirm=first, cancel="Join anyway", close_x=True)
+    pressed = []
+    box.cancel_button.setAutoDefault(False)
+    box.cancel_button.clicked.connect(lambda: pressed.append(True))
+    helps = box.exec() == QDialog.DialogCode.Accepted
+    answer = "first" if helps else "join" if pressed else ""
+    log.info("Question before Join: %s, %d mods, answer: %s", kind, count,
+             {"first": first, "join": "Join anyway"}.get(answer, "closed"))
+    return answer
+
+
 def _who(world):
     """(person's name or "", whether this PC hosts the world) from a worlds/list entry."""
     world = world if isinstance(world, dict) else {}
@@ -83,43 +112,39 @@ def card_words(ready, world=None):
 
     if kind == STEAM_CARD:
         wanted = len(ready.todo) - ready.in_steam
+        if isinstance(ready.place, CollectionPlace):
+            return "Getting mods in Steam", "accent", page_words(ready.place), \
+                "Each one is ticked off when Steam has it. One by one opens the missing mods instead.", SINGLY
         if ready.place is not None:
             return "Getting mods in Steam", "accent", page_words(ready.place), \
                 "The next one opens by itself. Mods you already have are skipped.", NEXT
         if wanted:
+            lacking = [step.title or f"Mod {step.id}" for step in ready.todo if step.id not in ready.steam_ids]
             return (f"{count_text(wanted)} not in Steam", "neutral",
-                    "Get them in Steam first, or let ARK download them when you join.",
-                    ready.problem or "ARK may time out while it does. Then wait until it’s done and join again.", STEAM)
-        return (f"ARK has {count_text(ready.in_steam)} to install", "neutral",
-                "Steam has them or is downloading them. Open ARK and wait in its main menu until it’s done.", "", "")
+                    f"{missing_names(lacking)}Get {'it' if wanted == 1 else 'them'} in Steam. You can join as soon as "
+                    f"Steam and ARK have {'it' if wanted == 1 else 'them'}.", ready.problem,
+                    STEAM_ALL if wanted > 1 and getattr(ready, "collection", False) else STEAM)
+        from .join_check import waiting_words
+        pill, words, detail, broken = waiting_words(ready.todo, names_text)
+        return pill, "neutral", words, ready.problem or detail, REPAIR if broken else ""
     if kind == GETTING:
         job = ready.job
         place = f"{job.index + 1} of {len(job.numbers)}"
         current = job.numbers[job.index] if job.index < len(job.numbers) else None
         if job.checking:
             return "Getting mods", "accent", f"Checking mod {place}", "", CANCEL
-        if job.installing:
-            return "Getting mods", "accent", f"Installing mod {place} · a big mod can take a few minutes", "", CANCEL
         if current in job.steps:
             return "Getting mods", "accent", f"Switching mod {place} · no download", "", CANCEL
-        parts = [f"Mod {place}"]
-        fraction = job.fraction
-        if fraction is not None:
-            parts.append(f"{int(fraction * 100)}%")
-        speed = speed_text(job.speed)
-        if speed:
-            parts.append(speed)
-            left = left_text(job.time_left)
-            if left:
-                parts.append(left)
-        return "Getting mods", "accent", " · ".join(parts), "", CANCEL
+        return "Getting mods", "accent", job.line(), "", CANCEL
     if kind == WAITING:
         return "Getting mods", "neutral", "Waiting for the other download to finish.", "", CANCEL
     if kind == SPACE:
         short = ready.short
         need = ("about " if short.about else "") + size_text(short.need)
+        missing = missing_words(short.need, short.free)
         return ("Not enough space", "error", f"Needs {need}, and {short.drive} has {size_text(short.free)} free.",
-                "" if short.downloads else f"Free up space on {short.drive} for ARK’s Mods folder, then check again.",
+                f"Free up {missing} there, or choose another folder." if short.downloads else
+                f"Free up {missing} on {short.drive} for ARK’s Mods folder, then check again.",
                 CHOOSE if short.downloads else CHECK)
     if kind == STOPPED:
         done = ready.total - len(ready.todo)
@@ -157,11 +182,40 @@ def card_words(ready, world=None):
             host = str((world or {}).get("hostName") or "")
             target = "the server" if hosted_here else pc_words(host, "the host’s PC")
             return "Ready to join", "success", f"The mods on this PC match {target}.", "", ""
-        return "Ready to join", "success", f"All {count_text(ready.total)} are on this PC.", "", ""
+        return ("Mods on this PC", "neutral", f"All {count_text(ready.total)} are here, in Steam’s newest version. "
+                "Connect couldn’t see yet which versions the host runs.", "", "")
     # IDLE: the world isn't running
     checked = f"Checked {when_text(ready.checked)}, and again when it starts." if ready.checked else \
         "Checked again when it starts."
     return "Mods ready", "neutral", f"Ready for the mods the world used last. {checked}", "", ""
+
+
+def short_words(ready, ark_open=False):
+    """(pill, sentence, action or None for card_words' own) for the card of a player whose mods come through Steam:
+    the pictures (mod_strip) say the rest, and card_words' whole sentence is one hover away. None: card_words as
+    it is."""
+    kind = ready.kind
+    if kind in (READY_CARD, HELD_CARD):
+        return "Ready to join", "", None
+    if kind == IDLE:
+        return "Mods ready", "", None
+    if kind == RESTARTS:
+        return "Host has to restart", "", None
+    if kind != STEAM_CARD:
+        return None
+    if isinstance(ready.place, CollectionPlace):
+        return f"{ready.place.number} of {ready.place.count} in Steam", "Press Subscribe to all in Steam.", None
+    if ready.place is not None:
+        return f"{ready.place.number} of {ready.place.count}", "Press Subscribe in Steam.", None
+    wanted = len(ready.todo) - ready.in_steam
+    if wanted:
+        return f"{count_text(wanted)} to get", ready.problem, None
+    if ready.broken:
+        return f"{count_text(len(ready.broken))} to repair", ready.problem, None
+    if any(step.why == DOWNLOAD for step in ready.todo):
+        return "Steam is downloading", "", DOWNLOADS
+    return f"ARK installs {count_text(len(ready.todo))}", *(
+        ("Stay in ARK’s main menu.", "") if ark_open else ("ARK does it in its main menu.", OPEN_ARK))
 
 
 def restart_first(ctx, world_id, name, parent):
@@ -176,11 +230,11 @@ def restart_first(ctx, world_id, name, parent):
         return True
     names = [step.title or f"Mod {step.id}" for step in ready.steps if step.action == RESTART]
     verb = "was" if len(names) == 1 else "were"
-    box = Dialog(parent, "The world has to restart first",
-                 f"{names_text(names)} {verb} updated on Steam after {name} started, so this PC has a newer version "
-                 "than the server. ARK can’t join until the host restarts the world.",
-                 confirm="Join anyway", cancel="Close")
-    return box.exec() == QDialog.DialogCode.Accepted
+    return ask_to_join(
+        parent, "The world has to restart first",
+        f"{names_text(names)} {verb} updated on Steam after {name} started, so this PC has a newer version than the "
+        "server. ARK can’t join until the host restarts the world.", "Wait", "host has to restart",
+        len(names)) == "join"
 
 
 class ReadyLine(QWidget):
@@ -202,6 +256,10 @@ class ReadyLine(QWidget):
         top.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addStretch()
         layout.addLayout(top)
+        from .mod_strip import ModStrip
+        self.strip = ModStrip(ctx, name)   # 0.5.6: the mods as pictures, while one of them needs something
+        self.strip.hide()
+        layout.addWidget(self.strip)
         self.words = label("", "person-line", wrap=True)
         layout.addWidget(self.words)
         self.meter = Meter(warn_above=None, tone="accent")
@@ -227,7 +285,7 @@ class ReadyLine(QWidget):
         layout.addLayout(actions)
         self.note = label(GONE, "small", wrap=True)
         layout.addWidget(self.note)
-        # An equal-height world card gives the line more room than it needs: that room goes below its lines,
+        # A card that gives the line more room than it needs: that room goes below its lines,
         # never between the pill and the sentence (board M17, 22 Dec: a ~50 px gap in "mods to get").
         layout.addStretch(1)
         hosting = getattr(ctx, "hosting", None)
@@ -258,8 +316,17 @@ class ReadyLine(QWidget):
         if ready is None:
             return
         pill, tone, words, detail, action = card_words(ready, self.world())
+        whole = " ".join(part for part in (words, detail) if part)
+        short = short_words(ready, self.ark_open()) if getattr(self.model(), "through_steam", False) is True else None
+        if short is not None:
+            from .mod_strip import marks
+            pill, words, own = short
+            detail, action = "", action if own is None else own
+            self.strip.set(marks(ready))
+        set_shown(self.strip, short is not None and ready.kind in (STEAM_CARD, RESTARTS))
         self.pill.set(pill, tone)
         self.words.setText(words)
+        set_shown(self.words, bool(words))
         alert = ALERT.get(ready.kind, "")
         if self.words.property("alert") != alert:
             self.words.setProperty("alert", alert)
@@ -271,11 +338,11 @@ class ReadyLine(QWidget):
         self.detail.setText(detail)
         self.detail.setVisible(bool(detail))
         self.action = action
-        blocked = ARK_OPEN if action in (GET_READY, CONTINUE) and self.ark_open() else ""
+        blocked = ARK_OPEN if action in (GET_READY, CONTINUE, REPAIR) and self.ark_open() else ""
         self.blocked.setText(blocked)
         self.blocked.setVisible(bool(blocked))
         for key, control in self.buttons.items():
-            shown = key == action or (action == NEXT and key == CANCEL)
+            shown = key == action or (action in (NEXT, SINGLY) and key == CANCEL)
             if control.isVisibleTo(self) != shown:
                 control.setVisible(shown)
             if key == action and control.isEnabled() != (not blocked):
@@ -284,12 +351,12 @@ class ReadyLine(QWidget):
             self.problem.setText("")
         self.problem.setVisible(bool(self.problem.text()))
         self.note.setVisible(ready.gone)
-        set_tip(self.pill, READY_TIP)
-        self.setAccessibleName(f"Mods for {self.name}: {pill}. {words}")
+        set_tip(self.pill, READY_TIP if short is None else plain_tip(whole))
+        self.setAccessibleName(f"Mods for {self.name}: {pill}. {whole}")
         self.refit()
 
     def refit(self):
-        """The Worlds cards are all as tall as the tallest (worlds.CardSizer), fitted when the list is built: when
+        """A Worlds card is exactly as tall as its lines (worlds.CardSizer), fitted when the list is built: when
         the card's mods lines grow or shrink later (a download starts, a stop says why, the server's line shows),
         they are fitted again, so nothing is cut off at a card's foot. Looked at once the lines have refreshed."""
         if callable(self.fit) and not self.fit_pending:
@@ -320,10 +387,19 @@ class ReadyLine(QWidget):
             model.steam.stop()
         elif action == CANCEL:
             model.cancel()
-        elif action == STEAM:
+        elif action in (STEAM, STEAM_ALL):
             model.download(self.world_id)
-        elif action == NEXT:
+        elif action in (NEXT, SINGLY):
             model.steam.next()
+        elif action in (OPEN_ARK, DOWNLOADS):
+            from .join_gate import STEAM_DOWNLOADS, STEAM_LAUNCH, _open, tell_when_ready
+            _open(STEAM_LAUNCH if action == OPEN_ARK else STEAM_DOWNLOADS)
+            model.steam.follow()
+            tell_when_ready(self.ctx, self.world_id, self.name)
+        elif action == REPAIR:
+            ready = self.readiness()
+            if ready is not None and ready.broken and not self.ark_open():
+                model.repair(self.world_id, ready.broken)
         elif action in (GET_READY, CONTINUE):
             if self.ark_open():
                 self.refresh()
@@ -474,6 +550,68 @@ class StoreRoom(Dialog):
     def pick(self, key):
         self.choice = key
         self.accept()
+
+
+class LeftoverRow(SettingRow):
+    """Settings → Mods on this PC: what Steam's download tool keeps of downloads that were stopped or failed, and
+    Clear. A download that is carried on starts from there, so nothing goes without the player's own click."""
+
+    def __init__(self, ctx):
+        super().__init__("Unfinished downloads", "")
+        self.ctx = ctx
+        self.clear_button = button("Clear", self.ask_clear, "ghost")
+        self.clear_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_button.setAccessibleName("Clear unfinished mod downloads")
+        self.add(self.clear_button)
+        self.busy_shown = False
+        self.hide()   # until it has been read, and while there is nothing
+        changed = getattr(self.model(), "changed", None)
+        if changed is not None and hasattr(changed, "connect"):
+            changed.connect(self.refresh)
+
+    def model(self):
+        return getattr(self.ctx, "client_mods", None)
+
+    def load(self):
+        read = getattr(self.model(), "read_leftover", None)
+        if callable(read):
+            read()
+
+    def busy(self):
+        model = self.model()
+        return model.job is not None or bool(model.queue)
+
+    def refresh(self):
+        model = self.model()
+        size, busy = getattr(model, "leftover", None), self.busy()
+        if self.busy_shown and not busy and size is not None:
+            self.busy_shown = False
+            self.load()   # the download that ran used it, or left some
+            return
+        self.busy_shown = busy
+        set_shown(self, bool(size) or model.clearing)
+        if not size:
+            return
+        words = f"{size_text(size)} from downloads that stopped. The next download carries on from there."
+        if model.clearing:
+            words = "Clearing…"
+        elif busy:
+            words = "A mod download is running. Clear is available when it finishes."
+        self.detail.setText(words)
+        self.detail.show()
+        self.clear_button.setEnabled(not busy and not model.clearing)
+
+    def ask_clear(self):
+        model = self.model()
+        if not model.leftover or self.busy():
+            self.refresh()
+            return
+        box = Dialog(self.window(), "Clear unfinished downloads?",
+                     f"This frees {size_text(model.leftover)}. Mods that weren’t finished start again from the "
+                     "beginning. Installed mods stay.", confirm="Clear", destructive=True)
+        if box.exec() == QDialog.DialogCode.Accepted:
+            model.clear_leftover()   # not while a download runs: it checks again
+        self.refresh()
 
 
 class StoreRow(SettingRow):

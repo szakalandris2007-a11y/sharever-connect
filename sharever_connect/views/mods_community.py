@@ -1,10 +1,9 @@
 """The Mods page's Community tab (0.5.0, boards M11 and M12): public lists and profiles anyone can find.
 
-Search by name, narrow to mod lists, world profiles or settings profiles, pick one tag, sort by most followed or
-newest. Each card says what it is and who made it, its followers, mods and tags, with Follow (or Following),
-Save a copy and Report. Your own lists in Community sit above the rest with their state: in Community, or hidden
-while reports are checked, with Ask for review (and the day it was asked). Publish a list… puts one of your lists
-in Community; Unpublish takes it out again.
+Laid out like Browse (0.5.7): search by name, one tag at a time, most followed or newest, and the same square cards. A
+press on a card's picture follows the list; Details opens it, with its tags, Save a copy and Report. Your own lists
+stand among the others, marked Yours; one that is hidden while reports are checked comes first, and its Details asks
+for a review. Publish a list puts one of yours here; Unpublish, on the list's own screen, takes it out again.
 
 Every call goes to sharever.app off the UI thread (background.read_later) and a failure says so calmly. Nothing
 here changes a world: following a list never does. Nothing logs a list's name, a reason or a note.
@@ -17,23 +16,25 @@ import re
 import time
 
 from PySide6.QtCore import QObject, QPoint, QRect, QSize, QTimer, Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
-                               QPlainTextEdit, QRadioButton, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
+                               QPlainTextEdit, QStyle, QStyleOptionComboBox, QVBoxLayout, QWidget,
+                               QWidgetItem)
 
-from ..background import read_later
-from ..components import Dialog, IconTile, OneLine, Pill, Skeleton, SpillRow, button, icon, label, set_shown
-from .. import mods_moderation
+from ..background import NewestRead, read_later
+from ..components import Dialog, Skeleton, button, chevron_icon, icon, label, plain_tip, set_shown
+from .. import list_changes, list_pictures, mods_moderation
 from ..mod_tags import LIST_TAG_WORDS, tag_label
 from ..mods_api import REQUESTS, ModsApi, ModsError, TAGS
 from ..mods_moderation import REASONS, link_problem, plain_text, report_reason, short_date
 from .common import MODS
-from ..theme import Select, TabStrip
+from ..plain_buttons import QRadioButton
+from ..theme import Select
+from .mods_art import GAP, PictureCard, columns_for, side_for
 from .mods_dialogs import choice_rows, elide_choice
 from .mods_parts import KIND_ICONS, KIND_WORDS, EmptyState, size_part
 
 log = logging.getLogger("sharever.mods_community")
 
-KINDS = (("", "All"), ("mods", "Mod lists"), ("world", "World profiles"), ("settings", "Settings profiles"))
 SORTS = (("followers", "Most followed"), ("newest", "Newest"))
 TAG_WORDS = LIST_TAG_WORDS   # the one label map every tag is shown through (mod_tags)
 TAG_MAX = 5              # modlists/save: at most 5 tags, from mods_api.TAGS
@@ -49,13 +50,11 @@ MINE_FRESH_S = 60        # your own lists are read again with a filter change on
 WORDS_MAX = mods_moderation.WORDS_MAX
 NOTE_MAX = REQUESTS["modlists/review"]["properties"]["note"]["maxLength"]
 
-NOT_YET = "Community lists aren’t on sharever.app yet. They turn on by themselves when sharever.app has them."
+NOT_YET = "Community lists aren’t on Sharever yet. They turn on by themselves when Sharever has them."
 LOADING = "Loading Community…"
 EMPTY = ("Globe", "No lists in Community yet", "Publish one of yours to be the first.")
 NOTHING_FOUND = ("Search", "Nothing matches", "Try other words or another tag.")
-YOURS = "Yours in Community"
-NONE_YOURS = "Nothing of yours is in Community yet."
-OTHERS = "From other players"
+FIND = "Find a list"
 PUBLISH_DETAIL = ("Anyone can find it, follow it and save a copy. Every mod in it must be on the Steam Workshop. "
                   "Followers and worlds that use it don’t change.")
 PUBLISH_RULES = f"Up to {PUBLISH_PER_DAY} publishes a day and {PUBLIC_MAX} lists in Community at once."
@@ -66,10 +65,10 @@ HIDDEN_REASONS = {"reports": ". Players reported it", "rules": ". It doesn’t f
                   "spam": ". It was marked as spam", "blocked": ". Publishing is blocked for your account"}
 ASKED_LINE = "Review asked {when}. A notice arrives when it is decided."
 # The owner's notice when one of their public lists is hidden after reports (22 Dec): once per hide.
-UNDER_REVIEW = "{name} is under review"
-UNDER_REVIEW_LINE = "It’s hidden from Community until a moderator looks."
-BACK_IN = "{name} is back in Community"
-BACK_IN_LINE = "A moderator looked at it. Anyone can find it and follow it again."
+UNDER_REVIEW = "Your list is under review"
+UNDER_REVIEW_LINE = "{name} is hidden from Community until a moderator looks."
+BACK_IN = "Back in Community"
+BACK_IN_LINE = "Anyone can find and follow {name} again."
 NOTICED_MAX = 20         # local.HIDDEN_NOTICED_LIMIT
 DESCRIPTION_HINT = "What’s in it and who it’s for. Plain text, no links."
 CHANGED_MEANWHILE = "This list changed meanwhile. Choose it again to see the newest version."
@@ -77,17 +76,11 @@ REVIEW_DETAIL = "{name} gets looked at by hand. Until then it stays out of Commu
 NO_NOTE = "No note added."
 REPORT_PRIVATE = "The owner doesn’t see who reported it."
 REPORTED = "Reported. Thank you."
-ERRORS = {"network": "Connect couldn’t reach sharever.app. It tries again when you open this tab.",
+ERRORS = {"network": "Connect couldn’t reach Sharever. It tries again when you open this tab.",
           "unauthorized": "Sign in to your Sharever account to see Community lists.",
-          "rate_limited": "sharever.app asked Connect to slow down. Try again in a minute.",
+          "rate_limited": "Sharever asked Connect to slow down. Try again in a minute.",
           "not_found": "That list isn’t in Community any more."}
-GENERIC = "Something went wrong on sharever.app. Try again in a moment."
-
-
-def kind_help(kind):
-    """The grey line under Community's kind tabs: what the chosen kind holds (All: each of the three)."""
-    from .mods_parts import KIND_HELP
-    return KIND_HELP[kind] if kind in KIND_HELP else " ".join(KIND_HELP[key] for key in ("mods", "world", "settings"))
+GENERIC = "Something went wrong on Sharever. Try again in a moment."
 
 
 def error_text(error):
@@ -132,7 +125,7 @@ def publish_error(error, names=None):
     if code == "limit_reached":
         return f"{limit or PUBLIC_MAX} of your lists can be in Community at once. Unpublish one first."
     if reason == "no_links":   # field is always "description": the words say which field really has it
-        return names.get(LINK_KEY) or ("sharever.app found a link in the name or description. Take it out, "
+        return names.get(LINK_KEY) or ("Sharever found a link in the name or description. Take it out, "
                                        "then publish.")
     if code == "conflict":
         return CHANGED_MEANWHILE
@@ -148,32 +141,17 @@ def review_error(error):
     return error_text(error)
 
 
+def card_by(item):
+    """"by Bence · 12 followers"."""
+    return " · ".join(part for part in (f"by {item.owner}" if item.owner and not item.mine else "",
+                                        plural(item.followers, "follower") if item.followers is not None else "") if part)
+
+
 def card_line(item):
-    """"Mod list by Bence", or just the kind when the list is yours."""
-    kind = KIND_WORDS.get(item.kind, "List")
-    return f"{kind} by {item.owner}" if item.owner and not item.mine else kind
-
-
-def facts_line(item):
-    """"12 mods · 7.1 GB · published 14 Dec" (the size when sharever.app knows it; a settings profile without
-    mods says only when)."""
-    parts = []
-    if item.kind != "settings" or item.mod_count:
-        parts.append(plural(item.mod_count, "mod"))
+    """"12 mods · 7.1 GB": the size when sharever.app knows it."""
+    parts = [plural(item.mod_count, "mod") if item.kind != "settings" or item.mod_count else "Settings only"]
     size = size_part(item, parts)
-    if size:
-        parts.append(size)
-    when = short_date(item.published_at or item.updated_at)
-    if when:
-        parts.append(("published " if item.published_at else "updated ") + when)
-    return " · ".join(parts)
-
-
-def own_state(item):
-    """(pill words, tone) for one of your lists in Community."""
-    if item.hidden is not None:
-        return "Under review", "warning"
-    return "In Community", "success"
+    return " · ".join((*parts, size) if size else parts)
 
 
 def own_line(item):
@@ -187,6 +165,10 @@ def own_line(item):
         return ASKED_LINE.format(when=short_date(item.hidden.at) or "already")
     reason = item.hidden.reason
     return HIDDEN_LINE.format(reason=HIDDEN_REASONS.get(reason, ""))
+
+
+def in_community(item):
+    return item.visibility == "public" and item.hidden is None
 
 
 # The model -------------------------------------------------------------------------------------------------------
@@ -209,6 +191,8 @@ class CommunityModel(QObject):
         self.loaded_at = None
         self.generation = 0
         self.busy = set()                # list ids with a call on its way
+        self.reads = NewestRead(self, "community lists")   # a new search never waits for a slow old one
+        list_changes.changes.changed.connect(self.list_changed)   # what a write did, on whichever page it was pressed
 
     @property
     def api(self):
@@ -229,6 +213,26 @@ class CommunityModel(QObject):
     def filtered(self):
         return bool(self.query or self.kind or self.tag)
 
+    def list_changed(self, list_id, now):
+        """One of your lists was saved, published, unpublished, shared or deleted, here or on another page."""
+        before = self.mine, self.lists
+        if self.mine is not None:
+            self.mine = list_changes.apply(self.mine, list_id, now, new=True)
+        if self.lists is not None:
+            self.lists = list_changes.apply(self.lists, list_id, now, in_community)
+        self.mine_at = self.loaded_at = None   # read again when the tab is opened next
+        if (self.mine, self.lists) != before:
+            self.changed.emit()
+
+    def shown(self):
+        """The cards, in order: a list of yours that is hidden (it needs you), then Community as it answered. Yours
+        that its answer doesn't have yet stand first too, while nothing is searched for."""
+        lists = tuple(self.lists or ())
+        if self.filtered:
+            return lists
+        there = {item.id for item in lists}
+        return tuple(item for item in self.published() if item.id not in there) + lists
+
     def stale(self):
         return self.loaded_at is None or time.monotonic() - self.loaded_at > FRESH_S
 
@@ -243,6 +247,7 @@ class CommunityModel(QObject):
         if sort is not None:
             self.sort = sort
         if (self.query, self.kind, self.tag, self.sort) != before:
+            self.lists, self.next_page, self.error = None, None, None   # never the old search's lists under the new
             self.load(mine=None)
 
     def load(self, more=False, mine=True):
@@ -259,7 +264,7 @@ class CommunityModel(QObject):
             self.generation += 1
             if mine or self.mine_at is None or time.monotonic() - self.mine_at > MINE_FRESH_S:
                 self.load_mine()
-        generation, page = self.generation, (self.next_page if more else 1)
+        generation, page, started = self.generation, (self.next_page if more else 1), list_changes.changes.serial
         query, kind, tag, sort = self.query, self.kind, self.tag, self.sort
         self.loading = True
         self.changed.emit()
@@ -279,7 +284,8 @@ class CommunityModel(QObject):
             if error is None:
                 known = self.lists if more and self.lists is not None else ()
                 seen = {item.id for item in known}
-                self.lists = tuple(known) + tuple(item for item in found.lists if item.id not in seen)
+                self.lists = tuple(known) + tuple(
+                    item for item in list_changes.catch_up(found.lists, started, in_community) if item.id not in seen)
                 self.next_page, self.error = found.next_page, None
                 self.loaded_at = time.monotonic()
             else:
@@ -287,11 +293,11 @@ class CommunityModel(QObject):
                 self.error = error_text(error)
             self.changed.emit()
 
-        read_later(self, "community lists", work, done)
+        self.reads.ask(work, done, read_later)
         return True
 
     def load_mine(self):
-        api = self.api
+        api, started = self.api, list_changes.changes.serial
         if api is None:
             return
 
@@ -309,6 +315,7 @@ class CommunityModel(QObject):
         def done(answer):
             found, error = answer
             if error is None:
+                found = list_changes.catch_up(found, started, new=True)
                 self.mine, self.mine_error = found, None
                 self.mine_at = time.monotonic()
                 notice_hidden(self.ctx, found)
@@ -363,13 +370,16 @@ class CommunityModel(QObject):
         if self.lists is not None:
             self.lists = tuple(item if old.id == item.id else old for old in self.lists)
 
-    def follow(self, item):
+    def follow(self, item, after=None):
+        """``after()``: once it is followed (the list's own page reads itself again)."""
         from dataclasses import replace
 
         def then(_id):
             self.replace(replace(item, following=True, followers=(item.followers or 0) + 1
                                  if item.followers is not None else None))
             self.others_changed.emit(("following",))
+            if after is not None:
+                after()
         return self.act("follow", item, lambda api: api.follow(item.id), then)
 
     def unfollow(self, item):
@@ -478,6 +488,7 @@ class Flow(QLayout):
     def __init__(self, parent=None, spacing=6):
         super().__init__(parent)
         self.items = []
+        self.tail = None   # one more item after them, not counted (ChipRow's More)
         self.gap = spacing
         self.width_seen = 0
         self.height_seen = 0
@@ -526,170 +537,138 @@ class Flow(QLayout):
         return size
 
     def arrange(self, rect, move):
-        x, y, line = rect.x(), rect.y(), 0
-        for item in self.items:
+        x, y, line, placed = rect.x(), rect.y(), 0, []
+
+        def put():   # one line's items, each in the middle of its height
+            for item, left, hint in placed:
+                item.setGeometry(QRect(QPoint(left, y + (line - hint.height()) // 2), hint))
+            placed.clear()
+        for item in (*self.items, *((self.tail,) if self.tail is not None else ())):
+            if item.isEmpty():   # a hidden chip takes no room
+                continue
             hint = item.sizeHint()
             if x > rect.x() and x + hint.width() > rect.right() + 1:
+                put()
                 x, y, line = rect.x(), y + line + self.gap, 0
             if move:
-                item.setGeometry(QRect(QPoint(x, y), hint))
+                placed.append((item, x, hint))
             x += hint.width() + self.gap
             line = max(line, hint.height())
+        put()
         return y + line - rect.y()
 
 
+class ChipRow(QWidget):
+    """Chips to choose from on one line. Those that don't fit wait behind More at its end, which shows them all (and
+    Less puts them back); in a small window two or three rows of chips left room for one row of cards. The first chip
+    and the chosen ones are always in sight: ``chosen(chip)`` says which are."""
+
+    def __init__(self, spacing=6, chosen=lambda chip: False):
+        super().__init__()
+        self.flow = Flow(self, spacing)
+        self.chosen = chosen
+        self.open = False
+        self.more = button("More", self.turn, "ghost")
+        self.more.setIcon(chevron_icon(90))
+        self.more.setLayoutDirection(Qt.LayoutDirection.RightToLeft)   # the arrow after the word
+        self.more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.more.setParent(self)
+        self.more.hide()
+        self.flow.tail = QWidgetItem(self.more)
+
+    def turn(self):
+        self.open = not self.open
+        self.more.setText("Less" if self.open else "More")
+        self.more.setIcon(chevron_icon(270 if self.open else 90))
+        self.fit()
+
+    def chips(self):
+        return [item.widget() for item in self.flow.items if item.widget() is not None]
+
+    def fit(self):
+        """Which chips show at this width."""
+        chips, gap = self.chips(), self.flow.gap
+        widths = [chip.sizeHint().width() for chip in chips]
+        over = sum(widths) + gap * (len(widths) - 1) > self.width()
+        shown = set(range(len(chips)))
+        if over and not self.open:
+            shown = {index for index, chip in enumerate(chips) if not index or self.chosen(chip)}
+            room = self.width() - self.more.sizeHint().width() - sum(widths[index] + gap for index in shown)
+            for index, width in enumerate(widths):
+                if index in shown:
+                    continue
+                if width + gap > room:
+                    break   # in their order: a short one further on doesn't jump the line
+                room -= width + gap
+                shown.add(index)
+        for index, chip in enumerate(chips):
+            set_shown(chip, index in shown)
+        set_shown(self.more, over)
+
+    def resizeEvent(self, event):   # noqa: N802
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.fit()
+
+
 # Cards -----------------------------------------------------------------------------------------------------------
-def chip(text):
-    widget = label(text, "chip")
-    widget.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-    return widget
-
-
 class SortSelect(Select):
-    """Community's order as the app's framed dropdown; ``text()`` is the chosen order's words."""
+    """Community's order as the app's framed dropdown; ``text()`` is the chosen order's words. As wide as its
+    longest order needs: Qt's own width left the theme's padding out, and "Most followed" was cut to "Most follow…"."""
+
+    def sizeHint(self):   # noqa: N802
+        size = super().sizeHint()
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.rect = QRect(QPoint(0, 0), size)
+        room = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                           QStyle.SubControl.SC_ComboBoxEditField, self).width() - 2
+        longest = max((self.fontMetrics().horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
+        return QSize(size.width() + max(0, longest + 2 - room), size.height())
+
+    def minimumSizeHint(self):   # noqa: N802
+        return self.sizeHint()
 
     def text(self):
         return self.currentText()
 
 
-class CommunityCard(QFrame):
-    """One public list (board M11): kind tile, name and who made it, followers and a quiet Report on the right;
-    mods and when; tags; Follow or Following, Save a copy and See mods."""
+class CommunityCard(PictureCard):
+    """One public list, the same card as a mod's: a press on its picture follows it, Details opens it (its tags, Save a
+    copy and Report are there)."""
 
     def __init__(self, item, panel):
-        super().__init__()
+        super().__init__(item.name, card_by(item), card_line(item), lambda: panel.open_card(item),
+                         red=KIND_ICONS.get(item.kind, "Puzzle"))
         self.item = item
-        self.setObjectName("card")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        # Preferred: two cards side by side are as tall as each other, never one floating in its row
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        column = QVBoxLayout(self)
-        column.setContentsMargins(20, 16, 20, 16)   # as the Mods page's list cards
-        column.setSpacing(10)
-        top = QHBoxLayout()
-        top.setSpacing(14)
-        top.addWidget(IconTile(KIND_ICONS.get(item.kind, "Puzzle"), 44), 0, Qt.AlignmentFlag.AlignTop)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        # The name first: the whole width of the card's top, wrapping onto a second line rather than cut to
-        # "Scorched survival hard m…" beside the followers and Report (22 Dec, shot 08). The followers and Report
-        # sit on the line under it, at the right of who made it (under it when that line is short of room).
-        self.name = label(item.name, "row-title", wrap=True)
-        self.by = OneLine(card_line(item), "small")
-        words.addWidget(self.name)
-        self.by_row = SpillRow(spacing=12, room=lambda: self.by.sizeHint().width())
-        self.by_row.set_words(self.by)
-        words.addLayout(self.by_row)
-        top.addLayout(words, 1)
-        self.followers = None
-        if item.followers is not None:
-            count = QWidget()
-            people_row = QHBoxLayout(count)
-            people_row.setContentsMargins(0, 0, 0, 0)
-            people_row.setSpacing(6)
-            people = QLabel()
-            people.setPixmap(icon("Users", "secondary", 16).pixmap(16, 16))
-            self.followers = label(f"{item.followers:,}", "small")
-            self.followers.setAccessibleName(plural(item.followers, "follower"))
-            people_row.addWidget(people)
-            people_row.addWidget(self.followers)
-            self.by_row.addWidget(count)
-        column.addLayout(top)
-        self.facts = OneLine(facts_line(item), "small")
-        column.addWidget(self.facts)
-        self.tags = QHBoxLayout()
-        self.tags.setSpacing(6)
-        for tag in item.tags:
-            self.tags.addWidget(chip(tag_label(tag)))
-        self.tags.addStretch()
-        if item.tags:
-            column.addLayout(self.tags)
-        # The buttons wrap when the card is narrow: "Save a copy" was cut to "Save a cop" and the cards widened the
-        # page (22 Dec). Report is at the top right, beside the followers: under the actions it wrapped alone onto
-        # a row of its own (22 Dec, shot 08).
-        from .mods_doctor import FlowLayout
-        main = actions = FlowLayout(8)
-        self.buttons = {}
-        busy = item.id in panel.model.busy
-        if item.mine:
-            main.addWidget(Pill("Yours", "accent"))
-        elif item.following:
-            self.add(main, "Following", lambda: panel.model.unfollow(item), "secondary", "Users")
-        else:
-            self.add(main, "Follow", lambda: panel.model.follow(item), "secondary", "Users")
-        self.add(main, "Save a copy", lambda: panel.save_copy(item), "secondary", "Copy")
-        if callable(getattr(panel, "open_list", None)) and item.mod_count:
-            # the list's mods on their own screen, each with its details sheet (22 Dec)
-            self.add(main, "See mods", lambda: panel.open_list(item), "secondary", "Puzzle")
-        if not item.mine:   # board M11: a small flag with its word, out of the way at the right, under the name
-            report = self.add(self.by_row, "Report", lambda: panel.report(item), "ghost", "Flag")
-            report.setProperty("scale", "small")
-        for control in self.buttons.values():
-            control.setEnabled(not busy)
-        column.addStretch(1)   # a card taller than its words (its neighbour has tags): the buttons stay at the bottom
-        column.addLayout(actions)
-        self.setAccessibleName(f"{item.name}, {card_line(item)}, {facts_line(item)}")
-
-    def add(self, row, words, action, kind, glyph):
-        control = button(words, lambda checked=False: action(), kind, glyph)
-        control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        control.setAccessibleName(f"{words}: {self.item.name}")
-        control.setProperty("glyph", glyph or "")   # the same icons as the Mods page's cards (part A)
-        self.buttons[words] = control
-        row.addWidget(control)
-        return control
-
-
-class OwnCard(QFrame):
-    """One of your lists in Community (board M12): its state, and Unpublish, or Ask for review while hidden."""
-
-    def __init__(self, item, panel):
-        super().__init__()
-        self.item = item
-        self.setObjectName("card")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(20, 16, 20, 16)
-        row.setSpacing(14)
-        row.addWidget(IconTile(KIND_ICONS.get(item.kind, "Puzzle"), 44), 0, Qt.AlignmentFlag.AlignVCenter)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        self.name = OneLine(item.name, "row-title")
-        self.name.setProperty("elides", True)
-        top.addWidget(self.name)
-        state, tone = own_state(item)
-        self.state = Pill(state, tone)
-        top.addWidget(self.state, 0, Qt.AlignmentFlag.AlignVCenter)
-        top.addStretch()
-        words.addLayout(top)
-        self.line = label(own_line(item), "small", wrap=True)
-        words.addWidget(self.line)
-        row.addLayout(words, 1)
-        self.buttons = {}
-        busy = item.id in panel.model.busy
-        if item.hidden is None:
-            self.add(row, "Unpublish", lambda: panel.unpublish(item), "secondary", None)
-        elif not item.hidden.review_asked:
-            self.add(row, "Ask for review", lambda: panel.ask_review(item), "primary", "Chat")
-        for control in self.buttons.values():
-            control.setEnabled(not busy)
-        self.setAccessibleName(f"{item.name}, {state}. {own_line(item)}")
-
-    def add(self, row, words, action, kind, glyph):
-        control = button(words, lambda checked=False: action(), kind, glyph)
-        control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        control.setAccessibleName(f"{words}: {self.item.name}")
-        self.buttons[words] = control
-        row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.name = self.title
+        list_pictures.shared().want(self.picture, panel.model.api, item)
+        following = item.following and not item.mine
+        words = "Yours" if item.mine else "Following" if following else "Follow"
+        self.picture.setText(words)
+        self.picture.setAccessibleName(f"{words}: {item.name}")
+        self.picture.set_done("Yours" if item.mine and item.hidden is None else "Following" if following else "",
+                              offers=words == "Follow")
+        if item.hidden is not None:
+            self.picture.set_tag(("Under review", "warning"))
+            self.setToolTip(plain_tip(own_line(item)))
+            self.setAccessibleName(f"{self.accessibleName()}, Under review. {own_line(item)}")
+        self.picture.clicked.connect(lambda _checked=False: panel.model.follow(item) if words == "Follow"
+                                     else panel.open_card(item))
+        self.setEnabled(item.id not in panel.model.busy)
 
 
 # The panel -------------------------------------------------------------------------------------------------------
+class CardGrid(QWidget):
+    """The cards' place: it can get as narrow as one card, or a window made narrower would keep its columns and cut the
+    last one (0.5.6)."""
+
+    def minimumSizeHint(self):   # noqa: N802
+        return QSize(CommunityCard.WIDTH, super().minimumSizeHint().height())
+
+
 class CommunityPanel(QWidget):
     """The Community tab's content."""
-
-    TWO_COLUMNS = 820    # the cards sit two by two from this width
 
     def __init__(self, ctx, model=None, toast=None):
         super().__init__()
@@ -697,7 +676,7 @@ class CommunityPanel(QWidget):
         self.model = model or CommunityModel(ctx)
         self.toast_fn = toast
         self.open_list = None   # (list) -> None: the Mods page opens a list's mods on its own screen
-        self.model.changed.connect(self.render)
+        self.model.changed.connect(self.redraw)
         # A method, not a lambda: the model's connection to a lambda that holds this page kept the page (and its
         # window) alive after it was deleted.
         self.model.failed.connect(self.model_failed)
@@ -710,7 +689,7 @@ class CommunityPanel(QWidget):
         self.bar = QHBoxLayout()
         self.bar.setSpacing(10)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search lists and profiles")
+        self.search.setPlaceholderText(FIND)
         self.search.setAccessibleName("Search Community lists")
         self.search.setMaxLength(80)
         self.search.setClearButtonEnabled(True)
@@ -723,59 +702,27 @@ class CommunityPanel(QWidget):
         self.search.returnPressed.connect(lambda: (self.typing.stop(),
                                                    self.model.set_filter(query=self.search.text())))
         self.bar.addWidget(self.search, 1)
-        self.kinds = TabStrip()
-        for key, words in KINDS:
-            self.kinds.add(key, words, lambda k=key: self.pick_kind(k))
-        self.kinds.select("", animate=False)
-        self.bar.addWidget(self.kinds)
-        column.addLayout(self.bar)
-        # A narrow window: the kinds go under the search, the tags wrap (board M23's small window).
-        self.kind_row = QHBoxLayout()
-        self.kind_row.setContentsMargins(0, 0, 0, 0)
-        column.addLayout(self.kind_row)
-        self.kind_help = label(kind_help(""), "small", wrap=True)   # build26: what the chosen kind holds
-        column.addWidget(self.kind_help)
-        self.wide = True
-
-        filters = QHBoxLayout()
-        filters.setSpacing(10)
-        self.tag_host = QWidget()
-        tags = Flow(self.tag_host, spacing=6)
-        self.tag_buttons = {}
-        for tag in TAGS:
-            control = button(tag_label(tag), lambda checked=False, t=tag: self.pick_tag(t), "secondary")
-            control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            control.setAccessibleName(f"Tag: {tag_label(tag)}")
-            self.tag_buttons[tag] = control
-            tags.addWidget(control)
-        filters.addWidget(self.tag_host, 1)
-        # The order: the app's framed dropdown, its chevron on the right (board M11)
         self.sort_button = SortSelect()
         self.sort_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         for key, words in SORTS:
             self.sort_button.addItem(words, key)
         self.sort_button.setCurrentIndex([key for key, _ in SORTS].index(self.model.sort))
         self.sort_button.activated.connect(lambda index: self.model.set_filter(sort=self.sort_button.itemData(index)))
-        filters.addWidget(self.sort_button, 0, Qt.AlignmentFlag.AlignTop)
-        column.addLayout(filters)
-
-        self.yours = QWidget()
-        yours = QVBoxLayout(self.yours)
-        yours.setContentsMargins(0, 4, 0, 4)
-        yours.setSpacing(8)
-        head = QHBoxLayout()
-        head.addWidget(label(YOURS, "section"))
-        head.addStretch()
-        self.publish_button = button("Publish a list…", self.open_publish, "secondary", "Upload")
+        self.bar.addWidget(self.sort_button)
+        self.publish_button = button("Publish a list", self.open_publish, "secondary", "Upload")
         self.publish_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        head.addWidget(self.publish_button)
-        yours.addLayout(head)
-        self.own_holder = QVBoxLayout()
-        self.own_holder.setSpacing(8)
-        yours.addLayout(self.own_holder)
-        self.none_yours = label(NONE_YOURS, "small", wrap=True)   # the heading never stands over others' lists
-        yours.addWidget(self.none_yours)
-        column.addWidget(self.yours)
+        self.bar.addWidget(self.publish_button)
+        column.addLayout(self.bar)
+        from .mods_grid import Chip   # the same chips as Browse's
+        self.tag_host = ChipRow(chosen=lambda chip: chip.on)
+        self.all_chip = Chip("All", lambda: self.pick_tag(""))
+        self.all_chip.setAccessibleName("Show all")
+        self.tag_host.flow.addWidget(self.all_chip)
+        self.tag_buttons = {}
+        for tag in TAGS:
+            control = self.tag_buttons[tag] = Chip(tag_label(tag), lambda t=tag: self.pick_tag(t))
+            self.tag_host.flow.addWidget(control)
+        column.addWidget(self.tag_host)
 
         # The Mods page's own states (part A): a skeleton while loading, a calm card for the rest
         self.skeleton = Skeleton(3, LOADING)
@@ -786,22 +733,19 @@ class CommunityPanel(QWidget):
         column.addWidget(self.state)
         self.note = label("", "muted", wrap=True)   # a failed "Show more" under cards already shown
         column.addWidget(self.note)
-        self.others_head = label(OTHERS, "section")   # under Yours in Community: whose these are
-        self.others_head.hide()
-        column.addWidget(self.others_head)
-        self.grid_host = QWidget()
+        self.grid_host = CardGrid()
         self.grid = QGridLayout(self.grid_host)
         self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setHorizontalSpacing(14)
-        self.grid.setVerticalSpacing(14)
+        self.grid.setHorizontalSpacing(GAP)
+        self.grid.setVerticalSpacing(GAP)
         column.addWidget(self.grid_host)
         self.more = button("Show more", lambda: self.model.load(more=True), "secondary")
         self.more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         column.addWidget(self.more, 0, Qt.AlignmentFlag.AlignHCenter)
         column.addStretch(1)   # room left over stays under everything, never a band between the rows (M11)
-        self.cards, self.own_cards = [], []
-        self.shown, self.own_shown, self.columns = None, None, 0
-        self.render()
+        self.cards = []
+        self.shown, self.columns = None, 0
+        self.redraw()
 
     # Plumbing --------------------------------------------------------------------------------------------------
     def model_failed(self, words):
@@ -819,39 +763,34 @@ class CommunityPanel(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.model.live and self.model.stale() and not self.model.loading:
+        if self.model.live and (self.model.stale() or self.model.lists is None) and not self.model.loading:
             self.model.load()
         else:
-            self.render()
-
-    WIDE_BAR = 1000      # the kinds sit beside the search from this width, under it below
+            self.redraw()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.fit_bar()
         if self.column_count() != self.columns:
             self.place_cards()
-
-    def fit_bar(self):
-        wide = self.width() >= self.WIDE_BAR
-        if wide == self.wide:
-            return
-        self.wide = wide
-        (self.kind_row if wide else self.bar).removeWidget(self.kinds)
-        if wide:
-            self.bar.addWidget(self.kinds)
         else:
-            self.kind_row.addWidget(self.kinds, 0, Qt.AlignmentFlag.AlignLeft)
+            self.fit_pictures()
+
+    def fit_pictures(self):
+        side = side_for(self.width(), self.columns)
+        for card_ in self.cards:
+            card_.set_side(side)
 
     def column_count(self):
-        return 2 if self.width() >= self.TWO_COLUMNS else 1
+        return columns_for(self.width())
+
+    def open_card(self, item):
+        """A card's Details: the list on its own screen, or the review's question while one of yours is hidden."""
+        if item.hidden is not None and not item.hidden.review_asked:
+            self.ask_review(item)
+        elif callable(self.open_list):
+            self.open_list(item)
 
     # Filters ---------------------------------------------------------------------------------------------------
-    def pick_kind(self, kind):
-        self.kinds.select(kind)
-        self.kind_help.setText(kind_help(kind))
-        self.model.set_filter(kind=kind)
-
     def pick_tag(self, tag):
         self.model.set_filter(tag="" if self.model.tag == tag else tag)
 
@@ -865,23 +804,20 @@ class CommunityPanel(QWidget):
         self.search.blockSignals(True)
         self.search.clear()
         self.search.blockSignals(False)
-        self.kinds.select("")
-        self.kind_help.setText(kind_help(""))
         self.model.set_filter(query="", kind="", tag="")
 
     # Drawing ---------------------------------------------------------------------------------------------------
-    def render(self):
+    def redraw(self):
         model = self.model
         live = model.live
-        for control in (self.search, self.kinds, self.sort_button, *self.tag_buttons.values()):
+        for control in (self.search, self.sort_button, self.all_chip, *self.tag_buttons.values()):
             control.setEnabled(live)
+        self.all_chip.set_on(not model.tag)
         for tag, control in self.tag_buttons.items():
-            kind = "primary" if model.tag == tag else "secondary"
-            if control.property("kind") != kind:
-                control.setProperty("kind", kind)
-                control.style().unpolish(control)
-                control.style().polish(control)
-            control.setAccessibleName(f"Tag: {tag_label(tag)}" + (", chosen" if model.tag == tag else ""))
+            control.set_on(model.tag == tag)
+            control.setAccessibleName(f"Show {tag_label(tag)}" + (", on" if model.tag == tag else ""))
+        set_shown(self.publish_button, live and bool(model.publishable()))
+        self.tag_host.fit()
         sort_words = dict(SORTS)[model.sort]
         index = [key for key, _ in SORTS].index(model.sort)
         if self.sort_button.currentIndex() != index:
@@ -889,24 +825,24 @@ class CommunityPanel(QWidget):
         self.sort_button.setAccessibleName(f"Sorted by {sort_words.lower()}. Change the order")
         state, words = None, ""
         if not live:
-            state = ("Info", "Not on sharever.app yet", NOT_YET, ())
+            state = ("Info", "Not on Sharever yet", NOT_YET, ())
         elif model.error and model.lists is None:
-            title = "You are offline" if model.error == ERRORS["network"] else "sharever.app isn’t answering"
+            title = "You are offline" if model.error == ERRORS["network"] else "Sharever isn’t answering"
             state = ("Alert", title, model.error, (("Try again", lambda: self.model.load(), "primary", "Refresh"),))
-        elif model.lists is not None and not model.lists:
+        elif model.lists is not None and not model.shown():
             state = ((*NOTHING_FOUND, (("Clear the filters", self.clear_filters, "secondary", "Close"),))
-                     if model.filtered else (*EMPTY, ()))
+                     if model.filtered else (*EMPTY, (("Publish a list", self.open_publish, "primary", "Upload"),)
+                                             if model.publishable() else ()))
         elif model.lists is not None:
             words = model.error or ""
         loading = live and state is None and model.lists is None
         set_shown(self.skeleton, loading)
+        items = model.shown() if live and model.lists is not None else ()
         set_shown(self.state, state is not None)
         if state is not None:
             self.state.set(*state)
         self.note.setText(words)
         set_shown(self.note, bool(words))
-        self.render_yours(live)
-        items = model.lists if live and model.lists is not None else ()
         signature = (items, frozenset(model.busy))
         if signature != self.shown:
             self.shown = signature
@@ -916,34 +852,16 @@ class CommunityPanel(QWidget):
                 old.deleteLater()
             self.cards = [CommunityCard(item, self) for item in items]
             self.place_cards()
-        set_shown(self.others_head, bool(items) and not self.yours.isHidden())
-        set_shown(self.more, bool(live and model.next_page and items))
+        set_shown(self.more, bool(live and model.next_page and model.lists))
         self.more.setEnabled(not model.loading)
 
     def place_cards(self):
         self.columns = self.column_count()
         for index, card_ in enumerate(self.cards):
             self.grid.addWidget(card_, index // self.columns, index % self.columns)
-        for column_ in range(2):
+        for column_ in range(6):
             self.grid.setColumnStretch(column_, 1 if column_ < self.columns else 0)
-
-    def render_yours(self, live):
-        model = self.model
-        items = model.published() if live else ()
-        set_shown(self.yours, live and model.mine is not None and bool(items or model.publishable()))
-        set_shown(self.none_yours, not items)
-        self.publish_button.setEnabled(bool(model.publishable()))
-        signature = (items, frozenset(model.busy))
-        if signature == self.own_shown:
-            return
-        self.own_shown = signature
-        for old in self.own_cards:
-            self.own_holder.removeWidget(old)
-            old.hide()
-            old.deleteLater()
-        self.own_cards = [OwnCard(item, self) for item in items]
-        for card_ in self.own_cards:
-            self.own_holder.addWidget(card_)
+        self.fit_pictures()
 
     # Actions ---------------------------------------------------------------------------------------------------
     def save_copy(self, item):
@@ -994,8 +912,8 @@ class SendingDialog(Dialog):
     """A dialog whose confirm sends something: it stays open while it goes, shows a refusal in place, and closes
     once it went."""
 
-    def __init__(self, parent, title, detail, confirm, glyph):
-        super().__init__(parent, title, detail, confirm=confirm, header_icon=glyph)
+    def __init__(self, parent, title, detail, confirm, glyph, why=""):
+        super().__init__(parent, title, detail, confirm=confirm, header_icon=glyph, why=why)
         self.problem = label("", "warning-small", wrap=True)
         self.problem.hide()
         self.sending = False
@@ -1075,7 +993,8 @@ class ReviewDialog(SendingDialog):
     """Ask for review of your hidden list (board M12), with a note if you like."""
 
     def __init__(self, parent, model, item, toast):
-        super().__init__(parent, "Ask for review", REVIEW_DETAIL.format(name=item.name), "Send", "Chat")
+        super().__init__(parent, "Ask for review", "", "Send", "Chat",
+                         why=REVIEW_DETAIL.format(name=item.name))
         self.model, self.item, self.toast = model, item, toast
         self.counter = Counter(NOTE_MAX)
         self.body.addLayout(field_head("Anything to add? (optional)", self.counter))
@@ -1159,7 +1078,7 @@ class PublishDialog(SendingDialog):
     screen publishes that one (it is the only choice, chosen); ``after()`` runs once it is in."""
 
     def __init__(self, parent, model, toast, item=None, after=None):
-        super().__init__(parent, "Publish to Community", PUBLISH_DETAIL, "Publish", "Upload")
+        super().__init__(parent, "Publish to Community", "", "Publish", "Upload", why=PUBLISH_DETAIL)
         self.model, self.toast, self.after = model, toast, after
         self.only = item
         self.item, self.full, self.edits = None, None, None
@@ -1341,7 +1260,7 @@ def notice_hidden(ctx, lists):
     stored = getattr(ui, "mods_hidden_noticed", None) if ui is not None else None
     known = list(stored if isinstance(stored, (list, tuple)) else _SESSION_NOTICED)
     said = []
-    from .notify import Note
+    from .notify import Note, named
     for item in mine:
         if item.hidden is None:
             continue
@@ -1351,7 +1270,7 @@ def notice_hidden(ctx, lists):
         if item.hidden.reason == "reports" and not item.hidden.review_asked:
             if notifier is None:
                 continue   # nowhere to say it yet: said when there is
-            notifier.emit(Note("mods_review", UNDER_REVIEW.format(name=item.name), UNDER_REVIEW_LINE, "warning",
+            notifier.emit(Note("mods_review", UNDER_REVIEW, UNDER_REVIEW_LINE.format(name=named(item.name)), "warning",
                                "Ask for review", lambda i=item: open_review(ctx, i), MODS))
             said.append(item)
         known.append(key)
@@ -1362,7 +1281,7 @@ def notice_hidden(ctx, lists):
             continue
         if notifier is None:
             continue
-        notifier.emit(Note("mods_restored", BACK_IN.format(name=item.name), BACK_IN_LINE, "success", page=MODS))
+        notifier.emit(Note("mods_restored", BACK_IN, BACK_IN_LINE.format(name=named(item.name)), "success", page=MODS))
         known[index] = key + BACK
         said.append(item)
     known = known[-NOTICED_MAX:]

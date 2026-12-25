@@ -1,14 +1,74 @@
-"""Round 2, step 7: Help. "How can I help?", search, six compact popular topics three a line, three guides,
-the answers in folding groups, and the "Still stuck? Ask me." card."""
+"""Help (0.5.6): one search that answers from Connect's own articles, four big tiles, what is asked most, a way to be
+shown around, a check of this PC, and Still stuck."""
+import json
+from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QPushButton
 
-from sharever_connect.components import FoldCard
-from sharever_connect.views import help as help_view
-from sharever_connect.views.common import HELP, SETTINGS
+from sharever_connect.help_articles import library
+from sharever_connect.views import help as help_view, help_answers
+from sharever_connect.views.common import DIAGNOSTICS, GAMES, HELP, SETTINGS, WORLDS
 from tests import test_ui
+
+
+def titles(found):
+    return [article.title for article in found]
+
+
+class AnswerSearchTests(test_ui.unittest.TestCase):
+    """help_answers.find: the articles in Connect, without the internet."""
+
+    def first(self, question):
+        found = help_answers.find(question)
+        self.assertTrue(found, question)
+        return found[0].slug
+
+    def test_what_players_type_finds_its_article(self):
+        for question, slug in (
+                ("friends can't join", "friends-cant-see-my-world"), ("Friends can’t join", "friends-cant-see-my-world"),
+                ("how do I restore a backup?", "restore-a-backup"), ("lost progress", "restore-a-backup"),
+                ("lag", "connection-slow-relay"), ("mods", "add-mods"), ("mod mismatch", "mod-mismatch"),
+                ("my world won't start", "my-world-wont-start"), ("server doesn't start", "my-world-wont-start"),
+                ("uninstall", "remove-connect"), ("password", "world-password"), ("forgot password", "i-cant-sign-in"),
+                ("username", "change-my-name"), ("new computer", "add-a-pc"), ("dino wipe", "respawn-wild-creatures"),
+                ("ram", "not-enough-memory"), ("disk full", "not-enough-disk-space"), ("invite a friend", "invite-friends"),
+                ("respa", "respawn-wild-creatures"), ("privacy", "what-does-connect-send"), ("vpn", "vpns-and-sharever")):
+            with self.subTest(question=question):
+                self.assertEqual(self.first(question), slug)
+
+    def test_an_error_code_finds_its_article(self):
+        for typed in ("SV-WORLD-050", "sv world 50", "world 50", "World-50"):
+            self.assertEqual([a.slug for a in help_answers.find(typed)], ["connect-cant-reach-sharever"], typed)
+
+    def test_every_article_is_found_by_its_own_title(self):
+        for article in library().articles.values():
+            with self.subTest(title=article.title):
+                self.assertIn(article, help_answers.find(article.title))
+
+    def test_nothing_is_said_when_nothing_fits(self):
+        for question in ("zzzzqqq", "", "a", "how do I", "?!"):
+            self.assertEqual(help_answers.find(question), [], question)
+
+    def test_the_tiles_hold_every_article(self):
+        held = [article.slug for index in range(len(help_answers.TILES)) for article in help_answers.tile_articles(index)]
+        self.assertEqual(sorted(set(held)), sorted(library().articles))
+        self.assertEqual(len(help_answers.often()), len(help_answers.OFTEN))
+
+    def test_every_way_to_a_place_names_a_real_article_and_place(self):
+        self.assertLessEqual(set(help_answers.PLACES) | set(help_answers.ALSO), set(library().articles))
+        for slug in help_answers.PLACES:
+            self.assertIsNotNone(help_view.article_place(library().article(slug)), slug)
+
+    def test_the_articles_never_speak_as_i_and_name_todays_settings(self):
+        import re
+        path = Path(help_view.__file__).resolve().parents[1] / "assets" / "help-articles-v1.json"
+        for article in json.loads(path.read_text(encoding="utf-8"))["articles"]:
+            words = " ".join([article["short"], article["more"], article["why"], *article["steps"]])
+            self.assertIsNone(re.search(r"(?<![\w'’])(I|I'll|I'm|me|my side|we|our)(?![\w'’])", words), article["slug"])
+            self.assertNotIn("Worlds and hosting", words)
+            self.assertNotIn("choose Network", words)
 
 
 class HelpPageTests(test_ui.ScreenTests):
@@ -22,103 +82,152 @@ class HelpPageTests(test_ui.ScreenTests):
         self.addCleanup(window.hide)
         window.open_view(HELP)
         window.page_enter.tween.finish()
-        for _ in range(6):
-            self.app.processEvents()
+        self.pump()
         return window, window.views[HELP]
 
-    def test_the_header_asks_how_i_can_help(self):
-        _, page = self.page()
-        self.assertEqual(page.heading.text(), "How can I help?")
-        self.assertEqual(page.subtitle.text(), "Quick answers first. Ask me if you’re stuck.")
-        eyebrows = [w.text().upper() for w in page.findChildren(QLabel) if w.property("role") == "eyebrow"]
-        self.assertEqual(eyebrows[0], "HELP")
-        self.assertTrue(page.search.isVisible())
+    def pump(self, times=6):
+        for _ in range(times):
+            self.app.processEvents()
 
-    def test_search_rows_get_their_height_when_the_answers_change(self):
-        # build18: the results card kept the height of its first rows, and the help site's answers showed as
-        # empty boxes (the section reorder left a stale size cache). Every row must show its words.
-        from sharever_connect.views.help_api import SearchResult
-        _, page = self.page()
-        page.search.setText("how do I invite")
+    def search(self, page, words):
+        page.search.setText(words)
         page.run_search()
-        for _ in range(4):
-            self.app.processEvents()
-        backend = page.backend
-        backend.results = [SearchResult(str(i), f"Invite a friend {i}", "Open Friends and add them by username.",
-                                        "https://sharever.app/help/x") for i in range(3)]
-        backend.search_state, backend.query = "done", "how do I invite"
-        page.update_from_backend()
-        for _ in range(10):
-            self.app.processEvents()
-        self.assertGreaterEqual(len(page.result_rows), 3)
+        self.pump()
+
+    def test_the_search_is_first_and_the_tiles_come_after(self):
+        for width, columns in ((1360, 4), (2560, 4), (900, 2)):
+            _, page = self.page(width, 900 if width > 900 else 640)
+            self.assertEqual(page.heading.text(), "What do you need?")
+            self.assertEqual(page.search.placeholderText(), "Friends can’t join")
+            self.assertEqual(page.search.height(), 56)
+            self.assertLessEqual(page.search.width(), 680)
+            self.assertEqual(page.tiles.columns, columns, width)
+            self.assertEqual(page.around.columns, columns, width)
+            for tile in page.tiles.items + page.around.items:
+                self.assertEqual(tile.title.text(), tile.title.fontMetrics().elidedText(
+                    tile.title.text(), test_ui.Qt.TextElideMode.ElideRight, tile.title.width()), "never cut")
+            self.assertLess(page.search.mapTo(page, page.search.rect().bottomLeft()).y(),
+                            page.tiles.mapTo(page, page.tiles.rect().topLeft()).y())
+            self.doCleanups()
+
+    def test_a_tile_puts_its_answers_in_the_list_and_back(self):
+        _, page = self.page()
+        self.assertEqual(page.list_title.text(), "Asked most often")
+        often = [row.article.title for row in page.answers.rows]
+        page.tiles.items[1].click()
+        self.assertEqual(page.list_title.text(), page.tiles.items[1].title.text())
+        self.assertTrue(page.tiles.items[1].property("chosen"))
+        self.assertEqual(len(page.answers.rows), help_answers.SHORT_LIST)
+        self.assertTrue(page.answers.foot.isVisibleTo(page))
+        page.answers.all.click()
+        self.assertEqual(len(page.answers.rows), len(help_answers.tile_articles(1)))
+        self.assertFalse(page.answers.foot.isVisibleTo(page))
+        page.tiles.items[2].click()
+        self.assertFalse(page.tiles.items[1].property("chosen"))
+        page.tiles.items[2].click()
+        self.assertEqual([row.article.title for row in page.answers.rows], often)
+
+    def test_an_answer_opens_in_place_with_its_steps_and_its_way_there(self):
+        window, page = self.page()
+        row = next(r for r in page.answers.rows if r.article.slug == "restore-a-backup")
+        self.assertFalse(row.expanded)
+        row.set_expanded(True, animate=False)
+        self.assertEqual([s.text() for s in row.steps], list(map(help_answers.step_words, row.article.steps)))
+        with patch.object(type(window), "take_me_there") as went:
+            row.there.click()
+        self.assertEqual(went.call_args.args, (WORLDS, "world-card"))
+        self.assertEqual(help_answers.step_words("Open Settings and find Hosting. [Open Settings]"),
+                         "Open Settings and find Hosting.")
+
+    def test_the_best_answer_is_open_and_the_site_is_not_asked(self):
+        _, page = self.page()
+        with patch.object(page.backend, "search") as asked:
+            self.search(page, "friends can't join")
+        asked.assert_not_called()
+        self.assertFalse(page.front.isVisibleTo(page))
+        self.assertTrue(page.result_rows[0].expanded)
+        self.assertFalse(any(row.expanded for row in page.result_rows[1:]))
         for row in page.result_rows:
             self.assertGreaterEqual(row.height(), row.minimumSizeHint().height())
+        same = list(page.result_rows)
+        page.run_search()
+        self.assertEqual(page.result_rows, same, "the same words: the rows stay as they are")
+        self.search(page, "")
+        self.assertTrue(page.front.isVisibleTo(page))
+        self.assertFalse(page.results_card.isVisibleTo(page))
+        self.assertFalse(page.ask_row.isVisibleTo(page))
+
+    def test_a_place_no_article_is_about_is_found_too(self):
+        window, page = self.page()
+        self.search(page, "tour")
+        self.assertIsInstance(page.result_rows[0], help_view.PlaceRow)
+        with patch.object(type(window), "open_tour") as opened:
+            page.result_rows[0].open.click()
+        opened.assert_called_once_with(0)
+
+    def test_the_help_site_is_asked_only_without_an_answer_of_its_own(self):
+        from sharever_connect.views.help_api import SearchResult
+        _, page = self.page()
+
+        def busy(query):
+            page.backend.query, page.backend.search_state = query, "busy"
+        with patch.object(page.backend, "search", side_effect=busy) as asked:
+            self.search(page, "zzzzqqq")
+        asked.assert_called_once_with("zzzzqqq")
+        self.assertEqual(page.empty.text(), help_view.LOOKING)
+        page.backend.results = [SearchResult(str(i), f"Answer {i}", "Words.", "https://sharever.app/help/x")
+                                for i in range(3)]
+        page.backend.search_state = "done"
+        page.update_from_backend()
+        self.pump(10)
+        self.assertEqual(len(page.result_rows), 3)
+        self.assertFalse(page.empty.isVisibleTo(page))
+        for row in page.result_rows:
             for part in row.findChildren(QLabel):
                 if part.isVisibleTo(row):
                     self.assertGreaterEqual(part.height(), part.fontMetrics().height(), part.text())
-        self.assertGreaterEqual(page.results_card.height(), sum(r.height() for r in page.result_rows))
 
-    def test_six_compact_topics_three_a_line_with_icons(self):
-        _, page = self.page()
-        self.assertEqual(page.topics.columns, 3)
-        cards = page.topics.items
-        self.assertEqual(len(cards), 6)
-        self.assertTrue(all(card.tile is not None for card in cards))
-        self.assertEqual([c.accessibleName() for c in cards], [t[0] for t in help_view.TOPICS])
-        for card in cards:
-            self.assertEqual(card.height(), 78)
-            self.assertEqual(card.tile.width(), 44)
-            title, caption = card.words
-            self.assertEqual(title.text(), title.full, "the title never wraps or cuts off")
-            self.assertEqual(title.height(), title.sizeHint().height(), "one line")
-            self.assertNotIn("→", caption.full)
-            self.assertLessEqual(caption.mapTo(card, caption.rect().bottomLeft()).y(), card.height())
-        self.assertEqual(cards[2].words[1].full, "Start here gets the latest save.")
+    def test_the_tour_is_always_there(self):
+        window, page = self.page()
+        for done, line in ((False, help_view.TOUR_LINE), (True, "Take it again any time")):
+            window.ui.set(tour_done=done)
+            page.refresh_guides()
+            self.assertTrue(page.tour_tile.isVisible())
+            self.assertEqual(page.tour_tile.line.text(), line)
+            self.assertEqual(page.tour_tile.check.isVisibleTo(page.tour_tile), done)
+            with patch.object(type(window), "open_tour") as opened:
+                page.tour_tile.click()
+            opened.assert_called_once_with(0)
 
     def test_the_guides_walk_the_steps_left_on_this_pc(self):
-        # 21 Dec: made for this PC (tests/test_help_guides.py): steps, not minutes; done ones last.
         from sharever_connect.views import guides
-        window, page = self.page(2560, 1440)
-        self.assertEqual(page.guides.columns, 3, "three guides, three a line: none alone on a row")
-        found = guides.guides(window.ctx, window.ui)
-        self.assertEqual([g.tag.text() for g in page.guide_cards], [x.tag for x in found])
-        self.assertEqual([g.picture.emblem for g in page.guide_cards], [x.emblem for x in found])
-        self.assertEqual(sorted(x.emblem for x in found), ["icon:play", "icon:rocket", "icon:userplus"])
-        self.assertLessEqual(page.guides.height(), 110 + 2, "no empty band around the guides")
-        for guide in page.guide_cards:
-            self.assertEqual(guide.height(), 110)
-            self.assertEqual(guide.picture.size().toTuple(), (88, 68))
-            self.assertEqual(guide.picture.art_size, 60)
-            self.assertLess(guide.picture.x(), guide.title.mapTo(guide, guide.title.rect().topLeft()).x(),
-                            "the picture sits on the left")
-            self.assertEqual(guide.tag.property("role"), "guide-tag")
-            self.assertEqual(guide.title.property("role"), "support-title")
-            self.assertEqual(guide.caption.text(), guide.caption.full, "the caption fits on its one line")
-        with patch.object(type(window.tour), "open_walk") as walked:
-            for guide in page.guide_cards:   # the tour has its own card at the top (tests/test_welcome_tour.py)
-                guide.click()
-        self.assertEqual([c.args[0] for c in walked.call_args_list], [x.title for x in found])
-
-    def test_a_topic_goes_to_its_exact_place(self):
-        # the owner (20 Dec): popular topics open the exact control, like Take me there, not only the page.
         window, page = self.page()
-        with patch.object(type(window), "take_me_there") as went:
-            page.topics.items[0].click()
-            page.topics.items[2].click()
-        self.assertEqual([c.args for c in went.call_args_list],
-                         [(SETTINGS, "check-updates"), (help_view.WORLDS, "world-action")])
-        self.assertEqual(help_view.TARGETS[help_view.TOPIC_ANSWERS["Continue a crew world here"]], "world-action")
-        for title, _caption, _page, _glyph in help_view.TOPICS:
-            self.assertIn(help_view.TOPIC_ANSWERS.get(title, title), help_view.TARGETS, title)
+        found = guides.guides(window.ctx, window.ui)
+        self.assertEqual([tile.title.text() for tile in page.guide_cards], [guide.title for guide in found])
+        for tile, guide in zip(page.guide_cards, found):
+            self.assertEqual(tile.line.text(), "Done" if guide.done else guide.tag.removeprefix("Guide · "))
+            self.assertEqual(tile.check.isVisibleTo(tile), guide.done)
+        with patch.object(type(window.tour), "open_walk") as walked:
+            for tile in page.guide_cards:
+                tile.click()
+        self.assertEqual([call.args[0] for call in walked.call_args_list], [guide.title for guide in found])
+
+    def test_check_now_says_what_it_found_here(self):
+        window, page = self.page()
+        diagnostics = window.views[DIAGNOSTICS]
+        with patch.object(diagnostics, "problem", return_value=("ARK: Not found.", "diagnostics_ark")):
+            page.check.click()
+        self.assertEqual(page.check_title.text(), diagnostics.headline.text())
+        self.assertEqual(page.check_line.text(), "ARK: Not found.")
+        self.assertEqual(page.check.text(), "Check again")
+        page.check_details.click()
+        self.assertEqual(window.stack.currentIndex(), DIAGNOSTICS)
 
     def test_one_field_and_the_ai_warning_only_on_ai_answers(self):
         # build18 (the owner, card "Egy mező mindenre"): one field searches and asks; "can be wrong" sits on the
-        # AI answer's chip only, never on the page before (the old AI tags and lines confused him).
+        # AI answer's chip only, never on the page before.
         from sharever_connect.views.help_api import Answer
         _window, page = self.page()
-        self.assertEqual(page.search.placeholderText(), "Search or ask, like “friends can’t join”")
-        self.assertTrue(page.ask_top.isVisibleTo(page))
-        self.assertEqual(page.ask_top.text(), "Ask")
         self.assertFalse(page.ask_box.isVisibleTo(page), "no second field before an answer")
         shown = " ".join(w.text() for w in page.findChildren(QLabel) if w.isVisibleTo(page))
         self.assertNotIn("can be wrong", shown)
@@ -128,106 +237,50 @@ class HelpPageTests(test_ui.ScreenTests):
         self.assertEqual([c.source.text() for c in page.cards], ["AI answer · can be wrong", "Ready answer · no AI"])
         self.assertEqual([c.chip.property("tone") for c in page.cards], ["warning", "success"])
 
-    def test_less_text_still_stuck_and_common_problems(self):
-        # 21 Dec: Still stuck is its title and three buttons (Discord shows the name); a problem's sentence
-        # opens on a click of its row, and is its tooltip.
-        from PySide6.QtCore import QPoint, Qt
-        from PySide6.QtTest import QTest
-        _window, page = self.page()
-        texts = [w.text() for w in page.stuck.findChildren(QLabel)]
-        self.assertNotIn(help_view.STUCK_TEXT, texts)
+    def test_still_stuck_offers_discord_and_a_report(self):
+        window, page = self.page()
+        self.assertIn("Still stuck?", [w.text() for w in page.stuck.findChildren(QLabel)])
         self.assertEqual(page.discord.text(), "uborka.a")
-        group = page.answer_groups[0]
-        group.set_expanded(True, animate=False)
-        for _ in range(4):
-            self.app.processEvents()
-        row = next(r for r in group.findChildren(help_view.AnswerRow))
-        self.assertTrue(row.detail.isHidden(), "the sentence waits for a click")
-        self.assertTrue(row.toolTip())
-        QTest.mouseClick(row, Qt.MouseButton.LeftButton, pos=QPoint(40, 10))
-        for _ in range(40):
-            self.app.processEvents()
-            QTest.qWait(10)
-        self.assertFalse(row.detail.isHidden())
-
-    def test_the_search_answers_at_once_with_connects_own_places(self):
-        _window, page = self.page()
-        page.backend.search = lambda query: setattr(page.backend, "search_state", "busy") or setattr(
-            page.backend, "query", query)
-        page.search.setText("mods")
-        page.run_search()
-        self.assertTrue(page.results_card.isVisibleTo(page), "no wait for the help site")
-        self.assertEqual(page.result_rows[0].title.text(), "Add mods to a world")
-
-    def test_the_pages_own_search_works_without_the_help_site(self):
-        # Coordinator: typing "friend" in Help's own box showed empty bars. An engine with no help search must
-        # still show Connect's own answer, with its words, at once.
-        _window, page = self.page()
-        page.backend.hosting = object()
-        page.search.setText("friend")
-        page.run_search()
-        self.assertEqual(page.backend.search_state, "failed")
-        self.assertTrue(page.results_card.isVisibleTo(page))
-        self.assertEqual([row.title.text() for row in page.result_rows], ["Friends and invites"])
-        self.assertTrue(all(row.title.text() and row.height() > 0 for row in page.result_rows))
-
-    def test_answers_are_folding_groups_with_one_line_summaries(self):
-        window, page = self.page()
-        self.assertEqual(len(page.answer_groups), 3)
-        for group in page.answer_groups:
-            self.assertIsInstance(group, FoldCard)
-            self.assertFalse(group.expanded)
-            self.assertRegex(group.summary.text(), r" · \d answers$")
-        titles = [group.title.text() for group in page.answer_groups]
-        self.assertEqual(titles, ["Playing and hosting", "Friends and saves", "The app and problems"])
-        every = {answer for *_, answers in help_view.ANSWER_GROUPS for answer in answers}
-        self.assertEqual(every, {title for _, title, _, _ in help_view.IN_APP}, "every answer has a group")
-
-    def test_still_stuck_card_offers_discord_report_and_ask(self):
-        window, page = self.page()
-        texts = [w.text() for w in page.stuck.findChildren(QLabel)]
-        self.assertIn("Still stuck? Ask me.", texts)
-        self.assertEqual(page.report.property("kind"), "primary")
         page.discord.click()
         self.assertEqual(QGuiApplication.clipboard().text(), "uborka.a")
         with patch.object(type(window), "report_problem") as report:
             page.report.click()
         report.assert_called_once()
-        self.assertTrue(page.stuck.isAncestorOf(page.ask_open))
-        self.assertEqual(page.ask_open.text(), "Ask a question")
-        order = [page.discord, page.ask_open, page.report]
-        xs = [b.mapTo(page, b.rect().topLeft()).x() for b in order]
-        self.assertEqual(xs, sorted(xs), "Copy Discord name, Ask a question, then Report a problem last")
-        self.assertLess(page.guides.y(), page.stuck.y())
-        self.assertLess(page.answer_groups[-1].mapTo(page, page.answer_groups[-1].rect().topLeft()).y(),
-                        page.stuck.mapTo(page, page.stuck.rect().topLeft()).y())
+        self.search(page, "zzzzqqq")
+        self.assertTrue(page.stuck.isVisibleTo(page), "there while searching too")
+        page.games.clicked.emit()
+        self.assertEqual(window.stack.currentIndex(), GAMES)
 
-    def test_an_unlinked_pc_gets_one_quiet_line_in_the_same_card(self):
-        from sharever_connect.device_session import ConnectionState
-        window, page = self.page()
-        page.linked_override = None
+    def test_asking_comes_under_what_was_found(self):
+        _window, page = self.page()
         with patch.object(type(page), "linked", new=property(lambda self: False)):
+            self.search(page, "friend")
             page.refresh()
-            self.app.processEvents()
-            self.assertFalse(page.ask_open.isEnabled())
+            self.assertTrue(page.ask_row.isVisible())
             self.assertTrue(page.unlinked.isVisible())
-            self.assertTrue(page.stuck.isAncestorOf(page.unlinked), "inside the Still stuck card, not a yellow box")
-            words = [w.text() for w in page.unlinked.findChildren(QLabel)]
-            self.assertIn("Sign in to ask a question here.", words)
-            self.assertEqual(page.link.property("kind"), "link")
+            self.assertFalse(page.ask_top.isVisible())
+            self.assertFalse(page.include.isVisible())
+            self.assertIn("Sign in to ask a question.", [w.text() for w in page.unlinked.findChildren(QLabel)])
         with patch.object(type(page), "linked", new=property(lambda self: True)):
             page.refresh()
-            self.assertFalse(page.unlinked.isVisibleTo(page))
-            self.assertTrue(page.ask_open.isEnabled())
+            self.assertFalse(page.unlinked.isVisible())
+            self.assertTrue(page.ask_top.isVisible())
+            self.assertTrue(page.include.isVisible())
+            self.assertFalse(page.include.isChecked())
 
-    def test_each_answer_button_names_where_it_goes(self):
-        from PySide6.QtWidgets import QPushButton
-        _, page = self.page()
-        texts = [b.text() for g in page.answer_groups for row in g.rows for b in row.findChildren(QPushButton)]
-        self.assertEqual(len(texts), 17)   # + mods, map, report, remove (20 Dec), the tour on Home, what Connect sends, open source (21 Dec)
-        # build13 plan: every answer says Take me there; its accessible name says where it goes.
-        self.assertEqual(set(texts), {"Take me there"})
-        names = [b.accessibleName() for g in page.answer_groups for row in g.rows for b in row.findChildren(QPushButton)]
-        for place in ("Worlds", "Settings", "Home"):
-            self.assertTrue(any(name.endswith(f"on {place}") for name in names), place)
+    def test_nothing_takes_the_keyboard_but_the_fields(self):
+        _window, page = self.page()
+        for widget in page.findChildren(QPushButton):
+            if widget.isVisible():
+                self.assertEqual(widget.focusPolicy() & test_ui.Qt.FocusPolicy.TabFocus,
+                                 test_ui.Qt.FocusPolicy.NoFocus, widget.accessibleName() or widget.text())
 
+    def test_a_setting_an_answer_is_about_is_named_as_it_is(self):
+        """Each "setting:" way there is a row that Settings has."""
+        import re
+        source = "".join((Path(help_view.__file__).parent / name).read_text(encoding="utf-8")
+                         for name in ("settings.py", "account.py"))
+        for place in help_answers.PLACES.values():
+            if not isinstance(place, str) and place[1].startswith("setting:"):
+                self.assertEqual(place[0], SETTINGS)
+                self.assertTrue(re.search(re.escape(f'"{place[1][8:]}"'), source), place[1])

@@ -14,7 +14,7 @@ from sharever_connect import ark_profiles as profiles
 from sharever_connect.components import Dialog
 from sharever_connect.mods_api import ModEntry, Settings
 from sharever_connect.views.create_world import style_settings
-from sharever_connect.views.settings_editor import QUICK
+from sharever_connect.views.settings_editor import ENGRAM_CATEGORY
 from tests import test_build26_mods as round_one
 from tests import test_world_settings_tab as world_tab
 from tests.test_b27_sliders import expected_position
@@ -62,14 +62,17 @@ class Places:
 
 class OneSlider(unittest.TestCase):
     def test_connect_has_one_slider_in_one_row(self):
-        """A slider made anywhere else would not be covered by the checks below."""
+        """A slider made anywhere else would not be covered by the checks below. A mod's own settings have the same
+        slider in a row of their own (0.6): tests/test_mod_form holds its handles to the same rule. So do the creatures'
+        steps (0.5.5): tests/test_world_creatures."""
         root = Path(sharever_connect.__file__).parent
         made = {}
         for path in root.rglob("*.py"):
             count = len(re.findall(r"(?<!class )\b(?:QSlider|QScrollBar|QDial|ValueSlider)\(", path.read_text("utf-8")))
             if count:
                 made[path.name] = count
-        self.assertEqual(made, {"settings_editor.py": 1})
+        self.assertEqual(made, {"settings_board.py": 1, "settings_editor.py": 1, "mod_form.py": 1,
+                                "world_creatures.py": 1})
 
 
 class NewWorld(Places, unittest.TestCase):
@@ -77,19 +80,19 @@ class NewWorld(Places, unittest.TestCase):
 
     def setUp(self):
         round_one.NewWorldFromAList.setUp(self)
-        self.view.show_step(1)
+        self.view.show_part("play")
 
     def each(self, route, expected=FIVE, places=PLACES):
-        """``route()`` with the editor not made yet, then with Quick settings open: both end in the right place."""
+        """``route()`` with the editor not made yet, then with its category open: both end in the right place."""
         clean = self.view.draft
         self.assertIsNone(self.view.editor)
         route()
         editor = self.view.ensure_editor()
         self.assertEqual(dict(self.view.draft.edits), expected)
         self.check(editor, expected, places)
-        self.view.undo_to(clean, "")
+        self.view.undo_to(clean)
         self.rest(self.check(editor, {}), expected)
-        editor.open_category(QUICK)
+        editor.open_category(ENGRAM_CATEGORY)
         shown = editor.rows["XPMultiplier"]
         self.assertTrue(shown.box.is_empty())
         route()
@@ -102,8 +105,12 @@ class NewWorld(Places, unittest.TestCase):
     def pick(self, kind, mods=()):
         made = self.api.save(name=f"My {kind}", kind=kind, mods=list(mods),
                              settings=Settings(INI, GAME_INI, "Ragnarok" if kind == "world" else None))
-        self.view.show_step(1)
-        return lambda: self.picker.choice_rows[made.id].use.click()
+        self.view.show_part("play")
+        return lambda: self.use(kind, made.id)
+
+    def use(self, kind, list_id):
+        self.view.choose_list(kind)
+        self.picker.choice_rows[list_id].use.click()
 
     def test_a_settings_profile(self):
         self.each(self.pick("settings"))
@@ -124,8 +131,8 @@ class NewWorld(Places, unittest.TestCase):
         self.pick("settings")()
         editor = self.view.ensure_editor()
         mods = self.api.save(name="Only mods", mods=[ModEntry(S_PLUS.id, "S+")])
-        self.view.show_step(1)
-        self.picker.choice_rows[mods.id].use.click()
+        self.view.show_part("play")
+        self.use("mods", mods.id)
         self.check(editor, FIVE, PLACES)
 
     def test_a_zip(self):
@@ -140,21 +147,17 @@ class NewWorld(Places, unittest.TestCase):
         self.each(route)
 
     def test_pasted_settings(self):
-        def accept(dialog):
-            dialog.text.setPlainText(INI + GAME_INI)
-            return Dialog.DialogCode.Accepted
-        self.run_dialog = accept
-
+        # Pasting moved to Mods > Import and the world's own Settings (build27): the same reader, the same review.
         def route():
-            self.view.paste_settings()
+            self.view.review(profiles.read("", INI + GAME_INI))
             self.assertIsNotNone(self.view.reviewing)
             self.view.leave_review(use=True)
         self.each(route)
 
     def test_play_styles_start_over_and_undo(self):
         editor = self.view.ensure_editor()
-        editor.open_category(QUICK)
-        for style in ("pvp1000", "custom", "defaults"):
+        editor.open_category(ENGRAM_CATEGORY)
+        for style in ("pvp1000", "boosted", "defaults"):
             self.view.styles[style].setChecked(True)
             values = {key: value for key, value in style_settings(style).items() if key in FIVE}
             rows = self.check(editor, values)
@@ -228,7 +231,7 @@ class NamesFit(unittest.TestCase):
         beside an empty half of their line, and were cut."""
         from PySide6.QtWidgets import QApplication
         from sharever_connect.components import apply_theme
-        from sharever_connect.views.settings_editor import SettingsEditor
+        from sharever_connect.views.settings_board import SettingsEditor
         app = QApplication.instance() or QApplication([])
         apply_theme(app)
         editor = SettingsEditor("TheIsland", {}, FIVE)
@@ -236,7 +239,7 @@ class NamesFit(unittest.TestCase):
         self.addCleanup(editor.close)
         editor.resize(787, 1400)
         editor.show()
-        editor.open_category(QUICK)
+        editor.show_view("changed")
         for width in (1130, 787, 700, 620):
             editor.resize(width, 1500)
             for _ in range(6):

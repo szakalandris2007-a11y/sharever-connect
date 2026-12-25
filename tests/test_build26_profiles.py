@@ -20,7 +20,8 @@ from sharever_connect.components import Dialog
 from sharever_connect.mods_api import ModEntry, Settings
 from sharever_connect.report_client import ReportsClient
 from sharever_connect.views import mods_dialogs, mods_kinds, mods_list_settings, profiles_view, world_share
-from sharever_connect.views.settings_editor import REMOVED, SettingsEditor
+from sharever_connect.views.settings_board import SettingsEditor
+from sharever_connect.views.settings_editor import REMOVED
 from tests import test_build26_mods as round_one
 from tests.test_mods_page import PRIMAL, S_PLUS, WORLD, Base, now
 
@@ -122,7 +123,7 @@ class WorldSetup(Base):
         toasts = []
         self.assertFalse(world_share.share_setup(self.view, self.ctx, None, lambda *a: toasts.append(a[:2]), WORLD,
                                                  "Primal Sunday", model=self.view.model))
-        self.assertEqual(toasts, [("Not on sharever.app yet", world_share.NOT_LIVE)])
+        self.assertEqual(toasts, [("Not on Sharever yet", world_share.NOT_LIVE)])
         self.assertEqual(self.dialogs, [])
 
     def test_the_more_menu_has_it_for_a_world_on_sharever_only(self):
@@ -146,35 +147,45 @@ class NewKinds(Base):
                           ("world", "World profile", "Mods, settings and map for a whole world."),
                           ("settings", "Settings profile", "Game settings only, no mods.")])
         for row in dialog.kinds.values():
-            self.assertFalse(row.detail.isHidden())
+            self.assertTrue(row.detail.isHidden())
+            self.assertEqual(row.why.tip_text, row.detail.text(), "behind the ?")
         dialog.field.setText("Rates")
         dialog.kinds["settings"].click()
         self.assertEqual(dialog.value(), ("Rates", "settings"))
 
 
 class SaveAsAProfile(unittest.TestCase):
-    """New world, Save as a profile: into the account's lists once they are live."""
+    """Save as a profile is the world's now (build27: New world's own button is gone): Share this world's setup, in
+    the world page's More menu, keeps what New world sent, as each of the three kinds, and it is at hand for the
+    next world at once."""
 
     def setUp(self):
         round_one.NewWorldFromAList.setUp(self)
+        self.toasts = []
 
     def save(self, kind, name):
+        """The world as sharever.app has it once created: just what New world sent."""
+        from sharever_connect.views.create_world import request_body
+        from sharever_connect.views.mods_page import ModsModel
+        body = request_body(self.view.draft)
+        self.assertTrue({"mapId", "settings"} <= set(body))
+
         def run(dialog):
             self.dialogs.append(dialog)
-            dialog.pick(kind)
-            dialog.name.setText(name)
-            return Dialog.DialogCode.Accepted
+            if isinstance(dialog, world_share.SetupDialog):
+                dialog.rows[kind].click()
+                return Dialog.DialogCode.Accepted
+            return 0
         self.run_dialog = run
-        self.view.save_profile()
+        world_share.share_setup(self.view, self.view.ctx, lambda _path, _body, then, _action: then({"mods": [], **body}, None) or True,
+                                lambda *words: self.toasts.append(words[:2]), WORLD, name,
+                                model=ModsModel(self.view.ctx, worlds=lambda: []))
 
-    def test_each_kind_goes_to_the_account_and_shows_under_use_one_of_my_lists(self):
+    def test_each_kind_goes_to_the_account_and_shows_under_start_from_one_of_your_lists(self):
         self.picker.set_mods(((S_PLUS.id, "S+", True),))
         self.view.change(edits=(("XPMultiplier", 3.0),), map_name="Ragnarok")
         for kind, name in (("world", "Whole"), ("settings", "Rates"), ("mods", "Just mods")):
             self.save(kind, name)
-        dialog = self.dialogs[-1]
-        self.assertEqual(dialog.detail.text(), profiles_view.ACCOUNT_LINE)
-        self.assertEqual(dialog.kind_help.text(), "Mod list: just the mods, in load order.")
         by_kind = {item["kind"]: item for item in self.server.lists.values()}
         self.assertEqual(sorted(by_kind), ["mods", "settings", "world"])
         self.assertEqual(by_kind["world"]["settings"]["mapId"], "Ragnarok")
@@ -183,22 +194,22 @@ class SaveAsAProfile(unittest.TestCase):
         self.assertEqual(by_kind["settings"]["mods"], [])
         self.assertFalse(by_kind["mods"].get("settings"))
         self.assertEqual(self.library.entries(), [], "one library: nothing is also kept on this PC")
+        self.view.show_part("play")
         for item in by_kind.values():
-            self.assertIn(item["id"], self.picker.choice_rows, "at hand under Use one of my lists at once")
-        self.assertEqual(self.harness.toasts[-1][0], "Mod list saved")
+            self.view.choose_list(item["kind"])
+            self.assertIn(item["id"], self.picker.choice_rows, "at hand under Start from one of your lists at once")
+        self.assertEqual(self.toasts[-1][0], "Mod list saved")
 
     def test_a_mod_list_without_mods_is_refused_in_words(self):
         self.save("mods", "Nothing")
         self.assertEqual(self.server.lists, {})
-        self.assertEqual(self.harness.toasts[-1][0], "Nothing wasn’t saved")
+        self.assertEqual(self.toasts, [("The setup wasn’t shared", world_share.NO_MODS)])
 
-    def test_before_shared_lists_are_live_it_stays_on_this_pc(self):
+    def test_before_shared_lists_are_live_it_says_so(self):
         self.social.features.live = False
         self.save("world", "Kept here")
-        self.assertEqual(self.dialogs[-1].detail.text(), profiles_view.PC_LINE)
         self.assertEqual(self.server.lists, {})
-        self.assertEqual([profile.name for _path, profile in self.library.entries()], ["Kept here"])
-
+        self.assertEqual(self.toasts, [("Not on Sharever yet", world_share.NOT_LIVE)])
 
 class ProfileSettings(Base):
     """A profile's Settings card: the map picker, the settings editor, View as INI."""
@@ -232,7 +243,7 @@ class ProfileSettings(Base):
                             if map_id))
         self.assertTrue(card.map.tiles["Ragnarok"].isChecked())
         card.map.tiles["ScorchedEarth_P"].click()
-        self.assertEqual(card.value().map_id, "ScorchedEarth_P", "sharever.app's map id is what is kept")
+        self.assertEqual(card.value().map_id, "ScorchedEarth_P", "Sharever's map id is what is kept")
         self.assertEqual(card.map.name.text(), MAPS["ScorchedEarth_P"][0])
         card.map.tiles[""].click()
         self.assertIsNone(card.value().map_id)
@@ -358,14 +369,17 @@ class ModSettingsForEveryMod(Base):
         self.view.open_list(made)
         return made, self.view.screen
 
-    def test_every_mod_row_has_mod_settings_a_word_and_an_icon(self):
+    def test_every_mod_row_has_mod_settings_a_word(self):
         _made, screen = self.open(name="Starter", mods=[S_PLUS, TELEPORTERS])
         for entry in (S_PLUS, TELEPORTERS):
             control = screen.rows[entry.id].mod_settings
-            self.assertEqual(control.text(), "Mod settings")
-            self.assertFalse(control.icon().isNull())
+            self.assertEqual(control.text(), "Settings")
             self.assertEqual(control.focusPolicy(), Qt.FocusPolicy.NoFocus)
-            self.assertTrue(control.isVisibleTo(screen))
+        self.assertTrue(screen.rows[TELEPORTERS.id].mod_settings.isVisibleTo(screen))
+        row = screen.rows[S_PLUS.id]
+        self.assertFalse(row.mod_settings.isVisibleTo(screen), "nothing to set in Connect: no button that says so")
+        row.show_more()
+        self.assertIn("Ask for settings", [action.text() for action in row.menu.actions()])
 
     def test_a_mod_without_a_form_says_so_and_one_click_requests_it(self):
         made, screen = self.open(name="Whole world", kind="world", mods=[S_PLUS, TELEPORTERS],
@@ -540,10 +554,10 @@ class RowNames(Base):
         self.view.model.load("mine")
         self.view.open_list(made)
         row = self.view.screen.rows[SUPER]
-        self.assertEqual(row.name.text(), f"Workshop item {SUPER}", "nothing is known of it yet")
+        self.assertEqual(row.title.text(), f"Mod {SUPER}", "nothing is known of it yet")
         ws.remember_titles({SUPER: "Super Structures"})   # what the picture's lookup read
         asked[0](SUPER, QPixmap(40, 40))
-        self.assertEqual(row.name.text(), "Super Structures")
+        self.assertEqual(row.title.text(), "Super Structures")
         self.assertEqual(row.details.accessibleName(), "Details: Super Structures")
         self.assertFalse(self.view.screen.dirty(), "a name arriving is no change to save")
 
@@ -556,8 +570,8 @@ class RowNames(Base):
             self.view.model.load("mine")
             self.view.open_list(made)
         row = self.view.screen.rows[SUPER]
-        self.assertEqual(row.name.text(), "Super Structures")
-        self.assertIn("MB", row.line.text())
+        self.assertEqual(row.title.text(), "Super Structures")
+        self.assertIn("MB", row.toolTip())
 
 
 if __name__ == "__main__":

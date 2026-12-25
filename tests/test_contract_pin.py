@@ -33,7 +33,10 @@ class PinnedContractTests(unittest.TestCase):
     def test_every_endpoint_connect_calls_is_in_the_contract(self):
         paths = {*ENDPOINTS, *social.ENDPOINTS, *social._V26, "network/announce", "network/peers",
                  "network/leave", "network/joinable", "assistant/ask", "assistant/feedback"}
-        self.assertEqual(sorted(paths - set(SITE["endpoints"])), [])
+        # The in-game admin routes aren't on the site yet: exactly these, so that a new pin with them ends the exception
+        # (0.5.6: and the ones that keep a deleted world for 7 days).
+        from sharever_connect.parity import IN_GAME, TRASH
+        self.assertEqual(sorted(paths - set(SITE["endpoints"])), sorted((*IN_GAME, *TRASH)))
 
     def test_connects_command_types_are_the_sites(self):
         self.assertEqual([*COMMAND_TYPES, *ADMIN_COMMAND_TYPES], SITE["commandTypes"])

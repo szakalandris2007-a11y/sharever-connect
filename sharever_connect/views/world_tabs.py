@@ -10,18 +10,19 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import world_state
 from ..ark_catalog import catalog, same_value, shown_value
-from ..components import button, card, divider, label
+from ..components import OneLine, button, card, divider, label
+from ..world_truth import NOT_KNOWN
+from .parts import TabHead
 
 MULTIPLIER = ("Multiplier", "Scale")
 SETTINGS_READ_ONLY = "You can’t change settings from Connect yet. These are the values on this PC."
-NOT_READ = "Connect hasn’t read this world from sharever.app yet. You can change it here as soon as it has."
-GONE = "This world was deleted on sharever.app. Its saves stay on this PC, but it can’t be changed any more."
+NOT_READ = "Connect hasn’t read this world from Sharever yet. You can change it here as soon as it has."
+GONE = "This world was deleted on Sharever. Its saves stay on this PC, but it can’t be changed any more."
 SETTINGS_UNKNOWN = "This PC hasn’t hosted this world yet. Its settings show up after the first start here."
 MODS_READ_ONLY = "Mods can’t be changed from Connect yet."
 PEOPLE_READ_ONLY = "Invites and roles can’t be changed from Connect yet."
-LOCAL_PEOPLE = ("This world lives only on this PC, so nobody is invited to it. Anyone who joins it shows up "
-                "below.")
-ROLES = {"owner": "Owner", "admin": "Admin", "player": "Player", "viewer": "Viewer"}
+LOCAL_PEOPLE = ("This world is only on this PC, so nobody can be invited to it.")
+ROLES = {"owner": "Owner", "admin": "Can kick and ban", "player": "Player", "viewer": "Viewer"}
 
 
 # Pure ------------------------------------------------------------------------------------------------
@@ -40,14 +41,6 @@ def ini_values(text):
     return found
 
 
-def game_default(setting):
-    """The game's default; a per-stat multiplier the catalog leaves blank runs at 1."""
-    from ..setting_ranges import is_multiplier
-    if setting.default is None and is_multiplier(setting):
-        return "1.0"
-    return setting.default
-
-
 def _shown(setting, value):
     from ..setting_ranges import is_multiplier
     try:
@@ -63,10 +56,10 @@ def setting_value(setting, texts):
     if text is None:
         return None
     raw = ini_values(text).get((setting.section.casefold(), setting.key.casefold()))
-    value = raw if raw is not None else game_default(setting)
+    value = raw if raw is not None else setting.default
     if value is None:
         return None
-    return _shown(setting, value), raw is not None and not same_value(raw, game_default(setting), setting.type)
+    return _shown(setting, value), raw is not None and not same_value(raw, setting.default, setting.type)
 
 
 def quick_rows(texts, shipped=None):
@@ -77,7 +70,7 @@ def quick_rows(texts, shipped=None):
         rows = []
         for setting in settings:
             got = setting_value(setting, texts)
-            default = game_default(setting)
+            default = setting.default
             default = f"Game default: {_shown(setting, default)}" if default is not None else ""
             rows.append((setting.label, got[0] if got else "Not on this PC", bool(got and got[1]), default))
         parts.append((part, rows))
@@ -86,6 +79,7 @@ def quick_rows(texts, shipped=None):
 
 LOCAL_STATUS = (("needs attention", "needs_attention"), ("attention", "needs_attention"), ("stopping", "stopping"),
                 ("starting", "starting"), ("getting ready", "starting"), ("running", "running"),
+                ("saving", "running"),   # a save while it runs: still running, not "Ready"
                 ("hosting", "running"), ("live", "running"))
 
 
@@ -128,15 +122,6 @@ def mod_rows(source, prepared):
             for index, number in enumerate(ids)]
 
 
-def mod_count(source, prepared):
-    count = len(mod_rows(source, prepared))
-    if not count and source[0] == "web":
-        modsCount = source[1].get("modsCount")
-        if isinstance(modsCount, int) and not isinstance(modsCount, bool):
-            count = modsCount
-    return count
-
-
 # Widgets ---------------------------------------------------------------------------------------------
 def _note(layout, text):
     note = label(text, "small", wrap=True)
@@ -159,24 +144,55 @@ def _pair(name, value, small=""):
     return row
 
 
-def fill_settings(layout, texts, why=""):
+def fill_settings(layout, texts, why="", password=lambda **_look: None, respawn=None):
     """``texts``: {file name: text or None}; all None when the world's files aren't here. ``why``: why a
-    sharever.app world can't be changed right now."""
-    if all(text is None for text in texts.values()):
+    sharever.app world can't be changed right now. ``password(**look)`` and ``respawn()`` make the rows of what belongs
+    to its server on this PC, as for WorldSettingsTab."""
+    known = any(text is not None for text in texts.values())
+    layout.addWidget(TabHead("Settings", "" if why or not known else SETTINGS_READ_ONLY))
+    if why or not known:
         _note(layout, why or SETTINGS_UNKNOWN)
-        return
-    _note(layout, why or SETTINGS_READ_ONLY)
-    for part, rows in quick_rows(texts):
-        frame, body = card(spacing=12, margins=(24, 20, 24, 20))
-        body.addWidget(label(part, "card-title"))
+    row, place = password(picture=34, margins=(20, 12, 20, 12)), respawn() if respawn is not None else None
+    server = [part for part in (row, place) if part is not None]
+    if row is not None or (place is not None and place.rows is not None):
+        frame, body = card(spacing=0, margins=(0, 0, 0, 4))
+        body.addWidget(_heading("Server"))
+        for part in server:
+            body.addWidget(part)
+        layout.addWidget(frame)
+    for part, rows in quick_rows(texts) if known else ():
+        frame, body = card(spacing=0, margins=(0, 0, 0, 6))
+        body.addWidget(_heading(part))
         for index, (name, value, changed, default) in enumerate(rows):
             if index:
                 body.addWidget(divider())
-            body.addLayout(_pair(("● " if changed else "") + name, value, default))
+            body.addWidget(_setting(name, value, default if changed else ""))
         layout.addWidget(frame)
 
 
+def _heading(words):
+    head = label(words, "row-heading")
+    head.setContentsMargins(20, 16, 20, 6)
+    return head
+
+
+def _setting(name, value, default):
+    """One line: the setting, what ARK itself would have when that is something else, and its value."""
+    box = QWidget()
+    row = QHBoxLayout(box)
+    row.setContentsMargins(20, 11, 20, 11)
+    row.setSpacing(16)
+    row.addWidget(OneLine(name, "row-title"), 1)
+    if default:
+        row.addWidget(label(default, "small"))
+    shown = label(value, "fact-value")
+    shown.setAccessibleName(f"{name}: {value}")
+    row.addWidget(shown)
+    return box
+
+
 def fill_mods(layout, rows, count=0, why=""):
+    """``count``: how many mods the world has, None when that isn't known."""
     frame, body = card(spacing=12, margins=(24, 20, 24, 20))
     if rows:
         body.addWidget(label(f"{len(rows)} mod" + ("" if len(rows) == 1 else "s") + ", in load order",
@@ -188,6 +204,9 @@ def fill_mods(layout, rows, count=0, why=""):
     elif count:
         body.addWidget(label(f"{count} mod" + ("" if count == 1 else "s"), "card-title"))
         body.addWidget(label("Their names show here once this PC has got the world ready.", "small", wrap=True))
+    elif count is None:
+        body.addWidget(label(NOT_KNOWN, "card-title"))
+        body.addWidget(label("This world’s mods show here once Sharever answers.", "small", wrap=True))
     else:
         body.addWidget(label("No mods", "card-title"))
         body.addWidget(label("Plain ARK, no mods.", "small", wrap=True))

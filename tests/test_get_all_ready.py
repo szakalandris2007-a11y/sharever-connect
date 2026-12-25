@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from sharever_connect.client_mods import ARK_OPEN, BY_CONNECT, MISSING, READY, UPDATE, ModInfo, ModState
 from sharever_connect.client_mods_qt import GAME, ClientModsModel
+from sharever_connect.components import install_guard
 from sharever_connect.mod_sync import Scan, list_on_pc
 from sharever_connect.preparation_io import PrepareCancelled, PrepareError
 from sharever_connect.views import mods_get_all
@@ -113,7 +114,7 @@ class Case(Boards):
 
     def status(self, screen, mod):
         row = screen.rows[mod.id]
-        return row.status.text() if self.shown(row.status) else ""
+        return row.state[0]
 
     def idle(self, bar):
         return self.model.job is None and bar.state != mods_get_all.RUNNING
@@ -122,8 +123,6 @@ class Case(Boards):
 class TheButton(Case):
     def test_it_counts_the_mods_this_pc_still_needs_and_their_size(self):
         screen, bar = self.open()
-        self.assertEqual(dict(screen.fact_words and [(c, v) for c, v, _d in screen.fact_words])["On this PC"],
-                         "1 of 3 ready")
         self.assertTrue(self.shown(bar.start_button))
         self.assertEqual(bar.start_button.text(), "Download 2 mods · 2.5 GB")
         self.assertEqual(bar.start_button.property("kind"), "primary")
@@ -201,7 +200,6 @@ class TheRun(Case):
         self.assertFalse(self.shown(bar.meter))
         self.assertEqual(bar.all_ready.text(), "All 3 mods ready")
         self.assertTrue(self.shown(bar.all_ready))
-        self.assertEqual(dict((c, v) for c, v, _d in screen.fact_words)["On this PC"], "3 of 3 ready")
         self.assertEqual([self.status(screen, mod) for mod in (S_PLUS, PRIMAL, SPYGLASS)], ["", "", ""])
         self.assertEqual(self.model.errors, {})
 
@@ -216,7 +214,7 @@ class TheRun(Case):
         self.assertTrue(self.shown(bar.pause_button))
         self.assertTrue(self.shown(bar.cancel_button))
         self.assertFalse(self.shown(bar.resume_button))
-        self.assertEqual(bar.line.text(), "0 of 2 · 819 MB of 2.5 GB")
+        self.assertEqual(bar.line.text(), "Downloading · 1 of 2 · 819 MB of 2.5 GB · Estimating…")
         self.assertAlmostEqual(bar.meter.value, 0.8 / 2.5, delta=0.01)
         self.assertEqual([self.status(screen, mod) for mod in (S_PLUS, PRIMAL, SPYGLASS)],
                          ["Ready", "Downloading 40%", "Waiting"])
@@ -224,7 +222,7 @@ class TheRun(Case):
         self.settle(lambda: self.model.job is not None and self.model.job.index == 1
                     and not self.model.job.checking)
         self.model.changed.emit()
-        self.assertEqual(bar.line.text(), "1 of 2 · 2 of 2.5 GB")
+        self.assertEqual(bar.line.text(), "Downloading · 2 of 2 · 2 of 2.5 GB · Estimating…")
         self.assertEqual([self.status(screen, mod) for mod in (S_PLUS, PRIMAL, SPYGLASS)],
                          ["Ready", "Ready", "Downloading"])
         second.set()
@@ -238,7 +236,7 @@ class TheRun(Case):
         bar.start_button.click()
         self.settle(lambda: self.model.job is not None and not self.model.job.checking)
         self.model.changed.emit()
-        self.assertEqual(bar.line.text(), "0 of 2")
+        self.assertEqual(bar.line.text(), "Downloading · 1 of 2")
         gate.set()
         self.settle(lambda: self.idle(bar))
 
@@ -431,6 +429,9 @@ class Model(Case):
 
 class Fit(Case):
     def test_the_run_fits_a_small_and_a_4k_window(self):
+        # As in the app: its guard gives every label a minimum width of 1, so a row too short for its words cuts them.
+        # Without it (this module alone) the words could not be cut, and only the full run saw that they were.
+        install_guard(self.app)
         screen, bar = self.open()
         gate = self.hold(PRIMAL.id)
         self.engine.write[PRIMAL.id] = GB

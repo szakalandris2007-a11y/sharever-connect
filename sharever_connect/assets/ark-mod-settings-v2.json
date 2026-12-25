@@ -1,0 +1,4664 @@
+{
+ "schema": "sharever.ark-mod-settings",
+ "version": 2,
+ "game": "ARK: Survival Evolved (Steam)",
+ "updated": "2026-12-24",
+ "howToRead": {
+  "what": "One entry per mod under 'mods', by its Workshop number, in the order the form shows its settings. For a mod that version 1 describes too, what is written here takes its place and what is left out here (modSave, requires, notes, ...) stays. Written from a table by scripts/import_mod_settings.py. To try a file: python -m sharever_connect.mod_descriptor path/to/file.json names everything that is wrong at once.",
+  "mod": "name; section and file: where its settings are unless a setting says otherwise (file is GameUserSettings.ini when left out, or Game.ini); inGameNote: one text, or a list with one step each, for what is set in the game; a mod whose settings are only in the game has inGameNote and no settings; noSettings: true with noSettingsReason (one to three sentences, up to 200 characters) for a mod with nothing to set; settingsIn: the Workshop number of the mod whose settings page holds this one's settings.",
+  "setting": "key; section and file when not the mod's own; type; label (up to 44 characters); hint (one to three short sentences, up to 110 characters together); tier: easy (shown first, also when left out) or more (under More settings); sources: names from 'sources', at least one; unit: a short word after a number; default: {value, source, status}, status documented (the mod's default) or author_block (what its author uses), shown but never written by itself.",
+  "types": "bool: write {true, false} when not True and False, invert: true when the switch shows the opposite of the key. int, float: range {min, max, softMax, step, zeroMeans}; min and max are refused beyond, softMax only ends the slider, and there is a slider only with min and one of the other two; float: write {decimals}, 1 when left out. choice: choices [{value, label}], the value exactly as the file has it. text: write {quoted: true} for a value in quotes. list: one line, write {separator, quoted}, the separator ',' when left out (or ', ' or ' ' or ':').",
+  "alsoWrite": "[{file, section, key}], each left out when it is the setting's own: more lines that always get the same value. Where they differ the first is shown and none is touched until the player changes the setting; back to the mod's default takes all of them out.",
+  "dependsOn": "[{key, is}]: another setting of the same mod and the value its line must have for this one to count. While it doesn't, this one is grey and says why; its line stays as it is.",
+  "write": "Nothing is written until the player changes it, and a line that exists keeps its form; write is only for a new line.",
+  "shared": "A line two mods share (the same file, section and key) is described with each of them, with the same type, limits and choices. The game's own settings, passwords, keys, addresses and ports are never a mod's setting.",
+  "broken": "A setting Connect can't use is left out alone; the log names its mod and key.",
+  "example": {
+   "schema": "sharever.ark-mod-settings",
+   "version": 2,
+   "sources": {
+    "made-up-page": {
+     "url": "https://example.com/made-up-mod",
+     "what": "A made-up page, only to show the format."
+    }
+   },
+   "mods": {
+    "100000001": {
+     "name": "Made-up Mod",
+     "section": "MadeUpMod",
+     "inGameNote": [
+      "Open the mod's menu in the game.",
+      "Pick its colors there."
+     ],
+     "settings": [
+      {
+       "key": "DisableFlying",
+       "type": "bool",
+       "write": {
+        "true": "1",
+        "false": "0"
+       },
+       "invert": true,
+       "label": "Flying",
+       "hint": "Players can fly with the made-up saddle.",
+       "default": {
+        "value": false,
+        "source": "made-up-page",
+        "status": "documented"
+       },
+       "sources": [
+        "made-up-page"
+       ]
+      },
+      {
+       "key": "FlyingSpeed",
+       "type": "float",
+       "range": {
+        "min": 0.1,
+        "max": 10
+       },
+       "label": "Flying speed",
+       "hint": "How fast the saddle flies. Higher is faster.",
+       "alsoWrite": [
+        {
+         "section": "MadeUpModOld"
+        }
+       ],
+       "dependsOn": [
+        {
+         "key": "DisableFlying",
+         "is": false
+        }
+       ],
+       "sources": [
+        "made-up-page"
+       ]
+      },
+      {
+       "key": "FlyingCooldown",
+       "type": "int",
+       "range": {
+        "min": 0,
+        "softMax": 600,
+        "zeroMeans": "no wait"
+       },
+       "unit": "seconds",
+       "tier": "more",
+       "label": "Wait between flights",
+       "hint": "How long a player waits before flying again.",
+       "sources": [
+        "made-up-page"
+       ]
+      },
+      {
+       "key": "FlyingMode",
+       "type": "choice",
+       "choices": [
+        {
+         "value": "Tribe",
+         "label": "Own tribe"
+        },
+        {
+         "value": "All",
+         "label": "Everyone"
+        }
+       ],
+       "label": "Who can fly",
+       "hint": "Who can use the saddle.",
+       "sources": [
+        "made-up-page"
+       ]
+      },
+      {
+       "key": "SaddleName",
+       "type": "text",
+       "write": {
+        "quoted": true
+       },
+       "tier": "more",
+       "label": "Name of the saddle",
+       "hint": "The name over the saddle.",
+       "sources": [
+        "made-up-page"
+       ]
+      },
+      {
+       "key": "NoFlyDinos",
+       "file": "Game.ini",
+       "section": "MadeUpModDinos",
+       "type": "list",
+       "write": {
+        "separator": ","
+       },
+       "tier": "more",
+       "label": "Creatures that can't fly",
+       "hint": "Class names, with commas between them.",
+       "sources": [
+        "made-up-page"
+       ]
+      }
+     ]
+    },
+    "100000002": {
+     "name": "Made-up Decorations",
+     "noSettings": true,
+     "noSettingsReason": "This mod has nothing to set.",
+     "settingsIn": "100000001"
+    }
+   }
+  }
+ },
+ "sources": {
+  "ae-wiki": {
+   "url": "https://ark.wiki.gg/wiki/Mod:Ark_Eternal/Ini_settings",
+   "what": "Ark Eternal INI wiki page"
+  },
+  "ae-ini": {
+   "url": "https://steamcommunity.com/workshop/filedetails/discussion/893735676/1620599015881309765/",
+   "what": "Ark Eternal author's INI thread"
+  },
+  "pf-wiki": {
+   "url": "https://primalfear.wiki.gg/wiki/Gus.ini_Settings",
+   "what": "Primal Fear wiki, \"All values given below are default values\""
+  },
+  "pf-page": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1681125667",
+   "what": "Primal Fear Extinction Expansion description: adds vanilla Extinction creatures, vanilla Corrupted creatures and vanilla Titans to maps without Extinction spawners; 'INI CODES BELOW' block with the three keys, all 'false' (lower case); Primal Fear (839162288) is required.",
+   "kind": "mod author, Steam Workshop description",
+   "copyDate": "2026-09-22"
+  },
+  "pf-notes": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/1681125667",
+   "what": "Primal Fear Extinction Expansion change notes, 12 Mar 2019: the three INI keys introduced under [PrimalFearExtinctionExpansion].",
+   "kind": "mod author, Steam Workshop change notes",
+   "copyDate": "2026-11-15"
+  },
+  "ss-sheet": {
+   "url": "https://docs.google.com/spreadsheets/d/11hjsBIekPFJtEWnMHTAi2UCQIMCl66dIfoa7buMj77Q/edit",
+   "what": "Super Structures authors' config sheet"
+  },
+  "ds-guide": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1822824970",
+   "what": "Dino Storage v2 author's guide"
+  },
+  "ds-wiki": {
+   "url": "https://ark.wiki.gg/wiki/Mod:Dino_Storage_v2",
+   "what": "Dino Storage v2 wiki page, configuration tables: all settings go under [DinoStorage2] in gameusersettings.ini, server offline while editing; EnableEggGeneration default False; automation options only make the in-game toggle available.",
+   "kind": "ARK wiki page of the mod",
+   "copyDate": "2026-12-13"
+  },
+  "upgrade-wiki": {
+   "url": "https://linode.ghazlawl.com/upgrade-station/ini-settings/",
+   "what": "Upgrade Station author's INI page"
+  },
+  "cf-page": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1591643730",
+   "what": "Creature Finder page"
+  },
+  "sg-page": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1404697612",
+   "what": "Awesome SpyGlass! description: [AwesomeSpyGlass] block with 11 keys, all True; INI is read only while the mod's own settings save does not exist; 'In game settings override INI.'",
+   "kind": "mod author, Steam Workshop description",
+   "copyDate": "2026-12-20"
+  },
+  "sg-notes": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/1404697612",
+   "what": "Awesome SpyGlass! change notes: 6 Sep 2018 INI settings added back, 3 and 10 May 2020 outline changes, 1 Jul 2020 admin settings access.",
+   "kind": "mod author, Steam Workshop change notes",
+   "copyDate": "2026-12-09"
+  },
+  "ckf-page": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1814953878",
+   "what": "Castles page"
+  },
+  "ae-page": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/?id=1428596566",
+   "what": "Auto Engrams! description: '[AutoEngrams] ForceUnlock=True', force unlock of engrams a player normally cannot unlock (Tek, boss rewards), applied once the player is max level.",
+   "kind": "mod author, Steam Workshop description",
+   "copyDate": "2026-12-09"
+  },
+  "ae-notes": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/1428596566",
+   "what": "Auto Engrams! change notes, 2 Jul 2020: force unlock now happens only at max level.",
+   "kind": "mod author, Steam Workshop change notes",
+   "copyDate": "2026-12-04"
+  },
+  "tp-notes": {
+   "url": "https://steamcommunity.com/sharedfiles/filedetails/changelog/889745138",
+   "what": "Awesome Teleporters! change notes. Entry of 13 Aug 2020: 'In-game settings have been removed. Only INI is supported now.' followed by the full [AwesomeTeleporters] block (26 lines, 0/1 form). Entries of 1, 2 and 17 Aug 2020 and 7 Mar 2019 describe single options.",
+   "kind": "mod author, Steam Workshop change notes",
+   "copyDate": "2026-12-02"
+  },
+  "tp-asa": {
+   "url": "https://www.curseforge.com/projects/950914",
+   "what": "The same author's ARK: Survival Ascended port. Its 'INI Options' table gives a default and a description per key. Used ONLY for the meaning of keys that have the same name, and as a second witness for defaults. It is a different game build and writes True/False, so it is not a source for the write form.",
+   "kind": "mod author, other game version",
+   "copyDate": "2026-12-20"
+  },
+  "sx-ini": {
+   "url": "https://steamcommunity.com/workshop/filedetails/discussion/1515475686/1733217528128579697/",
+   "what": "Structures Expansion INI thread"
+  }
+ },
+ "mods": {
+  "893735676": {
+   "workshopId": "893735676",
+   "name": "Ark Eternal (Live)",
+   "section": "Eternal",
+   "settings": [
+    {
+     "key": "DisableDeathSpawner",
+     "type": "bool",
+     "tier": "easy",
+     "label": "New creatures when one dies",
+     "hint": "A killed creature can be followed by a new, often stronger one.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-wiki"
+     },
+     "sources": [
+      "ae-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "OnDeathSpawnChance",
+     "type": "int",
+     "tier": "easy",
+     "label": "Chance of a new creature on death",
+     "hint": "How often a killed creature is followed by a rarer one, for creatures that can do this.",
+     "range": {
+      "min": 0,
+      "max": 100
+     },
+     "unit": "%",
+     "default": {
+      "value": 10,
+      "written": "10",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "PFDeathSpawn",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Primal Fear creatures on death",
+     "hint": "Killed Eternal creatures can also bring a Primal Fear creature.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "PFDeathSpawnChance",
+     "type": "int",
+     "tier": "easy",
+     "label": "Primal Fear chance on death",
+     "hint": "How often a killed Eternal creature brings a Primal Fear creature.",
+     "range": {
+      "min": 0,
+      "max": 100
+     },
+     "unit": "%",
+     "default": {
+      "value": 10,
+      "written": "10",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "SpecialDeathSpawnChance",
+     "type": "int",
+     "tier": "easy",
+     "label": "Tribute creature chance on death",
+     "hint": "How often a special tribute creature appears when a creature dies.",
+     "range": {
+      "min": 0,
+      "max": 100
+     },
+     "unit": "%",
+     "default": {
+      "value": 10,
+      "written": "10",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableHarbingerBeetles",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Harbinger beetles",
+     "hint": "Harbinger beetles can spawn.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "FeederAutoFeed",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Eternal feeder feeds by itself",
+     "hint": "The Eternal feeder feeds nearby creatures.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-wiki"
+     },
+     "sources": [
+      "ae-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "LvlUpCounter",
+     "type": "bool",
+     "tier": "more",
+     "label": "Built-in level counter",
+     "hint": "Most creatures show the counter by themselves. Off: you use the level counter item.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableBosses",
+     "type": "bool",
+     "tier": "more",
+     "label": "Eternal boss summoner",
+     "hint": "The Eternal boss summoner can be used.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableRanged",
+     "type": "bool",
+     "tier": "more",
+     "label": "Elemental ranged attacks",
+     "hint": "Poison, lightning and fire creatures can attack from afar.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableGodShrine",
+     "type": "bool",
+     "tier": "more",
+     "label": "God Shrine",
+     "hint": "The God Shrine structure can be used.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "SummonerDinoDmg",
+     "type": "bool",
+     "tier": "more",
+     "label": "Creatures can damage summoners",
+     "hint": "Creatures can damage the boss summoners.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DarkStarBreeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Dark Star breeding",
+     "hint": "Dark Star creatures can be bred.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "AuraOff",
+     "type": "bool",
+     "tier": "more",
+     "label": "Sleep auras",
+     "hint": "Elemental creatures make others near them sleepy.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "WorkBenchCraftSpeed",
+     "type": "int",
+     "tier": "more",
+     "label": "Eternal Workbench craft time",
+     "hint": "Higher is slower: 2 takes twice as long as 1.",
+     "range": {
+      "min": 0
+     },
+     "default": {
+      "value": 2,
+      "written": "2",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "AECollectorRange",
+     "type": "int",
+     "tier": "more",
+     "label": "Egg and poop collector range",
+     "hint": "How far the Eternal collector reaches.",
+     "range": {
+      "min": 0
+     },
+     "default": {
+      "value": 6000,
+      "written": "6000",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-wiki"
+     },
+     "sources": [
+      "ae-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableDinoLimits",
+     "type": "bool",
+     "tier": "more",
+     "label": "Creature limits",
+     "hint": "Keeps each kind of wild creature under the limits below. Off: far more can pile up.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ae-wiki"
+     },
+     "sources": [
+      "ae-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "VanillaTier",
+     "section": "EternalTierLimits",
+     "type": "int",
+     "tier": "more",
+     "label": "Limit: normal creatures",
+     "hint": "The most wild creatures of each kind in this group. Babies and tamed ones are safe.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 50,
+      "written": "50",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "alsoWrite": [
+      {
+       "section": "TierLimits"
+      }
+     ],
+     "dependsOn": [
+      {
+       "key": "DisableDinoLimits",
+       "is": false
+      }
+     ],
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "AlphaTier",
+     "section": "EternalTierLimits",
+     "type": "int",
+     "tier": "more",
+     "label": "Limit: Alpha creatures",
+     "hint": "The most wild creatures of each kind in this group. Babies and tamed ones are safe.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 50,
+      "written": "50",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "alsoWrite": [
+      {
+       "section": "TierLimits"
+      }
+     ],
+     "dependsOn": [
+      {
+       "key": "DisableDinoLimits",
+       "is": false
+      }
+     ],
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "EliteTier",
+     "section": "EternalTierLimits",
+     "type": "int",
+     "tier": "more",
+     "label": "Limit: Elite creatures",
+     "hint": "The most wild creatures of each kind in this group. Babies and tamed ones are safe.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 50,
+      "written": "50",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "alsoWrite": [
+      {
+       "section": "TierLimits"
+      }
+     ],
+     "dependsOn": [
+      {
+       "key": "DisableDinoLimits",
+       "is": false
+      }
+     ],
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "ElementalTier",
+     "section": "EternalTierLimits",
+     "type": "int",
+     "tier": "more",
+     "label": "Limit: Elemental creatures",
+     "hint": "The most wild creatures of each kind in this group. Babies and tamed ones are safe.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 50,
+      "written": "50",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "alsoWrite": [
+      {
+       "section": "TierLimits"
+      }
+     ],
+     "dependsOn": [
+      {
+       "key": "DisableDinoLimits",
+       "is": false
+      }
+     ],
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "PrimeTier",
+     "section": "EternalTierLimits",
+     "type": "int",
+     "tier": "more",
+     "label": "Limit: Prime creatures",
+     "hint": "The most wild creatures of each kind in this group. Babies and tamed ones are safe.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 50,
+      "written": "50",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "alsoWrite": [
+      {
+       "section": "TierLimits"
+      }
+     ],
+     "dependsOn": [
+      {
+       "key": "DisableDinoLimits",
+       "is": false
+      }
+     ],
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "SpecialTier",
+     "section": "EternalTierLimits",
+     "type": "int",
+     "tier": "more",
+     "label": "Limit: Special creatures",
+     "hint": "The most wild creatures of each kind in this group. Babies and tamed ones are safe.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 50,
+      "written": "50",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "alsoWrite": [
+      {
+       "section": "TierLimits"
+      }
+     ],
+     "dependsOn": [
+      {
+       "key": "DisableDinoLimits",
+       "is": false
+      }
+     ],
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "BossTier",
+     "section": "EternalTierLimits",
+     "type": "int",
+     "tier": "more",
+     "label": "Limit: bosses",
+     "hint": "The most wild creatures of each kind in this group. Babies and tamed ones are safe.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 10,
+      "written": "10",
+      "status": "author_block",
+      "baseline": false,
+      "source": "ae-ini"
+     },
+     "alsoWrite": [
+      {
+       "section": "TierLimits"
+      }
+     ],
+     "dependsOn": [
+      {
+       "key": "DisableDinoLimits",
+       "is": false
+      }
+     ],
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    }
+   ]
+  },
+  "1163444471": {
+   "workshopId": "1163444471",
+   "name": "Ark Eternal Elemental Expansion",
+   "section": "Eternal",
+   "settingsIn": "893735676",
+   "noSettings": true,
+   "noSettingsReason": "This mod has no settings of its own. It follows the settings of Ark Eternal."
+  },
+  "1787687640": {
+   "workshopId": "1787687640",
+   "name": "Ark Eternal Additional Spawners",
+   "noSettings": true,
+   "noSettingsReason": "This mod has nothing to set."
+  },
+  "2859421037": {
+   "workshopId": "2859421037",
+   "name": "Ark Eternal / Primal Fear Spawn Compatibility V2",
+   "settingsIn": "893735676",
+   "noSettings": true,
+   "noSettingsReason": "This mod has nothing to set. In Ark Eternal, its author suggests 30 for \"Chance of a new creature on death\" and 150 for \"Limit: normal creatures\"."
+  },
+  "839162288": {
+   "workshopId": "839162288",
+   "name": "Primal Fear",
+   "section": "PrimalFear",
+   "settings": [
+    {
+     "key": "PreventKamikazeDodoSpawn",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Kamikaze Dodos",
+     "hint": "Kamikaze Dodos can spawn.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "PrimalSmithySpeedMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Primal Smithy speed",
+     "hint": "How fast the Primal Smithy works.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 5.0,
+      "written": "5",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "StonePrimalForgeSpeedMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Stone Primal Forge speed",
+     "hint": "How fast the Stone Primal Forge works.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 5.0,
+      "written": "5",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AdvancedPrimalForgeSpeedMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Advanced Primal Forge speed",
+     "hint": "How fast the Advanced Primal Forge works.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 10.0,
+      "written": "10",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "PrimalTekBenchSpeedMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Primal Tek Bench speed",
+     "hint": "How fast the Primal Tek Bench works.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "CorruptOutgoingDamageMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Corrupt creatures: damage dealt",
+     "hint": "How hard corrupt creatures hit. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 5.0,
+      "written": "5",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "CorruptIncomingDamageMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Corrupt creatures: damage taken",
+     "hint": "How much damage corrupt creatures take. Higher is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 0.5,
+      "written": ".5",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "PegasusEvolutionKillsRequired",
+     "type": "int",
+     "tier": "more",
+     "label": "Kills to evolve a Pegasus",
+     "hint": "How many kills a Pegasus needs to evolve.",
+     "range": {
+      "min": 1
+     },
+     "default": {
+      "value": 250,
+      "written": "250",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowDemonicBreeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Demonic breeding",
+     "hint": "Demonic creatures can be bred.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowCelestialBreeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Celestial breeding",
+     "hint": "Celestial creatures can be bred.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowChaosBreeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Chaos breeding",
+     "hint": "Chaos creatures can be bred.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowSpiritBreeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Spirit breeding",
+     "hint": "Spirit creatures can be bred.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "ClubTorchOfDestructionPreventDamagingMetal",
+     "type": "bool",
+     "tier": "more",
+     "label": "Torch of Destruction spares metal",
+     "hint": "The Club Torch of Destruction cannot damage metal.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    }
+   ]
+  },
+  "899987403": {
+   "workshopId": "899987403",
+   "name": "Primal Fear Boss Expansion",
+   "section": "PrimalFearBoss",
+   "settings": [
+    {
+     "key": "VanillaHealthMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Vanilla bosses: health",
+     "hint": "How much health Vanilla bosses have. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "VanillaDamageMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Vanilla bosses: damage",
+     "hint": "How hard Vanilla bosses hit. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 3.0,
+      "written": "3",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AlphaHealthMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Alpha bosses: health",
+     "hint": "How much health Alpha bosses have. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AlphaDamageMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Alpha bosses: damage",
+     "hint": "How hard Alpha bosses hit. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 3.0,
+      "written": "3",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "ApexHealthMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Apex bosses: health",
+     "hint": "How much health Apex bosses have. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "ApexDamageMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Apex bosses: damage",
+     "hint": "How hard Apex bosses hit. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 3.0,
+      "written": "3",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "ChaosHealthMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Chaos bosses: health",
+     "hint": "How much health Chaos bosses have. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "ChaosDamageMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Chaos bosses: damage",
+     "hint": "How hard Chaos bosses hit. Lower is easier.",
+     "range": {
+      "min": 0.1,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 3.0,
+      "written": "3",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowBossBreeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Boss breeding",
+     "hint": "Tamed bosses can be bred.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    }
+   ]
+  },
+  "1681125667": {
+   "workshopId": "1681125667",
+   "name": "Primal Fear Extinction Expansion",
+   "section": "PrimalFearExtinctionExpansion",
+   "settings": [
+    {
+     "key": "DisableVanillaExtinctionDinos",
+     "file": "GameUserSettings.ini",
+     "section": "PrimalFearExtinctionExpansion",
+     "type": "bool",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "label": "Allow vanilla Extinction creatures",
+     "hint": "The normal Extinction creatures this mod adds to maps that don't have them.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "author_block",
+      "baseline": false,
+      "source": "pf-page",
+      "secondWitness": null,
+      "note": "The author's block shows 'false' for all three; the page does not call it the default."
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "pf-page",
+      "pf-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "profile",
+      "file": "profile",
+      "meaning": "partly",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "DisableVanillaCorruptedDinos",
+     "file": "GameUserSettings.ini",
+     "section": "PrimalFearExtinctionExpansion",
+     "type": "bool",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "label": "Allow vanilla Corrupted creatures",
+     "hint": "The normal Corrupted creatures this mod adds to maps that don't have them.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "author_block",
+      "baseline": false,
+      "source": "pf-page",
+      "secondWitness": null,
+      "note": "The author's block shows 'false' for all three; the page does not call it the default."
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "pf-page",
+      "pf-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "profile",
+      "file": "profile",
+      "meaning": "partly",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "DisableVanillaTitans",
+     "file": "GameUserSettings.ini",
+     "section": "PrimalFearExtinctionExpansion",
+     "type": "bool",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "label": "Allow vanilla Titans",
+     "hint": "The normal Titans this mod adds to maps that don't have them.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "author_block",
+      "baseline": false,
+      "source": "pf-page",
+      "secondWitness": null,
+      "note": "The author's block shows 'false' for all three; the page does not call it the default."
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "pf-page",
+      "pf-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "profile",
+      "file": "profile",
+      "meaning": "partly",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    }
+   ]
+  },
+  "2228125546": {
+   "workshopId": "2228125546",
+   "name": "Primal Fear Dodo Expansion",
+   "noSettings": true,
+   "noSettingsReason": "This mod has nothing to set."
+  },
+  "1315573129": {
+   "workshopId": "1315573129",
+   "name": "Primal Fear Aberration Expansion",
+   "section": "PrimalFearAberrationExpansion",
+   "settings": [
+    {
+     "key": "GlowPetRiderDismountBuffDeactivationTime",
+     "type": "int",
+     "tier": "easy",
+     "label": "Glow pet light after you get off",
+     "hint": "How long the light effect stays after you get off a glow pet.",
+     "range": {
+      "min": 1
+     },
+     "default": {
+      "value": 30,
+      "written": "30",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-wiki"
+     },
+     "sources": [
+      "pf-wiki"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    }
+   ]
+  },
+  "2200048898": {
+   "workshopId": "2200048898",
+   "name": "Primal Fear Genesis Expansion",
+   "noSettings": true,
+   "noSettingsReason": "This mod has nothing to set."
+  },
+  "3530809979": {
+   "workshopId": "3530809979",
+   "name": "Primal Fear Fey Expansion",
+   "noSettings": true,
+   "noSettingsReason": "This mod has nothing to set."
+  },
+  "2845758764": {
+   "workshopId": "2845758764",
+   "name": "Primal Fear Unofficial Extras",
+   "noSettings": true,
+   "noSettingsReason": "This mod has nothing to set."
+  },
+  "1999447172": {
+   "workshopId": "1999447172",
+   "name": "Super Structures",
+   "section": "SuperStructures",
+   "settings": [
+    {
+     "key": "AdditionalSupportDistanceInFoundations",
+     "type": "int",
+     "tier": "easy",
+     "label": "Extra building reach",
+     "hint": "How many foundations further a pillar or foundation holds things up.",
+     "range": {
+      "min": 0,
+      "max": 15
+     },
+     "default": {
+      "value": 0,
+      "written": "0",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "ItemCollectorRangeInFoundations",
+     "type": "int",
+     "tier": "easy",
+     "label": "Item Collector range",
+     "hint": "How far the Item Collector gathers, in foundations.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "default": {
+      "value": 25,
+      "written": "25",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "ResourcePullRangeInFoundations",
+     "type": "int",
+     "tier": "easy",
+     "label": "Resource pull range",
+     "hint": "How far crafting stations can pull resources from, in foundations.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "default": {
+      "value": 25,
+      "written": "25",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "NannyRangeInFoundations",
+     "type": "int",
+     "tier": "easy",
+     "label": "Nanny range",
+     "hint": "How far the Nanny feeds and imprints babies, in foundations.",
+     "range": {
+      "min": 1,
+      "max": 50
+     },
+     "default": {
+      "value": 10,
+      "written": "10",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableNannyImprinting",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Nanny imprinting",
+     "hint": "The Nanny also raises imprinting on babies.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "HatcheryIncubationMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Hatchery egg speed",
+     "hint": "How quickly the Hatchery incubates eggs. Higher is faster.",
+     "range": {
+      "min": 0.1,
+      "max": 999999.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 2.0,
+      "written": "2",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "IncubatorIncubationMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Egg Incubator speed",
+     "hint": "How quickly the Egg Incubator incubates eggs. Higher is faster.",
+     "range": {
+      "min": 0.1,
+      "max": 999999.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 2.0,
+      "written": "2",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "EnableQuickClimb",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Quick climb on ladders",
+     "hint": "Jump straight to the top or bottom of a ladder.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "NoFoundationsRequired",
+     "type": "bool",
+     "tier": "more",
+     "label": "Build without foundations",
+     "hint": "Structures can float with no foundation or pillar.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableFoundationStacking",
+     "type": "bool",
+     "tier": "more",
+     "label": "Foundation stacking",
+     "hint": "Foundations can be placed on top of each other.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisablePickup",
+     "type": "bool",
+     "tier": "more",
+     "label": "Pick up structures",
+     "hint": "Placed structures can be picked up again.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisablePickupWhenDamaged",
+     "type": "bool",
+     "tier": "more",
+     "label": "Pick up damaged structures",
+     "hint": "Damaged structures can be picked up too.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "NannyMaxImprint",
+     "type": "int",
+     "tier": "more",
+     "label": "Highest Nanny imprint",
+     "hint": "The highest imprint the Nanny gives.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "unit": "%",
+     "default": {
+      "value": 100,
+      "written": "100",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "HatcheryRangeInFoundations",
+     "type": "int",
+     "tier": "more",
+     "label": "Hatchery range",
+     "hint": "How far the Hatchery collects eggs, in foundations.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "default": {
+      "value": 25,
+      "written": "25",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "FarmerRangeInFoundations",
+     "type": "int",
+     "tier": "more",
+     "label": "Farmer range",
+     "hint": "How far the Farmer collects, in foundations.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "default": {
+      "value": 30,
+      "written": "30",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "FeedingTroughAdditionalRangeInFoundations",
+     "type": "int",
+     "tier": "more",
+     "label": "Feeding Trough range",
+     "hint": "Range of the normal trough, in foundations.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "default": {
+      "value": 35,
+      "written": "35",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "TekFeedingTroughAdditionalRangeInFoundations",
+     "type": "int",
+     "tier": "more",
+     "label": "Tek Feeding Trough range",
+     "hint": "Range of the Tek trough, in foundations.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "default": {
+      "value": 70,
+      "written": "70",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "CloningSpeedMultiplier",
+     "type": "float",
+     "tier": "more",
+     "label": "Cloning speed",
+     "hint": "Higher makes cloning quicker.",
+     "range": {
+      "min": 0.1,
+      "max": 100.0
+     },
+     "default": {
+      "value": 2.0,
+      "written": "2",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "CloningCostMultiplier",
+     "type": "float",
+     "tier": "more",
+     "label": "Cloning cost",
+     "hint": "Lower makes cloning cheaper.",
+     "range": {
+      "min": 0.1,
+      "max": 100.0
+     },
+     "default": {
+      "value": 0.5,
+      "written": "0.5",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "GrinderResourceReturnPercent",
+     "type": "int",
+     "tier": "more",
+     "label": "Grinder return",
+     "hint": "Percent of the materials the Grinder gives back.",
+     "range": {
+      "min": 1,
+      "max": 100
+     },
+     "unit": "%",
+     "default": {
+      "value": 25,
+      "written": "25",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "VaultSlotCount",
+     "type": "int",
+     "tier": "more",
+     "label": "Vault slots",
+     "hint": "How many slots a vault has.",
+     "range": {
+      "min": 1,
+      "max": 1000
+     },
+     "default": {
+      "value": 600,
+      "written": "600",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "FridgeSlotCount",
+     "type": "int",
+     "tier": "more",
+     "label": "Fridge slots",
+     "hint": "How many slots a fridge has.",
+     "range": {
+      "min": 1,
+      "max": 1000
+     },
+     "default": {
+      "value": 100,
+      "written": "100",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "RemoveScorchedEarthInsulationPenalty",
+     "type": "bool",
+     "tier": "more",
+     "label": "No Scorched Earth heat penalty",
+     "hint": "Removes the insulation penalty on Scorched Earth.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "DisableResourcePulling",
+     "type": "bool",
+     "tier": "more",
+     "label": "Resource pulling",
+     "hint": "Crafting stations take materials from nearby storage.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableDinoScan",
+     "type": "bool",
+     "tier": "more",
+     "label": "Creature scanner",
+     "hint": "The transmitter can scan for creatures.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "FALSE",
+      "status": "documented",
+      "baseline": false,
+      "source": "ss-sheet"
+     },
+     "sources": [
+      "ss-sheet"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    }
+   ]
+  },
+  "1609138312": {
+   "workshopId": "1609138312",
+   "name": "Dino Storage v2",
+   "section": "DinoStorage2",
+   "inGameNote": "Automation settings only allow the option. Then open the Soul Terminal in the game and switch it on there too.",
+   "settings": [
+    {
+     "key": "BabyGrowthMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Babies grow in storage",
+     "hint": "How fast stored babies grow. 0 is off, 1 is the normal speed.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 0.0,
+      "written": "0.0",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DeathAutoTrap",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Save dying creatures",
+     "hint": "A dying tamed creature is caught in a soul trap just before death.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "CanTrapCorpse",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Revive dead creatures",
+     "hint": "You can trap a dead body to bring the creature back. It loses buffs and spent levels.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "EnableAllGeneration",
+     "type": "bool",
+     "tier": "easy",
+     "label": "All production in terminals",
+     "hint": "Eggs, wool, honey, poop and similar. Switch it on in the terminal too.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "EnableFertEggCollection",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Collect fertilized eggs",
+     "hint": "Terminals collect fertilized eggs. Switch it on in the terminal too.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "EnableIncubation",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Incubate eggs in terminals",
+     "hint": "Terminals incubate fertilized eggs. Switch it on in the terminal too.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "IncubationMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Terminal incubation speed",
+     "hint": "How fast terminals incubate fertilized eggs.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 2.0,
+      "written": "2.0",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "BabyInstantGrowth",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Babies are adult on release",
+     "hint": "A released baby is fully grown with 100% imprint.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "EnableEggGeneration",
+     "type": "bool",
+     "tier": "more",
+     "label": "Egg production in terminals",
+     "hint": "Terminals make unfertilized eggs. A male and a female of the same kind must be inside.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-wiki"
+     },
+     "sources": [
+      "ds-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     },
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "source",
+      "note": "The start only makes the option available. Egg generation runs once it is also switched on in the Soul Terminal."
+     }
+    },
+    {
+     "key": "EnableFruitSeeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Turn fruit into seeds",
+     "hint": "Works with an Iguanodon in the terminal.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "EnablePoopConversion",
+     "type": "bool",
+     "tier": "more",
+     "label": "Turn poop into fertilizer",
+     "hint": "Works with a Dung Beetle in the terminal.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "PassiveHP",
+     "type": "float",
+     "tier": "more",
+     "label": "Healing in storage",
+     "hint": "How fast stored creatures heal. 1 is normal.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.05,
+      "written": "1.05",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "PassiveXP",
+     "type": "float",
+     "tier": "more",
+     "label": "Experience in storage",
+     "hint": "How fast stored creatures gain experience. 1 is normal.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.05,
+      "written": "1.05",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "PassiveFood",
+     "type": "float",
+     "tier": "more",
+     "label": "Food in storage",
+     "hint": "How fast stored creatures regain food. 1 is normal.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 0.0,
+      "written": "0.0",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "TerminalEggMultiplier",
+     "type": "float",
+     "tier": "more",
+     "label": "Egg production rate",
+     "hint": "How many eggs terminals make. 1 is normal.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.05,
+      "written": "1.05",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "TerminalNeedsPower",
+     "type": "bool",
+     "tier": "more",
+     "label": "Terminals need power",
+     "hint": "Automation needs Tek generator power.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "TerminalSlots",
+     "type": "int",
+     "tier": "more",
+     "label": "Terminal slots",
+     "hint": "Item slots in the terminal, 300 at most.",
+     "range": {
+      "min": 1,
+      "max": 300
+     },
+     "default": {
+      "value": 300,
+      "written": "300",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "TerminalTribeLimit",
+     "type": "int",
+     "tier": "more",
+     "label": "Terminals per tribe",
+     "hint": "The most terminals a tribe can have. 0 is no limit, extra ones are destroyed.",
+     "range": {
+      "min": 0
+     },
+     "default": {
+      "value": 0,
+      "written": "0",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "GodlyTerminal",
+     "type": "bool",
+     "tier": "more",
+     "label": "Indestructible terminals",
+     "hint": "Terminals cannot be damaged.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "NoCombatTrap",
+     "type": "bool",
+     "tier": "more",
+     "label": "Trapping in combat",
+     "hint": "Creatures can be trapped while combat music plays.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "UseCryoSickness",
+     "type": "bool",
+     "tier": "more",
+     "label": "Cryo sickness on release",
+     "hint": "Released creatures get cryo sickness.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "RemoveMatingCooldown",
+     "type": "bool",
+     "tier": "more",
+     "label": "Trapping resets mating wait",
+     "hint": "Trapping a creature removes its mating wait.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "UnlockTributeTerminal",
+     "type": "bool",
+     "tier": "more",
+     "label": "Terminal as transmitter",
+     "hint": "The terminal can be switched to work as a transmitter.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "SoulTrapDelay",
+     "type": "float",
+     "tier": "more",
+     "label": "Time to trap",
+     "hint": "How long it takes to trap a creature.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 0.25,
+      "written": "0.25",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "PreventUpload",
+     "type": "bool",
+     "tier": "more",
+     "label": "Upload of stored creatures",
+     "hint": "Stored creatures can be uploaded and moved to other worlds.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "IncludeForeign",
+     "type": "bool",
+     "tier": "more",
+     "label": "Release creatures from elsewhere",
+     "hint": "Creatures from other servers can be released here.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "ds-guide"
+     },
+     "sources": [
+      "ds-guide"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    }
+   ]
+  },
+  "821530042": {
+   "workshopId": "821530042",
+   "name": "Upgrade Station",
+   "section": "UpgradeStation",
+   "settings": [
+    {
+     "key": "UpgradeMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Upgrade cost",
+     "hint": "How many materials an upgrade needs. Lower is cheaper.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1.0",
+      "status": "documented",
+      "baseline": false,
+      "source": "upgrade-wiki"
+     },
+     "sources": [
+      "upgrade-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "UpgradeExponentialMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Cost rise per upgrade",
+     "hint": "How steeply the cost rises with quality.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1.0",
+      "status": "documented",
+      "baseline": false,
+      "source": "upgrade-wiki"
+     },
+     "sources": [
+      "upgrade-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "MaxUpgradeQualityIndex",
+     "type": "int",
+     "tier": "easy",
+     "label": "Highest quality",
+     "hint": "1 is Ramshackle, 5 is Ascendant. 0 uses the default, Ascendant.",
+     "range": {
+      "min": 0,
+      "max": 5
+     },
+     "default": {
+      "value": 5,
+      "written": "5",
+      "status": "documented",
+      "baseline": false,
+      "source": "upgrade-wiki"
+     },
+     "sources": [
+      "upgrade-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "DisableSalvage",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Salvage items",
+     "hint": "Items can be taken apart for materials.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "upgrade-wiki"
+     },
+     "sources": [
+      "upgrade-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "SalvageMultiplier",
+     "type": "float",
+     "tier": "easy",
+     "label": "Salvage return",
+     "hint": "How much you get back when you take an item apart.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1.0",
+      "status": "documented",
+      "baseline": false,
+      "source": "upgrade-wiki"
+     },
+     "sources": [
+      "upgrade-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "UpgradeStatIncreaseMin",
+     "type": "int",
+     "tier": "more",
+     "label": "Smallest stat gain",
+     "hint": "Lowest random stat gain of one upgrade.",
+     "range": {
+      "min": 2000,
+      "max": 10000
+     },
+     "default": {
+      "value": 2000,
+      "written": "2000",
+      "status": "documented",
+      "baseline": false,
+      "source": "upgrade-wiki"
+     },
+     "sources": [
+      "upgrade-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "UpgradeStatIncreaseMax",
+     "type": "int",
+     "tier": "more",
+     "label": "Largest stat gain",
+     "hint": "Highest stat gain of one upgrade.",
+     "range": {
+      "min": 2000,
+      "max": 10000
+     },
+     "default": {
+      "value": 10000,
+      "written": "10000",
+      "status": "documented",
+      "baseline": false,
+      "source": "upgrade-wiki"
+     },
+     "sources": [
+      "upgrade-wiki"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    }
+   ]
+  },
+  "761535755": {
+   "workshopId": "761535755",
+   "name": "Ultra Stacks",
+   "noSettings": true,
+   "noSettingsReason": "This mod has nothing to set."
+  },
+  "1591643730": {
+   "workshopId": "1591643730",
+   "name": "Creature Finder Deluxe",
+   "section": "CreatureFinderDeluxe",
+   "settings": [
+    {
+     "key": "ShowOnlyTamed",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Search only tamed creatures",
+     "hint": "Wild creatures are left out of the search.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "cf-page"
+     },
+     "sources": [
+      "cf-page"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "CreatureClassRequired",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Must pick a creature kind",
+     "hint": "Turn this on if searching makes the game lag.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "cf-page"
+     },
+     "sources": [
+      "cf-page"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "ScanRange",
+     "type": "int",
+     "tier": "easy",
+     "label": "Search range",
+     "hint": "How far the finder looks.",
+     "range": {
+      "min": 100,
+      "max": 1000000
+     },
+     "unit": null,
+     "default": {
+      "value": 1000000,
+      "written": "1000000",
+      "status": "documented",
+      "baseline": false,
+      "source": "cf-page"
+     },
+     "sources": [
+      "cf-page"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
+     "key": "AdminOnly",
+     "type": "bool",
+     "tier": "more",
+     "label": "Only admins can search",
+     "hint": "Other players cannot use the finder.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "False",
+      "status": "documented",
+      "baseline": false,
+      "source": "cf-page"
+     },
+     "sources": [
+      "cf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "FindAllCreatures",
+     "type": "bool",
+     "tier": "more",
+     "label": "Find untameable creatures too",
+     "hint": "Off: only creatures you can tame are found.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "cf-page"
+     },
+     "sources": [
+      "cf-page"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    }
+   ]
+  },
+  "1404697612": {
+   "workshopId": "1404697612",
+   "name": "Awesome SpyGlass!",
+   "section": "AwesomeSpyGlass",
+   "inGameNote": "After the first start this mod keeps its settings in its own save. Change this in the game, in the SpyGlass admin settings.",
+   "settings": [
+    {
+     "key": "AllowOutline",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeSpyGlass",
+     "type": "bool",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "label": "Target outline",
+     "hint": "Players may switch on the outline around what they look at through the spyglass.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page",
+      "secondWitness": null,
+      "note": "The page: without a settings save the mod uses 'default of everything enabled'; its block lists AllowOutline=True."
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start_if_no_mod_save",
+      "basis": "source",
+      "note": "Read at start only while the mod's settings save does not exist. Later changes are made in the game."
+     },
+     "sources": [
+      "sg-page",
+      "sg-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "partly",
+      "default": "documented",
+      "range": "n/a",
+      "effect": "source"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "AllowFoodList",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Show food list",
+     "hint": "Shows what a creature eats.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowItemList",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Show item list",
+     "hint": "Shows the items of the target.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowPlayerTargeting",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Look at players",
+     "hint": "The SpyGlass gives details on players.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowGPS",
+     "type": "bool",
+     "tier": "more",
+     "label": "Show GPS position",
+     "hint": "The SpyGlass shows coordinates.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowCrosshair",
+     "type": "bool",
+     "tier": "more",
+     "label": "Show crosshair",
+     "hint": "The SpyGlass shows a crosshair.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowBuffList",
+     "type": "bool",
+     "tier": "more",
+     "label": "Show active effects",
+     "hint": "Shows the effects on a creature.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowStructureTargeting",
+     "type": "bool",
+     "tier": "more",
+     "label": "Look at structures",
+     "hint": "The SpyGlass gives details on structures.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowCrateTargeting",
+     "type": "bool",
+     "tier": "more",
+     "label": "Look at supply crates",
+     "hint": "The SpyGlass gives details on crates.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowLootTargeting",
+     "type": "bool",
+     "tier": "more",
+     "label": "Look at loot",
+     "hint": "The SpyGlass gives details on loot.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AllowEggTargeting",
+     "type": "bool",
+     "tier": "more",
+     "label": "Look at eggs",
+     "hint": "The SpyGlass gives details on eggs.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": true,
+      "written": "True",
+      "status": "documented",
+      "baseline": false,
+      "source": "sg-page"
+     },
+     "sources": [
+      "sg-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    }
+   ]
+  },
+  "1814953878": {
+   "workshopId": "1814953878",
+   "name": "Castles, Keeps, and Forts Remastered",
+   "section": "CKF_Config",
+   "settings": [
+    {
+     "key": "StructureCraftingSpeed",
+     "type": "int",
+     "tier": "easy",
+     "label": "Crafting speed",
+     "hint": "How fast the stations of this mod craft.",
+     "range": {
+      "min": 0
+     },
+     "default": {
+      "value": 1,
+      "written": "1",
+      "status": "documented",
+      "baseline": false,
+      "source": "ckf-page"
+     },
+     "sources": [
+      "ckf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "StructureCookingSpeed",
+     "type": "int",
+     "tier": "easy",
+     "label": "Cooking speed",
+     "hint": "How fast the stations of this mod cook.",
+     "range": {
+      "min": 0
+     },
+     "default": {
+      "value": 1,
+      "written": "1",
+      "status": "documented",
+      "baseline": false,
+      "source": "ckf-page"
+     },
+     "sources": [
+      "ckf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "DisableAutomaticDoors",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Automatic doors",
+     "hint": "Doors open by themselves.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ckf-page"
+     },
+     "sources": [
+      "ckf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "StackedFoundationHasFullHP",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Full health for stacked foundations",
+     "hint": "Stacked foundations have full health.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ckf-page"
+     },
+     "sources": [
+      "ckf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "PickupWhenDamaged",
+     "type": "bool",
+     "tier": "easy",
+     "label": "Pick up damaged parts",
+     "hint": "Damaged parts can be picked up.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ckf-page"
+     },
+     "sources": [
+      "ckf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "DisablePickup",
+     "type": "bool",
+     "tier": "more",
+     "label": "Pick up parts",
+     "hint": "Placed parts can be picked up again.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ckf-page"
+     },
+     "sources": [
+      "ckf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "DisableFoundationStacking",
+     "type": "bool",
+     "tier": "more",
+     "label": "Foundation stacking",
+     "hint": "Foundations can be placed on top of each other.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "invert": true,
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "ckf-page"
+     },
+     "sources": [
+      "ckf-page"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    }
+   ]
+  },
+  "1428596566": {
+   "workshopId": "1428596566",
+   "name": "Auto Engrams!",
+   "section": "AutoEngrams",
+   "settings": [
+    {
+     "key": "ForceUnlock",
+     "file": "GameUserSettings.ini",
+     "section": "AutoEngrams",
+     "type": "bool",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "label": "Unlock Tek and boss engrams at max level",
+     "hint": "At max level, players also get engrams they normally can't learn, such as Tek engrams and boss rewards.",
+     "unit": null,
+     "range": null,
+     "default": null,
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule",
+      "note": "For each player the unlock happens when that player reaches max level."
+     },
+     "sources": [
+      "ae-page",
+      "ae-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source",
+      "default": "none",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    }
+   ]
+  },
+  "889745138": {
+   "workshopId": "889745138",
+   "name": "Awesome Teleporters!",
+   "section": "AwesomeTeleporters",
+   "settings": [
+    {
+     "key": "AllowLastRemoteLocation",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Return to last remote spot",
+     "hint": "The place a player last left with the remote stays as a destination. Only the newest one is kept.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "AllowTeleportingToPlayers",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Teleport to players",
+     "hint": "Friendly players can be picked as a destination.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "AllowTeleportingWildDinos",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Teleport wild creatures",
+     "hint": "Wild creatures in the bubble are teleported too, not only carried ones.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": false,
+      "written": "0",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "TeleportSameTeamOnly",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Own tribe only",
+     "hint": "Only the tribe's own players and creatures are teleported. When off, enemy creatures with a rider go too.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": null
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "partly",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "TeleportersRequirePower",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Teleporters need power",
+     "hint": "Teleporters only work while they are powered.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": false,
+      "written": "0",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "MaxTeleportersPerTribe",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "int",
+     "write": {
+      "format": "integer"
+     },
+     "label": "Teleporters per tribe",
+     "hint": "Most teleporters one tribe can place. 0 means no limit. Admins are not limited.",
+     "unit": "teleporters",
+     "range": {
+      "min": 0,
+      "max": null,
+      "zeroMeans": "no limit",
+      "softMax": 100,
+      "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+     },
+     "default": {
+      "value": 0,
+      "written": "0",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source",
+      "default": "author_block",
+      "range": "partly",
+      "unit": "source",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "AllowTeleportingToObelisks",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Teleport to obelisks",
+     "hint": "Obelisks are destinations for everyone.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "TeleportCooldown",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "int",
+     "write": {
+      "format": "integer"
+     },
+     "label": "Teleport cooldown",
+     "hint": "Seconds a player waits before making another teleport bubble. 0 means no wait.",
+     "unit": "seconds",
+     "range": {
+      "min": 0,
+      "max": null,
+      "zeroMeans": "no wait",
+      "softMax": 3600,
+      "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+     },
+     "default": {
+      "value": 0,
+      "written": "0",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "partly",
+      "unit": "source",
+      "effect": "engine_rule"
+     },
+     "tier": "easy"
+    },
+    {
+     "key": "AllowTeleportingInPreventionZones",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Teleport in caves and no-build zones",
+     "hint": "Allows teleporting in places where building is blocked, such as caves.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": null
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "inferred",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "more"
+    },
+    {
+     "key": "AllowCorpseFinder",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Corpse finder",
+     "hint": "Teleporters can bring back the items from a player's corpse.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "more"
+    },
+    {
+     "key": "AllowFindDinos",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Find creatures",
+     "hint": "Players can bring back their creatures that carry a Dino Tracker.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "more"
+    },
+    {
+     "key": "FindDinoCooldown",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "int",
+     "write": {
+      "format": "integer"
+     },
+     "label": "Find creatures cooldown",
+     "hint": "How long a player waits before bringing creatures back again. 0 means no wait.",
+     "unit": "seconds",
+     "range": {
+      "min": 0,
+      "max": null,
+      "zeroMeans": "no wait",
+      "softMax": 3600,
+      "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+     },
+     "default": {
+      "value": 0,
+      "written": "0",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [
+      {
+       "key": "AllowFindDinos",
+       "is": true,
+       "basis": "inferred"
+      }
+     ],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "partly",
+      "unit": "inferred",
+      "effect": "engine_rule"
+     },
+     "tier": "more"
+    },
+    {
+     "key": "AllowDinoUploads",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Creature uploads",
+     "hint": "Creatures can be uploaded into a teleporter and downloaded again.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": null
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "partly",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "more"
+    },
+    {
+     "key": "CombatCooldown",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "int",
+     "write": {
+      "format": "integer"
+     },
+     "label": "Combat cooldown",
+     "hint": "Seconds players and creatures wait after taking or dealing damage before they can teleport. 0 means no wait.",
+     "unit": "seconds",
+     "range": {
+      "min": 0,
+      "max": null,
+      "zeroMeans": "no wait",
+      "softMax": 3600,
+      "softMaxBasis": "suggestion for the input field, not a limit of the mod"
+     },
+     "default": {
+      "value": 0,
+      "written": "0",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source_asa_port",
+      "default": "author_block",
+      "range": "partly",
+      "unit": "source",
+      "effect": "engine_rule"
+     },
+     "tier": "more"
+    },
+    {
+     "key": "TeleportersAreTransmitters",
+     "file": "GameUserSettings.ini",
+     "section": "AwesomeTeleporters",
+     "type": "bool",
+     "write": {
+      "true": "1",
+      "false": "0"
+     },
+     "label": "Teleporters work as transmitters",
+     "hint": "A teleporter's inventory works like a Tek Transmitter.",
+     "unit": null,
+     "range": null,
+     "default": {
+      "value": true,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "tp-notes",
+      "secondWitness": "tp-asa"
+     },
+     "dependsOn": [],
+     "takesEffect": {
+      "when": "next_start",
+      "basis": "engine_rule"
+     },
+     "sources": [
+      "tp-notes",
+      "tp-asa"
+     ],
+     "status": "verified",
+     "checked": {
+      "key": "source",
+      "form": "source",
+      "file": "profile",
+      "meaning": "source",
+      "default": "author_block",
+      "range": "n/a",
+      "effect": "engine_rule"
+     },
+     "tier": "more"
+    }
+   ]
+  },
+  "1515475686": {
+   "workshopId": "1515475686",
+   "name": "Ark Eternal: Structures Expansion",
+   "section": "Eternal",
+   "settings": [
+    {
+     "key": "AESmithySlots",
+     "type": "int",
+     "tier": "easy",
+     "label": "Eternal Smithy slots",
+     "hint": "How many slots the Eternal Smithy has.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 75,
+      "written": "75",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEChembenchSlots",
+     "type": "int",
+     "tier": "easy",
+     "label": "Eternal Chem Bench slots",
+     "hint": "How many slots the Eternal Chem Bench has.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 60,
+      "written": "60",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEIndustrialGrillSlots",
+     "type": "int",
+     "tier": "easy",
+     "label": "Eternal Grill slots",
+     "hint": "How many slots the Eternal Grill has.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 50,
+      "written": "50",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEIndustrialCookingPotSlots",
+     "type": "int",
+     "tier": "easy",
+     "label": "Eternal Cooking Pot slots",
+     "hint": "How many slots the Eternal Cooking Pot has.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 48,
+      "written": "48",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEIndustrialForgeSlots",
+     "type": "int",
+     "tier": "easy",
+     "label": "Eternal Forge slots",
+     "hint": "How many slots the Eternal Forge has.",
+     "range": {
+      "min": 1,
+      "softMax": 300
+     },
+     "default": {
+      "value": 120,
+      "written": "120",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AESmithyCraftSpeed",
+     "type": "float",
+     "tier": "more",
+     "label": "Eternal Smithy craft time",
+     "hint": "The author does not say if higher is faster. Change it in small steps.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEChembenchCraftSpeed",
+     "type": "float",
+     "tier": "more",
+     "label": "Eternal Chem Bench craft time",
+     "hint": "The author does not say if higher is faster. Change it in small steps.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEIndustrialGrillCraftSpeed",
+     "type": "float",
+     "tier": "more",
+     "label": "Eternal Grill craft time",
+     "hint": "The author does not say if higher is faster. Change it in small steps.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEIndustrialCookingPotCraftSpeed",
+     "type": "float",
+     "tier": "more",
+     "label": "Eternal Cooking Pot craft time",
+     "hint": "The author does not say if higher is faster. Change it in small steps.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
+     "key": "AEIndustrialForgeCraftSpeed",
+     "type": "float",
+     "tier": "more",
+     "label": "Eternal Forge craft time",
+     "hint": "The author does not say if higher is faster. Change it in small steps.",
+     "range": {
+      "min": 0.0,
+      "softMax": 10.0
+     },
+     "default": {
+      "value": 1.0,
+      "written": "1",
+      "status": "author_block",
+      "baseline": false,
+      "source": "sx-ini"
+     },
+     "sources": [
+      "sx-ini"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    }
+   ]
+  }
+ }
+}

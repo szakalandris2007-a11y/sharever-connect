@@ -98,17 +98,16 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(len(check["different"]), 1)
         words, tone = travel.ini_check_words(travel.last_ini_check(self.b))
         self.assertEqual(tone, "warning")
-        self.assertIn("1 differ, 1 missing", words)
+        self.assertEqual(words, "After the last handover, some settings didn’t match the last host’s: resource multipliers "
+                                "and dinostorage2")
 
-    def test_lines_sharever_never_sent_are_named_before_they_stay_behind(self):
+    def test_lines_sharever_never_sent_are_named(self):
         applied(self.a, GUS, GAME, owned=[[["ServerSettings", "XPMultiplier", [], ["1.5"]]], []])
         kept = travel.local_only(self.a, WORLD_ID)
         self.assertEqual(len(kept), 5, kept)
-        words, tone = travel.local_only_words(self.a)
-        self.assertEqual(tone, "warning")
-        self.assertTrue(words.startswith("5 lines in GameUserSettings.ini and Game.ini live only on this PC\n"), words)
+        self.assertEqual(travel.local_lines(self.a).count, 5)
         applied(self.a, GUS, GAME)
-        self.assertIsNone(travel.local_only_words(self.a), "everything from sharever.app: nothing to say")
+        self.assertIsNone(travel.local_lines(self.a), "everything from Sharever: nothing to say")
 
     def test_diagnostics_says_whether_the_last_handover_matched(self):
         from types import SimpleNamespace

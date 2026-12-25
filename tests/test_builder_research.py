@@ -143,9 +143,9 @@ class QueueTests(ResearchCase):
         self.assertFalse(self.row(panel, S_PLUS).look_up.isHidden())
 
         self.later.answer()
-        self.assertEqual(self.row(panel, PRIMAL).claims.count(), 2, "its result is on its row as it arrives")
+        self.assertEqual(self.row(panel, PRIMAL).notes, 1, "its result is on its row as it arrives")
         self.assertTrue(self.row(panel, PRIMAL).status_row.isHidden())
-        self.assertEqual(self.row(panel, ETERNAL).claims.count(), 0)
+        self.assertEqual(self.row(panel, ETERNAL).notes, 0)
         self.assertEqual(self.later.waiting(), [ETERNAL, S_PLUS])
         self.assertEqual(panel.research_line.text(), "Researching 3 of 6…")
         self.later.answer_all()
@@ -213,7 +213,7 @@ class QueueTests(ResearchCase):
         self.later.answer_all()
         self.assertEqual(self.lookups(), [[SPYGLASS], [STORAGE]])
         self.assertEqual(panel.research_line.text(), "Sources found for 1 of 1 mod")
-        self.assertEqual(self.row(panel, SPYGLASS).claims.count(), 2, "what was found stays on the new rows")
+        self.assertEqual(self.row(panel, SPYGLASS).notes, 1, "what was found stays on the new rows")
 
     def test_the_switch_says_what_it_costs(self):
         panel = self.panel()
@@ -283,7 +283,7 @@ class StopTests(ResearchCase):
         self.assertTrue(row.retry.isHidden())
         self.later.answer_all()
         self.assertEqual(self.lookups()[before:], [[ETERNAL]], "only that id")
-        self.assertEqual(row.claims.count(), 2)
+        self.assertEqual(row.notes, 1)
         self.assertTrue(row.status_row.isHidden())
         self.assertEqual(panel.research_line.text(), "Sources found for 6 of 6 mods")
 
@@ -307,7 +307,7 @@ class CancelTests(ResearchCase):
         self.assertEqual(self.lookups(), [[PRIMAL], [ETERNAL]], "nothing more was started")
         self.assertEqual(panel.research_results, {})
         for mod_id in ALL:
-            self.assertEqual(self.row(panel, mod_id).claims.count(), 0, mod_id)
+            self.assertEqual(self.row(panel, mod_id).notes, 0, mod_id)
             self.assertTrue(self.row(panel, mod_id).status_row.isHidden(), mod_id)
         self.assertTrue(panel.research_line.isHidden())
         self.assertEqual(self.allowance.line("research", 0), "4 source lookups left today",
@@ -335,7 +335,7 @@ class CancelTests(ResearchCase):
         self.assertEqual(len(self.lookups()), 2)
         self.assertEqual(panel.research_results, {})
         self.assertEqual(panel.research_running, {})
-        self.assertTrue(all(self.row(panel, mod_id).claims.count() == 0 for mod_id in ALL))
+        self.assertTrue(all(self.row(panel, mod_id).notes == 0 for mod_id in ALL))
 
     def test_the_players_own_lookup_is_dropped_by_a_new_conversation_only(self):
         self.server.not_researched = []

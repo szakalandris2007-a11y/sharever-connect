@@ -13,20 +13,17 @@ from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..client_mods_qt import speed_text
-from ..components import (COLORS, Dialog, IconTile, Meter, Spinner, button, divider, icon_pixmap, label, set_shown,
-                          set_tip)
+from ..components import (COLORS, Dialog, Hint, IconTile, Meter, Spinner, button, divider, icon_pixmap, label, set_shown)
 from ..host_updates import ASK, AUTO
 from ..host_updates_qt import HostUpdates, day_text
-from .mods_parts import ChoiceRow
+from .mods_parts import ChoiceRow, ModTile, fill_pictures, learn_pictures
 from .mods_ready import StoreRoom, names_text, whole_size
 
 CHANGE_NOTES = "https://steamcommunity.com/sharedfiles/filedetails/changelog/{id}"
-LOCAL_ONLY = "For now this choice is kept on this PC only."
-STORE_TIP = ("When an update replaces a server mod, Connect keeps the old files in the hosting folder, so a world "
-             "that doesn’t start after the update can go back without a download. One old version per mod, plus "
-             "the versions each world last ran well with: those are never removed by Connect on its own. When "
-             "keeping would go over the limit, Connect asks first.")
+UPDATES_TIP = ("Updates go in while the world is stopped, before its next start. With Ask first nothing updates until "
+               "you press Apply, and friends can’t join while a mod is behind Steam.")
+STORE_TIP = ("Connect keeps the files an update replaces, so a world that doesn’t start can go back without a download. "
+             "Installed mods don’t count, and near the limit Connect asks first.")
 WHAT, APPLY, CANCEL, DETAILS, ROLL_BACK, DOCTOR, AGAIN = ("what", "apply", "cancel", "details", "back", "doctor",
                                                           "again")
 ACTIONS = {WHAT: ("What changed", None, "secondary"), APPLY: ("Apply", "Download", "primary"),
@@ -79,7 +76,7 @@ def banner_words(updates, world_id, name=""):
             return Banner("working", f"Rolling back mod {job.index + 1} of {total}",
                           f"{job.title} · no download, the files on this PC are checked first", (CANCEL,), busy=True)
         fraction = job.fraction if not job.checking else None
-        parts = [job.title, f"{int(fraction * 100)}%" if fraction is not None else "", speed_text(job.speed),
+        parts = [job.title, job.line(),
                  "the old files stay in place until the new ones pass the check"]
         return Banner("working", f"Updating mod {job.index + 1} of {total}", " · ".join(part for part in parts if part),
                       (CANCEL,), busy=True, fraction=fraction)
@@ -352,22 +349,26 @@ class ModUpdatesCard(QFrame):
         column = QVBoxLayout(self)
         column.setContentsMargins(20, 18, 20, 18)
         column.setSpacing(10)
-        column.addWidget(label("Mod updates", "panel-title"))
-        self.auto = ChoiceRow("Update between sessions", "When the world is stopped, before its next start.")
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(label("Mod updates", "panel-title"))
+        head.addWidget(Hint(UPDATES_TIP), 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch()
+        column.addLayout(head)
+        self.auto = ChoiceRow("Update between sessions")
         tag = label("Default", "tag")
         line = QHBoxLayout()
         line.setSpacing(8)
         self.auto.box.removeWidget(self.auto.title)
+        self.auto.title.setWordWrap(False)   # beside the tag a wrapping title took three lines with room to spare
         line.addWidget(self.auto.title)
-        line.addWidget(tag)
+        line.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
         line.addStretch()
         self.auto.box.insertLayout(0, line)
-        self.ask = ChoiceRow("Ask first", "Nothing updates until you press Apply.")
+        self.ask = ChoiceRow("Ask first")
         for row, mode in ((self.auto, AUTO), (self.ask, ASK)):
             row.picked.connect(lambda mode=mode: pick(mode))
             column.addWidget(row)
-        self.local = label(LOCAL_ONLY, "small", wrap=True)
-        column.addWidget(self.local)
         column.addSpacing(2)
         column.addWidget(divider())
         store = QHBoxLayout()
@@ -379,9 +380,14 @@ class ModUpdatesCard(QFrame):
         store.addWidget(glyph, 0, Qt.AlignmentFlag.AlignTop)
         words = QVBoxLayout()
         words.setSpacing(2)
-        self.store_title = label("Old files kept for a roll back", "row-title", wrap=True)
+        self.store_title = label("Old mod files", "row-title")
         self.store_text = label("", "small", wrap=True)
-        words.addWidget(self.store_title)
+        named = QHBoxLayout()
+        named.setSpacing(8)
+        named.addWidget(self.store_title)
+        named.addWidget(Hint(STORE_TIP), 0, Qt.AlignmentFlag.AlignVCenter)
+        named.addStretch()
+        words.addLayout(named)
         words.addWidget(self.store_text)
         self.kept_for = QVBoxLayout()   # one line per kept version a world last ran well with
         self.kept_for.setContentsMargins(0, 4, 0, 0)
@@ -396,14 +402,14 @@ class ModUpdatesCard(QFrame):
         self.meter.setFixedWidth(160)
         store.addWidget(self.meter, 0, Qt.AlignmentFlag.AlignVCenter)
         column.addLayout(store)
-        set_tip(self.store_title, STORE_TIP)
+        column.addStretch(1)
 
     def show_facts(self, facts, title=None, world_name=None):
         row = self.ask if facts.mode == ASK else self.auto
         if not row.isChecked():
             row.setChecked(True)
         used = whole_size(facts.used) if facts.used else "0 MB"
-        self.store_text.setText(f"{used} of {whole_size(facts.limit)} on this PC. Installed mods don’t count.")
+        self.store_text.setText(f"{used} of {whole_size(facts.limit)} on this PC")
         self.meter.set_value(facts.used / facts.limit if facts.limit else None)
         self.show_kept_for(kept_for_lines(facts.protected, title, world_name))
         text = lost_text(facts.lost, title, world_name)
@@ -460,17 +466,18 @@ def kept_for_lines(protected, title=None, world_name=None):
 class WhatChanged(Dialog):
     """Board 19's What changed: each mod's versions, its change notes on Steam, and what Apply does."""
 
-    def __init__(self, parent, facts, name, *, running=False, also=()):
+    def __init__(self, parent, facts, name, *, running=False, also=(), pictures=None, client_mods=None):
         found = facts.found
         super().__init__(parent, "What changed", "", confirm="Close" if running else "Apply",
                          cancel=None if running else "Not now", header_icon="Download")
         self.setMinimumWidth(self.MAX_WIDTH)
+        tiles = [ModTile(item.id, 36) for item in found]
         for index, item in enumerate(found):
             if index:
                 self.body.addWidget(divider())
             row = QHBoxLayout()
             row.setSpacing(12)
-            row.addWidget(IconTile("Puzzle", 36), 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(tiles[index], 0, Qt.AlignmentFlag.AlignVCenter)
             words = QVBoxLayout()
             words.setSpacing(2)
             words.addWidget(label(item.title or f"Mod {item.id}", "row-title", wrap=True))
@@ -509,6 +516,8 @@ class WhatChanged(Dialog):
             grid.addWidget(label(value, "fact-value", wrap=True), index, 1)
         grid.setColumnStretch(1, 1)
         self.body.addLayout(grid)
+        learn_pictures(pictures, client_mods, [tile.mod_id for tile in tiles])
+        fill_pictures(self, pictures, tiles)   # the lists' pictures and cache
 
     @staticmethod
     def open_notes(number):
@@ -597,7 +606,9 @@ class HostUpdatesPanel(QWidget):
         numbers = {item.id for item in facts.found}
         also = [self.updates.name(world) or "A world" for world, mods in self.updates.hosted().items()
                 if world != self.world_id and numbers & set(mods)]
-        dialog = WhatChanged(self.window(), facts, self.name(), running=running, also=also)
+        from .. import mod_pictures
+        dialog = WhatChanged(self.window(), facts, self.name(), running=running, also=also,
+                             pictures=mod_pictures.shared(), client_mods=getattr(self.ctx, "client_mods", None))
         if dialog.exec() == QDialog.DialogCode.Accepted and not running:
             self.apply()
 

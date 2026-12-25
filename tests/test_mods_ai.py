@@ -69,10 +69,12 @@ class FixTests(unittest.TestCase):
         after = mods_ai.apply_fix((off, PRIMAL), Fix("add", (ETERNAL.id,)))
         self.assertEqual(after, (ETERNAL, PRIMAL))
 
-    def test_reorder_puts_the_named_mods_in_order_in_their_own_places(self):
+    def test_reorder_is_exactly_the_order_sharever_app_sent(self):
         mods = (S_PLUS, SPY, PRIMAL, ETERNAL)
-        after = mods_ai.apply_fix(mods, Fix("reorder", ("893735676", "839162288")))
-        self.assertEqual([entry.id for entry in after], ["731604991", "1404697612", "893735676", "839162288"])
+        order = ("893735676", "731604991", "839162288", "1404697612")
+        after = mods_ai.apply_fix(mods, Fix("reorder", ("893735676", "839162288"), (), order))
+        self.assertEqual(tuple(entry.id for entry in after), order)
+        self.assertIsNone(mods_ai.apply_fix(mods, Fix("reorder", ("893735676", "839162288"))), "never its own order")
 
     def test_nothing_changes_is_none(self):
         self.assertIsNone(mods_ai.apply_fix((PRIMAL,), Fix("redownload", ("839162288",))))
@@ -84,7 +86,7 @@ class FixTests(unittest.TestCase):
         for kind in ("add", "remove", "disable", "reorder"):
             ids = ("893735676",) if kind == "add" else ("839162288", "731604991") if kind == "reorder" else (
                 "839162288",)
-            plan = mods_ai.plan(Fix(kind, ids), mods)
+            plan = mods_ai.plan(Fix(kind, ids, (), ids if kind == "reorder" else ()), mods)
             keys = [key for key, _ in plan.rows]
             self.assertEqual(keys[0], "What changes", kind)
             self.assertIn("When", keys, kind)
@@ -92,21 +94,22 @@ class FixTests(unittest.TestCase):
         self.assertTrue(mods_ai.plan(Fix("remove", ("839162288",)), mods).destructive)
 
     def test_the_order_plan_has_the_list_before_and_after(self):
-        plan = mods_ai.plan(Fix("reorder", ("839162288", "731604991")), (S_PLUS, PRIMAL))
+        order = ("839162288", "731604991")
+        plan = mods_ai.plan(Fix("reorder", order, (), order), (S_PLUS, PRIMAL))
         self.assertEqual(plan.before, (S_PLUS, PRIMAL))
         self.assertEqual(plan.after, (PRIMAL, S_PLUS))
-        self.assertIn("Primal Fear moves up", plan.rows[0][1])
+        self.assertEqual(plan.rows[0][1], "Primal Fear moves from 2 to 1")
 
     def test_a_world_says_it_changes_only_once_saved(self):
         plan = mods_ai.plan(Fix("disable", ("839162288",)), (PRIMAL,), where="world")
         self.assertEqual(dict(plan.rows)["When"], mods_ai.WORLD_WHEN)
 
-    def test_download_again_changes_nothing_in_the_list(self):
-        plan = mods_ai.plan(Fix("redownload", ("839162288",)), (PRIMAL,))
+    def test_download_again_has_no_button_and_no_plan_that_claims_to_do_it(self):
+        fix = Fix("redownload", ("839162288",))
+        self.assertIsNone(mods_ai.fix_button(fix))
+        plan = mods_ai.plan(fix, (PRIMAL,))
         self.assertIsNone(plan.after)
-        self.assertEqual(plan.confirm, "Close")
-        self.assertTrue(dict(plan.rows)["Your save"].startswith("Not touched."))
-        self.assertIn("save stays exactly as it is", dict(plan.rows)["Your save"])
+        self.assertEqual((plan.confirm, plan.rows), ("Close", (("What changes", "Nothing."),)))
 
 
 class AllowanceTests(unittest.TestCase):

@@ -90,6 +90,9 @@ class DamagedSavePrompt(QObject):
     def start_from_copy(self, suspect):
         hosting = self.ctx.hosting
         if not suspect.studio:
+            from .start_guard import allow_start
+            if not allow_start(self.ctx, self.view.window(), None, suspect.world.title):
+                return
             if hosting.restore_damaged(suspect.world, suspect.seq, start=True):
                 self.ctx.toast("Starting from the last good copy", "The damaged save is kept as a backup first.",
                                "info")

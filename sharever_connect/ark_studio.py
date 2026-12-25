@@ -42,7 +42,7 @@ class Start:
         requires = data["requires"]
         if (not _keys(requires, ("preparedRevision", "appliedRevision"))
                 or any(type(value) is not int or value != scope.revision for value in requires.values())):
-            raise PrepareError("Studio start requires the current settings, prepared and applied.")
+            raise PrepareError("This world’s settings aren’t ready yet. Start the world again.")
         prep = Preparation.parse(scope, {key: data[key] for key in ("game", "mapId", "branch", "mods", "hostEpoch")})
         branch, flags = launch(data["launch"])
         if branch != prep.branch:
@@ -69,6 +69,11 @@ def _digest(data):
 def _desired_digest(configuration):
     return _digest(json.dumps([configuration.documents, configuration.flags, configuration.desired_ids],
                               ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _asked(plan):
+    """What sharever.app asked for in a plan: everything but the server files it was made with here."""
+    return {key: value for key, value in plan.items() if key not in ("build", "depot")}
 
 
 def _atomic(path, data):
@@ -131,12 +136,14 @@ def mod_name(install, number):
 class StudioEngine:
     """The caller supplies the authorized world/revision. No remote action is inferred."""
 
-    def __init__(self, install):
+    def __init__(self, install, newest=None):
+        """``newest(ids)``: {id: the newest version on the Workshop}, quick and {} when Steam doesn't answer. With it
+        a start never takes a mod version for current only because it was the last time."""
         self.install = Path(install)
+        self.newest = newest
         self.server = self.install / "server"
         self.config = self.server / "ShooterGame/Saved/Config/WindowsServer"
         self.state = self.install / "studio"
-        self.applied = self.state / "applied.json"
         self.pending = self.state / "ini-pending.json"
         # Mods part E hook: the version an update replaces is kept for a roll back, and the change is noted
         from .host_updates import HostWorkshop
@@ -152,6 +159,15 @@ class StudioEngine:
     def _prepared_path(self, preparation):
         return self.state / f"prepared-{preparation.scope.world_id}.json"
 
+    def _configs(self):
+        from .world_config import WorldConfigs
+        return WorldConfigs(self.install)
+
+    def _applied(self, preparation):
+        """What sharever.app last applied to this world here (world_config.WorldConfigs.applied), or None."""
+        from .world_config import web_owner
+        return self._configs().applied(web_owner(preparation.scope.world_id))
+
     def _writable(self, preparation):
         executable = check_install(self.install, preparation.map_id)
         if uses_executable(executable):
@@ -160,6 +176,7 @@ class StudioEngine:
         self.state.mkdir(exist_ok=True)
         self.workshop.recover()
         self._recover_config()
+        self._configs()._settle()   # before this start leaves a trace of the world here
 
     def prepare(self, preparation, cancel, report, *, reuse_verified=False):
         check_install(self.install, preparation.map_id)
@@ -169,12 +186,24 @@ class StudioEngine:
             receipt_path = self._prepared_path(preparation)
             current = read_record(receipt_path)
             self._check_revision(preparation, current)
-            applied = _json(self.applied)
+            applied = self._applied(preparation)
             self._check_revision(preparation, applied)
             for record in (current, applied):
-                if record and record["plan"]["scope"] == preparation.scope.values and record["plan"] != self._plan(preparation):
+                # Newer server files alone (Check server files) are no other plan: the mods are checked and the
+                # settings applied again on them below.
+                if (record and record["plan"]["scope"] == preparation.scope.values
+                        and _asked(record["plan"]) != _asked(self._plan(preparation))):
                     raise PrepareError("The same Studio settings were supplied with a different preparation plan.")
-            if reuse_verified and current:
+            # Mods part E hook: Ask first, and a roll back, keep a mod exactly as installed until Apply
+            from .host_updates import kept_as_installed
+            held = kept_as_installed(self.install, preparation.scope.world_id, preparation.active_mods)
+            newest = self._newest(preparation, held) if reuse_verified else {}
+            behind = self._behind(current, newest)
+            if behind:
+                # A restart is what players with the newer version wait for: it has to bring that version.
+                logging.getLogger("sharever_connect.studio").info(
+                    "Mods updated on Steam since this world was prepared: %d (code M70)", len(behind))
+            if reuse_verified and current and not behind:
                 try:
                     verified = self._require_prepared(preparation)
                 except PrepareError:
@@ -182,7 +211,7 @@ class StudioEngine:
                 else:
                     report(Progress("World and mods already checked"))
                     return verified
-            if reuse_verified and current:
+            if reuse_verified and current and not behind:
                 carried = self._carry_over(preparation, current)
                 if carried is not None:
                     report(Progress("World and mods already checked"))
@@ -195,17 +224,15 @@ class StudioEngine:
             # Checked minutes ago by Get ready to host (ready.py): those mods don't go through Steam again.
             from . import ready
             checked = ready.fresh_mods(self.install, preparation.scope.world_id) if reuse_verified else {}
-            # Mods part E hook: Ask first, and a roll back, keep a mod exactly as installed until Apply
-            from .host_updates import kept_as_installed
-            held = kept_as_installed(self.install, preparation.scope.world_id, preparation.active_mods)
             for index, number in enumerate(preparation.active_mods, 1):
                 check_cancel(cancel)
                 self.failed.discard(number)
-                if number in checked or number in held:
+                if number in checked or number in held or number in newest:
                     receipt = self.workshop.installed(number, cancel)
-                    if receipt is not None and (number in held or receipt.get("version") == checked[number]):
-                        numbered(report, index, total)(Progress("Up to date" if number in checked else
-                                                                "Kept as installed", detail=number))
+                    version = receipt.get("version") if receipt is not None else None
+                    if receipt is not None and (number in held or version == newest.get(number, checked.get(number))):
+                        numbered(report, index, total)(Progress("Kept as installed" if number in held else
+                                                                "Up to date", detail=number))
                         mods.append(receipt)
                         continue
                 try:
@@ -213,13 +240,39 @@ class StudioEngine:
                 except PrepareCancelled:
                     raise
                 except (OSError, ValueError, PrepareError):
-                    self.failed.add(number)
-                    raise
+                    old = self.workshop.installed(number, cancel) if number in behind else None
+                    if old is None:
+                        self.failed.add(number)
+                        raise
+                    # The world ran with this version: it still starts when Steam can't deliver the newer one now.
+                    logging.getLogger("sharever_connect.studio").warning(
+                        "A newer mod version didn't arrive, the world starts with the old one (code M71)")
+                    mods.append(old)
             check_cancel(cancel)
             receipt = {"version": 1, "plan": self._plan(preparation), "mods": mods, "checkedAt": int(time.time())}
             write_record(receipt_path, receipt)
             report(Progress("World and mods checked"))
             return receipt
+
+    def _newest(self, preparation, held):
+        """{mod id: newest version on the Workshop} for the mods a start may update, {} when nobody can say."""
+        numbers = [number for number in preparation.active_mods if number not in held]
+        if self.newest is None or not numbers:
+            return {}
+        try:
+            return {number: version for number, version in dict(self.newest(numbers)).items() if version}
+        except Exception:   # noqa: BLE001 - a start never fails on this question
+            logging.getLogger("sharever_connect.studio").warning("Steam's mod versions weren't read", exc_info=True)
+            return {}
+
+    @staticmethod
+    def _behind(current, newest):
+        """The mods of the last preparation that have a newer version on the Workshop now."""
+        try:
+            return frozenset(item["id"] for item in current["mods"]
+                             if newest.get(item["id"]) not in (None, item["version"]))
+        except (KeyError, TypeError):
+            return frozenset()
 
     def _carry_over(self, preparation, current):
         """The receipt for a newer host epoch when only the epoch changed (a takeover, 0.4.8).
@@ -257,8 +310,7 @@ class StudioEngine:
         receipt = read_record(self._prepared_path(preparation))
         if (not receipt or receipt["plan"] != self._plan(preparation)
                 or [item["id"] for item in receipt["mods"]] != list(preparation.active_mods)):
-            raise PrepareError("This world’s mods aren’t ready yet. Start the world again so Connect can "
-                               "download them.")
+            raise PrepareError("This world’s mods aren’t ready yet. Start the world again to download them.")
         for item in receipt["mods"]:
             if self.workshop.installed(item["id"]) != item:
                 raise PrepareError(f"Mod {item['id']} needs to be downloaded again. Start the world again.")
@@ -270,14 +322,17 @@ class StudioEngine:
         with install_lock(self.install):
             self._writable(prep)
             self._require_prepared(prep)
-            old = _json(self.applied)
+            old = self._applied(prep)
             self._check_revision(prep, old)
             if (old and old["plan"]["scope"] == prep.scope.values
                     and old.get("desiredFingerprint") != _desired_digest(configuration)):
                 raise PrepareError("The same Studio settings were supplied with different configuration.")
-            from .world_config import STUDIO, WorldConfigs
-            # Put the Studio world's own INIs on disk first, so a local world's settings never merge in.
-            WorldConfigs(self.install).activate(STUDIO, empty_ok=True)
+            from .world_config import web_owner
+            # Put the world's own INIs on disk first, so another world's settings never merge in.
+            configs, owner = self._configs(), web_owner(prep.scope.world_id)
+            configs.activate(owner, empty_ok=True)
+            identity = configs.set_id()
+            prior = configs.prior(owner, identity)
             _check_path(self.config)
             self.config.mkdir(parents=True, exist_ok=True)
             originals = [_raw(self.config / name) for name in FILES]
@@ -286,16 +341,18 @@ class StudioEngine:
                 check_cancel(cancel)
                 report(Progress("Checking the world’s settings", detail=FILES[i]))
                 updated, entries = overlay(original or b"", configuration.documents[i],
-                                           old["changes"][i] if old else (), settings_file=i == 0)
+                                           prior[i], settings_file=i == 0)
                 if len(updated) > SAFE_INI_SIZE:
                     raise PrepareError("The merged Studio INI exceeds the supported size.")
                 revised.append(updated)
                 changes.append(entries)
             _require_space(self.config, 16 * 1024**2 + sum(map(len, revised)))
             check_cancel(cancel)
-            return self._commit(configuration, changes, originals, revised, old, cancel, report)
+            return self._commit(configuration, changes, originals, revised, old, cancel, report,
+                                configs.applied_path(owner),
+                                {"set": identity, "since": configs.lines_since(owner, identity, prep.scope.epoch)})
 
-    def _commit(self, configuration, changes, originals, revised, previous, cancel, report):
+    def _commit(self, configuration, changes, originals, revised, previous, cancel, report, applied, lines):
         job = "ini-txn-" + uuid.uuid4().hex
         stage = self.state / job
         stage.mkdir()
@@ -308,11 +365,12 @@ class StudioEngine:
         self._checkpoint_removal(configuration.preparation, previous, stage, cancel, report)
         check_cancel(cancel)
         report(Progress("Applying the world’s settings"))
-        write_record(self.pending, {"job": job, "before": before, "after": after})
+        write_record(self.pending, {"job": job, "before": before, "after": after,
+                                    "world": configuration.preparation.scope.world_id})
         receipt = {"version": 1, "job": job, "plan": self._plan(configuration.preparation),
                    "flags": list(configuration.flags), "desired": list(configuration.desired_ids),
                    "desiredFingerprint": _desired_digest(configuration),
-                   "fingerprints": after, "changes": changes}
+                   "fingerprints": after, "changes": changes, **lines}
         try:
             for i, name in enumerate(FILES):
                 check_cancel(cancel)
@@ -323,7 +381,7 @@ class StudioEngine:
             if list(map(_digest, (_raw(self.config / name) for name in FILES))) != after:
                 raise PrepareError("The on-disk Studio configuration did not pass readback.")
             check_cancel(cancel)
-            _atomic(self.applied, json.dumps(receipt, ensure_ascii=True).encode("utf-8"))
+            _atomic(applied, json.dumps(receipt, ensure_ascii=True).encode("utf-8"))
             self.pending.unlink()
         except BaseException:
             self._recover_config()
@@ -361,8 +419,8 @@ class StudioEngine:
             with original.open("rb") as source, target.open("rb") as copied:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
                 if target.stat().st_size != size or digest != hashlib.file_digest(copied, "sha256").hexdigest():
-                    raise PrepareError("Connect couldn’t back up the world before changing its mods, so the mods "
-                                       "stay as they are. Try again.")
+                    raise PrepareError("Connect couldn’t back up the world, so its mods stay as they are. Try "
+                                       "again.")
             saved[name] = digest
         if save_stamp(world) != before:
             raise PrepareError("The world was saved again while Connect backed it up. Try again.")
@@ -374,9 +432,12 @@ class StudioEngine:
             return
         job = record["job"]
         if not re.fullmatch(r"ini-txn-[a-f0-9]{32}", job):
-            raise PrepareError("The Studio configuration recovery record is invalid.")
+            raise PrepareError("A note about this world’s settings is damaged. Start the world again.")
         stage = self.state / job
-        old = _json(self.applied)
+        from .world_config import web_owner
+        # A record without "world" is 0.5.1's: it was applying to the set all web worlds shared.
+        old = _json(self._configs().applied_path(web_owner(record["world"])) if "world" in record
+                    else self.state / "applied.json")
         committed = old is not None and old.get("job") == job
         for i, name in enumerate(FILES):
             target = self.config / name
@@ -384,22 +445,22 @@ class StudioEngine:
             live = _digest(_raw(target))
             if committed:
                 if live != after:
-                    raise PrepareError(f"{name} changed after the interrupted Studio commit.")
+                    raise PrepareError(f"{name} changed while Connect was setting up this world. Start the world again.")
             elif live == after and live != before:
                 backup = _raw(stage / f"before-{i}")
                 if _digest(backup) != before:
-                    raise PrepareError(f"The Studio backup for {name} did not verify.")
+                    raise PrepareError(f"The backup of {name} is damaged, so Connect left it alone.")
                 _atomic(target, backup)
             elif live != before:
-                raise PrepareError(f"Another process changed {name} during Studio recovery. Review the local backup.")
+                raise PrepareError((f"Another program changed {name} while Connect was setting up this world. Start "
+                                    "the world again."))
         self.pending.unlink()
 
     def require_start(self, request):
         """Call inside the same installation lock as the process launch."""
         prep = request.preparation
         if os.path.lexists(self.pending) or os.path.lexists(self.workshop.intent):
-            raise PrepareError("Connect was interrupted while setting up this world. Start it again so Connect can "
-                               "finish.")
+            raise PrepareError("Connect was interrupted while setting up this world. Start it again.")
         prepared = self._require_prepared(prep)
         self.require_applied(request)
         return tuple((item["id"], item["version"]) for item in prepared["mods"])
@@ -408,19 +469,32 @@ class StudioEngine:
         """Before a start: when ARK itself rewrote the world's INIs since Connect applied them (it does when it
         shuts down, 0.4.9 laptop), put Connect's applied files back once from their verified staged copy, so a
         start never fails on a false "changed outside Connect". Returns the names restored. Never while an ARK
-        server of this install runs (it would write them again): that is said, with the process named."""
+        server of this install runs (it would write them again): that is said, with the process named.
+        The world's own set goes on disk first: another world's files are never written over."""
         prep = request.preparation
-        applied = _json(self.applied)
+        applied = self._applied(prep)
         if not applied or applied["plan"] != self._plan(prep) or applied["flags"] != list(request.flags):
             return ()
+        from .world_config import web_owner
+        configs, owner = self._configs(), web_owner(prep.scope.world_id)
+        if configs.owner() != owner:
+            if server_running():
+                raise PrepareError("Another world’s ARK server is still running on this PC. Save and stop that "
+                                   "world, then start this one again. (code S11)")
+            if locked:
+                configs.activate(owner)
+            else:
+                with install_lock(self.install):
+                    configs.activate(owner)
+        if configs.set_id() != applied.get("set"):
+            return ()       # the settings here came with a save since: they are applied to first
         live = [_digest(_raw(self.config / name)) for name in FILES]
         if live == applied["fingerprints"]:
             return ()
         changed = [name for i, name in enumerate(FILES) if live[i] != applied["fingerprints"][i]]
         if server_running():
-            raise PrepareError("An ARK server (ShooterGameServer.exe) from an earlier start is still running on this "
-                               "PC and keeps changing " + ", ".join(changed) + ". Stop it in Hosting (Save and stop),"
-                               " then start the world again. (code S11)")
+            raise PrepareError("Another world’s ARK server is still running on this PC and keeps changing " + ", ".join(changed) + ". Save and stop that world, then "
+                                                                               "start this one again. (code S11)")
         job = applied.get("job", "")
         if not re.fullmatch(r"ini-txn-[a-f0-9]{32}", str(job)):
             return ()
@@ -444,33 +518,33 @@ class StudioEngine:
 
     def require_applied(self, request):
         prep = request.preparation
-        applied = _json(self.applied)
+        applied = self._applied(prep)
         if not applied or applied["plan"] != self._plan(prep) or applied["flags"] != list(request.flags):
             raise PrepareError("This world’s settings aren’t applied yet. Start the world again.")
         if list(map(_digest, (_raw(self.config / name) for name in FILES))) != applied["fingerprints"]:
-            raise PrepareError("The world’s ARK settings files were changed outside Connect. Start the world again "
-                               "to put "
-                               "its settings back.")
+            raise PrepareError("The world’s settings files were changed outside Connect. Start the world again to "
+                               "put its settings back.")
         raw = _raw(self.config / FILES[0])
         active = Ini(decode_ini(raw)[0]).values(("serversettings", "activemods"))
         if active != ([",".join(prep.active_mods)] if prep.active_mods else []):
-            raise PrepareError("The world’s mod order didn’t pass Connect’s check. Start the world again to fix it.")
+            raise PrepareError("The world’s mod order isn’t right. Start the world again to fix it.")
         return tuple(applied["desired"])
 
     def stored_configuration(self, preparation, flags):
-        applied = _json(self.applied)
+        applied = self._applied(preparation)
         if applied and applied["plan"] == self._plan(preparation) and applied["flags"] == list(flags):
             return Configuration(preparation, _ids(applied["desired"]), flags, ("", ""))
         return None
 
     def world_report(self, configuration, runtime=None):
+        now = time.monotonic()   # before the files are read: a slow drive never makes the runtime look old
         prep = configuration.preparation
         try:
             prepared = self._require_prepared(prep)
         except (OSError, ValueError, KeyError, PrepareError):
             prepared = None
         active = (runtime.mods if runtime and runtime.scope == prep.scope and runtime.ready and prepared
-                  and 0 <= time.monotonic() - runtime.observed_at <= 10
+                  and 0 <= now - runtime.observed_at <= 10
                   and tuple(item["id"] for item in prepared["mods"]) == runtime.mods else ())
         states = []
         for number in configuration.desired_ids:

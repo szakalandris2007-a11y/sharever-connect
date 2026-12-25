@@ -13,9 +13,9 @@ only settings sharever.app takes). Nothing is sent before Create.
 import logging
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
 
-from ..components import Dialog, Toggle, button, label, set_shown
+from ..components import Dialog, Toggle, button, hinted, label, set_shown
 from .create_world import (ALREADY_CREATING, FRIENDS_CHOICE, MAP_NOTE, NAME_LIMIT, OFFLINE_TEXT, PAID_NOTE,
                            SOLO_CHOICE, appears_offline, clean_name, crews_of, name_problem)
 from .mods_parts import ChoiceRow, NoteLine
@@ -23,8 +23,7 @@ from .mods_parts import ChoiceRow, NoteLine
 TITLE = "New world"
 FROM_WORDS = {"mods": "Mods from {name}.", "settings": "Settings from {name}.",
               "world": "Mods and settings from {name}."}
-LATER = "Everything else can be changed later on the world’s page."
-FRIENDS_LATER = "Invite them from the world’s page once it is made."
+FRIENDS_LATER = "Invite them once it is made."
 MORE_OPTIONS = "More options"
 CREATE = "Create world"
 WIDE = 660          # with the map pictures: three in a row
@@ -43,7 +42,22 @@ def links(view, full):
     """True when the world made here is linked to ``full`` (worlds/modlist): it brings mods and the lists are
     sharever.app's. Only then is there anything to follow."""
     source = getattr(getattr(view, "mod_picker", None), "source", None)
-    return full.kind in FOLLOW and bool(getattr(source, "live", False))
+    return full.kind in FOLLOW and bool(full.mods) and bool(getattr(source, "live", False))
+
+
+def left_out_words(full):
+    """" PvE isn’t in it: a new world gets it on.", for the switches a profile with settings doesn't name."""
+    settings = getattr(full, "settings", None)
+    if full.kind == "mods" or settings is None:
+        return ""
+    from .mods_kinds import read_settings
+    from .settings_editor import SWITCHES, new_world_value
+    named = read_settings(settings.ini, settings.game_ini)[0]
+    out = ["PvE" if key == "serverPVE" else title for key, title, _words in SWITCHES if key not in named and new_world_value(key)]
+    if not out:
+        return ""
+    return f" {' and '.join(out)} {'isn’t' if len(out) == 1 else 'aren’t'} in it: a new world gets " \
+           f"{'it' if len(out) == 1 else 'them'} on."
 
 
 def list_map(full):
@@ -55,12 +69,12 @@ def list_map(full):
 
 
 class QuickWorld(Dialog):
-    WIDTH = 460
 
     def __init__(self, parent, view, full):
         """``view``: New world's CreateWorldView; ``full``: the list or profile (mods_api.ModList)."""
-        super().__init__(parent, TITLE, FROM_WORDS.get(full.kind, FROM_WORDS["mods"]).format(name=full.name)
-                         + " " + LATER, confirm=CREATE, header_icon="Worlds")
+        super().__init__(parent, TITLE, FROM_WORDS.get("settings" if full.kind == "world" and not full.mods
+                                                        else full.kind, FROM_WORDS["mods"]).format(name=full.name)
+                         + left_out_words(full), confirm=CREATE, header_icon="Worlds")
         self.needs_map = not list_map(full)
         if self.needs_map:   # room for three map pictures in a row
             self.MAX_WIDTH = WIDE
@@ -80,7 +94,7 @@ class QuickWorld(Dialog):
         self.paid_note = None
         if self.needs_map:
             from ..map_tiles import MapGrid, MapTile, map_names
-            self.body.addWidget(label("Map", "row-title"))
+            self.body.addWidget(hinted("Map", MAP_NOTE, "row-title"))
             for name in map_names():
                 tile = MapTile(name)
                 tile.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -91,14 +105,13 @@ class QuickWorld(Dialog):
             self.paid_note = label(PAID_NOTE, "small", wrap=True)
             self.paid_note.hide()
             self.body.addWidget(self.paid_note)
-            self.body.addWidget(label(MAP_NOTE, "small", wrap=True))
             self.tiles["The Island"].setChecked(True)
         self.body.addWidget(label("Who can play", "row-title"))
         self.who_rows = {}            # ("solo" | "friends" | "crew", crew id) -> ChoiceRow
-        choices = [(("solo", ""), SOLO_CHOICE[0], SOLO_CHOICE[1]),
-                   (("friends", ""), FRIENDS_CHOICE[0], FRIENDS_LATER)]
+        choices = [(("solo", ""), SOLO_CHOICE, ""),
+                   (("friends", ""), FRIENDS_CHOICE, FRIENDS_LATER)]
         for crew in crews_of(view.ctx)[:CREW_ROWS]:
-            choices.append((("crew", crew.crew_id), f"Everyone in {crew.name}", "Any crew PC can host it."))
+            choices.append((("crew", crew.crew_id), f"Everyone in {crew.name}", ""))
         for key, title, words in choices:
             row = ChoiceRow(title, words)
             row.title.setTextFormat(Qt.TextFormat.PlainText)   # a crew's name is its makers' words
@@ -116,16 +129,15 @@ class QuickWorld(Dialog):
             across = QHBoxLayout(row)
             across.setContentsMargins(0, 4, 0, 0)
             across.setSpacing(10)
-            words = QVBoxLayout()
-            words.setSpacing(0)
-            words.addWidget(label(FOLLOW[full.kind], "row-title"))
-            words.addWidget(label(FOLLOW_LINE[full.kind], "small", wrap=True))
-            across.addLayout(words, 1)
+            across.addWidget(hinted(FOLLOW[full.kind], FOLLOW_LINE[full.kind], "row-title"), 1)
             self.follow = Toggle(FOLLOW[full.kind])
             self.follow.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.follow.setChecked(getattr(full, "mine", True) is not False)
             across.addWidget(self.follow, 0, Qt.AlignmentFlag.AlignVCenter)
             self.body.addWidget(row)
+        from .own_admin import AdminSwitch
+        self.own_admin = AdminSwitch(view.ctx)   # as New world's own line: Create with it on gives the account
+        self.body.addWidget(self.own_admin)
         self.kept_note = None         # a New world left half done isn't lost to this one
         draft = getattr(view, "draft", None)
         if draft is not None and draft.touched():
@@ -133,7 +145,7 @@ class QuickWorld(Dialog):
             self.body.addWidget(self.kept_note)
         self.status = NoteLine("Alert", "")
         self.status.text.setTextFormat(Qt.TextFormat.PlainText)
-        self.body.addWidget(self.status)
+        self.keep_in_sight(self.status)
         self.more = button(MORE_OPTIONS, self.more_options, "secondary", "Settings")
         self.more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.more.setAccessibleName("More options: the full New world steps, filled in")
@@ -196,7 +208,8 @@ class QuickWorld(Dialog):
         who, crew_id = self.who()
         try:
             started = self.view.quick_create(self.full, self.name.text(), self.map_name(), who, crew_id,
-                                             self.made, self.failed, follow=self.follows())
+                                             self.made, self.failed, follow=self.follows(),
+                                             game_admin=self.own_admin.toggle.isChecked())
         except Exception:   # noqa: BLE001 - the sheet never stays on "Creating…" with nothing on its way
             log.exception("The short New world sheet's create")
             self.failed(NOT_CREATED)
@@ -227,4 +240,5 @@ class QuickWorld(Dialog):
         who, crew_id = self.who()
         Dialog.reject(self)
         self.view.start_from_list(self.full, name=self.name.text(), map_name=self.map_name(), who=who,
-                                  crew_id=crew_id, follow=self.follows())
+                                  crew_id=crew_id, follow=self.follows(),
+                                  game_admin=self.own_admin.toggle.isChecked())

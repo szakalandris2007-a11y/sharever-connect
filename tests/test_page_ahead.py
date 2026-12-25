@@ -20,6 +20,26 @@ class PageAheadTests(Base):
         self.assertTrue(window.stack.widget(before).isVisible())
         window.hide()
 
+    def test_a_page_inside_settings_is_shown_ahead_and_nothing_is_left_open(self):
+        """0.5.6: My game's first visit cost 53 ms in the press."""
+        window = self.window()
+        view = window.views[SETTINGS]
+        changes, drawn = [], []
+        window.stack.currentChanged.connect(changes.append)
+        with patch.object(window.page_enter, "picture", lambda page: drawn.append(view.pages.currentWidget())):
+            for key in view.AHEAD:
+                window.show_part_ahead(SETTINGS, key)
+        self.assertEqual(drawn, [view.section_pages[key] for key in view.AHEAD])
+        self.assertEqual((changes, view.section, view.pages.currentWidget()), ([], None, view.home))
+        self.assertTrue(view.home.isVisibleTo(view))
+        window.open_view(SETTINGS)
+        window.page_enter.tween.finish()
+        with patch.object(window, "show_ahead") as again:   # Settings is on screen: never under the player's eyes
+            window.show_part_ahead(SETTINGS, "game")
+        again.assert_not_called()
+        self.assertIs(view.pages.currentWidget(), view.home)
+        window.hide()
+
     def test_not_while_a_fade_runs(self):
         window = self.window()
         window.open_view(SETTINGS)

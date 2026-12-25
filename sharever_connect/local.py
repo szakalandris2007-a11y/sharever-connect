@@ -64,6 +64,7 @@ class Preferences:
     tour_step: int = 0
     tour_done: bool = False
     tour_offered: bool = False
+    backup_offered: bool = False      # the backup e-mail was offered once, when there was a world to lose
     folded_crews: tuple = ()          # Friends → Crews: the crews folded shut on this PC (build13 plan)
     folded_games: tuple = ()          # Games: the game cards folded shut on this PC (the owner, 21 Dec)
     roadmap_folded: bool = False      # Home's What's coming folded shut on this PC (the owner, 22 Dec)

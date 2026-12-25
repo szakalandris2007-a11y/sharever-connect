@@ -137,7 +137,7 @@ class OpeningAndTabs(BrowseBase):
         pump(self.settled)
         self.assertEqual(self.searches()[-1], {"gameId": "ark_se", "text": "primal", "sort": "popular", "page": 1})
         self.assertFalse(self.results.best_match.isHidden())
-        self.assertEqual(self.results.best_match.text(), "Sorted by best match")
+        self.assertEqual(self.results.best_match.text(), "Best match")
         self.assertFalse(self.tab("subscribed").isEnabled())
         self.assertEqual([card.item.title for card in self.results.cards], ["Primal Fear"])
         self.assertEqual(self.results.footer.text(), "That’s all · 1 mod")
@@ -172,7 +172,7 @@ class Filters(BrowseBase):
                                  "Visuals/Sounds", "Outfits", "Game Modes"], "keyed by the exact Steam tag")
         self.assertEqual([self.results.filters.itemAt(i).widget().text() for i in range(self.results.filters.count())],
                          ["All", "Maps", "Building", "Creatures", "Balance tweaks", "Weapons", "Big overhauls",
-                          "Looks & sound", "Outfits", "Game modes"])
+                          "Looks && sound", "Outfits", "Game modes"], "\"&&\" is how a button draws one \"&\"")
         self.assertNotIn("Mod", chips, "a tag on every mod is no filter")
         self.assertFalse(self.results.filter_row.isHidden())
         self.assertEqual(self.results.all_chip.property("kind"), "primary")
@@ -525,7 +525,7 @@ class MembersRead(unittest.TestCase):
         self.view.refresh()
         self.view.show_tab("browse")
         for _ in range(5):
-            self.view.render()
+            self.view.redraw()
         self.assertEqual(len(self.gets()), self.model.MEMBERS_MOST)
         self.assertEqual(len(set(self.gets())), self.model.MEMBERS_MOST, "each list once")
         self.open_browse()   # opening Browse again reads no more for the same lists
@@ -537,7 +537,7 @@ class MembersRead(unittest.TestCase):
         self.server.fail["modlists/get"] = (429, {"error": "rate_limited", "retryAfterSec": 30})
         self.view.show_tab("browse")
         for _ in range(5):
-            self.view.render()
+            self.view.redraw()
         self.assertEqual(len(self.gets()), 1, "a refusal stops the rest, and nothing loops")
         self.assertEqual(self.model._members_asked, set(), "nothing counts as read that wasn't")
         self.open_browse()
@@ -545,7 +545,7 @@ class MembersRead(unittest.TestCase):
         self.assertEqual(set(self.gets()[1:]), {item.id for item in made})
         self.assertEqual(set(self.model.known), {item.id for item in made})
         for _ in range(3):
-            self.view.render()
+            self.view.redraw()
         self.assertEqual(len(self.gets()), 4, "read once per revision")
 
     def test_a_list_edited_while_it_was_read_keeps_the_newer_copy(self):
@@ -572,7 +572,7 @@ if __name__ == "__main__":
 class OnTheModsPage(unittest.TestCase):
     """The Mods page turns browsing on; the Create world step and a list's own search keep the plain search."""
 
-    def test_browse_opens_with_mods_and_marks_the_ones_in_your_lists(self):
+    def test_browse_opens_with_mods_and_reads_your_lists(self):
         from tests import test_mods_page as tmp
         base = tmp.MyLists("test_a_mods_details_open_from_browse")
         base.setUp()
@@ -590,9 +590,7 @@ class OnTheModsPage(unittest.TestCase):
             self.assertTrue(pump(lambda: len(view.search.cards) >= 12 and not view.search.queue))
             self.assertTrue(view.search.browse)
             self.assertTrue(view.intro.isHidden(), "mods are listed: no Find a mod hint")
-            held = next(card for card in view.search.cards if card.item.id == tmp.S_PLUS.id)
-            self.assertEqual(held.in_list.text.text(), "In Starter")
-            self.assertTrue(all(card.in_list is None for card in view.search.cards if card is not held))
+            self.assertTrue(view.model.lists_with(tmp.S_PLUS.id), "what your lists hold is read for a mod's sheet")
 
     def test_the_create_world_picker_keeps_the_plain_search(self):
         from sharever_connect.views.mod_picker import ModPicker
@@ -659,11 +657,12 @@ class BoardCards(BrowseBase):
 
     def test_one_column_at_760_and_two_above(self):
         self.open()
-        self.results.resize(760, 800)
-        self.assertEqual(self.results.columns, 1)
+        around = self.scroll.width() - self.results.width()   # the page gives itself its window's width at once
+        self.scroll.resize(760 + around, self.height)
+        self.assertTrue(pump(lambda: self.results.columns == 1), self.results.width())
         self.assertEqual(self.results.grid.getItemPosition(1)[:2], (1, 0))
-        self.results.resize(900, 800)
-        self.assertEqual(self.results.columns, 2)
+        self.scroll.resize(960 + around, self.height)   # two cards at their least fit
+        self.assertTrue(pump(lambda: self.results.columns == 2), self.results.width())
 
     def test_the_placeholder_and_a_pasted_id_or_link_show_that_mod(self):
         self.open()
@@ -681,9 +680,9 @@ class BoardCards(BrowseBase):
 
     def test_no_words_mention_a_paste_field_where_there_is_none(self):
         for browse in (False, True):
-            self.assertNotIn("below", wr.no_results_words(browse, paste_below=False))
-            self.assertNotIn("below", wr.unavailable_words(browse, paste_below=False))
-        self.assertIn("below", wr.no_results_words(False, paste_below=True))
+            self.assertNotIn("below", wr.no_results_words(browse, takes_links=False))
+            self.assertNotIn("below", wr.unavailable_words(browse, takes_links=False))
+        self.assertIn("Steam link", wr.no_results_words(False, takes_links=True))
         self.assertEqual(wr.end_words(30, ("Map",)), wr.MAPS_END)
         self.assertNotEqual(wr.end_words(30, ("Map",), "primal"), wr.MAPS_END)
         self.assertNotEqual(wr.end_words(30, ("Map", "Creatures")), wr.MAPS_END)
@@ -708,17 +707,6 @@ class PageButtonsAndDialogs(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_import_and_build_sit_beside_the_search_and_build_is_the_main_button(self):
-        row = self.view.search.field_row
-        beside = [row.itemAt(index).widget() for index in range(row.count())]
-        self.assertEqual(beside, [self.view.search.field, self.view.import_button, self.view.build_button])
-        self.assertEqual(self.view.import_button.text(), "Import a Steam Collection")
-        self.assertEqual((self.view.build_button.text(), self.view.build_button.property("kind")),
-                         ("Build a pack · Beta", "primary"))
-        self.assertTrue(self.view.ai.build_button.isHidden(), "no second Build a pack up top")
-        self.view.build_button.click()
-        self.assertIsNotNone(self.view.ai.screen, "the Builder opens")
-
     def test_a_collection_is_previewed_with_its_count_and_added_to_a_list(self):
         from sharever_connect.views import mods_browse
         self.server.collections["900000001"] = ["731604991", "1111111111", "839162288", "2222222222", "99999999"]
@@ -733,6 +721,11 @@ class PageButtonsAndDialogs(unittest.TestCase):
         self.assertEqual([item.title for item in dialog.found], ["Structures Plus (S+)", "Primal Fear"],
                          "what Steam doesn't confirm as an ARK mod is left out")
         self.assertEqual(dialog.count.text(), "2 mods to add")
+        self.assertEqual(dialog.note.text.text(), "3 items left out: Steam doesn’t confirm them as ARK mods.")
+        self.assertEqual(mods_browse.left_out(["1"] * 203, 199),
+                         "1 item left out: Steam doesn’t confirm it as an ARK mod. This collection holds 203. Only the "
+                         "first 200 are taken.")
+        self.assertEqual(mods_browse.left_out(["1", "2"], 2), "")
         self.assertEqual(dialog.confirm_button.text(), "Add 2 mods to list")
         dialog.accept()
         saved = next(item for item in self.server.lists.values())
@@ -808,19 +801,19 @@ class NarrowingWindow(unittest.TestCase):
             view.show_tab("browse")
             results = view.search
             self.assertTrue(pump(lambda: len(results.cards) >= 12 and not results.queue))
-            self.assertEqual(results.columns, 2, "two columns at 1280")
-            for window, room in ((1024, 744), (900, 832)):   # the sidebar folds to icons under 940
+            self.assertEqual(results.columns, 4, "four columns at 1280")
+            for window, room in ((900, 560),):
                 with self.subTest(window=window):
                     scroll.resize(room, 740)
                     pump(lambda: False, 0.3)
-                    self.assertEqual(results.columns, 1, f"one column at a {window} window")
+                    self.assertEqual(results.columns, 2, f"two columns at a {window} window")
                     self.assertLessEqual(view.width(), scroll.viewport().width(), "the page fits its window")
                     cut = [problem for problem in cut_across(view) if problem.startswith(("cut button",
                                                                                            "cut by its box"))]
                     self.assertEqual(cut, [])
             scroll.resize(1000, 740)
             pump(lambda: False, 0.3)
-            self.assertEqual(results.columns, 2, "two again once the window is wide")
+            self.assertEqual(results.columns, 4, "four again once the window is wide")
 
 
 class CardTitles(unittest.TestCase):
@@ -864,33 +857,6 @@ class PillsFromTheStart(unittest.TestCase):
     """22 Dec (shots 01 and 14): "In Ragnarok Feral Tiers" came only once a list had been opened, so a card grew
     when its pill arrived. Your lists are read for Browse (once per revision), and the first cards wait for them,
     so each card has its pill when it first shows."""
-
-    def test_a_card_has_its_in_list_pill_when_it_is_made(self):
-        from tests import test_mods_page as tmp
-        base = tmp.MyLists("test_a_mods_details_open_from_browse")
-        base.setUp()
-        self.addCleanup(base.doCleanups)
-        made = []
-        real_init = wr.BrowseCard.__init__
-
-        def init(card, item, *args, **kwargs):
-            made.append((item.id, kwargs.get("in_list", "")))
-            real_init(card, item, *args, **kwargs)
-
-        with mock.patch.object(ws, "_server", ws.ServerWorkshop(base.server.route, NoPage())), \
-                mock.patch.object(wr.BrowseCard, "__init__", init):
-            base.api.save(name="Starter", mods=[tmp.S_PLUS])   # never opened on this screen
-            view = base.view
-            view.refresh()   # the page opening: your lists are read
-            view.show_tab("browse")
-            view.show()
-            self.addCleanup(view.hide)
-            self.assertTrue(pump(lambda: len(view.search.cards) >= 12 and not view.search.queue))
-            self.assertIn((tmp.S_PLUS.id, "In Starter"), made, "made with its pill")
-            gets = [body["id"] for path, body in base.server.calls if path == "modlists/get"]
-            view.render()
-            again = [body["id"] for path, body in base.server.calls if path == "modlists/get"]
-            self.assertEqual(again, gets, "a list read once per revision")
 
     def test_the_cards_come_anyway_when_the_lists_take_long(self):
         apply_theme(APP)

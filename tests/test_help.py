@@ -98,7 +98,7 @@ class ParsingTests(unittest.TestCase):
         reset = (now + timedelta(hours=5)).isoformat()
         daily = parse_error(429, {"error": "daily_limit", "resetsAt": reset}, now)
         self.assertEqual(daily.message,
-                         "You’ve used today’s help questions. They reset in 5 h. The help pages are always free.")
+                         "You’ve used today’s questions. They reset in 5 h. The articles still work.")
         self.assertIn("used up", parse_error(503, {"error": "monthly_limit"}).message)
         self.assertEqual(parse_error(503, None).kind, "monthly_limit")
         self.assertTrue(parse_error(401, {"error": "unauthorized"}).relink)
@@ -313,7 +313,7 @@ class HelpPageTests(unittest.TestCase):
     def test_search_waits_for_typing_to_pause(self):
         self.make()
         page = self.page
-        for text in ("f", "fr", "fri", "friends"):
+        for text in ("z", "zz", "zzz", "zzzqqq"):
             page.search.setText(text)
         self.assertTrue(page.debounce.isActive())
         self.assertEqual(page.debounce.interval(), 300)
@@ -322,14 +322,14 @@ class HelpPageTests(unittest.TestCase):
         while not self.backend.searches and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(0.02)
-        self.assertEqual(self.backend.searches, ["friends"])
-        page.search.setText("f")
+        self.assertEqual(self.backend.searches, ["zzzqqq"])
+        page.search.setText("z")
         page.run_search()
-        self.assertEqual(self.backend.searches, ["friends"])  # too short to search
+        self.assertEqual(self.backend.searches, ["zzzqqq"])  # too short to search
 
     def test_connects_own_places_come_first_even_offline(self):
         from sharever_connect.views.common import SETTINGS
-        from sharever_connect.views.help import PlaceRow, in_app
+        from sharever_connect.views.help import in_app
 
         self.assertEqual(in_app("check for updates")[0][2], SETTINGS)
         self.assertEqual(in_app("xyzzy"), [])
@@ -337,11 +337,11 @@ class HelpPageTests(unittest.TestCase):
         page = self.page
         page.search.setText("update")
         page.run_search()
-        self.backend._searched("update", 0, None)               # the help site can't be reached
+        self.assertEqual(self.backend.searches, [], "Connect knows it itself")
         self.assertTrue(self.visible(page.results_card))
-        place = page.result_rows[0]
-        self.assertIsInstance(place, PlaceRow)
-        place.open.click()
+        answer = page.result_rows[0]
+        self.assertEqual(answer.article.slug, "update-connect")
+        answer.there.click()
         self.assertEqual(window.stack.currentIndex(), SETTINGS)
         window.open_search()                                      # Ctrl+K: type into the top bar's search
         window.search_panel.field.setText("update")
@@ -356,21 +356,21 @@ class HelpPageTests(unittest.TestCase):
     def test_results_render_as_cards_and_fall_back_to_the_help_site(self):
         self.make()
         page = self.page
-        page.search.setText("firewall")
+        page.search.setText("zzzqqq")
         page.run_search()
-        self.backend._searched("firewall", 200, {"results": [
+        self.backend._searched("zzzqqq", 200, {"results": [
             {"id": "a", "title": "Friends can’t join", "snippet": "Check the firewall.",
              "url": "https://sharever.app/help/join"},
             {"id": "b", "title": "Saves", "snippet": "", "url": "https://sharever.app/help/saves"}]})
         self.assertTrue(self.visible(page.results_card))
         self.assertEqual([row.title.text() for row in page.result_rows], ["Friends can’t join", "Saves"])
-        self.assertFalse(hasattr(page, "browse"), "no Browse help on sharever.app (build12)")
+        self.assertFalse(hasattr(page, "browse"), "no Browse help on Sharever (build12)")
         with patch("sharever_connect.views.help.QDesktopServices.openUrl") as opened:
             page.result_rows[0].open.click()
         self.assertEqual(opened.call_args[0][0].toString(), "https://sharever.app/help/join")
-        self.backend._searched("firewall", 200, {"results": []})
+        self.backend._searched("zzzqqq", 200, {"results": []})
         self.assertTrue(self.visible(page.empty))
-        self.backend._searched("firewall", 404, None)
+        self.backend._searched("zzzqqq", 404, None)
         # the owner (20 Dec): the search seemed dead. With nothing found anywhere it says so, and offers to ask.
         self.assertTrue(self.visible(page.results_card))
         self.assertTrue(self.visible(page.empty))
@@ -380,8 +380,7 @@ class HelpPageTests(unittest.TestCase):
         # One field (the owner, 21 Dec): Enter asks; the follow-up box only once there's an answer.
         self.make()
         page = self.page
-        self.assertTrue(self.visible(page.ask_open))
-        self.assertEqual(page.ask_open.text(), "Ask a question")   # round 2: inside the "Still stuck? Ask me." card
+        self.assertFalse(self.visible(page.ask_open), "nothing to follow up on yet")
         self.assertEqual(page.ask_top.text(), "Ask")
         self.assertFalse(self.visible(page.ask_box), "no second field before an answer")
         self.assertFalse(self.visible(page.include))
@@ -389,7 +388,7 @@ class HelpPageTests(unittest.TestCase):
         self.assertTrue(self.visible(page.include), "the info box comes with a question")
         self.assertFalse(page.include.isChecked())
         self.assertEqual(page.include.text(),
-                         "Include my app and world info (no passwords, files, names or addresses)")
+                         "Include app and world info (no passwords, files, names or addresses)")
         page.search.returnPressed.emit()
         self.assertEqual(self.backend.asks[-1], ("Friends can’t join my world", None, None))  # unticked: no context
         self.assertTrue(self.visible(page.asking), "thinking, under the field")
@@ -417,7 +416,7 @@ class HelpPageTests(unittest.TestCase):
         self.assertFalse(page.send.isEnabled())
         card.up.click()
         self.assertEqual(self.backend.feedbacks, [(CONVERSATION, True)])
-        self.assertEqual(card.helpful.text(), "Thanks for telling me.")
+        self.assertEqual(card.helpful.text(), "Thanks, noted.")
         card.down.click()
         self.assertEqual(len(self.backend.feedbacks), 1)
         page.include.setChecked(True)
@@ -467,15 +466,15 @@ class HelpPageTests(unittest.TestCase):
         self.page.close_ask()
         self.settle()
 
-    def test_still_stucks_ask_brings_the_one_field_into_view(self):
-        window = self.make()
-        page = self.page
-        from PySide6.QtWidgets import QScrollArea
-        with patch.object(QScrollArea, "ensureWidgetVisible") as field_shown:
-            page.ask_open.click()
-        field_shown.assert_called_once_with(page.search, 0, 24)
-        self.assertIs(window.focusWidget(), page.search)
-        self.assertEqual(self.backend.asks, [], "an empty field asks nothing")
+    def test_ask_a_follow_up_is_offered_once_its_box_was_closed(self):
+        self.make()
+        self.answered_and_closed()
+        self.assertTrue(self.visible(self.page.ask_open))
+        self.assertEqual(self.page.ask_open.text(), "Ask a follow-up")
+        self.page.ask_open.click()
+        self.settle()
+        self.assertTrue(self.visible(self.page.ask_box))
+        self.assertFalse(self.visible(self.page.ask_open))
 
     def settle(self):
         from sharever_connect.components import Reveal
@@ -616,12 +615,12 @@ class HelpPageTests(unittest.TestCase):
         page = self.page
         self.ask()
         self.backend._answered("Q", 429, {"error": "daily_limit", "resetsAt": "2000-01-01T00:00:00Z"})
-        self.assertIn("You’ve used today’s help questions", page.cards[-1].text.text())
-        self.assertIn("The help pages are always free.", page.cards[-1].text.text())
+        self.assertIn("You’ve used today’s questions", page.cards[-1].text.text())
+        self.assertIn("The articles still work.", page.cards[-1].text.text())
         self.ask()
         self.backend._answered("Q", 503, {"error": "monthly_limit"})
         self.assertEqual(page.cards[-1].text.text(),
-                         "Sharever Help’s free monthly budget is used up. It’s back next month. Until then, search the help pages or ask on Discord: uborka.a.")
+                         "Sharever Help is used up for this month. The articles still work, or ask on Discord: uborka.a.")
         self.assertTrue(page.cards[-1].relink.isHidden())
 
     def test_unauthorized_offers_to_link_again(self):
@@ -655,7 +654,8 @@ class HelpPageTests(unittest.TestCase):
     def test_unlinked_pc_cannot_ask(self):
         window = self.make(state=ConnectionState.NOT_CONNECTED)
         page = self.page
-        self.assertFalse(page.ask_open.isEnabled())
+        page.search.setText("friends")
+        self.assertFalse(self.visible(page.ask_top))
         self.assertTrue(self.visible(page.unlinked))
         with patch.object(window, "open_guide") as guide:
             page.link.click()
@@ -675,9 +675,8 @@ class HelpPageTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(window.stack.currentIndex(), HELP)
         self.assertEqual(self.page.search.text(), "The server stopped answering.")
-        self.assertEqual(self.backend.searches[-1], "The server stopped answering.")
         self.page.include.setChecked(True)
-        self.page.ask_open.click()   # one field: Still stuck's Ask asks what's in it
+        self.page.ask_top.click()
         context = self.backend.asks[-1][1]
         self.assertEqual((context["problemCode"], context["page"], context["hostingState"]),
                          ("hosting_needs_attention", "hosting", "needs_attention"))

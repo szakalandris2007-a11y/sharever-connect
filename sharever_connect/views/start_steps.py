@@ -1,9 +1,10 @@
 """What a world start is doing right now, step by step, with how long each step usually takes.
 
 A start runs mostly in the background (sharever.app sends prepare, apply and start one after the
-other, and ARK takes a while to load), so Worlds shows one small card while it runs: each step with
-done / now / next, the current detail ("Mod 2 of 5: Checking for updates") and a "?" with the usual
-time. It appears the moment Start is pressed and goes away once friends can join.
+other, and ARK takes a while to load), so the world's own page shows one small card while it runs: each step
+with done / now / next, the current detail ("Mod 2 of 5: Checking for updates") and a "?" with the usual
+time. It appears once the start is accepted and goes away once friends can join. Worlds (views.worlds) works out
+what it says, for the world's card and for its page alike; the page (views.world_page) shows it.
 """
 
 import json
@@ -14,52 +15,72 @@ import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QProgressBar
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
+from ..ark_firewall import ASKING as ASKING_WINDOWS
 from ..ark_hosting import RCON_WAIT
-from ..components import Dot, button, card, hinted, label
+from ..ark_worlds import CHECK_PLACE
+from ..components import button, card, hinted, icon_pixmap, label, repolish
+from .step_track import Amount, Ring, StepTrack
 
 # Names say what really happens at each step, without promised times: the "?" shows how long the step took
 # on this PC lately, once Connect has seen it (0.4.8: "Usually 2–5 minutes" and step names that didn't match
 # what the PC was doing; most of a start is ARK loading, after its server program is up).
 STEPS = (
-    ("Getting ready", "Connect asks sharever.app to start the world and checks this PC’s ARK server files. "
-                      "When Steam has an update for the server files, Connect downloads it first."),
-    ("Checking mods", "Connect checks the world’s mods and downloads only mods that are new on this PC or have "
-                      "an update on the Steam Workshop. Mods already here are only checked."),
-    ("Applying world settings", "Connect sets up the world with its settings from sharever.app, like the player "
-                                "limit and the password."),
+    ("Getting ready", "Connect checks the ARK server files on this PC and updates them if the save needs it. To "
+                      f"update them yourself: {CHECK_PLACE}."),
+    ("Checking mods", "Only new or updated mods are downloaded."),
+    ("Applying world settings", "The world gets its settings, like the player limit and the password."),
     ("Starting the ARK server", "ARK’s server program starts and begins loading the map."),
-    ("Loading the world", "ARK loads the map, the mods and the save, then opens its controls so Connect can "
-                          "save and let friends in. This is usually the longest step, and the first start of a "
-                          "world takes longest."),
+    ("Loading the world", "ARK loads the map, the mods and the save. Usually the longest step, most of all on the "
+                          "first start."),
     ("Ready to join", "Your friends can join now, from this world in Sharever Connect."),
 )
-TOTAL_TEXT = "The first start takes longest. After that, Connect knows how long each step takes on this PC."
+TOTAL_TEXT = "The first start takes longest"
+# Each step's picture and its one word under it; the step under way has its whole name and its "?" below.
+PLACES = (("Files", "gear"), ("Mods", "puzzle"), ("Settings", "wrench"), ("Server", "pc"), ("World", "globe"),
+          ("Ready", "users"))
 FILES, MODS, SETTINGS, SERVER, ANSWER, JOINABLE = range(len(STEPS))
-ASKING = "Asking sharever.app to start it…"
+ASKING = "Asking Sharever to start it…"
+CHECKING = "Checking the game files…"   # a world that lives only on this PC: nobody is asked
 KIND_STEPS = {"world.prepare": FILES, "world.applyConfig": SETTINGS, "world.start": SERVER}
 FAILED = "Didn’t finish"
 NOW = "In progress"
 SAVE_SAFE = "Nothing was lost. Your save is safe."
+CANCELLED = "Start cancelled"
+UNCHANGED = "The world’s last save wasn’t changed."
 _MOD_NUMBER = re.compile(r"\b(mod|Mod|Workshop item) ([0-9]{4,20})\b")
 
 
 STOPPABLE_KINDS = ("world.prepare", "world.start")
+UP = ("READY", "PLAYING")   # the phases of a world that is up
 CANCEL_LATER = "You can cancel as soon as this step is done."   # why Cancel start is off for a moment
-QUIET_HINT = ("ARK hasn’t made progress loading for 3 minutes. On some PCs ARK only loads when its window can "
-              "show. Start again with the server window shown; Connect remembers it for this PC.")
-STOP_STARTING = ("The world hasn’t finished loading, so nobody has played and ARK hasn’t saved anything. Its "
-                 "last save stays exactly as it is. You can start it again afterwards.")
+QUIET_HINT = ("ARK made no progress for 3 minutes. On some PCs it only loads when its window shows. Start again "
+              "with the server window shown; Connect remembers it.")
+STOP_STARTING = ("Nobody has played yet, so nothing is lost. The last save stays as it is.")
 
 
 def can_stop_start(hosting):
-    """A start can be stopped now: a web start is preparing or starting here, or ARK still loads the world."""
+    """A start can be stopped now: a web start is preparing or starting here, or ARK still loads the world. Not
+    before its first step is here, not while its settings are applied, and not once the world is up."""
     if hosting is None:
         return False
-    if getattr(hosting, "web_kind", None) in STOPPABLE_KINDS:
-        return True
-    return bool(getattr(getattr(hosting, "evidence", None), "loading", False))
+    evidence = getattr(hosting, "evidence", None)
+    if getattr(getattr(evidence, "phase", None), "name", "") in UP:
+        return False   # people may be playing: Save and stop, although its start command is still finishing
+    kind = getattr(hosting, "web_kind", None)
+    if kind is not None:
+        return kind in STOPPABLE_KINDS
+    return bool(getattr(evidence, "loading", False)) and getattr(hosting, "busy", False) is not True
+
+
+def cancelled_words(reason):
+    """The one line to show when the player cancelled a start on this PC, or "" for any other end (a real failure)."""
+    from ..ark_hosting import LOAD_STOPPED
+    from ..command_execution import USER_STOPPED, USER_STOPPED_EARLIER, USER_STOPPED_LOADED
+    return {**dict.fromkeys(USER_STOPPED_EARLIER, UNCHANGED), USER_STOPPED: UNCHANGED, LOAD_STOPPED: UNCHANGED,
+            USER_STOPPED_LOADED: USER_STOPPED_LOADED}.get(reason, "")
 
 
 def named_reason(ctx, text):
@@ -88,8 +109,9 @@ def mod_title(ctx, detail):
     return name or f"Mod {detail}"
 
 
-def current_step(ctx, requested=False):
-    """(step, detail, done, total) for the start under way, or None when nothing is starting."""
+def current_step(ctx, requested=False, local=False):
+    """(step, detail, done, total) for the start under way, or None when nothing is starting. ``local``: the start
+    asked for is of a world that lives only on this PC."""
     hosting = ctx.hosting
     if hosting is None:
         return None
@@ -97,6 +119,10 @@ def current_step(ctx, requested=False):
     phase = getattr(getattr(evidence, "phase", None), "name", "")
     progress = getattr(hosting, "web_progress", None)
     kind = getattr(hosting, "web_kind", None)
+    if phase in UP and kind in (None, "world.start"):
+        # The world is up. Its start command finishes a moment later, and its card said Starting until then while
+        # other places said it runs (23 Dec).
+        return None
     detail = ""
     done = total = None
     if progress is not None:
@@ -114,6 +140,10 @@ def current_step(ctx, requested=False):
         return SERVER, "ARK is loading the map" + (" · " + memory.partition(". ")[2] if memory else ""), None, None
     if phase == "ATTENTION" and getattr(evidence, "process_running", None) is True and kind == "world.start":
         return SERVER, getattr(evidence, "message", "") or "ARK is loading the world", None, None
+    if phase == "STARTING" and kind is None and getattr(evidence, "process_running", None) is False:
+        return FILES, getattr(evidence, "message", "") or CHECKING, None, None   # a local start, before ARK's program
+    if phase == "STARTING" and getattr(evidence, "message", "") == ASKING_WINDOWS:
+        return SERVER, ASKING_WINDOWS, None, None
     if phase == "STARTING" or kind == "world.start":
         return SERVER, detail, done, total
     if kind == "world.prepare":
@@ -124,7 +154,7 @@ def current_step(ctx, requested=False):
     if requested and preparation is not None and getattr(preparation, "busy", False):
         return FILES, "Getting the ARK server files ready", None, None
     if requested and phase in ("STOPPED", "CRASHED", "ATTENTION", ""):
-        return FILES, ASKING, None, None
+        return FILES, CHECKING if local else ASKING, None, None
     return None
 
 
@@ -184,18 +214,39 @@ def took_text(seconds):
     return "under a minute" if seconds < 60 else f"about {max(1, round(seconds / 60))} min"
 
 
+EDGES = (20, 18, 20, 18)   # px between a card's border and what it says
+
+
+def told(ring, *words, end=()):
+    """The top of a card about something that takes a while: its picture, its words under each other, ``end`` at the
+    right."""
+    line = QHBoxLayout()
+    line.setSpacing(16)
+    line.addWidget(ring, 0, Qt.AlignmentFlag.AlignVCenter)
+    column = QVBoxLayout()
+    column.setSpacing(3)
+    column.addStretch(1)
+    for item in words:
+        column.addWidget(item)
+    column.addStretch(1)
+    line.addLayout(column, 1)
+    for item in end:
+        line.addWidget(item, 0, Qt.AlignmentFlag.AlignVCenter)
+    return line
+
+
 class StartBlocked:
     """Why a Start can't go ahead, on one card: a title, what holds it and how it clears, its buttons
     (the first is the main one) and Close. No steps, no progress: nothing is starting."""
 
     def __init__(self, on_close=None):
         self.on_close = on_close
-        self.widget, layout = card(spacing=8, margins=(18, 14, 18, 14))
+        self.widget, layout = card(spacing=14, margins=EDGES)
         self.widget.setAccessibleName("Why this world can’t start")
-        self.title = label("", "row-title", wrap=True)
-        layout.addWidget(self.title)
-        self.text = label("", "small", wrap=True)
-        layout.addWidget(self.text)
+        self.ring = Ring()
+        self.title = label("", "section", wrap=True)
+        self.text = label("", "muted", wrap=True)
+        layout.addLayout(told(self.ring, self.title, self.text))
         self.row = QHBoxLayout()
         self.row.setSpacing(8)
         layout.addLayout(self.row)
@@ -235,83 +286,82 @@ class StartBlocked:
 
 
 class StartSteps:
-    """The card itself; ``set(title, state)`` with ``current_step``'s result, or None to hide it."""
+    """The card itself; ``set(title, state)`` with ``current_step``'s result, or None to hide it. The steps are
+    pictures on a line (StepTrack); only the one under way has words: its name, a "?" with what happens in it, what
+    it does now, and the clock."""
 
-    def __init__(self, history=None, *, steps=STEPS, total=TOTAL_TEXT, name="Start progress"):
+    def __init__(self, history=None, *, steps=STEPS, places=PLACES, total=TOTAL_TEXT, name="Start progress"):
         self.history = history if history is not None else StepHistory(None)
         self.steps_def, self.total_text = tuple(steps), total
-        self.widget, layout = card(spacing=8, margins=(18, 14, 18, 14))
+        self.widget, layout = card(spacing=16, margins=EDGES)
         self.widget.setAccessibleName(name)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        self.title = label("", "row-title")
-        top.addWidget(self.title)
-        top.addStretch()
-        self.elapsed = label("", "small")
-        top.addWidget(self.elapsed)
-        layout.addLayout(top)
-        self.expect = label(total, "small", wrap=True)
-        layout.addWidget(self.expect)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(6)
-        self.dots, self.names, self.states, self.hints = [], [], [], []
-        for index, (step_name, tip) in enumerate(self.steps_def):
-            dot = Dot("neutral")
-            name_label = hinted(step_name, tip, "body")   # the "?" right after the step's name, not in a column
-            state = label("", "small")
-            grid.addWidget(dot, index, 0)
-            grid.addWidget(name_label, index, 1)
-            mark = name_label.mark
-            self.hints.append(mark)
-            grid.addWidget(state, index, 2)
-            self.dots.append(dot)
-            self.names.append(name_label)
-            self.states.append(state)
-        grid.setColumnStretch(2, 1)
-        layout.addLayout(grid)
-        self.detail = label("", "small", wrap=True)
-        layout.addWidget(self.detail)
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(6)
-        layout.addWidget(self.bar)
-        actions = QHBoxLayout()
+        self.places = tuple(places)
+        self.ring = Ring()
+        self.title = label("", "section", wrap=True)   # only for an end: while it runs, the page's header says it starts
+        self.title.hide()
+        self.now = self.now_name = hinted("", "", "section")
+        self.detail = label("", "muted", wrap=True)
+        self.safe = QWidget()                          # after a failure: the one thing everybody wants to know first
+        safe = QHBoxLayout(self.safe)
+        safe.setContentsMargins(0, 3, 0, 0)
+        safe.setSpacing(6)
+        shield = label("", "small")
+        shield.setPixmap(icon_pixmap("Shield", "success", 16))
+        safe.addWidget(shield)
+        self.safe_words = label(SAVE_SAFE, "body")
+        safe.addWidget(self.safe_words, 1)
+        self.safe.hide()
+        self.clock = QWidget()
+        times = QVBoxLayout(self.clock)
+        times.setContentsMargins(0, 0, 0, 0)
+        times.setSpacing(3)
+        self.elapsed = label("", "section")
+        self.elapsed.setAlignment(Qt.AlignmentFlag.AlignRight)
+        times.addWidget(self.elapsed)
+        self.expect = label(total, "small")
+        self.expect.setAlignment(Qt.AlignmentFlag.AlignRight)
+        times.addWidget(self.expect)
+        layout.addLayout(told(self.ring, self.title, self.now, self.detail, self.safe, end=(self.clock,)))
+        self.track = StepTrack(places)
+        self.states = self.track.places
+        self.tips = [tip for _name, tip in self.steps_def]
+        layout.addWidget(self.track)
+        self.bar = Amount(self.ring, self.track)
+        self.actions = QWidget()
+        actions = QHBoxLayout(self.actions)
+        actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
+        self.fix = button("", self._fix, "primary")   # what has to happen before another try
+        self.on_fix = None
         self.retry = button("Try again", self._retry, "primary")
         self.more = button("Details", self._details, "secondary")
         self.close = button("Close", self._close, "ghost")
-        # Stop starting (0.4.8): at every step of a start, so a stuck start never has to be waited out.
-        self.stop = button("Cancel start", self._stop, "secondary")
-        self.stop.setToolTip("End this start. The world’s last save stays as it is.")
-        actions.addWidget(self.stop)
+        # Cancel start is the page's main button above this card (world_page.show_cancel): always in sight, at every
+        # step, and only once.
         # 0.4.8: a hidden ARK that writes nothing for minutes: start it again the way a hand start worked.
         self.shown_retry = button("Start again with the server window shown", self._shown_retry, "secondary")
-        self.shown_retry.setToolTip("Stops this start. Then press Start again: ARK starts with its window "
-                                    "shown on this PC. Change it in Settings.")
+        self.shown_retry.setToolTip("Stops this start. Press Start again and ARK starts with its window shown.")
         self.on_shown_retry = None
         self.shown_retry.setVisible(False)
         actions.addWidget(self.shown_retry)
+        actions.addWidget(self.fix)
         actions.addWidget(self.retry)
         actions.addWidget(self.more)
         actions.addStretch()
         actions.addWidget(self.close)
-        layout.addLayout(actions)
+        layout.addWidget(self.actions)
+        self.actions.hide()
+        self.fix.hide()
         self.retry.hide()
         self.more.hide()
         self.close.hide()
-        self.stop.hide()
-        self.on_retry = self.on_details = self.on_close = self.on_stop = None
-        self.failed = False
+        self.on_retry = self.on_details = self.on_close = None
+        self.failed = self.cancelled = False
         self.took = {}             # step -> seconds it took in this start
         self.started = None
         self.step = None
         self.step_started = None   # when the current step began, if Connect saw it begin
         self.widget.hide()
-
-    def _stop(self):
-        if callable(self.on_stop):
-            self.on_stop()
 
     def _shown_retry(self):
         if callable(self.on_shown_retry):
@@ -320,18 +370,20 @@ class StartSteps:
     def set_shown_retry(self, on_retry):
         """Offer to start again with ARK's window shown while ``on_retry`` is given (a quiet hidden start)."""
         self.on_shown_retry = on_retry
-        self.shown_retry.setVisible(on_retry is not None and not self.failed and self.step is not None)
-        if on_retry is not None and self.shown_retry.isVisible():
+        offered = on_retry is not None and not self.failed and self.step is not None
+        self.shown_retry.setVisible(offered)
+        if not (self.failed or self.cancelled):
+            self.actions.setVisible(offered)   # a card without buttons has no empty line for them
+        if offered:
             self.detail.setText(QUIET_HINT)
-
-    def set_stop(self, on_stop):
-        """Offer Stop starting while ``on_stop`` is given (and the card shows a start, not a failure)."""
-        self.on_stop = on_stop
-        self.stop.setVisible(on_stop is not None and not self.failed and self.step is not None)
 
     def _retry(self):
         if callable(self.on_retry):
             self.on_retry()
+
+    def _fix(self):
+        if callable(self.on_fix):
+            self.on_fix()
 
     def _details(self):
         if callable(self.on_details):
@@ -343,43 +395,90 @@ class StartSteps:
         self._unfail()
         self.widget.hide()
 
-    def fail(self, title, step, reason, retry, details, close=None, safe=False):
+    def fail(self, title, step, reason, retry, details, close=None, safe=False, fix=None):
         """The start stopped at ``step``: say so and why, with Try again and Details (never "Asking…"), and
         Close when ``close`` is given (the card goes until the next start). ``safe``: the save wasn't
-        touched, and the card says so. The usual time ("Usually 2–5 minutes") goes while it shows a failure."""
+        touched, and the card says so. ``fix`` is what the reason needs first (views/repairs), as
+        the main button: trying again without it only fails again. The usual time ("Usually 2–5 minutes") goes while it shows a failure."""
+        if self.cancelled:
+            self._unfail()
         self.failed = True
         self.on_retry, self.on_details, self.on_close = retry, details, close
         self.title.setText(title)
-        for index, (dot, state_label) in enumerate(zip(self.dots, self.states)):
-            if index < step:
-                dot.set_tone("success")
-                state_label.setText("Done")
-            elif index == step:
-                dot.set_tone("error")
-                state_label.setText(FAILED)
-            else:
-                dot.set_tone("neutral")
-                state_label.setText("")
+        self.title.show()
+        self.ring.say("Alert", "error")
+        self.track.show_at(step, "error", FAILED)
+        self.now.hide()
         text = reason or "Connect couldn’t finish this start."
-        self.detail.setText(text + (" " + SAVE_SAFE if safe and SAVE_SAFE not in text else ""))
+        self.detail.setText(text)
         self.detail.show()
+        self.safe.setVisible(safe and SAVE_SAFE not in text)
+        self.clock.hide()
         self.expect.hide()
         self.bar.hide()
         self.elapsed.setText("")
+        words, self.on_fix = fix or ("", None)
+        self.fix.setText(words)
+        self.fix.setVisible(fix is not None)
+        kind = "primary" if fix is None else "secondary"   # one red button
+        if self.retry.property("kind") != kind:
+            self.retry.setProperty("kind", kind)
+            repolish(self.retry)
         self.retry.show()
-        self.stop.hide()
+        self.shown_retry.hide()
         self.more.setVisible(details is not None)
         self.close.setVisible(close is not None)
+        self.actions.show()
         self.started = self.step = self.step_started = None
         self.widget.show()
 
-    def _unfail(self):
+    def cancel(self, line, again, close):
+        """The player cancelled the start: no failure. One quiet line, Start again and Close; no steps, no red."""
         if self.failed:
-            self.failed = False
+            self._unfail()
+        self.cancelled = True
+        self.on_retry, self.on_details, self.on_close = again, None, close
+        self.title.setText(CANCELLED)
+        self.title.show()
+        self.ring.say("Stop", "neutral")
+        self.clock.hide()
+        self.safe.hide()
+        self.detail.setText(line)
+        self.detail.show()
+        self.elapsed.setText("")
+        self._show_steps(False)
+        for item in (self.expect, self.bar, self.fix, self.more, self.shown_retry):
+            item.hide()
+        self.retry.setText("Start again")
+        if self.retry.property("kind") != "secondary":   # the page's own Start is the red one
+            self.retry.setProperty("kind", "secondary")
+            repolish(self.retry)
+        self.retry.show()
+        self.close.show()
+        self.actions.show()
+        self.started = self.step = self.step_started = None
+        self.widget.show()
+
+    def _show_steps(self, shown):
+        self.track.setVisible(shown)
+        if not shown:
+            self.now.hide()
+
+    def _unfail(self):
+        if self.cancelled:
+            self._show_steps(True)
+            self.retry.setText("Try again")
+        if self.failed or self.cancelled:
+            self.failed = self.cancelled = False
+            self.fix.hide()
             self.retry.hide()
             self.more.hide()
             self.close.hide()
-            self.bar.show()
+            self.actions.hide()
+            self.title.hide()
+            self.safe.hide()
+            self.clock.show()
+            self.now.show()
             self.expect.show()
 
     def set(self, title, state, now=None):
@@ -408,38 +507,29 @@ class StartSteps:
             self.step_started = now
         self.step = step
         self.title.setText(title)
-        for index, (dot, state_label) in enumerate(zip(self.dots, self.states)):
-            if index < step:
-                dot.set_tone("success")
-                took = getattr(self, "took", {}).get(index)
-                state_label.setText("Done" + (f" · {clock(took)}" if took is not None else ""))
-            elif index == step:
-                dot.set_tone("warning")
-                state_label.setText(NOW)
-            else:
-                dot.set_tone("neutral")
-                state_label.setText("")
-        self.detail.setText(detail)
-        self.detail.setVisible(bool(detail))
-        if total:
-            self.bar.setRange(0, 1000)
-            self.bar.setValue(max(0, min(1000, 1000 * (done or 0) // total)))
-            self.bar.show()
-        else:
-            self.bar.hide()   # no known amount: the step's "In progress" and the clock show it's going
+        took = getattr(self, "took", {})
+        self.track.show_at(step, "warning", NOW,
+                           lambda index: "Done" + (f" · {clock(took[index])}" if index in took else ""))
+        self.now_name.setText(self.steps_def[step][0])
+        self.now_name.set_tip(self.tips[step])
+        self.now.show()
+        self.detail.setText(detail or " ")   # an empty line keeps its place, so the card's height stays
+        self.detail.show()
+        self.bar.set(done, total)   # with no known amount the ring turns, and the clock shows it's going
+        self.ring.say(self.places[min(step, len(self.places) - 1)][1], "warning", self.bar.share)
         self.tick()
         self.widget.show()
 
     def explain(self):
-        """Each "?" and the total, with this PC's own times once it has some."""
+        """Each step's "?" and the total, with this PC's own times once it has some."""
         known = {index: self.history.expected(index) for index in range(len(self.steps_def) - 1)}
-        for index, ((_, tip), mark) in enumerate(zip(self.steps_def, self.hints)):
+        for index, (_name, tip) in enumerate(self.steps_def):
             seconds = known.get(index)
-            mark.tip_text = tip + (f" On this PC it took {took_text(seconds)} lately." if seconds is not None else "")
+            self.tips[index] = tip + (f" On this PC it took {took_text(seconds)} lately." if seconds is not None
+                                      else "")
         if all(value is not None for value in known.values()):
             total = sum(known.values())
-            self.expect.setText(f"Usually takes {took_text(total)} in total on this PC. The first start of a "
-                                "world can take longer.")
+            self.expect.setText(f"Usually {took_text(total)} on this PC")
         else:
             self.expect.setText(self.total_text)
 
@@ -447,10 +537,10 @@ class StartSteps:
         if self.started is None:
             return
         now = time.monotonic()
-        self.elapsed.setText(clock(now - self.started))
+        self.elapsed.setText(clock(now - self.started))   # of the whole start
         if self.step is not None and not self.failed and 0 <= self.step < len(self.states):
-            # The running step's own clock, and what it took on this PC lately.
+            # The running step's own clock, and what it took on this PC lately (for a screen reader).
             own = clock(now - self.step_started) if self.step_started is not None else ""
             usual = self.history.expected(self.step)
-            self.states[self.step].setText(NOW + (f" · {own}" if own else "") +
-                                           (f" (usually {took_text(usual)} here)" if usual is not None else ""))
+            self.states[self.step].words = (NOW + (f" · {own}" if own else "") +
+                                            (f" (usually {took_text(usual)} here)" if usual is not None else ""))

@@ -11,13 +11,14 @@ import gc
 import sys
 import time
 
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEasingCurve, QEvent, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
 FALLBACK_HZ = 60.0
 BIG_MARGIN = 1.1    # a big motion's frame period stays this far above what its frames cost
 MAX_EVERY = 8       # at most every 8th refresh (30 fps at 240 Hz)
 RUNS_KEPT = 5       # the last runs' costs that pick N, per window size
+PICTURE_WAIT_MS = 100   # a big step waits this long at most for the one before to be drawn
 MIN_HZ = 20.0
 MAX_HZ = 500.0
 MATCH = 0.03        # DWM's period is the window's screen's when within 3 % (else it belongs to another screen)
@@ -161,6 +162,8 @@ class FrameClock(QObject):
         self._run_kinds = set()
         self._costs = []
         self._big_at = None
+        self._drawing_since = None   # a big step waits for its picture since then (wait_for_picture)
+        self._passes = 0
         self.deadline = QTimer(self)
         self.deadline.setSingleShot(True)
         self.deadline.timeout.connect(self.run_waiting)
@@ -366,7 +369,9 @@ class FrameClock(QObject):
 
     def tick(self):
         real = self.now()   # outside a tick this is the real time (tests replace it)
-        if self._big_at is not None:
+        if self._drawing_since is not None and real - self._drawing_since >= PICTURE_WAIT_MS:
+            self._drawing_since = None   # nothing draws it (a minimised window)
+        if self._big_at is not None and self._drawing_since is None:
             # What a big frame costs: from its step to the first tick the UI thread can take again, in real
             # time (with vblank pacing the steps' own times are whole refreshes apart, whatever they cost).
             self._costs.append(real - self._big_at)
@@ -402,7 +407,8 @@ class FrameClock(QObject):
 
     def _tick(self, now, real):
         period = self.period_ms
-        big_due = self.big_every <= 1 or now - self._last_big >= period * (self.big_every - 0.5)
+        big_due = self._drawing_since is None and (
+            self.big_every <= 1 or now - self._last_big >= period * (self.big_every - 0.5))
         if big_due:
             self._last_big = now
         stepped_big = False
@@ -420,8 +426,32 @@ class FrameClock(QObject):
         if stepped_big:
             if any(getattr(a, "big", False) for a in self.running):
                 self._big_at = real
+                self.wait_for_picture(real)
             else:
                 self._run_ended()
+
+    def wait_for_picture(self, real):
+        """The next big step waits until this one is drawn. Windows hands out a timer's turn before a waiting picture,
+        so a fold laid the page out two or three times for each picture that was seen (0.5.6, measured at 4K). An event
+        behind the pictures says when it is done; only a running event loop delivers it."""
+        if QThread.currentThread().loopLevel() > 0:
+            self._drawing_since, self._passes = real, 2
+            self._behind_the_pictures()
+
+    def _behind_the_pictures(self):
+        QCoreApplication.postEvent(self, QEvent(QEvent.Type.User), Qt.EventPriority.LowEventPriority.value - 1)
+
+    def customEvent(self, _event):   # noqa: N802 - Qt's name
+        if self._drawing_since is None:
+            return
+        self._passes -= 1
+        if self._passes:   # the first pass laid the window out, the picture comes with the second (components.frame_ready)
+            self._behind_the_pictures()
+            return
+        self._drawing_since = None
+        if self._big_at is not None:
+            self._costs.append(time.perf_counter() * 1000.0 - self._big_at)
+            self._big_at = None
 
 
 def kind_of(animation):
@@ -442,6 +472,21 @@ def when_idle(key, work):
         work()
         return
     clock().when_idle(key, work)
+
+
+HAND_WAIT_MS = 50   # how often work that waits for the mouse button looks again
+
+
+def when_hands_off(key, work):
+    """when_idle, and not while a mouse button is down either: a slider being dragged is no animation, so work done
+    ahead ran inside every step of the drag (18 ms a step instead of 7). For work nobody waits for."""
+    def run():
+        if QGuiApplication.instance() is not None and QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            QTimer.singleShot(HAND_WAIT_MS, lambda: when_hands_off(key, work))
+        else:
+            work()
+
+    when_idle(key, run)
 
 
 _settled = False

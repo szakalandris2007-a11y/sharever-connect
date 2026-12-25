@@ -8,12 +8,12 @@ own beyond the theme's tokens."""
 import re
 
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout,
                                QWidget)
 
 from ..ark_studio_config import ENGRAM_REFUSED
-from ..components import MONO_FAMILY, IconTile, button, icon, label, set_shown
+from ..components import MONO_FAMILY, Dot, IconTile, button, hint, icon, label, set_shown
 from ..painting import ends_painters
 
 KIND_ICONS = {"mods": "Puzzle", "settings": "Settings", "world": "Worlds"}
@@ -25,11 +25,33 @@ KIND_HELP = {"mods": "Mod list: just the mods, in load order.",
              "settings": "Settings profile: game settings only, no mods."}
 
 VISIBILITY = {"private": ("Private", "Lock", "neutral"), "friends": ("Friends", "Users", "neutral"),
-              "link": ("Shared by code", "Link", "neutral"), "public": ("In Community", "Globe", "success")}
+              "link": ("Shared by code", "Link", "neutral"), "public": ("In Community", "Globe", "neutral")}
 
 
 def plural(count, word, many=None):
     return f"{count} {word if count == 1 else many or word + 's'}"
+
+
+def set_tab_words(strip, key, text, dot=False):
+    """A tab's words on ``strip`` (theme.TabStrip), and (``dot``) the app's small red dot after them: something
+    changed there. The dot's meaning goes into the tab's accessible name, by whoever calls this."""
+    tab = strip.tabs[key]
+    if tab.text() == text and bool(getattr(tab, "dot", None) and not tab.dot.isHidden()) == dot:
+        return
+    bold = QFont(tab.font())
+    bold.setWeight(QFont.Weight.DemiBold)   # the chosen tab is 600: room for it (as on Friends)
+    tab.setText(text)
+    if dot and getattr(tab, "dot", None) is None:
+        row = QHBoxLayout(tab)
+        row.setContentsMargins(0, 0, 10, 0)
+        row.addStretch()
+        tab.dot = Dot("accent", 7)
+        row.addWidget(tab.dot, 0, Qt.AlignmentFlag.AlignVCenter)
+    if getattr(tab, "dot", None) is not None:
+        set_shown(tab.dot, dot)
+    room = 16 if dot else 0   # the dot sits in the tab's right padding, after the centred words
+    tab.setMinimumWidth(round(QFontMetricsF(bold).horizontalAdvance(text)) + 2 * 14 + 2 + room)
+    strip.follow()
 
 
 def ordinal(number):
@@ -116,11 +138,14 @@ class RowClick(QObject):
         return False
 
 
+NO_LONGER_ON_STEAM = ("No longer on Steam", "Alert")   # a mod's words and icon when its ModEntry.unavailable is True
+
+
 def mod_name(entry):
     """A list entry's name; an entry saved without one has the name Connect read for it this run, else says
     which Workshop item it is."""
     from ..workshop_search import known_title
-    return entry.label.strip() or known_title(entry.id) or f"Workshop item {entry.id}"
+    return entry.label.strip() or known_title(entry.id) or f"Mod {entry.id}"
 
 
 def no_longer_shared(item):
@@ -263,6 +288,36 @@ def list_line(item, mods=None, used=()):
     return " · ".join(parts)
 
 
+def shelf_line(item, used=()):
+    """A list's one line on My lists, Community and wherever one is chosen: "21 mods and settings · 9.6 GB · used in
+    Ragnarok · saved today 00:21". What is in it says what kind of list it is, so the kind isn't named."""
+    count = plural(item.mod_count, "mod")
+    only = item.kind == "settings" or not item.mod_count and item.kind != "mods"
+    parts = ["Settings only" if only else count if item.kind == "mods" else f"{count} and settings"]
+    size = "" if only else size_part(item, parts)
+    if size:
+        parts.append(size)
+    if item.owner and not item.mine:
+        parts.append(f"by {item.owner}")
+    if used_words(used):
+        parts.append(used_words(used))
+    elif item.mine and item.followers:
+        parts.append(plural(item.followers, "follower"))
+    if getattr(item, "gone", False):
+        parts.append("it isn’t shared with you any more")
+    elif no_longer_shared(item):
+        parts.append("the last version you saw stays here")
+    elif when(item.updated_at):
+        parts.append(f"saved {when(item.updated_at)}")
+    return " · ".join(parts)
+
+
+def shelf_badge(item):
+    """(words, tone) of the pill beside a list's name, or ("", "neutral"): only what isn't the usual."""
+    words, tone = badge(item)
+    return ("", "neutral") if words in ("Private", "Up to date") else (words, tone)
+
+
 def kind_words(kind):
     return KIND_WORDS.get(kind, "List")
 
@@ -284,14 +339,14 @@ REFUSALS = {
     "too_many": "A list holds 200 mods at most.",
     "not_allowed": "A mod list holds mods only, no settings.",
 }
-SETTINGS_REFUSED = ("sharever.app refused these settings. Passwords, RCON settings and web addresses can’t be "
+SETTINGS_REFUSED = ("Sharever refused these settings. Passwords, RCON settings and web addresses can’t be "
                     "shared, and each file holds 200 KB at most.")
 TOO_BIG_TO_SHARE = "This profile is too big to share. Shorten its settings, then try again."
 
 
 # Why a profile can't go into a world (0.5.0: the host's own INI check, ini_safety.profile_problem) ----------------
 INTO_WORLD = {
-    "secret": "{what} is a password, key or RCON line. Profiles never bring those into a world.",
+    "secret": "{what} is a password, key or RCON line. Those never go into a world’s settings.",
     "remote_url": "{what} holds a web address. A world’s settings can’t.",
     "host_owned": "{what} is set by the host PC itself.",
     "malformed": "This line isn’t a setting ARK can read: {what}",
@@ -340,17 +395,63 @@ def refusal_words(error):
     return None
 
 
+class Lines(str):
+    """Several lines of one key in a change ("186 lines"); ``lines`` says how many."""
+
+    def __new__(cls, count):
+        self = super().__new__(cls, plural(count, "line"))
+        self.lines = count
+        return self
+
+
 def ini_changes(old_text, new_text):
-    """[(key, old value or None, new value or None)] between two INI texts, key by key (the last line of a key
-    counts, as in the game), in the new text's order then the removed keys."""
+    """[(key, old value or None, new value or None)] between two INI texts, key by key, in the new text's order
+    then the removed keys. Where several lines of one key change (NPCReplacements, a mod's lists), the values are
+    ``Lines``: how many go and come, never only the last one."""
+    from collections import Counter
     from ..mods_api import ini_pairs
-    old, new = dict(ini_pairs(old_text)), dict(ini_pairs(new_text))
-    found = [(key, old.get(key), value) for key, value in new.items() if old.get(key) != value]
-    found += [(key, value, None) for key, value in old.items() if key not in new]
+
+    def by_key(text):
+        found = {}
+        for key, value in ini_pairs(text):
+            found.setdefault(key, []).append(value)
+        return found
+
+    def rest(values, others):
+        """``values`` without the ones ``others`` has too, each as often as it is there."""
+        there, left = Counter(others), []
+        for value in values:
+            if there[value]:
+                there[value] -= 1
+            else:
+                left.append(value)
+        return left
+
+    old, new = by_key(old_text), by_key(new_text)
+    found = []
+    for key in [*new, *(key for key in old if key not in new)]:
+        before, after = old.get(key, []), new.get(key, [])
+        gone, fresh = rest(before, after), rest(after, before)
+        if len(gone) > 1 or len(fresh) > 1:
+            found.append((key, Lines(len(gone)) if gone else None, Lines(len(fresh)) if fresh else None))
+        elif gone or fresh:
+            found.append((key, gone[0] if gone else None, fresh[0] if fresh else None))
+        elif before and before[-1] != after[-1]:   # the same lines in another order: the last one counts in the game
+            found.append((key, before[-1], after[-1]))
     return found
 
 
+def change_count(changes):
+    """How many lines ``ini_changes`` found: each line of a repeated key counts."""
+    return sum(max(getattr(old, "lines", 1), getattr(new, "lines", 1)) for _key, old, new in changes)
+
+
 def change_words(key, old, new):
+    if isinstance(old, Lines) or isinstance(new, Lines):
+        if old is None or new is None:
+            return f"{key}: {old or new}", "Added" if old is None else "Removed"
+        return f"{key}: {old if isinstance(old, Lines) else Lines(1)} out, " \
+               f"{new if isinstance(new, Lines) else Lines(1)} in", "Changed"
     if old is None:
         return f"{key} = {new}", "Added"
     if new is None:
@@ -575,6 +676,15 @@ def fill_pictures(owner, pictures, tiles):
     return asked
 
 
+def learn_pictures(pictures, client_mods, ids):
+    """The picture addresses of ``ids`` that came with Steam's details (ClientModsModel.details, read for the
+    sizes and names): those mods need no lookup of their own."""
+    details = getattr(client_mods, "details", None)
+    if pictures is None or not isinstance(details, dict):
+        return
+    pictures.learn({mod_id: getattr(details[mod_id], "preview", "") for mod_id in ids if mod_id in details})
+
+
 class EmptyState(QFrame):
     """A calm card for loading's end: nothing here yet, offline, an error, not on sharever.app yet. An icon
     tile, a short title, a line under it and at most two buttons, all centred."""
@@ -735,12 +845,14 @@ class CodeField(QLineEdit):
 
 
 class ChoiceRow(QAbstractButton):
-    """One choice of several (who sees a list, which world): a title, a line under it, a painted round check
-    and a border that turns crimson when chosen. A press anywhere on it picks it."""
+    """One choice of several (who sees a list, which world): a title, a painted round check and a border that turns
+    crimson when chosen. A press anywhere on it picks it. ``detail`` only explains, so it waits behind a "?" at the
+    row's end (25 Dec); ``fact``: what it says has to be seen before the choice (what would be lost), so it stays a
+    line under the title."""
 
     picked = Signal()
 
-    def __init__(self, title, detail=""):
+    def __init__(self, title, detail="", fact=False):
         super().__init__()
         self.setCheckable(True)
         self.setAutoExclusive(True)
@@ -752,11 +864,18 @@ class ChoiceRow(QAbstractButton):
         box = QVBoxLayout(self)
         box.setContentsMargins(46, 11, 16, 11)
         box.setSpacing(1)
-        self.title = label(title, "row-title")
+        self.title = label(title, "row-title", wrap=True)   # a world's name can be 60 letters long
         self.detail = label(detail, "small", wrap=True)
-        box.addWidget(self.title)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(self.title, 1)
+        self.why = None
+        if detail and not fact:
+            self.why = hint(detail)
+            top.addWidget(self.why, 0, Qt.AlignmentFlag.AlignVCenter)
+        box.addLayout(top)
         box.addWidget(self.detail)
-        set_shown(self.detail, bool(detail))
+        set_shown(self.detail, bool(detail) and fact)
         self.box = box
         self.toggled.connect(lambda _on: self.update())
         self.clicked.connect(self.picked)
@@ -770,7 +889,7 @@ class ChoiceRow(QAbstractButton):
         it made the Share dialog ~200 px taller than its rows, with empty bands above and below its title
         (22 Dec)."""
         margins = self.box.contentsMargins()
-        height = margins.top() + self.title.sizeHint().height() + margins.bottom()
+        height = margins.top() + self.title.fontMetrics().lineSpacing() + margins.bottom()
         if not self.detail.isHidden():
             height += self.box.spacing() + self.detail.fontMetrics().lineSpacing()
         return QSize(self.box.minimumSize().width(), height)

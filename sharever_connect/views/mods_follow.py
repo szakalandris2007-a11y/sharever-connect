@@ -15,10 +15,13 @@ import shiboken6
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout
 
+from .. import list_pictures
 from ..background import read_later
-from ..components import IconTile, Pill, button, label, set_shown
+from ..components import Pill, SpillRow, button, hint, label, set_shown
 from ..mods_api import ModsApi, ModsError
 from ..mods_follow import look, world_mods
+from ..pack_keeper import leaves_none
+from .mods_art import RedTile
 from .mods_parts import KIND_ICONS
 
 log = logging.getLogger("sharever_connect.views.mods_follow")
@@ -52,13 +55,13 @@ def card_words(found):
                 "This world keeps its own mods.", False)
     if found.newer and found.link.sync == "follow":
         return ("New version", "accent", f"{name}: a newer version is available",
-                "This world uses an older version of this list. The new one goes in at the world’s next start on "
-                "its host PC.", True)
+                "This world uses an older version of this list. The new one goes in at the world’s next "
+                "start.", True)
     if found.newer:
         return ("Kept on this version", "neutral", f"{name}: a newer version is available",
                 "This world keeps its older version of this list, whatever changes later.", True)
     if found.link.sync == "follow":
-        return ("Up to date", "neutral", f"Follows {name}", "This world uses the latest version.", False)
+        return ("Up to date", "neutral", f"Follows {name}", "A new version goes into this world at its next start.", False)
     return ("Kept on this version", "neutral", f"Uses {name}", "This version stays, whatever changes later.", False)
 
 
@@ -73,22 +76,24 @@ class FollowCard(QFrame):
         self.setObjectName("card")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         row = QHBoxLayout(self)
-        row.setContentsMargins(20, 14, 20, 14)
+        row.setContentsMargins(14, 10, 16, 10)
         row.setSpacing(12)
-        self.tile = IconTile(KIND_ICONS["mods"], 36)
+        self.tile = RedTile(KIND_ICONS["mods"], 40)
         row.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignVCenter)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        top = QHBoxLayout()
-        top.setSpacing(8)
+        # One row: its name, where it stands, and what that means behind the "?"
+        named = SpillRow(spacing=10, tight=True, room=lambda: self.title.fontMetrics().horizontalAdvance(
+            self.title.text()) + 2)
         self.title = label("", "row-title", wrap=True)
-        top.addWidget(self.title, 1)
+        self.title.setTextFormat(Qt.TextFormat.PlainText)   # another player's words
         self.pill = Pill("", "neutral")
-        top.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-        words.addLayout(top)
-        self.line = label("", "small", wrap=True)
-        words.addWidget(self.line)
-        row.addLayout(words, 1)
+        self.line = hint("")
+        for widget in (self.title, self.pill, self.line):
+            named.addWidget(widget)
+        middle = QVBoxLayout()   # in the middle of the row, on one line or two
+        middle.addStretch(1)
+        middle.addLayout(named)
+        middle.addStretch(1)
+        row.addLayout(middle, 1)
         self.look = button("See what changed", self.what_changed, "secondary", "swap")
         self.look.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         row.addWidget(self.look, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -116,11 +121,13 @@ class FollowCard(QFrame):
         pill, tone, title, line, look_ = words
         self.pill.set(pill, tone)
         self.title.setText(title)
-        self.line.setText(line)
+        self.line.tip_text = line
+        self.line.setAccessibleDescription(line)
         set_shown(self.look, look_)
         kind = found.newest.kind if found.newest is not None else "mods"
-        from ..components import icon
-        self.tile.setPixmap(icon(KIND_ICONS.get(kind, "Puzzle"), "accentHighlight", 18).pixmap(18, 18))
+        self.tile.set_glyph(KIND_ICONS.get(kind, "Puzzle"))
+        if not list_pictures.shared().want(self.tile, list_pictures.api_of(self.ctx), found.newest):
+            self.tile.set_picture(None)
         self.setAccessibleName(f"{title}. {line}")
 
     def what_changed(self):
@@ -282,16 +289,20 @@ class BeforeStart(QObject):
                 return
             read(found, retried=False)
 
-        approved = []
+        approved = set()   # the mods the owner said may go
 
         def changes(reply, new):
-            """(added, removed) as (id, name) between the world's mods now and ``new``."""
+            """(added, removed) as (id, name) between the world's mods now and ``new``. One that is only turned off
+            counts as removed: the world runs without it all the same."""
             now = [item for item in reply.get("mods") or ()
                    if isinstance(item, dict) and isinstance(item.get("id"), str)]
             now_ids = {item["id"] for item in now}
             new_ids = {item["id"] for item in new}
+            off = {item["id"] for item in new if item.get("enabled") is False}
             added = [(item["id"], item.get("label") or "") for item in new if item["id"] not in now_ids]
             removed = [(item["id"], str(item.get("label") or "")[:80]) for item in now if item["id"] not in new_ids]
+            removed += [(item["id"], f"{str(item.get('label') or '')[:80] or item['id']} (turned off)") for item in now
+                        if item["id"] in off and item.get("enabled") is not False]
             return added, removed
 
         def read(found, retried):
@@ -307,8 +318,12 @@ class BeforeStart(QObject):
                     end()   # only the owner changes a world's mods: the new version waits for them
                     return
                 new = world_mods(found.newest)
+                if leaves_none(reply.get("mods"), new) or not isinstance(reply.get("mods"), list):
+                    log.info("A followed list's new revision has no mods: the world keeps its own (code M76)")
+                    end()
+                    return
                 added, removed = changes(reply, new)
-                if removed and not approved:
+                if not approved.issuperset(mod_id for mod_id, _name in removed):   # asked again for one more, too
                     # Mods taken out can take structures and items from the save: the owner says yes first.
                     from ..mod_saves import owners
                     try:
@@ -324,7 +339,7 @@ class BeforeStart(QObject):
                         log.info("A followed list's new revision waits: the owner started without it (code M75)")
                         end()
                         return
-                    approved.append(1)
+                    approved.update(mod_id for mod_id, _name in removed)
                     watch.start()
                 body = {"worldId": world_id, "expectedRevision": revision, "mods": new}
                 if not call("worlds/update", body, lambda r, e, c=None: updated(found, retried, e, c),

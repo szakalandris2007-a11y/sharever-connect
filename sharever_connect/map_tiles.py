@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
 
 from . import map_art
-from .components import COLORS, ClockAnimation
+from .components import COLORS, ClockAnimation, repaint_now
 from .painting import ends_painters
 
 GAME_SIZE = (196, 124)
@@ -58,24 +58,26 @@ class _Picture:
         self.widget, self.kind, self.key = widget, kind, key
         self.level = 0.0
         self.fade = None
+        self.held = map_art.Held()
+        self.asked = None   # the picture this waits for, until it is here
         map_art.store().watch(self)
 
     def request(self, width, height):
         return self.kind, self.key, width, height, self.widget.devicePixelRatioF()
 
     def get(self, width, height):
-        image = map_art.store().get(*self.request(width, height))
+        image = self.held.get(*self.request(width, height))
+        self.asked = (self.kind, self.key, int(width), int(height),
+                      round(float(self.widget.devicePixelRatioF()), 3)) if image is None else None
         if image is not None and self.fade is None and self.level == 0.0:
             self.level = 1.0   # already made: no fade
         return image
 
     def arrived(self, request_key):
-        try:
-            width, height = request_key[2], request_key[3]
-            if request_key != (self.kind, self.key, width, height, round(float(self.widget.devicePixelRatioF()), 3)):
-                return
-        except RuntimeError:
-            return
+        from shiboken6 import isValid
+        if request_key != self.asked or not isValid(self.widget):
+            return   # on screen already, or the same picture in another tile's size: this one stays as it is
+        self.asked = None
         self.fade = ClockAnimation(self.widget)
         self.fade.setDuration(map_art.FADE_MS)
         self.fade.setStartValue(0.0)
@@ -144,7 +146,7 @@ class PickOnPress:
     def mousePressEvent(self, event):   # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and self.isEnabled() and not self.isChecked():
             self.setChecked(True)
-            self.repaint()   # shown now, not at the next frame after the release
+            repaint_now(self)   # shown now, not at the next frame after the release
         super().mousePressEvent(event)
 
     def enterEvent(self, event):   # noqa: N802
@@ -219,7 +221,8 @@ class MapTile(PickOnPress, QAbstractButton):
         painter.setFont(font)
         painter.setPen(QColor(COLORS.get("text", "#FFFFFF")))
         name = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, round(rect.width()) - 24)
-        painter.drawText(QRectF(12, self.picture_height + 7, rect.width() - 24, name_line - 16),
+        # The line's whole height: in one 16 px lower the "g" of Ragnarok lost its bottom
+        painter.drawText(QRectF(12, self.picture_height - 1, rect.width() - 24, name_line),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
         selected = self.isChecked()
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -301,15 +304,88 @@ class MapGrid(QWidget):
     def resizeEvent(self, event):   # noqa: N802
         super().resizeEvent(event)
         height = self.layout_tiles(self.width())
+        self.laid()
         if height != self.height():
             self.setFixedHeight(height)
             from PySide6.QtCore import QTimer
             QTimer.singleShot(0, self, self.refit_parents)
 
+    def laid(self):
+        """The tiles have a new size (MapPicker folds to one row of them)."""
+
     def refit_parents(self):
         """(build13 check: the grid 6 px past its card at 800x600.)"""
         from .components import refit_parents
         refit_parents(self)
+
+
+class MapPicker(QWidget):
+    """The maps to choose from: one row of them, "All 12 maps" for the rest. The chosen one is always in the row."""
+
+    def __init__(self, tiles, tip=""):
+        super().__init__()
+        from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
+        from .components import Reveal, button, hint
+        self.order = list(tiles)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        self.holder = QWidget()   # folds down to the first row; the grid in it keeps its size
+        inside = QVBoxLayout(self.holder)
+        inside.setContentsMargins(0, 0, 0, 0)
+        self.grid = MapGrid(self.order)
+        self.grid.laid = self.follow
+        inside.addWidget(self.grid)
+        column.addWidget(self.holder)
+        self.more = button("", self.turn, "link")
+        self.more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.foot = QHBoxLayout()   # what there is to say about the chosen map goes at its end
+        self.foot.setSpacing(6)
+        self.foot.addWidget(self.more)
+        if tip:
+            self.foot.addWidget(hint(tip), 0, Qt.AlignmentFlag.AlignVCenter)
+        column.addLayout(self.foot)
+        self.reveal = Reveal.of(self.holder, floor=self.first_row())
+        self.set_open(False, animate=False)
+
+    def first_row(self):
+        return self.order[0].height()
+
+    @property
+    def open(self):
+        return self.reveal.target
+
+    def turn(self):
+        self.set_open(not self.open)
+
+    def set_open(self, on, animate=True):
+        if not on:
+            self.lead_with_chosen()
+        self.reveal.floor = self.first_row()
+        self.reveal.set_open(on, animate=animate)
+        self.more.setText("Fewer maps" if on else f"All {len(self.order)} maps")
+
+    def lead_with_chosen(self):
+        """Folded, the row starts with the chosen map when it isn't one of its own."""
+        chosen = next((tile for tile in self.order if tile.isChecked()), None)
+        tiles = list(self.order)
+        if chosen is not None and tiles.index(chosen) >= self.grid.columns_for(max(1, self.grid.width())):
+            tiles.remove(chosen)
+            tiles.insert(0, chosen)
+        if tiles != self.grid.tiles:
+            self.grid.tiles = tiles
+            self.grid.layout_tiles(self.grid.width())
+
+    def choose(self, tile):
+        """``tile`` is the chosen one now (picked here, or by an import): in the row too while the rest is folded."""
+        if not self.open:
+            self.lead_with_chosen()
+
+    def follow(self):
+        """The tiles have a new size: one row of them is as tall."""
+        if not self.open and not self.reveal.running and self.holder.maximumHeight() != self.first_row():
+            self.reveal.floor = self.first_row()
+            self.holder.setMaximumHeight(self.first_row())
 
 
 def map_names():

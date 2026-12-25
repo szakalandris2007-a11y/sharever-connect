@@ -137,6 +137,8 @@ class ControlTests(test_ui.ScreenTests):
                                    confirm="End server", destructive=True)
         dialog.show()
         self.assertEqual(dialog.width(), components.Dialog.WIDTH)
+        self.assertIsNone(dialog.scrim, "a picture of the whole window, taken in the press")
+        self.app.processEvents()
         self.assertIsNotNone(dialog.scrim)
         self.assertTrue(dialog.cancel_button.isDefault(), "the safe button is the default")
         self.assertFalse(dialog.confirm_button.isDefault())
@@ -150,6 +152,16 @@ class ControlTests(test_ui.ScreenTests):
         self.assertTrue(scrim.level.running or scrim.level.value == 0.0)
         scrim.level.finish()
         self.pump(2)
+
+    def test_a_dialog_closed_at_once_leaves_the_window_bright(self):
+        from sharever_connect.theme import Scrim
+        window = self.window()
+        dialog = components.Dialog(window, "Stop Island Crew?", "", confirm="End server")
+        dialog.show()
+        dialog.reject()
+        self.pump(3)
+        self.assertIsNone(dialog.scrim)
+        self.assertEqual([one for one in window.findChildren(Scrim) if one.isVisible()], [])
 
     # Warning bar -------------------------------------------------------------------------------
     def test_warning_bar_shows_a_code_and_unfolds_like_every_section(self):
@@ -242,7 +254,7 @@ class ControlTests(test_ui.ScreenTests):
         window.open_search()
         panel = window.search_panel
         self.assertIs(panel.field, window.search_field)
-        self.assertFalse(panel.isVisible(), "nothing drops down before there is something to look for")
+        self.assertTrue(panel.isVisible(), "what you do most, before anything is typed")
         panel.field.setText("notif")
         self.assertTrue(panel.isVisible())
         self.assertIn("Setting", [r.kind for r in panel.results])
@@ -250,11 +262,11 @@ class ControlTests(test_ui.ScreenTests):
         self.assertEqual(panel.results[0].kind, "Code")
         self.pump(2)
         rows = len(panel.results)
-        self.assertGreaterEqual(panel.height(), rows * 52, "every result has its full height")
+        self.assertGreaterEqual(panel.height(), rows * 46, "every result has its full height")
         for result in panel.results:
-            self.assertGreaterEqual(result.height(), 52)
+            self.assertEqual(result.height(), 46)
         shown = [r for r in panel.list.findChildren(overlays.Result) if r.isVisible()]
-        self.assertEqual(len(shown), rows + 1, "the last query's rows are gone at once (+ Report a problem)")
+        self.assertEqual(len(shown), rows, "the last query's rows are gone at once")
         panel.field.setText("island")
         self.assertIn("World", [r.kind for r in panel.results])
         panel.field.setText("notifications")

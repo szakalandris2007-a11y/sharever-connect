@@ -15,14 +15,19 @@ are turned into the button's hover and click here.
 
 This is opt-in (``SHAREVER_TITLE_BAR=custom``) until the manual checklist in docs/title-bar-checklist.md passes
 on real monitors; by default the window keeps Windows' own dark caption (the step 2 state).
+
+``FullScreen`` (F11, build27) works with both: the window covers its whole screen, taskbar included, and comes back
+to exactly the normal size and place it had.
 """
 
 import os
 import sys
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+from .plain_buttons import QPushButton
 
 # Window messages and hit-test answers (WinUser.h).
 WM_NCCALCSIZE = 0x0083
@@ -143,15 +148,17 @@ class CaptionButtons(QWidget):
         self.sync()
 
     def toggle(self):
-        if self.window_.isMaximized():
+        if self.window_.isFullScreen():
+            self.window_.full_screen.leave()
+        elif self.window_.isMaximized():
             self.window_.showNormal()
         else:
             self.window_.showMaximized()
 
     def sync(self):
-        maximized = self.window_.isMaximized()
-        self.maximize.setText(GLYPH_RESTORE if maximized else GLYPH_MAXIMIZE)
-        name = "Restore" if maximized else "Maximize"
+        full, maximized = self.window_.isFullScreen(), self.window_.isMaximized()
+        self.maximize.setText(GLYPH_RESTORE if full or maximized else GLYPH_MAXIMIZE)
+        name = "Leave full screen" if full else "Restore" if maximized else "Maximize"
         self.maximize.setAccessibleName(name)
         self.maximize.setToolTip(name)
 
@@ -201,16 +208,18 @@ class TitleBarFrame:
         get.argtypes = [wintypes.HWND, ctypes.c_int]
         put.restype = ctypes.c_ssize_t
         put.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-        style = get(hwnd, GWL_STYLE)
-        put(hwnd, GWL_STYLE, style | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+        full = self.window.isFullScreen()
+        if not full:   # in full screen Qt leaves these off on purpose: with them the taskbar could stay in front
+            style = get(hwnd, GWL_STYLE)
+            put(hwnd, GWL_STYLE, style | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
 
         class MARGINS(ctypes.Structure):
             _fields_ = [("left", ctypes.c_int), ("right", ctypes.c_int), ("top", ctypes.c_int),
                         ("bottom", ctypes.c_int)]
 
-        dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(MARGINS(0, 0, 0, 1)))   # keeps the shadow
+        dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(MARGINS(0, 0, 0, 0 if full else 1)))   # the shadow
         for attribute, value in ((20, 1),    # DWMWA_USE_IMMERSIVE_DARK_MODE
-                                 (33, 2)):   # DWMWA_WINDOW_CORNER_PREFERENCE: DWMWCP_ROUND
+                                 (33, 2) if not full else (33, 1)):   # DWMWA_WINDOW_CORNER_PREFERENCE: round, or not
             number = ctypes.c_int(value)
             dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(number), ctypes.sizeof(number))
         SWP = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020   # NOSIZE NOMOVE NOZORDER NOACTIVATE FRAMECHANGED
@@ -299,7 +308,15 @@ class TitleBarFrame:
             return QPoint(round(point.x / ratio), round(point.y / ratio))
         return self.window.mapFromGlobal(QCursor.pos())
 
+    def reset_button(self):
+        """The maximise button without the hover or press Windows left it in (full screen came or went)."""
+        self.pressed = False
+        self.buttons.maximize.setDown(False)
+        self.buttons.maximize.set_hover(False)
+
     def hit(self, point):
+        if self.window.isFullScreen():
+            return HTCLIENT   # nothing to drag or resize, and the maximise button is an ordinary one
         maximize = self.buttons.maximize
         max_rect = QRect(maximize.mapTo(self.window, QPoint(0, 0)), maximize.size()) if maximize.isVisible() \
             else None
@@ -316,7 +333,8 @@ class TitleBarFrame:
         msg = wintypes.MSG.from_address(int(message))
         kind = msg.message
         if kind == WM_NCCALCSIZE and msg.wParam:
-            if self.window.isMaximized():
+            # Full screen keeps Qt's "maximised" bit when the window was maximised: there it is the whole screen
+            if self.window.isMaximized() and not self.window.isFullScreen():
                 class NCCALCSIZE_PARAMS(ctypes.Structure):
                     _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
 
@@ -348,3 +366,151 @@ class TitleBarFrame:
                 self.pressed = False
                 self.buttons.maximize.setDown(False)
         return False, 0
+
+
+class FullScreen(QObject):
+    """F11: the window over its whole screen, and back to exactly the normal size and place it had.
+
+    Also when it was maximised before (the owner, 25 Dec): back to maximised looked as if F11 had done nothing, only
+    the taskbar came and went. Qt covers the screen the window is on (also at another scale than the main one).
+    Nothing about it is ever saved."""
+
+    def __init__(self, window, bar):
+        super().__init__(window)
+        self.window = window
+        self.bar = bar
+        self.before = None     # while on: (normal geometry, its screen, that screen's rect)
+        self.switching = False
+        self.buttons = None    # with Windows' own caption: minimise, leave and close, only while on
+        self.margins = None
+        self.watched = None    # the native window whose screen is followed while on
+        bar.installEventFilter(self)
+
+    @property
+    def on(self):
+        return self.window.isFullScreen()
+
+    def toggle(self):
+        return self.leave() if self.on else self.enter()
+
+    def enter(self):
+        window = self.window
+        if self.on or not window.isVisible() or window.isMinimized():
+            return False
+        screen = window.screen()
+        self.before = (window.normalGeometry() if window.isMaximized() else window.geometry(), screen,
+                       screen.geometry() if screen is not None else QRect())
+        self.switch(window.windowState() | Qt.WindowState.WindowFullScreen)
+        handle = window.windowHandle()
+        if handle is not None and handle is not self.watched:
+            self.watched = handle
+            handle.screenChanged.connect(self.look_at_screen)
+        if screen is not None:
+            screen.geometryChanged.connect(self.look_at_screen)
+        return self.on
+
+    def leave(self):
+        window = self.window
+        if not self.on:
+            return False
+        geometry, screen, area = self.before or (QRect(), None, QRect())
+        bits = Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowMaximized
+        self.switch(window.windowState() & ~bits)
+        if geometry.isNull() or window.isMinimized():
+            return True
+        now = window.screen()
+        if now is not screen or now is None or now.geometry() != area:
+            window.screen_resized()   # its screen went or changed meanwhile: the window fits the one it is on
+        elif window.geometry() != geometry:
+            window.setGeometry(geometry)
+        return True
+
+    def switch(self, state):
+        """Change the window's state in one step: painting waits until everything has its new place, then the whole
+        window is drawn at once, so no half-way size and no empty part shows."""
+        from .popover import Popover
+        window = self.window
+        for popup in window.findChildren(Popover, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            popup.close_popup(animate=False)   # also one still fading out: its place is another one now
+        window.setUpdatesEnabled(False)
+        self.switching = True
+        try:
+            if not state & Qt.WindowState.WindowFullScreen:
+                self.show_buttons(False)   # before the window is small again: they never make it wider
+            window.setWindowState(state)
+            self.settle()
+        finally:
+            self.switching = False
+            window.setUpdatesEnabled(True)
+        if window.isVisible():
+            from .components import repaint_now
+            repaint_now(window)
+
+    def state_changed(self):
+        """The window's state changed, and not by a switch: looked at in a moment, once Windows has said it all (a
+        late word about the state before it can come in between)."""
+        if not self.switching and self.on != (self.before is not None):
+            QTimer.singleShot(0, self, self.catch_up)
+
+    def catch_up(self):
+        if self.on != (self.before is not None):   # Windows itself took it out of full screen (or put it in)
+            self.settle()
+
+    def settle(self):
+        """The top bar and the frame for the state the window is in now."""
+        on, frame = self.on, getattr(self.window, "title_frame", None)
+        if not on:
+            screen = self.before[1] if self.before is not None else None
+            self.before = None
+            try:
+                if screen is not None:
+                    screen.geometryChanged.disconnect(self.look_at_screen)
+            except (RuntimeError, TypeError):   # that screen was unplugged
+                pass
+        elif self.before is None:
+            self.before = (QRect(), None, QRect())
+        if frame is not None:
+            frame.reset_button()
+            frame.apply_styles()
+            frame.buttons.sync()
+        else:
+            self.show_buttons(on)
+
+    def show_buttons(self, on):
+        """Windows' own caption is gone in full screen: its three buttons are in the top bar meanwhile."""
+        row = self.bar.layout()
+        if on and self.buttons is None:
+            self.buttons = CaptionButtons(self.window)
+            self.buttons.hide()
+            row.addWidget(self.buttons, 0, Qt.AlignmentFlag.AlignTop)
+            self.margins = row.contentsMargins()
+        if self.buttons is None:
+            return
+        keep = self.margins
+        row.setContentsMargins(keep.left(), keep.top(), 0 if on else keep.right(), keep.bottom())
+        self.buttons.setVisible(on)
+        self.buttons.sync()
+
+    def look_at_screen(self, *_):
+        """The screen got another size, or the window is on another one (its own was unplugged)."""
+        QTimer.singleShot(0, self, self.cover_screen)
+
+    def cover_screen(self):
+        window = self.window
+        screen = window.screen()
+        if self.on and not window.isMinimized() and screen is not None and window.geometry() != screen.geometry():
+            window.setGeometry(screen.geometry())
+
+    def eventFilter(self, watched, event):   # noqa: N802 - Qt's name
+        """A double-click on the empty top bar leaves full screen (elsewhere Windows' caption answers it)."""
+        if event.type() == QEvent.Type.MouseButtonDblClick and self.on and \
+                event.button() == Qt.MouseButton.LeftButton:
+            from PySide6.QtWidgets import QAbstractButton, QLineEdit
+            under = watched.childAt(event.position().toPoint())
+            while under is not None and under is not watched:
+                if isinstance(under, (QAbstractButton, QLineEdit)):
+                    return False   # Refresh, pressed twice: off while it reads, so the second press came here
+                under = under.parentWidget()
+            self.leave()
+            return True
+        return False

@@ -136,6 +136,56 @@ class MapArtTests(Base):
         self.assertNotEqual(later.pixelColor(180, 20).name(), QColor(map_art.PLACEHOLDER).name())
         badge.hide()
 
+    def test_a_picture_on_screen_stays_when_the_store_drops_it(self):
+        # 24 Dec: the store keeps 160 pictures and drops the oldest, also one that is shown. The next repaint of a
+        # world card, a world's page or New world's preview was an empty band, and the picture faded in again.
+        import time
+        from sharever_connect.map_tiles import GameTile
+        from sharever_connect.views.common import map_badge
+        from sharever_connect.views.create_world import MapThumb
+        from sharever_connect.views.world_page import BannerCard
+
+        def settle(widget):
+            widget.show()
+            widget.grab()
+            map_art.store().wait()
+            end = time.perf_counter() + 0.4   # it fades in
+            while time.perf_counter() < end:
+                self.pump(1)
+
+        def band():
+            made = map_badge("Ragnarok", 44, world="w1")
+            made.band, made.radius = True, 16
+            return made
+
+        def preview():
+            made = MapThumb(300, 180)
+            made.set_map("The Island")
+            return made
+
+        def banner():
+            made = BannerCard()
+            made.set_map("The Center")
+            return made
+
+        for make in (band, preview, banner, GameTile):
+            with self.subTest(make.__name__):
+                widget = make()
+                if make is not GameTile:
+                    widget.resize(300, 180)
+                settle(widget)
+                shown = widget.grab().toImage()
+                map_art.store().images.clear()
+                self.assertEqual(widget.grab().toImage(), shown, "repainted with its picture")
+                self.assertEqual(map_art.store().pending, set(), "nothing is read from the disk for it again")
+                twin = make()   # another one of the same: it asks for the picture, the first one doesn't fade again
+                twin.resize(widget.size())
+                twin.grab()
+                map_art.store().wait()
+                self.assertEqual(widget.grab().toImage(), shown, "no second fade")
+                twin.hide()
+                widget.hide()
+
 
 if __name__ == "__main__":
     unittest.main()

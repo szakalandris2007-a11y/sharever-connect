@@ -4,6 +4,7 @@ import unittest
 from sharever_connect import world_state
 from sharever_connect.ark_catalog import catalog
 from sharever_connect.views import world_tabs
+from sharever_connect.world_truth import WorldTruth
 
 GUS = """[ServerSettings]
 XPMultiplier=2.0
@@ -52,13 +53,13 @@ class PureTests(unittest.TestCase):
                                 (2, "Mod 1404697612", "Workshop item 1404697612")])
         web = ("web", {"modIds": ["5", 6, "x"], "modsCount": 3})
         self.assertEqual([row[1] for row in world_tabs.mod_rows(web, [])], ["Mod 5", "Mod 6"])
-        self.assertEqual(world_tabs.mod_count(("web", {"modsCount": 4}), []), 4)
+        self.assertEqual(WorldTruth(None, {"modsCount": 4}).mods, 4)
 
     def test_people_shows_only_what_connect_knows(self):
         web = ("web", {"role": "admin", "ownerName": "Bence", "crewName": "Island Crew", "status": "running",
                        "hostName": "Bence", "players": 2, "maxPlayers": 10})
         self.assertEqual(world_tabs.people_rows(web),
-                         [("Owner", "Bence"), ("Your role", "Admin"), ("Crew", "Island Crew"),
+                         [("Owner", "Bence"), ("Your role", "Can kick and ban"), ("Crew", "Island Crew"),
                           ("Host", "Bence’s PC"), ("Playing now", "2 of 10")])
         self.assertEqual(world_tabs.people_rows(("web", {"role": "owner"})),
                          [("Owner", "You"), ("Your role", "Owner")])

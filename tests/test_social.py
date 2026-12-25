@@ -267,7 +267,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(opener.requests, [])
 
     def test_messages_say_what_to_do(self):
-        self.assertIn("Set a handle on sharever.app", message(SocialError("forbidden")))
+        self.assertIn("Choose your own name first", message(SocialError("forbidden")))
         self.assertIn("owner", message(SocialError("forbidden"), "invite", {"forbidden": "Only the owner"}))
         self.assertIn("(error 502)", message(SocialError("server_error", 502), "load your friends"))
         self.assertEqual(handle_text("@bea"), "bea")
@@ -372,11 +372,13 @@ class ModelTests(QtCase):
 
     def test_gated_on_the_link_and_the_sites_contract(self):
         model = self.make(minor=3)
-        self.assertIn("newer sharever.app", model.gate())
+        self.assertIn("being updated", model.gate())
         self.assertFalse(model.refresh())
         model.session.site_minor = 4
         self.assertEqual(model.gate(), "")
         model.session.connection = Connection(ConnectionState.LOST, "")
+        self.assertIn("can’t reach Sharever", model.gate(), "the link is down: this PC is still signed in")
+        model.session.connection = Connection(ConnectionState.RECONNECT, "")
         self.assertIn("Sign in", model.gate())
         self.assertFalse(model.refresh())
         self.assertEqual(self.fake.calls, [])
@@ -416,7 +418,7 @@ class ModelTests(QtCase):
         model.refresh()
         self.settle(model)
         unauthorized.assert_called_once_with()
-        self.assertIn("signed out of sharever.app", model.error)
+        self.assertIn("signed out of Sharever", model.error)
 
     def test_actions_report_back_and_refresh(self):
         model = self.make()
@@ -463,7 +465,7 @@ class ModelTests(QtCase):
         self.fake.fail["request_world"] = SocialError("fenced", 409)
         model.request_world(WORLD, "stop", lambda result, error: answers.append((result, error)))
         self.settle(model)
-        self.assertIn("start that didn’t finish", answers[-1][1])
+        self.assertIn("didn’t finish", answers[-1][1])
         model.set_appear_offline(True, lambda result, error: answers.append((result, error)))
         self.settle(model)
         self.assertEqual(answers[-1], (True, None))
@@ -518,7 +520,9 @@ class ScreenTests(QtCase):
 
     def web_starts(self, widget):
         """Start buttons of sharever.app rows (a world kept on this PC has its own Start too)."""
-        return [item for item in self.buttons(widget, "Start") if item.property("web")]
+        return [item for item in widget.findChildren(QPushButton)
+                if (item.isVisibleTo(widget) or item.property("cardHidden")) and item.property("web")
+                and item.text() == "Start"]
 
     def drain(self):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
@@ -532,14 +536,13 @@ class ScreenTests(QtCase):
             self.assertFalse(hasattr(common, gone), gone)
         shown = [control for control in window.nav.values() if not control.isHidden()]
         self.assertEqual([control.text() for control in sorted(shown, key=lambda c: c.y())],
-                         ["Home", "Worlds", "Mods", "Friends", "Games", "Help", "Support", "Settings"])   # 0.5.0: Mods after Worlds
+                         ["Home", "Worlds", "Mods", "Friends", "Help", "Support", "Settings"])   # 0.5.0: Mods after Worlds
         # Games has its page since build13 (ARK on one big card): nothing is greyed for later now.
         self.assertEqual(window.later, [])
-        self.assertTrue(window.nav[common.GAMES].isEnabled())
         window.update_more_menu()
         self.assertEqual([action.text() for action in window.more_menu.actions() if action.text() and action.isVisible()],
-                         ["Check for updates", "What's new", "Report a problem", "Diagnostics", "About",
-                          "Quit Sharever"])   # build13 feedback: one Diagnostics item
+                         ["Check for updates", "What's new", "Report a problem", "Diagnostics", "Full screen",
+                          "About", "Quit Sharever"])   # build13 feedback: one Diagnostics item
 
     def test_a_web_world_starts_from_connect_on_a_2_6_site(self):
         window = self.make(minor=6)
@@ -588,7 +591,7 @@ class ScreenTests(QtCase):
         self.screens.hosting.deleted_worlds = MagicMock(return_value=[])
         view = self.screens.worlds_with(window)
         self.assertTrue(view.crew_card.isVisibleTo(view))
-        start, = self.buttons(view, "Start here")
+        start, = self.buttons(view.crew_card, "Start")
         with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Rejected):
             start.click()
         self.assertEqual(asked, [])                         # nothing without a yes
@@ -627,11 +630,11 @@ class ScreenTests(QtCase):
         self.assertTrue(view.list_card.isVisibleTo(view))
         texts = [item.text() for item in view.findChildren(QLabel) if item.isVisibleTo(view)]
         self.assertIn("Crew Ragnarok", texts)
-        self.assertIn("Running on Anna’s PC", texts)
+        self.assertIn("Ragnarok · on Anna’s PC", texts)   # the pill beside it says Running
         more = [b for b in self.buttons(view, "More") if b.accessibleName() == "More for Crew Ragnarok"][0]
-        # Running on Anna's PC: Join is the row's action; the owner can still stop it from More.
+        # Running on Anna's PC: Join is the row's action, and only that PC can stop it.
         self.assertEqual([action.text() for action in more.popup_menu.actions()],
-                         ["Change picture…", "Stop Crew Ragnarok…"])   # no links out to sharever.app (build12, the owner)
+                         ["Change picture…"])   # no links out to sharever.app (build12, the owner)
         self.assertEqual(len(self.buttons(view, "Join")), 1)
         self.assertEqual(self.buttons(view, "Stop"), [])
         for word in ("Settings…", "New web world", "Delete", "Members…"):
@@ -645,7 +648,7 @@ class ScreenTests(QtCase):
         self.app.processEvents()
         page = window.views[common_views.HOSTING]
         self.assertEqual([b for b in page.findChildren(QPushButton) if "sharever.app" in b.accessibleName()], [])
-        self.assertIn("Running on Anna’s PC", [item.text() for item in page.findChildren(QLabel)])
+        self.assertIn("Running", [item.text() for item in page.findChildren(QLabel)])
         self.model.session.app_parity = False
         view.refresh()
         self.drain()
@@ -664,12 +667,14 @@ class ScreenTests(QtCase):
         self.assertEqual(page.findChildren(AccordionRow), [])
         self.assertIn("Account and PCs", page.groups)
         page.groups["Account and PCs"].set_expanded(True, animate=False)
-        page.groups["About"].set_expanded(True, animate=False)
+        page.groups["About Connect"].set_expanded(True, animate=False)
         # 21 Dec web cleanup: no "Account on sharever.app" row; the account is in Connect.
-        self.assertEqual([b for b in page.findChildren(QPushButton) if b.accessibleName() == "Account on sharever.app"], [])
+        self.assertEqual([b for b in page.findChildren(QPushButton) if b.accessibleName() == "Account on Sharever"], [])
         self.assertEqual(self.buttons(page, "Your PCs on sharever.app"), [])   # PCs come into Connect (build12)
         page.open_section("remove")   # its own card since 20 Dec (the owner)
-        self.assertEqual(len(self.buttons(page, "Remove Sharever Connect…")), 1)
+        self.assertEqual(len(self.buttons(page, "Remove…")), 1)
+        self.assertIsNone(page.section, "on the first page, not behind More settings (the owner, 25 Dec)")
+        self.assertTrue(self.buttons(page, "Remove…")[0].isVisibleTo(page))
         self.assertNotIn("account/profile", [path for path, _ in self.parity_calls()])
 
     def test_appear_offline_switch_by_the_name(self):
@@ -688,7 +693,7 @@ class ScreenTests(QtCase):
         window.online_action.trigger()                        # back to online
         self.assertFalse(window.online_action.isEnabled())    # one change at a time
         self.settle(self.model)
-        self.assertEqual(self.fake.calls[-1], ("set_appear_offline", False))
+        self.assertEqual(self.fake.calls.count(("set_appear_offline", False)), 1)   # friends may be read beside it
         self.assertIs(self.model.session.appear_offline, False)
         self.assertTrue(window.online_action.isChecked())
         self.assertTrue(window.online_action.isEnabled())
@@ -715,7 +720,7 @@ class ScreenTests(QtCase):
         names = [action.text() for menu in menus for action in menu.actions()]
         self.assertNotIn("Invite friends…", names)
         self.assertNotIn("World settings…", names)
-        self.assertNotIn("Manage on sharever.app", names)   # no links out to sharever.app (build12, the owner)
+        self.assertNotIn("Manage on Sharever", names)   # no links out to sharever.app (build12, the owner)
         self.assertIn("Server password and players…", names)
 
 if __name__ == "__main__":

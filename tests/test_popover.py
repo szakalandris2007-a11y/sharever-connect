@@ -247,7 +247,6 @@ class RealPopupTests(Base):
         select = getattr(settings, "auto_stop_time", None)
         if select is None:
             self.skipTest("no select on this Settings page")
-        settings.groups["Hosting on this PC"].set_expanded(True, animate=False)
         self.pump(6)
         select.showPopup()
         menu = select.popup_list()

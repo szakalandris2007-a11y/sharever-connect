@@ -114,14 +114,14 @@ class UpdateModel(QObject):
             elif error == QNetworkReply.NetworkError.ContentNotFoundError:
                 self._checked_as("unpublished")
             elif error in (QNetworkReply.NetworkError.TimeoutError, QNetworkReply.NetworkError.OperationCanceledError):
-                self._checked_as("failed", "sharever.app didn’t answer in time")
+                self._checked_as("failed", "Sharever didn’t answer in time")
             elif error in (QNetworkReply.NetworkError.HostNotFoundError,
                            QNetworkReply.NetworkError.ConnectionRefusedError,
                            QNetworkReply.NetworkError.TemporaryNetworkFailureError,
                            QNetworkReply.NetworkError.NetworkSessionFailedError):
-                self._checked_as("failed", "no connection to sharever.app")
+                self._checked_as("failed", "no connection to Sharever")
             else:
-                self._checked_as("failed", "sharever.app answered with an error")
+                self._checked_as("failed", "Sharever answered with an error")
         finally:
             reply.deleteLater()
 
@@ -225,8 +225,8 @@ class UpdateModel(QObject):
             self._set("available")
             return
         if ok:   # it arrived whole but its size or SHA-256 isn't what the signed manifest says
-            self._set("failed", "The downloaded update didn’t match what Sharever published, so Connect didn’t "
-                                "keep it. Try again in a moment.")
+            self._set("failed", "The download didn’t match what Sharever published, so Connect didn’t keep it. Try "
+                                "again in a moment.")
         else:
             self._set("failed", "The update download stopped. Check your internet connection and try again.")
 
@@ -260,7 +260,7 @@ class UpdateModel(QObject):
         if self.state == "downloading":
             return title, f"Downloading… {int(self.progress * 100)}%"
         if self.state == "ready":
-            return title, "Downloaded and verified. Connect will close, install it and open again."
+            return title, "Ready. Connect closes, installs it and opens again."
         if self.state == "failed":
             return title, self.problem
         return title, f"You have {self.current}. " + (self.update.notes or "Your link and settings stay as they are.")

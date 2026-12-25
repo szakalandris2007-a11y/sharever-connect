@@ -260,13 +260,21 @@ class ShutdownWaitsForTheFinalSaveTests(unittest.TestCase):
     def test_the_countdown_starts_only_once_the_final_save_went_out(self):
         self.gate()
         self.stop()
-        self.assertEqual(self.events, [("waiting", "Sending the last save to sharever.app…")])
+        self.assertEqual(self.events, [("waiting", "Sending the last save to Sharever…")])
         self.assertEqual((self.calls, self.asked[0][0]), ([], _network.WORLD_KEY))
         self.asked[0][1](True)                                 # packed, and the finalSave heartbeat answered
         self.assertEqual(self.events[-1], ("pending", 60))
-        self.assertEqual(self.calls[0][:3], ["/s", "/t", "60"])
         self.later[0][1]()                                     # the cap later changes nothing
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([seconds for seconds, _ in self.later], [600, 60])
+        self.later[1][1]()
+        self.assertEqual(self.calls, [["/s", "/t", "0"]])
+
+    def test_no_wait_and_no_window_over_a_full_screen_program(self):
+        self.gate()
+        self.covered = True
+        self.stop()
+        self.assertEqual((self.events, self.calls, self.asked), ([], [], []))
+        self.assertEqual(len(self.skipped), 1)
 
     def test_it_still_shuts_down_at_the_ten_minute_cap(self):
         from sharever_connect.hosting_panel import FINAL_SAVE_CAP
@@ -277,7 +285,7 @@ class ShutdownWaitsForTheFinalSaveTests(unittest.TestCase):
         self.later[0][1]()
         self.assertEqual(self.events[-1], ("pending", 60))
         self.asked[0][1](True)                                 # a late answer starts nothing twice
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([seconds for seconds, _ in self.later], [600, 60])
 
     def test_an_error_shuts_down_anyway(self):
         self.gate()
@@ -299,7 +307,7 @@ class ShutdownWaitsForTheFinalSaveTests(unittest.TestCase):
         self.gate(waits=False)
         self.stop()
         self.assertEqual(self.events, [("pending", 60)])
-        self.assertEqual(self.later, [])
+        self.assertEqual([seconds for seconds, _ in self.later], [60])   # no cap: only the countdown's end
 
 
 class FinalSaveGateTests(unittest.TestCase):
@@ -369,9 +377,9 @@ class ShutdownLineTests(unittest.TestCase):
         engine = Waiting()
         ui = ShutdownUi(None, ShutdownAdapter(engine))
         self.addCleanup(lambda: ui.countdown and ui.countdown.close_quietly())
-        engine.shutdown_waiting.emit("Sending the last save to sharever.app…")
+        engine.shutdown_waiting.emit("Sending the last save to Sharever…")
         countdown = ui.countdown
-        self.assertEqual(countdown.heading.text(), "Sending the last save to sharever.app…")
+        self.assertEqual(countdown.heading.text(), "Sending the last save to Sharever…")
         self.assertFalse(countdown.timer.isActive())          # no countdown yet
         self.assertEqual(countdown.confirm_button.text(), "Cancel shutdown")
         engine.shutdown_pending.emit(60)

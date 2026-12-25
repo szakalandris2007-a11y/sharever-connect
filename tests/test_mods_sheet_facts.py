@@ -161,7 +161,7 @@ class FactsBox(unittest.TestCase):
     def test_up_to_date_and_how_long_ago(self):
         installed = self.sheet(USUAL, installed=True)
         installed.here = (NOW, True)
-        installed.render()
+        installed.redraw()
         self.assertEqual(installed.fact_boxes["Updated"][3].text(), "Up to date")
         self.assertEqual(installed.fact_labels["Updated"][1], "Up to date")
         elsewhere = self.sheet(USUAL)

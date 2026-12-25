@@ -4,6 +4,7 @@ ARK process was there; and its Cancel start is the start card's own."""
 
 import threading
 import time
+import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -48,6 +49,17 @@ class SlowSite(FakeClient):
 
     def claim_host(self, world_id, key, continue_from_last=False):
         return self.answer("claim_host", world_id, continue_from_last)
+
+
+class OneWordTests(unittest.TestCase):
+    def test_home_and_the_menu_say_starting_while_the_start_still_goes_on(self):
+        from sharever_connect.ark_hosting import Evidence
+        from sharever_connect.views.state import HostingView
+        for kind, running, word in (("world.start", True, "Starting"), (None, True, "Needs attention"),
+                                    ("world.start", False, "Needs attention"), ("world.stop", True, "Needs attention")):
+            with self.subTest((kind, running)):
+                jobs = SimpleNamespace(evidence=Evidence(phase=Phase.ATTENTION, process_running=running), web_kind=kind)
+                self.assertEqual(HostingView(jobs, SimpleNamespace(busy=False)).status()[0], word)
 
 
 class StartStateTests(test_ui.ScreenTests):
@@ -100,10 +112,42 @@ class StartStateTests(test_ui.ScreenTests):
         self.pump()
         self.assertEqual(self.page.key, key)
 
+    def test_a_world_another_pc_hosted_last_starts_here(self):
+        away = {**LISTED, "status": "stopped", "hostDeviceId": "pc-2", "hostName": "Anna", "hostIsThisDevice": False,
+                "hostOnline": True, "crewName": "Test crew"}
+        for kept in (True, False):
+            with self.subTest(kept=kept):
+                self.open(listed=(away, SECOND), kept=kept)
+                self.window.ctx.crew = SimpleNamespace(available=True, can_pull=True, starting=None, pulling=None, known={},
+                                                       copy_for=lambda world: None, status=lambda world: "")
+                self.window.resize(self.window.minimumSize())
+                self.window.show()
+                self.addCleanup(self.window.hide)
+                self.view.web.draw()
+                self.pump()
+                self.show(self.key)
+                page = self.page
+                self.assertEqual(page.main.text(), "Start and join")
+                self.assertTrue(page.main.isVisibleTo(page))
+                for control in (page.main, page.more):   # whole, also in the smallest window
+                    right = control.mapTo(self.window, control.rect().topRight()).x()
+                    self.assertLess(right, self.window.width())
+                    self.assertGreaterEqual(control.width(), control.minimumSizeHint().width())
+                pressed = []
+                self.view.web.start = lambda world, *more, **how: pressed.append(world["hostDeviceId"])
+                page.main.click()
+                self.assertEqual(pressed, ["pc-2"])
+                self.show(self.other)      # hosted here: one Start, as before
+                self.assertEqual(page.main.text(), "Start and join")
+                shots = __import__("os").environ.get("SHAREVER_TEST_SHOTS")
+                if shots:
+                    self.show(self.key)
+                    page.grab().save(f"{shots}/start_{'kept' if kept else 'web'}.png")
+
     def press(self):
         """Start on the world's own page; sharever.app hasn't answered."""
         self.show(self.key)
-        self.assertEqual((self.page.state.text.text(), self.page.main.text()), ("Ready", "Start"))
+        self.assertEqual((self.page.state.text.text(), self.page.main.text()), ("Ready", "Start and join"))
         self.page.main.click()
         self.app.processEvents()
 
@@ -122,13 +166,11 @@ class StartStateTests(test_ui.ScreenTests):
         self.hosting.start_failure = {"step": 0, "reason": reason, "at": time.time(), "worldId": WORLD}
         self.command(None)
 
-    def right_now(self):
-        texts = [item.text() for item in self.page.overview.findChildren(QLabel) if item.isVisibleTo(self.page.overview)]
-        return texts[texts.index("Right now") + 1]
-
     def words(self, key):
         card = self.view.rows_by_key()[key]
-        return [item.text() for item in card.findChildren(QLabel) if item.isVisibleTo(card)]
+        lines = [item.text() for item in card.findChildren(QLabel) if item.isVisibleTo(card)] + list(card.line.facts.said())
+        said = [part for line in lines for part in line.split(" · ")]   # "The Island · on this PC"
+        return said + [STARTING_HERE] * ({"Starting", "on this PC"} <= set(said))   # its state, and where
 
     def assert_button(self):
         """The header has its main button, or the Live tab's; an off one says why."""
@@ -141,7 +183,6 @@ class StartStateTests(test_ui.ScreenTests):
     def assert_starting(self, cancel):
         page = self.page
         self.assertEqual((page.state.text.text(), page.meta.text()), ("Starting", STARTING_HERE))
-        self.assertEqual(self.right_now(), "Starting")
         self.assertTrue(page.main.isVisibleTo(page))
         self.assertEqual((page.main.text(), page.main.isEnabled()), ("Cancel start", cancel))
         self.assertEqual(page.why.text() if page.why.isVisibleTo(page) else "", "" if cancel else CANCEL_LATER)
@@ -153,8 +194,7 @@ class StartStateTests(test_ui.ScreenTests):
     def assert_ready(self):
         page = self.page
         self.assertEqual(page.state.text.text(), "Ready")
-        self.assertEqual(self.right_now(), "Not running")
-        self.assertEqual((page.main.text(), page.main.isEnabled(), page.main.isVisibleTo(page)), ("Start", True, True))
+        self.assertEqual((page.main.text(), page.main.isEnabled(), page.main.isVisibleTo(page)), ("Start and join", True, True))
         self.assertEqual(self.view.rows_by_key()[self.key].tag.text.text(), "Ready")
         self.assertNotIn(STARTING_HERE, self.words(self.key))
 
@@ -191,30 +231,29 @@ class StartStateTests(test_ui.ScreenTests):
             self.assertEqual(self.view.rows_by_key()[self.other].tag.text.text(), "Ready")
             self.assertNotIn(STARTING_HERE, self.words(self.other))
             self.show(self.other)
-            self.assertEqual((self.page.state.text.text(), self.right_now()), ("Ready", "Not running"))
+            self.assertEqual(self.page.state.text.text(), "Ready")
             self.assertNotEqual(self.page.main.text(), "Cancel start")
             self.show(self.key)
             self.assertEqual(self.page.state.text.text(), "Starting")
 
     # Cancel start --------------------------------------------------------------------------------
-    def test_cancel_from_the_page_and_from_the_list_do_the_same(self):
-        for where in ("page", "list"):
-            with self.subTest(where=where):
-                self.open()
-                self.press()
-                self.accept()
-                self.command("world.prepare")
-                control = self.page.main if where == "page" else self.view.steps.stop
-                with patch("sharever_connect.views.worlds.confirm", return_value=False) as asked:
-                    control.click()
-                self.assertEqual(asked.call_args[0][1], "Cancel this start?")
-                self.hosting.stop_starting.assert_not_called()
-                with patch("sharever_connect.views.worlds.confirm", return_value=True):
-                    control.click()
-                self.hosting.stop_starting.assert_called_once_with()
-                self.step_fails("You cancelled this start.")
-                self.assert_ready()
-                self.assertTrue(self.view.steps.failed, "the start card says it ended, not Asking sharever.app…")
+    def test_cancel_from_the_page(self):
+        """The steps are on the world's page too now, so there is one Cancel start, not one more on the list."""
+        self.open()
+        self.press()
+        self.accept()
+        self.command("world.prepare")
+        control = self.page.main
+        with patch("sharever_connect.views.worlds.confirm", return_value=False) as asked:
+            control.click()
+        self.assertEqual(asked.call_args[0][1], "Cancel this start?")
+        self.hosting.stop_starting.assert_not_called()
+        with patch("sharever_connect.views.worlds.confirm", return_value=True):
+            control.click()
+        self.hosting.stop_starting.assert_called_once_with()
+        self.step_fails("You cancelled this start.")
+        self.assert_ready()
+        self.assertTrue(self.view.steps.failed, "the start card says it ended, not Asking Sharever…")
 
     def test_a_cancelled_start_is_ready_before_the_site_has_heard(self):
         self.open()
@@ -290,7 +329,7 @@ class StartStateTests(test_ui.ScreenTests):
         self.hosting.evidence = replace(test_ui.LIVE, world=WORLD_KEY, map="Ragnarok", join_target=None)
         self.hosting.changed.emit()
         self.show(self.key)
-        self.assertEqual(self.page.state.text.text(), "Running on this PC")
+        self.assertEqual(self.page.state.text.text(), "Running")
         self.hosting.evidence = test_ui.IDLE
         self.hosting.changed.emit()
         self.pump()

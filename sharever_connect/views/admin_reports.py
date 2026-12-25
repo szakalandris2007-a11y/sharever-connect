@@ -10,10 +10,11 @@ import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from ..components import COLORS, Dialog, IconTile, OneLine, Pill, Reveal, button, divider, label
+from ..components import LARGE, COLORS, Dialog, IconTile, OneLine, Pill, Reveal, button, divider, label
+from ..plain_buttons import QPushButton
 from ..report_client import REPLY_MAX, SERVER_STATUSES
 from ..theme import TabStrip
 
@@ -22,7 +23,7 @@ WORDS = {"new": "New", "seen": "Seen", "fixed": "Fixed", "closed": "Closed"}
 TONES = {"new": "warning", "seen": "neutral", "fixed": "success", "closed": "neutral"}
 NONE_HERE = "Nothing here."
 LOADING = "Loading…"
-FAILED = "Couldn't reach sharever.app. Try again in a moment."
+FAILED = "Couldn't reach Sharever. Try again in a moment."
 REPLY_HINT = "Reply to the player…"
 REPLIED = "Reply sent ✓"
 TOO_MANY = "This report has the most replies it can take."
@@ -238,8 +239,7 @@ class ReportDetail(QWidget):
 
 
 class AdminReports(Dialog):
-    WIDTH = 720
-    MAX_WIDTH = 760
+    WIDTH = LARGE
 
     def __init__(self, parent, client, run):
         super().__init__(parent, TITLE, confirm="Done", cancel=None, header_icon="bug")

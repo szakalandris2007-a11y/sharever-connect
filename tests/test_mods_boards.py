@@ -13,7 +13,7 @@ from sharever_connect.client_mods_qt import Job, left_text
 from sharever_connect.components import apply_theme
 from sharever_connect.host_updates_qt import Facts
 from sharever_connect.mods_api import Fix, ModEntry
-from sharever_connect.views import mod_picker, mods_doctor, mods_host, mods_parts, world_mods
+from sharever_connect.views import mod_picker, mods_board, mods_doctor, mods_host, mods_parts, world_mods
 from sharever_connect.views.mods_ready import card_words
 from tests.test_mods_doctor import DoctorTestCase
 from tests.test_mods_ready import WORLD as READY_WORLD, SyncCase
@@ -148,12 +148,14 @@ class DoctorFixTests(DoctorTestCase):
         plain = mods_ai.plan(Fix("disable", (PRIMAL,)), (ModEntry(PRIMAL, "x"),), where="world", saves={SPY})
         self.assertEqual(plain.confirm, "Turn off")
 
-    def test_download_again_says_the_save_is_safe_and_its_size(self):
-        plan = mods_ai.plan(Fix("redownload", (PRIMAL,)), (ModEntry(PRIMAL, "Primal Fear"),),
-                            (fact(PRIMAL, "Primal Fear"),), size=int(2.9 * GB))
-        rows = dict(plan.rows)
-        self.assertIn("downloaded again, 2.9 GB.", rows["What changes"])
-        self.assertEqual(rows["Your save"], mods_ai.SAVE_SAFE)
+    def test_a_mods_files_again_is_steams_work_so_the_card_says_how_without_a_button(self):
+        panel = self.world_panel((ModEntry(PRIMAL, "Primal Fear"),))
+        panel.answered(tuple(panel.mods), False, False,
+                       result(finding("redownload", PRIMAL), facts=(fact(PRIMAL, "Primal Fear"),)), None)
+        card = self.card(panel)
+        self.assertIsNone(card.fix)
+        self.assertEqual(card.note.text(), mods_ai.GET_AGAIN)
+        self.assertIn("in Steam", mods_ai.GET_AGAIN)
 
     def test_not_found_on_steam_never_offers_download_again(self):
         facts = (fact(PRIMAL, None, found=False),)
@@ -166,11 +168,11 @@ class DoctorFixTests(DoctorTestCase):
         panel = self.doctor()
         self.assertTrue(panel.limit_state.isHidden())
         self.allowance.quota("ai").left, self.allowance.quota("ai").limit = 0, 20
-        panel.render()
+        panel.redraw()
         self.assertFalse(panel.limit_state.isHidden())
         self.assertEqual(panel.limit_state.text.text(), "20 of 20 AI checks used today. The rules still run.")
         self.allowance.available = False
-        panel.render()
+        panel.redraw()
         self.assertEqual(panel.limit_state.text.text(), "AI checks are paused for this month. The rules still run.")
 
 
@@ -181,10 +183,12 @@ class ReadyLineTests(unittest.TestCase):
         job = Job(WORLD, ("1", "2"), total=100 * 1024**2)
         job.next_mod(0, "Primal Fear")
         ready = mod_sync.Readiness(mod_sync.GETTING, job=job, total=2)
-        self.assertEqual(card_words(ready)[2], "Mod 1 of 2 · 0%")
+        self.assertEqual(card_words(ready)[2], "Downloading · 1 of 2 · 0 of 100 MB · Estimating…")
         job.advance(0, now=0.0)
         job.advance(24 * 1024**2, now=2.0)   # 12 MB/s, 76 MB to go
-        self.assertEqual(card_words(ready)[2], "Mod 1 of 2 · 24% · 12.0 MB/s · about 5 s left")
+        self.assertEqual(card_words(ready)[2], "Downloading · 1 of 2 · 24 of 100 MB · 12.0 MB/s · Estimating…")
+        job.advance(36 * 1024**2, now=12.0)   # 12 seconds measured: 3 MB/s over them, 64 MB to go
+        self.assertEqual(card_words(ready)[2], "Downloading · 1 of 2 · 36 of 100 MB · 1.2 MB/s · about 20 s left")
         self.assertEqual(left_text(200), "about 3 min left")
         self.assertEqual(left_text(None), "")
         job.total = None
@@ -215,7 +219,7 @@ class UpdatesTabTests(unittest.TestCase):
     def test_the_header_counts_and_sizes_only_when_known(self):
         mods = ((PRIMAL, "Primal Fear", True), (SPY, "Spy", True), ("731604991", "S+", False))
         self.assertEqual(world_mods.header_text(mods, {PRIMAL: int(2.9 * GB), SPY: int(3.4 * GB)}),
-                         "2 mods on · 6.3 GB for each player")
+                         "2 mods on · 6.3 GB")
         self.assertEqual(world_mods.header_text(mods[:2], {PRIMAL: GB}), "2 mods")
         self.assertEqual(world_mods.header_text((), {}), "No mods")
 
@@ -236,6 +240,13 @@ class UpdatesTabTests(unittest.TestCase):
         self.addCleanup(tab.deleteLater)
         return tab
 
+    def test_a_list_that_cant_be_read_has_a_title_and_no_lone_question_mark(self):
+        tab = world_mods.WorldModsTab(("web", {"worldId": WORLD}), lambda _path, _body, then, _action="":
+                                      then(None, "", None) or True, lambda *_a: None)
+        self.addCleanup(tab.deleteLater)
+        self.assertEqual((tab.header.title.text(), tab.count.isHidden(), tab.order.isHidden()), ("Mods", True, True))
+        self.assertFalse(tab.retry.isHidden())
+
     def test_rows_show_tile_title_size_and_newer_on_steam(self):
         class Model(QObject):
             changed = Signal()
@@ -247,15 +258,15 @@ class UpdatesTabTests(unittest.TestCase):
         model.sync = None
         tab = self.tab(SimpleNamespace(client_mods=model, host_updates=None))
         rows = tab.picker.row_of
-        self.assertIsInstance(rows["731604991"].tile, mods_parts.ModTile)
-        self.assertEqual(rows["731604991"].detail.text(), "2.9 GB")
-        self.assertFalse(rows["731604991"].newer.isHidden())
-        self.assertTrue(rows["1404697612"].newer.isHidden())
-        self.assertEqual(rows["1404697612"].detail.text(), "410 MB")
+        self.assertIsInstance(rows["731604991"].tile, mods_board.MemberCard)
+        self.assertEqual(rows["731604991"].toolTip(), "2.9 GB")
+        self.assertEqual((rows["731604991"].newer, rows["1404697612"].newer), (True, False))
+        self.assertEqual(rows["1404697612"].toolTip(), "410 MB")
         self.assertEqual(rows["1404697612"].title.text(), "Awesome SpyGlass!", "the name Connect read is used")
-        self.assertEqual(tab.count.text(), "1 mod on · 2.9 GB for each player")   # the second is off in the fixture
-        self.assertTrue(tab.status.text().startswith("Top loads first."))
-        self.assertFalse(tab.add_mods.isHidden())
+        self.assertEqual(tab.count.text(), "1 mod on · 2.9 GB")   # the second is off in the fixture
+        self.assertTrue(tab.status.isHidden(), "nothing to say on a usual day")
+        self.assertIn("load", tab.order.tip_text.lower())
+        self.assertFalse(tab.picker.field.isHidden(), "one field to add mods, right under the count")
         self.assertFalse(tab.save_list.isHidden())
 
     def test_rows_never_say_workshop_item_when_a_title_was_read(self):
@@ -264,7 +275,7 @@ class UpdatesTabTests(unittest.TestCase):
         self.addCleanup(picker.deleteLater)
         picker.set_mods((("880871931", "", True), ("999999999", "", True)))
         self.assertEqual(picker.row_of["880871931"].title.text(), "Classic Flyers")
-        self.assertEqual(picker.row_of["999999999"].title.text(), "Workshop item 999999999")
+        self.assertEqual(picker.row_of["999999999"].title.text(), "Mod 999999999")
         self.assertEqual(mods_parts.mod_name(ModEntry("880871931", "")), "Classic Flyers")
 
     def test_add_mods_and_save_as_mod_list_reuse_the_existing_flows(self):

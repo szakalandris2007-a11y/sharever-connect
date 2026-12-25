@@ -88,11 +88,11 @@ class AppIdentityTests(unittest.TestCase):
         import tempfile
         import xml.etree.ElementTree as ET
 
+        from tests.test_license_bundle import make_payload
+
         def build(folder):
             payload = Path(folder) / "payload"
-            (payload / "network").mkdir(parents=True)
-            (payload / "Sharever Connect.exe").write_bytes(b"")
-            (payload / "network" / "sharever-netd.exe").write_bytes(b"")
+            make_payload(payload)
             out = Path(folder) / "connect.wxs"
             icon = ROOT / "sharever_connect" / "assets" / "sharever.ico"
             subprocess.run([sys.executable, "-I", str(ROOT / "packaging" / "make-msi.py"), str(payload), str(out),

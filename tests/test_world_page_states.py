@@ -48,6 +48,30 @@ class WorldPageStateTests(test_ui.ScreenTests):
         self.assertEqual(window.stack.currentIndex(), HELP)
         self.assertEqual(window.views[HELP].search.text(), "ARK closed while loading the map.")
 
+    def test_the_page_of_a_world_whose_server_really_crashed_says_so(self):
+        """23 Dec: the engine's own evidence after a crash names no running world, and the page said Ready."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from sharever_connect.ark_hosting import ArkHosting, Ports, Run
+        root = Path(self.enterContext(TemporaryDirectory()))
+        host = ArkHosting(root / "host.json", lambda _: None)
+        for world in test_ui.WORLD_LIST:
+            host.worlds[world.key] = replace(world, install=str(root))
+        host._write(run=Run("island", "b" * 32, Ports(29500, 29502, 29503), 1.0, "protected", 481, 1.0))
+        with patch.object(host, "_process", return_value=None):
+            host.observe()
+        self.assertIsNone(host.evidence.world)
+        window, page = self.page_for(host.evidence)
+        self.assertEqual(page.state.text.text(), "Needs attention")
+        self.assertEqual(page.meta.text(), one_line(host.evidence.message))
+        self.assertTrue(page.fix.isVisibleTo(page))
+        window.views[WORLDS].select(("local", "duo"))
+        window.page_enter.tween.finish()
+        self.settle()
+        self.assertFalse(page.fix.isVisibleTo(page), "the other world is fine")
+
     def test_another_world_on_this_pc_is_not_marked(self):
         crashed = replace(test_ui.IDLE, phase=Phase.CRASHED, world="duo", map="ScorchedEarth_P")
         _window, page = self.page_for(crashed)
@@ -80,9 +104,8 @@ class SavesTabTests(WorldPageStateTests):
         self.settle()
         self.assertEqual(len(page.restores), 2)
         buttons = [b.text() for b in page.saves.findChildren(type(page.fix)) if b.isVisibleTo(page.saves)]
-        self.assertIn("All backups…", buttons)
-        self.assertNotIn("Backups…", buttons)
-        self.assertEqual(buttons.count("Go back to this save"), 2)
+        self.assertFalse([b for b in buttons if "ackups" in b], "no second window")
+        self.assertEqual(buttons.count("Go back to this"), 2)
         with patch("sharever_connect.views.worlds.confirm", return_value=False) as asked:
             page.restores[0].click()
             test_ui.settle_reads(self.app)   # the backup's mods are compared off the UI thread first
@@ -103,9 +126,9 @@ class SavesTabTests(WorldPageStateTests):
         self.settle()
         self.assertEqual(page.restores, [], "no Go back button while the world runs")
         from PySide6.QtWidgets import QLabel
-        stops = [item for item in page.saves.findChildren(QLabel) if item.text() == "Stop the world to go back."]
-        self.assertEqual(len(stops), 2)
-        self.assertTrue(all(item.isVisibleTo(page.saves) for item in stops))
+        stops = [item for item in page.saves.findChildren(QLabel)
+                 if item.text() == "Stop the world to go back to an earlier save." and item.isVisibleTo(page.saves)]
+        self.assertEqual(len(stops), 1, "said once, above the list")
 
 
 class PeoplePlayersTests(WorldPageStateTests):

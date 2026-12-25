@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -7,10 +9,13 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from sharever_connect.device_protocol import MINOR, Reply, decode_reply, new_pkce, validate
 from sharever_connect.device_session import ConnectionState, DeviceSession
-from sharever_connect.device_store import Credential, CredentialStorageError, CredentialStore
+from sharever_connect.device_store import (BEFORE, OLD as OLD_KEY, Credential, CredentialBusyError,
+                                           CredentialStorageError, CredentialStore)
+from tests.fake_keys import FakeKeys
 
 ID = "51a2315e-1400-4b79-9caa-3d68b48fe620"
 PAIR_ID = "010d414d-f430-4524-9c54-21eb9ad834b1"
@@ -28,7 +33,7 @@ def wire(endpoint, status, data, headers=None):
     return decode_reply(endpoint, status, HEADERS | (headers or {}), json.dumps(data).encode(), TIME)
 
 
-class Fixture:
+class Fixture(FakeKeys):
     def __init__(self):
         self.tick = 0
         self.timer = None
@@ -62,14 +67,6 @@ class Fixture:
             self.timer = None
             action()
         self.tick = end
-
-    def save(self, credential):
-        if self.fail_writes:
-            raise CredentialStorageError
-        self.credential = credential
-
-    def load(self):
-        return self.credential
 
     def session(self, version="0.2.0"):
         return DeviceSession(self, self, self.after, agent_version=version, monotonic=lambda: self.tick,
@@ -173,7 +170,7 @@ class DeviceTests(unittest.TestCase):
         self.f.advance(0)
         self.reply("heartbeat", 401, {"error": "unauthorized"})
         self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
-        self.assertIn("signed out on sharever.app", self.session.connection.detail)
+        self.assertIn("signed out on Sharever", self.session.connection.detail)
         self.assertFalse(self.session.check_now())  # nothing to check without a link
 
     def test_a_refused_credential_says_why_and_an_expired_one_renews_quietly(self):
@@ -329,6 +326,7 @@ class DeviceTests(unittest.TestCase):
         sent = self.f.requests[-1][1]
         self.assertEqual(sent["reported"]["capabilities"]["contractMinor"], 10)
         self.assertIn("appParity", sent["reported"]["capabilities"]["features"])
+        self.assertIs(sent["reported"]["capabilities"]["games"]["ark_se"]["adminsPerWorld"], True)
         validate("Heartbeat", sent)
         errors = [error.message for error in Draft202012Validator(site["schemas"]["Heartbeat"]).iter_errors(sent)]
         self.assertEqual(errors, [])
@@ -358,6 +356,8 @@ class DeviceTests(unittest.TestCase):
                 self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
                 self.f.advance(1)
                 self.assertNotIn("world.players", commands())
+                self.assertNotIn("adminsPerWorld",
+                                 self.f.requests[-1][1]["reported"]["capabilities"]["games"]["ark_se"])
                 self.assertNotIn("worldName", features())
                 self.heartbeat(5, minor=3)
                 self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
@@ -495,21 +495,31 @@ class DeviceTests(unittest.TestCase):
         self.f.requests[-1][3](Reply())
         self.f.advance(10)
         self.reply("pair/redeem", 400, {"error": "invalid_grant"})
-        self.assertIn("extra entry", self.session.connection.detail)
+        self.assertIn("listed twice", self.session.connection.detail)
         self.assertIsNone(self.f.credential)
 
-    def test_expired_credential_is_never_sent(self):
+    def test_a_key_that_ran_out_by_this_pcs_clock_is_left_to_sharever_app(self):
+        # A PC whose clock jumped a year ahead must not lose the only key of its account.
         self.f.credential = Credential(ID, OLD, stamp(TIME - 1), SCOPES, "0.2.0")
         self.session.start()
-        self.assertEqual(self.f.requests, [])
+        self.assertFalse(self.session.has_current_authorization)
+        self.assertIsNone(self.session.network_token())
+        self.assertEqual(self.f.requests[-1][0::2][:2], ["heartbeat", OLD])
+        self.heartbeat()                                                 # it's the clock that was wrong
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+        self.assertTrue(self.session.has_current_authorization)
+        self.f.advance(60)
+        self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "expired"})
+        self.reply("credential/rotate", 401, {"error": "unauthorized", "reason": "expired"})
         self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
+        self.assertIsNone(self.f.credential)                             # and now it really ran out
 
     def test_revocation_disables_authorization_and_repair_never_sends_old_token(self):
         self.seed()
         self.heartbeat(5)
         self.assertTrue(self.session.has_current_authorization)
         self.f.advance(5)
-        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "revoked"})
         self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
         self.assertFalse(self.session.has_current_authorization)
         self.assertIsNone(self.f.credential)
@@ -543,6 +553,217 @@ class DeviceTests(unittest.TestCase):
         self.heartbeat()
         self.assertTrue(self.session.has_current_authorization)
 
+    def test_a_refusal_without_a_reason_leaves_the_saved_key_for_the_next_start(self):
+        self.seed()
+        self.heartbeat(5)
+        saved = self.f.credential
+        self.f.advance(5)
+        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
+        self.assertFalse(self.session.has_key)
+        self.assertEqual(self.f.credential, saved)
+        again = self.f.session()
+        again.start()
+        self.session = again
+        self.heartbeat()
+        self.assertEqual(again.connection.state, ConnectionState.CONNECTED)
+
+    def test_a_401_that_is_not_connects_own_answer_is_a_lost_connection(self):
+        # The hosting in front of sharever.app or a hotel's page can say 401 too: it says nothing about the key.
+        self.seed()
+        self.heartbeat(5)
+        self.f.advance(5)
+        self.f.requests[-1][3](decode_reply("heartbeat", 401, {"content-type": "text/html"}, b"<html>", TIME))
+        self.assertEqual(self.session.connection.state, ConnectionState.LOST)
+        self.assertTrue(self.session.has_key)
+        self.f.advance(5)
+        self.heartbeat()
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+
+    def test_a_key_that_does_not_open_at_start_is_looked_at_again(self):
+        self.f.credential = Credential(ID, OLD, stamp(TIME + 90 * 86400), SCOPES, "0.2.0")
+        self.f.fail_reads = 3
+        self.session.start()
+        self.assertEqual(self.session.connection.state, ConnectionState.LOST)     # no sign-in screen yet
+        self.f.advance(2)
+        self.assertEqual(self.f.requests[-1][0::2][:2], ["heartbeat", OLD])
+        self.assertIsNone(self.session.signed_out_reason)
+
+    def test_a_key_that_opens_later_is_used_instead_of_a_new_one(self):
+        self.f.credential = saved = Credential(ID, OLD, stamp(TIME + 90 * 86400), SCOPES, "0.2.0")
+        self.f.fail_reads = 6
+        self.session.start()
+        self.f.advance(10)
+        self.assertEqual((self.session.connection.state, self.session.signed_out_reason),
+                         (ConnectionState.RECONNECT, "unreadable"))
+        self.assertFalse(self.session.find_key())            # still held
+        self.assertEqual((self.f.requests, self.f.credential), ([], saved))
+        self.assertTrue(self.session.can_keep_key())
+        self.assertEqual(self.f.credential, saved)           # asking whether a key could be saved changes nothing
+        self.assertTrue(self.session.find_key())
+        self.heartbeat()
+        self.assertEqual((self.session.connection.state, self.session.signed_out_reason),
+                         (ConnectionState.CONNECTED, None))
+        self.assertEqual(self.f.credential, saved)
+
+    def test_an_empty_store_after_a_held_one_means_not_signed_in(self):
+        self.f.fail_reads = 1
+        self.session.start()
+        self.f.advance(1)
+        self.assertEqual(self.session.connection.state, ConnectionState.NOT_CONNECTED)
+
+    def test_signing_in_puts_the_key_it_replaces_aside_and_signing_out_removes_both(self):
+        self.seed()
+        self.heartbeat(5)
+        saved = self.f.credential
+        self.f.advance(5)
+        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.begin()
+        self.f.advance(5)
+        self.reply("pair/redeem", 200, {"deviceId": ID, "deviceCredential": NEW,
+                                       "credentialExpiresAt": stamp(TIME + 90 * 86400), "scopes": list(SCOPES)})
+        self.assertEqual((self.f.credential.token, self.f.kept(OLD_KEY)), (NEW, saved))
+        self.session.sign_out()
+        self.assertEqual((self.f.credential, self.f.aside()), (None, {}))
+
+    def test_a_new_key_is_saved_again_while_another_program_holds_the_file(self):
+        self.begin()
+        self.f.advance(5)
+        self.f.fail_writes = True
+        self.redeem()
+        self.f.advance(3)
+        self.assertEqual((self.f.credential, self.session.pairing_failure), (None, None))
+        self.f.fail_writes = False
+        self.f.advance(5)
+        self.assertEqual(self.f.credential.token, OLD)
+        self.heartbeat()
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+
+    def test_a_new_key_that_can_not_be_saved_for_half_a_minute_says_so(self):
+        self.begin()
+        self.f.advance(5)
+        self.f.fail_writes = True
+        self.redeem()
+        self.f.advance(31)
+        self.assertEqual((self.session.connection.state, self.session.pairing_failure),
+                         (ConnectionState.RECONNECT, "save_failed"))
+
+    def test_asking_again_never_takes_the_key_away_by_itself(self):
+        self.assertFalse(self.session.ask_again())           # no key: the sign-in screens
+        self.seed()
+        self.heartbeat(300)
+        sent = len(self.f.requests)
+        self.assertTrue(self.session.ask_again())
+        self.f.advance(0)
+        self.assertEqual((len(self.f.requests), self.f.requests[-1][0]), (sent + 1, "heartbeat"))
+        self.heartbeat(300)
+        self.assertTrue(self.session.ask_again())
+        self.f.advance(0)
+        self.assertEqual(len(self.f.requests), sent + 1)     # not at every press
+        self.assertEqual(self.f.credential.token, OLD)
+
+    def rotate(self):
+        self.seed(version="0.1.0")
+        self.heartbeat(5, lifetime=13 * 86400)
+        self.reply("credential/rotate", 200, {"deviceId": ID, "deviceCredential": NEW,
+                                               "credentialExpiresAt": stamp(TIME + 90 * 86400)})
+
+    def test_the_key_before_a_renewed_one_is_kept_until_that_was_used(self):
+        self.rotate()
+        self.assertEqual((self.f.credential.token, self.f.kept(BEFORE).token), (NEW, OLD))
+        self.heartbeat()
+        self.assertIsNone(self.f.kept(BEFORE))
+        self.f.advance(60)
+        self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "revoked"})
+        self.assertIsNone(self.f.credential)                 # nothing older comes back
+
+    def test_a_renewed_key_nobody_used_in_time_gives_way_to_the_one_before(self):
+        # The network went away right after the renewal, or the PC: after ten minutes only the old key works.
+        self.rotate()
+        restarted = self.f.session()
+        restarted.start()
+        self.session = restarted
+        self.assertEqual(self.f.requests[-1][2], NEW)
+        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.assertEqual(self.f.requests[-1][0::2][:2], ["heartbeat", OLD])
+        self.assertEqual((self.f.credential.token, self.f.kept(BEFORE)), (OLD, None))
+        self.heartbeat()
+        self.assertEqual(restarted.connection.state, ConnectionState.CONNECTED)
+
+    def test_a_key_that_ran_out_is_renewed_again_when_the_answer_got_lost(self):
+        self.seed()
+        self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "expired"})
+        self.f.requests[-1][3](Reply())                      # credential/rotate, and no answer
+        self.f.advance(5)
+        self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "expired"})
+        self.assertEqual(self.session.connection.state, ConnectionState.LOST)
+        self.assertEqual(self.f.credential.token, OLD)
+        while self.f.requests[-1][0] == "heartbeat":
+            self.f.advance(10)
+            if self.f.requests[-1][0] == "heartbeat" and self.f.timer is None:
+                self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "expired"})
+        self.assertGreaterEqual(self.f.tick, 60)
+        self.reply("credential/rotate", 200, {"deviceId": ID, "deviceCredential": NEW,
+                                               "credentialExpiresAt": stamp(TIME + 90 * 86400)})
+        self.heartbeat()
+        self.assertEqual((self.session.connection.state, self.f.credential.token), (ConnectionState.CONNECTED, NEW))
+
+    def test_the_key_before_is_not_given_up_while_another_program_holds_a_file(self):
+        for held in ("before", "all"):
+            with self.subTest(held=held):
+                self.setUp()
+                self.rotate()
+                self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "expired"})
+                if held == "before":
+                    self.f.held = (BEFORE,)
+                else:
+                    self.f.fail_writes = True
+                self.reply("credential/rotate", 401, {"error": "unauthorized", "reason": "expired"})
+                self.assertEqual(self.session.connection.state, ConnectionState.LOST)
+                self.assertTrue(self.session.has_key)
+                self.f.held, self.f.fail_writes = (), False
+                while self.f.requests[-1][2] == NEW:
+                    self.f.advance(10)
+                    if self.f.timer is None:
+                        self.reply(self.f.requests[-1][0], 401, {"error": "unauthorized", "reason": "expired"})
+                self.assertEqual(self.f.requests[-1][0::2][:2], ["heartbeat", OLD])
+                self.heartbeat()
+                self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+                self.assertEqual(self.f.credential.token, OLD)
+
+    def test_a_new_key_is_not_lost_by_cancel_while_it_is_being_saved(self):
+        self.begin()
+        self.f.advance(5)
+        self.f.fail_writes = True
+        self.redeem()
+        self.f.advance(3)
+        self.session.cancel_pairing()
+        self.f.advance(40)
+        self.assertFalse(self.session.find_key())            # still can't be saved
+        self.f.fail_writes = False
+        self.assertTrue(self.session.find_key())
+        self.assertEqual(self.f.credential.token, OLD)
+        self.heartbeat()
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+
+    def test_signing_out_is_finished_when_the_file_is_free(self):
+        self.seed()
+        self.heartbeat()
+        self.f.fail_writes = True
+        self.session.sign_out()
+        self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
+        self.assertIn("couldn’t clear", self.session.connection.detail)
+        self.f.fail_writes = False
+        self.f.advance(1)
+        self.assertIsNone(self.f.credential)
+
+    def test_the_way_back_to_the_key_before_is_taken_once(self):
+        self.rotate()
+        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
+        self.assertEqual(self.f.credential.token, OLD)       # still there for the next start
+
     def test_lost_rotate_response_probes_old_credential_once_then_requires_reconnect(self):
         self.seed()
         self.heartbeat(5, lifetime=13 * 86400)
@@ -551,7 +772,7 @@ class DeviceTests(unittest.TestCase):
         self.assertTrue(self.f.credential.rotation_pending)
         self.f.advance(5)
         self.assertEqual(self.f.requests[-1][0::2][:2], ["heartbeat", OLD])
-        self.reply("heartbeat", 401, {"error": "unauthorized"})
+        self.reply("heartbeat", 401, {"error": "unauthorized", "reason": "revoked"})
         self.assertIsNone(self.f.credential)
         self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
         self.assertEqual([r[0] for r in self.f.requests].count("credential/rotate"), 1)
@@ -573,16 +794,29 @@ class DeviceTests(unittest.TestCase):
         self.assertFalse(self.session.has_current_authorization)
         self.assertEqual([r[0] for r in self.f.requests], ["heartbeat"])
 
-    def test_invalid_or_unwritable_rotation_result_requires_reconnect(self):
+    def test_a_renewed_key_that_can_not_be_saved_leaves_the_old_one_at_work(self):
         self.seed(version="0.1.0")
         self.heartbeat(5, lifetime=13 * 86400)
         self.f.fail_writes = True
         self.reply("credential/rotate", 200, {"deviceId": ID, "deviceCredential": NEW,
                                                "credentialExpiresAt": stamp(TIME + 90 * 86400)})
-        self.assertEqual(self.session.connection.state, ConnectionState.RECONNECT)
+        self.assertEqual(self.session.connection.state, ConnectionState.LOST)
         self.assertFalse(self.session.has_current_authorization)
         self.assertEqual(self.f.credential.token, OLD)
         self.assertTrue(self.f.credential.rotation_pending)
+        self.f.fail_writes = False
+        self.f.advance(10)
+        self.assertEqual(self.f.requests[-1][0::2][:2], ["heartbeat", OLD])
+        self.heartbeat(60, lifetime=13 * 86400)
+        self.assertEqual(self.session.connection.state, ConnectionState.CONNECTED)
+        self.assertEqual([r[0] for r in self.f.requests].count("credential/rotate"), 1)   # not again at once
+        self.f.advance(60)
+        for _ in range(60):
+            self.heartbeat(60, lifetime=13 * 86400)
+            if self.f.requests[-1][0] == "credential/rotate":
+                break
+            self.f.advance(60)
+        self.assertEqual([r[0] for r in self.f.requests].count("credential/rotate"), 2)
 
 
 class ProtocolTests(unittest.TestCase):
@@ -590,7 +824,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(wire("heartbeat", 307, {}).error, "protocol_error")
         self.assertEqual(wire("heartbeat", 200, {}).error, "protocol_error")
         self.assertEqual(wire("heartbeat", 200, {}, {"x-sharever-contract": "1"}).error, "protocol_error")
-        self.assertEqual(decode_reply("heartbeat", 401, {}, b"", TIME).error, "unauthorized")
+        self.assertEqual(wire("heartbeat", 401, {}).error, "unauthorized")
+        self.assertEqual(decode_reply("heartbeat", 401, {}, b"", TIME).error, "connection_lost")
         self.assertEqual(wire("heartbeat", 429, {}, {"retry-after": "65"}).retry_after, 65)
         self.assertEqual(wire("heartbeat", 503, {}).error, "connection_lost")
         redeemed = {"deviceId": ID, "deviceCredential": OLD, "credentialExpiresAt": stamp(TIME)}
@@ -602,8 +837,232 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(validate("Heartbeat", data), data)
 
 
+KEY, NEXT_FILE = "device-v2.dpapi", "device-v2.next.dpapi"
+
+
+class Shifted:
+    """Stands in for DPAPI on any system; ``broken``: Windows can't open records made before."""
+
+    broken = False
+
+    def protect(self, value):
+        return b"sealed:" + bytes(byte ^ 0x5A for byte in value)
+
+    def unprotect(self, value):
+        if self.broken or not value.startswith(b"sealed:"):
+            raise CredentialStorageError
+        return bytes(byte ^ 0x5A for byte in value[7:])
+
+
+class KeyFileTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "device-v2.dpapi"
+        self.windows = Shifted()
+        self.store = CredentialStore(self.path, self.windows)
+        self.key = Credential(ID, OLD, stamp(TIME + 90 * 86400), SCOPES, "0.2.0")
+        self.new = replace(self.key, token=NEW)
+
+    def names(self):
+        return sorted(item.name for item in self.path.parent.iterdir())
+
+    def held(self, *names, read=True):
+        """Another program has these files open: they can't be replaced or deleted, nor read without ``read``."""
+        paths = {self.path.parent / name for name in names}
+        replaces, unlinks, opens = CredentialStore._replace, Path.unlink, Path.open
+
+        def replace_(path, sealed):
+            if path in paths:
+                raise CredentialStorageError
+            replaces(path, sealed)
+
+        def unlink(path, *args, **kwargs):
+            if path in paths and path.exists():
+                raise PermissionError
+            unlinks(path, *args, **kwargs)
+
+        def open_(path, *args, **kwargs):
+            if path in paths and not read:
+                raise PermissionError
+            return opens(path, *args, **kwargs)
+
+        held = contextlib.ExitStack()
+        held.enter_context(mock.patch.object(CredentialStore, "_replace", staticmethod(replace_)))
+        held.enter_context(mock.patch.object(Path, "unlink", unlink))
+        held.enter_context(mock.patch.object(Path, "open", open_))
+        return held
+
+    def again(self):
+        """The store as the next start makes it."""
+        return CredentialStore(self.path, self.windows)
+
+    def test_asking_whether_a_key_can_be_saved_never_touches_the_one_there(self):
+        self.assertTrue(self.store.can_save())
+        self.assertEqual(self.names(), [])
+        self.store.save(self.key)
+        before = self.path.read_bytes()
+        self.assertTrue(self.store.can_save())
+        self.path.write_bytes(b"damaged")
+        self.assertTrue(self.store.can_save())
+        self.assertEqual(self.path.read_bytes(), b"damaged")
+        self.path.write_bytes(before)
+        with self.held(KEY, read=False):      # it may be this PC's only key: wait, don't make another account
+            self.assertFalse(self.store.can_save())
+            with self.assertRaises(CredentialBusyError):
+                self.store.load()
+        with mock.patch.object(self.windows, "protect", return_value=b""):
+            self.assertFalse(self.store.can_save())
+        with mock.patch.object(CredentialStore, "_replace", side_effect=CredentialStorageError):   # a full disk
+            self.assertFalse(self.store.can_save())
+        self.assertEqual((self.path.read_bytes(), self.names()), (before, [KEY]))
+
+    def test_a_replaced_key_is_kept_byte_for_byte_also_when_it_does_not_open(self):
+        self.store.save(self.key)
+        before = self.path.read_bytes()
+        self.windows.broken = True
+        self.store.save(self.new, keep=OLD_KEY)
+        self.windows.broken = False
+        self.assertEqual(self.names(), [KEY, "device-v2.old.dpapi"])
+        self.assertEqual((self.path.parent / "device-v2.old.dpapi").read_bytes(), before)
+        self.assertEqual((self.store.load(), self.store.kept(OLD_KEY)), (self.new, self.key))
+        self.assertTrue(self.store.forget(OLD_KEY))
+        self.assertEqual((self.names(), self.store.kept(OLD_KEY)), ([KEY], None))
+
+    def test_a_record_that_says_no_key_is_not_worth_keeping(self):
+        self.store.save(None)
+        self.store.save(self.key, keep=OLD_KEY)
+        self.assertEqual(self.names(), [KEY])
+
+    def test_a_new_key_is_safe_at_once_while_another_program_holds_the_old_ones_file(self):
+        for read in (True, False):
+            with self.subTest(read=read):
+                self.store.save(self.key)
+                before = self.path.read_bytes()
+                with self.held(KEY, read=read):
+                    self.store.save(self.new, keep=OLD_KEY)
+                    self.store.save(replace(self.new, rotation_pending=True))   # saved again meanwhile
+                    self.assertEqual(self.again().load().token, NEW)            # Connect was started again
+                    self.assertEqual((self.path.read_bytes() if read else before), before)
+                self.assertIn(NEXT_FILE, self.names())
+                self.assertEqual(self.again().load().token, NEW)                # it is free: everything in place
+                self.assertEqual(self.names(), [KEY, "device-v2.old.dpapi"])
+                self.assertEqual((self.again().load().token, self.store.kept(OLD_KEY)), (NEW, self.key))
+                self.store.clear(old=True)
+                self.assertEqual((self.names(), self.again().load()), ([KEY], None))
+
+    def test_signing_out_holds_also_while_another_program_holds_the_file(self):
+        self.store.save(self.key)
+        with self.held(KEY, read=False):
+            self.store.clear(old=True)
+            self.assertIsNone(self.again().load())
+        self.assertIsNone(self.again().load())
+        self.assertEqual(self.names(), [KEY])
+        self.assertIsNone(self.store._read(self.path)[0])
+
+    def test_what_can_not_be_removed_says_so_and_nothing_older_comes_back(self):
+        self.store.save(self.key)
+        self.store.save(self.new, keep=OLD_KEY)
+        with self.held("device-v2.old.dpapi"), self.assertRaises(CredentialStorageError):
+            self.store.clear(old=True)
+        self.assertIsNone(self.again().load())
+        self.store.clear(old=True)
+        self.assertEqual(self.names(), [KEY])
+        self.store.save(self.key)
+        with mock.patch.object(CredentialStore, "_replace", side_effect=CredentialStorageError):   # a full disk
+            self.store.clear()
+        self.assertEqual((self.names(), self.again().load()), ([], None))
+
+    def test_the_key_before_a_waiting_one_is_the_one_still_in_its_file(self):
+        self.store.save(self.key)
+        with self.held(KEY):
+            self.store.save(self.new, keep=BEFORE)
+            self.assertEqual(self.store.kept(BEFORE), self.key)
+            self.assertTrue(self.store.forget(BEFORE))      # the new one was used
+            self.assertIsNone(self.store.kept(BEFORE))
+        self.assertEqual(self.again().load(), self.new)
+        self.assertEqual(self.names(), [KEY])
+
+    def test_a_key_put_aside_that_is_held_is_not_the_same_as_none(self):
+        self.store.save(self.key)
+        self.store.save(self.new, keep=BEFORE)
+        with self.held("device-v2.before.dpapi", read=False), self.assertRaises(CredentialBusyError):
+            self.store.kept(BEFORE)
+        self.assertEqual(self.store.kept(BEFORE), self.key)
+
+    def test_a_stop_right_after_the_change_does_not_put_the_new_key_aside(self):
+        self.store.save(self.key)
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError):   # everything but the last step
+            self.store.save(self.new, keep=OLD_KEY)
+        self.assertEqual(self.names(), [KEY, NEXT_FILE, "device-v2.old.dpapi"])
+        self.assertEqual(self.again().load(), self.new)
+        self.assertEqual(self.store.kept(OLD_KEY), self.key)
+        self.assertEqual(self.names(), [KEY, "device-v2.old.dpapi"])
+
+    def test_a_renewed_key_whose_waiting_file_stays_leaves_the_one_before_alone(self):
+        self.store.save(self.key)
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError):
+            self.store.save(self.new, keep=BEFORE)           # a scanner looks at the file that was just made
+            self.assertEqual(self.store.kept(BEFORE), self.key)
+            self.store.save(replace(self.new, rotation_pending=True))
+            self.assertEqual(self.store.kept(BEFORE), self.key)
+        self.assertEqual((self.again().load().token, self.store.kept(BEFORE)), (NEW, self.key))
+
+    def test_a_signed_out_key_is_not_put_aside_by_the_next_sign_in(self):
+        self.store.save(self.key)
+        with self.held(KEY):
+            self.store.clear(old=True)
+        self.store.save(self.new, keep=OLD_KEY)
+        self.assertEqual((self.again().load(), self.names()), (self.new, [KEY]))
+
+    def test_a_waiting_key_that_does_not_open_is_never_lost(self):
+        waiting = self.path.parent / NEXT_FILE
+        with self.subTest("it is the only one"):
+            waiting.write_bytes(b"only one")
+            with self.assertRaises(CredentialStorageError):
+                self.store.load()
+            self.store.save(self.new, keep=OLD_KEY)
+            self.assertEqual((self.path.parent / "device-v2.old.dpapi").read_bytes(), b"only one")
+            self.assertEqual((self.again().load(), self.names()), (self.new, [KEY, "device-v2.old.dpapi"]))
+        with self.subTest("beside one that opens"):
+            waiting.write_bytes(b"damaged")
+            self.assertEqual(self.again().load(), self.new)
+            self.store.save(self.key, keep=OLD_KEY)
+            self.assertEqual((self.path.parent / "device-v2.old.dpapi").read_bytes(), b"damaged")
+            self.assertEqual((self.again().load(), self.store.kept(BEFORE)), (self.key, self.new))
+
+
 @unittest.skipUnless(os.name == "nt", "Windows DPAPI required")
 class WindowsCredentialTests(unittest.TestCase):
+    def test_a_file_another_program_holds_costs_no_key(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        path = folder / KEY
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        key = Credential(ID, OLD, stamp(TIME + 90 * 86400), SCOPES, "0.2.0")
+        new = replace(key, token=NEW)
+        for share, readable in ((0, False), (1, True)):       # nothing shared, then only reading
+            with self.subTest(share=share):
+                store = CredentialStore(path)
+                store.save(key)
+                before = path.read_bytes()
+                held = kernel.CreateFileW(str(path), 0x80000000, share, None, 3, 0, None)
+                self.assertNotEqual(held, ctypes.c_void_p(-1).value)
+                try:
+                    self.assertEqual(store.can_save(), readable)
+                    if readable:
+                        self.assertEqual(store.load(), key)
+                    else:
+                        with self.assertRaises(CredentialBusyError):
+                            store.load()
+                    store.save(new, keep=OLD_KEY)
+                    self.assertEqual(CredentialStore(path).load(), new)
+                finally:
+                    kernel.CloseHandle(ctypes.c_void_p(held))
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual((CredentialStore(path).load(), store.kept(OLD_KEY)), (new, key))
+                self.assertEqual(sorted(item.name for item in folder.iterdir()), [KEY, "device-v2.old.dpapi"])
+                store.clear(old=True)
+                self.assertEqual([item.name for item in folder.iterdir()], [KEY])
+
     def test_dpapi_round_trip_replace_and_reject_plaintext(self):
         folder = self.enterContext(TemporaryDirectory())
         path = Path(folder) / "device-v2.dpapi"

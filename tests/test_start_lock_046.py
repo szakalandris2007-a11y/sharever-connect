@@ -3,6 +3,7 @@ and a 2.10 site's "another PC is starting it" refusal shows the same."""
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -76,15 +77,16 @@ class ListTests(unittest.TestCase):
             available = parity = True
 
             def call(self, path, body, callback, action):
-                callback({"worlds": test.replies.pop(0)}, None, None)
+                callback({"snapshots": []} if path == "worlds/snapshots" else {"worlds": test.replies.pop(0)}, None, None)
                 return True
 
-            def request_world_code(self, world_id, action, callback):
-                callback(None, "This world is starting or stopping right now. Try again in a moment.",
-                         "starting_elsewhere")
-                return True
+        def start_here(world_id, callback, **_how):
+            callback(None, "This world is starting or stopping right now. Try again in a moment.", "starting_elsewhere")
+            return True
 
-        self.ctx = SimpleNamespace(social=Social(), hosting=None, preparation=None, crew=None,
+        self.ctx = SimpleNamespace(social=Social(), hosting=None, preparation=None,
+                                   crew=SimpleNamespace(available=True, starting=None, start_here=start_here,
+                                                        copy_for=lambda world_id: {"sha256": "a" * 64}),
                                    device=SimpleNamespace(command_identity=ME),
                                    toast=lambda *args: self.toasts.append(args))
         self.web = WebWorlds(self.ctx, self.host)
@@ -94,7 +96,7 @@ class ListTests(unittest.TestCase):
                                     step="world.start")])
         self.web.load()
         action = self.web.play_button(self.web.worlds[0])
-        self.assertEqual(action.text(), "Start")
+        self.assertEqual(action.text(), "Starting…")
         self.assertFalse(action.isEnabled())
         self.assertIn("Anna is starting it", action.toolTip())
 
@@ -110,7 +112,8 @@ class ListTests(unittest.TestCase):
         self.replies.append([listed()])
         self.web.load()
         self.replies.append([listed()])    # the 2.10 list, loaded again after the refusal, still says stopped
-        self.web.start(self.web.worlds[0])
+        with patch("sharever_connect.views.web_worlds.host_blocked_reason", return_value=""):   # this PC can host
+            self.web.start(self.web.worlds[0])
         self.assertEqual(self.web.blocked["title"], "Anna’s PC is starting Crew Island")   # one card, no toast
         self.assertEqual(self.toasts, [])
         world = self.web.worlds[0]

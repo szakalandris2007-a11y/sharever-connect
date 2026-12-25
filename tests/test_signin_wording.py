@@ -30,7 +30,7 @@ class SignInWordingTests(unittest.TestCase):
 
     def test_the_check_catches_the_old_wording(self):
         for text in ("Link this PC to your Sharever account.", "Press Link this PC again in Settings.",
-                     "This PC’s link to sharever.app ran out.", "Not linked", "Link it again in Settings."):
+                     "This PC’s link to Sharever ran out.", "Not linked", "Link it again in Settings."):
             self.assertTrue(OLD.search(text), text)
         for text in ("Sign in again.", "Link opened", "Copy link", "Send a new link"):
             self.assertFalse(OLD.search(text), text)

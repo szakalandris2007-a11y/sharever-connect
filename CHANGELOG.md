@@ -1,5 +1,179 @@
 # Changelog
 
+## 0.5.6
+
+The first public version after 0.5.2: everything under 0.5.3 to 0.5.5 below is in it too.
+
+- **A new, calmer look.** Fewer words and more pictures on Home, Worlds, a world's page, Mods, Friends, Settings and
+  Help. Pages stay where they are while they update, and nothing jumps when you press something.
+- **A name is all it takes.** New players pick one name and play: no e-mail and no password. This PC keeps the key. A
+  backup e-mail in Settings opens the account when the PC is gone; without one, nobody can open it again. Let another PC
+  in with the code it shows. Accounts with Google work as before.
+- **Start and join**: one press starts your world and takes you in as soon as it can be joined. "Start without joining"
+  is in the menu beside it. A world always starts on the PC you sit at, with its newest save; a friend's start shows on
+  your world card, and Join opens when it is ready. While you are in a world, the button is Leave.
+- **Windows' firewall question** comes right when you press Start, and Connect says what to answer. A start that fails
+  no longer keeps the crew's other PCs from starting the world.
+- **Simple settings.** Experience, taming, harvesting, breeding, levels and comforts in plain words, with what each value
+  means in the game. "All" has every ARK setting, "Changed" only what you changed.
+- "Highest character level" and "Extra levels for tames" are two plain numbers now. Levels you set with lines of your own
+  stay as they are until you change the number.
+- **My game**, in Settings: your own ARK without respawn skins, camera shake or menu fades, and more. ARK must be closed,
+  and Connect keeps your first file, so "Back to my old settings" always works.
+- **New world on one page**, with Create world always in sight.
+- **Mods as picture cards**: size, likes, who made it and whether it works, with no walls of text. Each of your lists has
+  its own page, and the same chooser adds a mod or a list everywhere.
+- **World cards of one size**, with the newest save, the mods and who plays on the picture. Who plays comes from ARK
+  itself, and a friend shows as playing only while their ARK is really in the world.
+- **Friends and crews as cards**, with who plays where and Join right on them. Support, What's coming, the tour, the bell
+  and Recently deleted have pictures too, and a friend who only holds a connection shows as Connected, not Playing.
+- **A picture of your own for each mod list.** Pick a photo; friends who see the list see it too.
+- **The server password** has its place on a world's Settings tab, beside how many can play at once.
+- **Saves**: the newest save another PC sent stands at the top from the moment it arrives.
+- **Creatures as cards**: one for each animal, with a drawing of its own and all its kinds under it, by mod. You find it
+  on the world's Overview too.
+- **Creatures: how common.** A slider for each creature that ARK can make rarer or more common, and how many of each kind
+  live in the world by name. Creatures that a second mod would swap in, but never can, are no longer listed as living
+  here.
+- **Search in one window (Ctrl+K or Ctrl+F)** for pages, worlds, settings, a world's ARK settings, friends, mods and Help.
+- **F8** opens Report a problem from anywhere, with a picture of Connect's window. You see it before you send it, and
+  passwords, codes and addresses are covered.
+- **One press, then Undo** for removing a friend, leaving a crew or a world, and more. Connect still asks first when a
+  world's newest save could be lost. A world deleted from your account can come back for 7 days.
+- **Friends, invites, crews and worlds update at once** instead of at the next check.
+- **Joining with mods.** Connect compares your mods with the ones the running world really uses, right when you press
+  Join. What surely doesn't match is named, with the one button that helps. A damaged copy of a mod can be repaired.
+- **Server storage**, in Settings: open the folder, move everything to another drive, or delete the server files. A move
+  copies first, checks every save in the copy, and only then deletes the old folder. Deleting keeps your worlds and saves.
+- "Copy from a world" on a world's Mods tab adds the mods and mod settings it lacks.
+- Error messages carry the button that helps. Esc goes one step back everywhere, F11 opens and leaves the full screen,
+  and the mouse's side buttons, Alt+Left and Alt+Right go back and forward.
+- Uninstalling Connect in Windows' settings keeps this PC's key, so a new install is signed in again. Remove Connect, in
+  Settings, takes it too, and says first what that means.
+- Fixed: a world removed from the PC that hosted it can be started there again, from its kept save or the crew's newest
+  one, and never begins empty over a save that another PC has.
+- Fixed: a rare crash when Connect closes while it still reads something.
+- Fixed: Creatures no longer holds the window for a moment when it opens.
+- Fixed: the first press on Save diagnostics could hold the window for many seconds.
+- Fixed: ARK's settings file with letters like "á" in it is read and kept as it is.
+
+## 0.5.5
+
+- **Choose which creatures live in your world**, on its Mods tab. Creatures shows the ones that can live on the world's
+  map, as the files of ARK and of its mods say, with how many there were at the last save. ARK's own and the ones from
+  mods each have their own switch, and so does every kind inside a species.
+- "All" adds the creatures of other maps. Bosses that don't live in the wild, and creatures made for missions or events,
+  aren't listed.
+- Each kind can deal more or less damage, and you choose whether it can be tamed.
+- Your choices take effect at the world's next start. Creatures already there stay until they are respawned: tick
+  "Respawn wild creatures at the next start". Tamed creatures are never touched.
+- Some mods place a creature by themselves. Connect says so, because it may still appear when it is off.
+- Other creatures can take the place of a kind you switch off. For a less crowded world, lower "Number of wild
+  creatures".
+- Everyone who hosts the world needs 0.5.5. Joining it works with older versions too.
+- A save made right after the wild creatures were wiped is no longer taken for a damaged one.
+- Before you join, Connect names the mods your ARK still lacks. Closing that question no longer joins.
+- **A world file goes in with one step.** "Use in a world" now sets the world's settings too, with its mods, creatures
+  and levels, and shows the old and new value of each first ("Harvest amount: 8 → 15"). Before, a value typed on the
+  world's Settings tab won over the file's. What the file doesn't name stays as it is.
+- If the world changed while you were looking, "Use in a world" keeps your choices and shows what changes now.
+- When a file changes which wild creatures come, "Use in a world" says that the ones there now stay until they are
+  respawned. For your world hosted on this PC, a tick has them respawn once at the next start.
+- **Save changes stays in sight** while a world has unsaved changes, and Connect asks before they are lost: when you
+  leave its page, start it, quit or update. A running world says so while saved changes wait for Save and stop, then
+  Start.
+- Settings show ARK's own default where it isn't 1, such as 0.2 for the health a tamed creature gets per level. What
+  you saved stays as it is.
+- A profile that doesn't name PvE or Family Sharing says so, with what a new world gets, instead of showing them off.
+- "Played before" on the People tab also names the players found in the world's saves on this PC.
+- Mods go by their Workshop name in backups and on Live, and the mods of a backup stay closed until you open them.
+- When ARK isn't found on this PC, the mod list says that.
+- Search (Ctrl+K) also finds creatures, respawn, memory, admins and your own mod lists.
+
+## 0.5.4
+
+- **Delete a world in one go.** One window asks: everywhere, or only from this PC. Nothing on this PC is removed unless
+  the world is gone from your account, and a backup is kept.
+- **Paste settings lines into a world**, on its Mods tab. You see what is new and what changes, for each mod, before you
+  save. Undo takes it back. The world's mod list stays as it is.
+- **Pause a server's mod download** and continue it later, on the world and on the Mods page. Starting another world
+  pauses it too, and nothing you downloaded is lost.
+- **Respawn the wild creatures by itself**, every 6, 12 or 24 hours the world runs, or once after the next start. It is
+  on the world's Settings tab. Players get a warning in the game first, Connect saves the world before it, and Live has
+  "Skip this one" and "1 hour later". Tamed creatures stay.
+- **Free up memory**, on Live and before a start with little free memory: see which open programs use the most, and close
+  the ones you tick. They close the same way as with the X in the corner, so a program can still ask to save.
+- Before a start, Connect compares the free memory with what this world used on this PC before.
+- Help explains all of this, and how to paste settings lines.
+- A friend shows as playing only in a world that really runs.
+- A world renamed while it runs: Join tells you the name ARK shows now.
+- "Stop when nobody's playing" waits while ARK is open on this PC or a friend is joining: a game that loads many mods no
+  longer runs out of time. "Then shut down this PC" never happens while ARK is open or another program is full
+  screen, where nobody would see the warning. It no longer closes programs by force: one with unsaved work can ask, and
+  then the PC stays on. The countdown window always closes.
+
+## 0.5.3
+
+A big step for everyone who runs worlds with friends.
+
+### New
+- **You're an admin in ARK in the worlds you make**, and on a world's People tab you can make other players admins too,
+  for each world on its own. A friend's Connect tells the world their Steam account by itself once they have joined.
+- **Commands from Live.** Send your running world a command, for example to clear wild creatures.
+- **All mods with one press.** Get every mod of a world or list through its Steam collection.
+- **Leave a world or a crew with one press.** With the newest save on your PC, Connect offers to send it first or to
+  keep a copy. You can always leave without. Leave crew is in a crew world's menu too.
+- **Delete a crew you own**, in Friends > Crews. Its worlds and saves stay with whoever made them. Connect names a newest
+  save that only a member's PC has, and gets it first if you like.
+- **A warning before you delete a world** when only your PC has the newest save.
+- **Refresh in the top bar** reads worlds, friends and lists again.
+- **Pick the folder** for ARK's server files when you download them.
+- **Start from an older save** when the newest one can't be found any more.
+- **Easy settings for more mods.** Ark Eternal, Primal Fear, Super Structures, Dino Storage v2 and others have
+  switches and sliders, each with a plain explanation. What you don't touch stays the mod's own default.
+- **Check server files** in Settings finds and repairs damaged ARK server files.
+- **Full screen with F11**, and a few more shortcuts: F5 refreshes, Ctrl+F searches the page. Help lists them.
+
+### Better
+- **One list for people.** A world's People tab shows everyone in one place, with two switches: who manages the world
+  (starts and stops it, kicks and bans) and who is an admin in ARK. It says when a change starts to work. The old role
+  "Admin" is called Manager now.
+- **The Modpack Builder keeps your mods.** It shows what each answer added and removed, with Undo, and puts back what you
+  never asked to remove. Its rows open for the details, its questions follow what you talk about, and it fits small
+  windows.
+- **Start says which PC it uses.** When another PC would run the world, the button names it, and "Start here" beside it
+  brings the newest save to your PC and starts the world there, also while Connect is open on the other PC.
+- **Every world has its own settings, bans and admins.** Worlds on one PC never mix. Your settings from before the
+  update stay, and a copy is kept.
+- **Joining** tells you why it didn't work, and says you're in only once you play.
+- **Downloads** show the time left and use mods that are already on your PC.
+- **Every search box** finds what you mean.
+- **Mod Doctor's fixes do what they say.** It puts your mods in exactly the order it shows, checks again by itself, and
+  tells you if something is still wrong.
+- **Mods show their Steam pictures** in a world's list, in New world and in the search.
+- **Saving while a world starts** asks first, because sharever.app then stops that start. If a change from somewhere
+  else ended a start, Connect says so. A start that would stop another world's mod download asks first too.
+- **Worlds are easier to read.** Each card is as tall as its words, a menu entry that is off says why, and a start you
+  cancel says just that.
+
+### Fixed
+- **Using a settings file in a world no longer removes the world's mods.** When a list or profile would take mods
+  out of a world, Connect names them first, and keeping them is the recommended choice. Lines a profile put into a
+  world's Game.ini can be taken out again.
+- The Worlds page no longer turns black or far too tall.
+- A world you delete for everyone, or a mod list you delete, is gone from every page at once, and your own lists no longer show under other players'.
+- A world's Mods card lists only that world's mods.
+- Pages and texts fit small windows, and "&" in a name shows as it is.
+- Changes you make to a mod list while it saves are kept.
+- Mod pictures open sharp at once, and the arrow keys step through them.
+- A map's picture no longer blinks when a window or a fold changes its size.
+- Sliders show a setting's real value after an import.
+- A slow firewall check no longer stops a running world.
+- A renamed world shows its new name everywhere at once, and in ARK from its next start.
+- After creating a world you can create the next one right away.
+- The sign-in page fits small laptop screens.
+- When the ARK server download stops, Connect says why.
+
 ## 0.5.2
 
 - **Join works while ARK is already open.** Before, Join was off until you closed ARK, and looking for the world in ARK

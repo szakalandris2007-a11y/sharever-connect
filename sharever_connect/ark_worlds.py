@@ -48,13 +48,43 @@ def valid_session_name(name):
                                          for character in name))
 
 
+# ARK's list takes ASCII only. Letters that aren't a Latin letter with a mark are written out here.
+_LETTERS = {"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i",
+            "’": "'", "‘": "'", "′": "'", "–": "-", "—": "-", "‑": "-", "−": "-", "ъ": "", "ь": ""}
+_LETTERS.update(zip("абвгдеёжзийклмнопрстуфхцчшщыэюяіїєґўјљњћџ",
+                    "a b v g d e yo zh z i y k l m n o p r s t u f kh ts ch sh shch y e yu ya i yi ye g u j lj nj c "
+                    "dz".split(), strict=True))
+_LETTERS.update(zip("αβγδεζηθικλμνξοπρσςτυφχψω",
+                    "a v g d e z i th i k l m n x o p r s s t y f ch ps o".split(), strict=True))
+
+
+def _spelled(text):
+    """``text`` with what ``_LETTERS`` knows written in Latin letters."""
+    out = []
+    for character in text:
+        small = character.lower()
+        found = _LETTERS.get(small)
+        if found is None:   # a letter with a mark: the letter under it ("й" is its own letter)
+            base = "".join(c for c in unicodedata.normalize("NFKD", character) if not unicodedata.combining(c))
+            found = "".join(_LETTERS.get(c.lower(), c) if c == c.lower() else _LETTERS.get(c.lower(), c).capitalize()
+                            for c in base)
+        elif character != small:
+            found = found.capitalize()
+        out.append(found)
+    return "".join(out)
+
+
 def session_name(title, key):
-    """The world's name in ARK's server list: its title in plain printable ASCII, else a stable key-based name."""
-    plain = unicodedata.normalize("NFKD", title if isinstance(title, str) else "")
-    plain = "".join(character for character in plain if not unicodedata.combining(character))
-    plain = "".join(character if " " <= character <= "~" and character not in _SESSION_UNSAFE else " "
-                    for character in plain)
-    name = " ".join(plain.split())[:SESSION_NAME_LIMIT].strip()
+    """The world's name in ARK's server list, which takes plain ASCII only: its title without marks and with Greek
+    and Cyrillic letters written in Latin ones. A title in other letters gets a stable name from its key, never the
+    few characters that would be left of it."""
+    spelled = _spelled(unicodedata.normalize("NFC", title) if isinstance(title, str) else "")
+    kept = "".join(character if " " <= character <= "~" and character not in _SESSION_UNSAFE else " "
+                   for character in spelled)
+    lost = sum(character.isalpha() for character in spelled if character > "~")
+    name = " ".join(kept.split())[:SESSION_NAME_LIMIT].strip()
+    if lost and sum(character.isalpha() for character in name) < 3:
+        name = ""
     return name if valid_session_name(name) else "Sharever-" + key[:12]
 
 
@@ -68,7 +98,7 @@ class World:
     allow_steam_family_sharing: bool = False
     studio: bool = False
     managed_epoch: int | None = None
-    # Persisted on first start so friends see the same name in ARK's list every time.
+    # The name ARK lists it under: from its title at the last start (session_name), so a rename counts from the next one.
     session_name: str | None = None
 
     @property
@@ -132,6 +162,14 @@ def write_record(path, data):
             staged.unlink(missing_ok=True)
 
 
+# Where server files that are here already are checked and updated: every message that needs it names this place,
+# and a failed start that shows one has a button that opens it (views.worlds).
+CHECK_TITLE = "Check server files"
+CHECK_PLACE = f"Settings → More settings → {CHECK_TITLE}"
+FILES_CHANGED = f"The ARK server files changed since Connect checked them. Go to {CHECK_PLACE}, then start the world again."
+MAP_MISSING = f"The files for this map are missing from the ARK server. Go to {CHECK_PLACE}, then start the world again."
+
+
 def map_available(server, map_name):
     return map_name in MAPS and (server / "ShooterGame/Content" / MAPS[map_name][1]).is_file()
 
@@ -144,7 +182,7 @@ def _receipt(root):
             or not isinstance(receipt.get("depotManifest"), str) or not receipt["depotManifest"].isdigit()
             or not isinstance(receipt.get("executableSha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", receipt["executableSha256"])):
-        raise PrepareError("Download the ARK server files first: press Get this PC ready on Home.")
+        raise PrepareError("Download the ARK server files first: press Get this PC ready on Worlds.")
     return SteamBuild(receipt["buildId"], receipt["depotManifest"], 0, 0), receipt["executableSha256"]
 
 
@@ -174,8 +212,8 @@ def build_note(root, *, manual=()):
     builds = sorted({game.build for game in clients if game.build})
     if not builds or server in builds:
         return ""
-    return (f"Your ARK game (Steam build {', '.join(builds)}) and this server (build {server}) differ. "
-            "If ARK won’t join, update ARK in Steam, then press Get this PC ready on Home again.")
+    return (f"Your ARK (Steam build {', '.join(builds)}) and this server (build {server}) differ. If ARK won’t join, "
+            f"update it in Steam. If that doesn’t help, stop the world and go to {CHECK_PLACE}.")
 
 
 def long_path(path):
@@ -208,19 +246,21 @@ def check_install(root, map_name, *, manual=()):
     if not same_folder(root.resolve(), long_path(root)):
         raise PrepareError("Choose the direct path of the Sharever-managed installation before starting.")
     if not managed_marker_matches(root):
-        raise PrepareError("Download the ARK server files first: press Get this PC ready on Home.")
+        raise PrepareError("Download the ARK server files first: press Get this PC ready on Worlds.")
     receipt_build, expected_image = _receipt(root)
     server = root / "server"
     # The install must still be exactly what preparation verified: a complete
     # public-branch Steam install of the receipt's build, depot manifest and executable.
-    executable = verified_executable(server, receipt_build)
+    try:
+        executable = verified_executable(server, receipt_build)
+    except PrepareError as error:   # Steam or someone else changed them after the check
+        raise PrepareError(FILES_CHANGED) from error
     with executable.open("rb") as data:
         digest = hashlib.file_digest(data, "sha256").hexdigest()
     if digest != expected_image:
-        raise PrepareError("The ARK server files changed since Connect checked them. Press Get this PC ready on "
-                           "Home again, then start the world.")
+        raise PrepareError(FILES_CHANGED)
     if not map_available(server, map_name):
-        raise PrepareError("Steam didn’t download the files for this map. Press Get this PC ready on Home again.")
+        raise PrepareError(MAP_MISSING)
     return executable
 
 
@@ -232,7 +272,7 @@ def own_world_directory(world, *, allow_create):
     if read_record(marker) == expected:
         return
     if marker.exists() or not allow_create or (directory.exists() and any(directory.iterdir())):
-        raise PrepareError("The world folder could not be verified. Its files need to be reviewed before starting.")
+        raise PrepareError("Connect couldn’t check the world’s folder, so it didn’t start the world.")
     directory.mkdir(parents=True, exist_ok=True)
     write_record(marker, expected)
 
@@ -256,7 +296,7 @@ def save_stamp(world):
 def check_disk(world, stamp):
     required = max(512 * 1024**2, sum(item[1] for item in stamp) * 3)
     if shutil.disk_usage(world.directory).free < required:
-        raise PrepareError("Free some storage on the server drive before saving or starting this world.")
+        raise PrepareError("Not enough free space on the server drive. Free some up, then try again.")
 
 
 def current_map_file(world, stamp):

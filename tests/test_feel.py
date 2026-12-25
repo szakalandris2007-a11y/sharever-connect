@@ -21,6 +21,23 @@ class FeelTests(test_shell_motion.ShellMotionTests):
     locals().update({n: None for n in dir(test_shell_motion.ShellMotionTests) if n.startswith("test_")})
 
     # Page change -------------------------------------------------------------------------------
+    def test_a_page_change_whose_clock_stands_still_ends_by_itself(self):
+        """The black page (23 Dec): the column must show the page even if nothing ever moves the fade on."""
+        backdrop = QWidget()
+        stack = QWidget(backdrop)
+        fade = theme.ColumnFade(backdrop, stack)
+        fade.show()
+        fade.tween.active, fade.phase = True, "hold"
+        fade.rescue.start(1)
+        end = time.monotonic() + 2
+        while fade.running and time.monotonic() < end:
+            QApplication.processEvents()
+        self.assertFalse(fade.running)
+        self.assertTrue(fade.isHidden())
+        self.assertFalse(fade.rescue.isActive())
+        self.assertGreater(theme.COLUMN_RESCUE_MS, 3 * theme.COLUMN_IN_MS)   # never cuts a normal change short
+        backdrop.deleteLater()
+
     def test_the_page_change_is_mossorts_fade_in(self):
         """build11 feedback: the page change felt jumpy; Mossort's is right. Its EnterPage: the old page goes at
         once, the new one fades in over 220 ms and settles 6 px up, on the ease (0.25, 0.1, 0.25, 1)."""
@@ -214,7 +231,7 @@ class FeelTests(test_shell_motion.ShellMotionTests):
         panel.field.setText("settings")
         self.pump(2)
         self.assertTrue(panel.results)
-        self.assertFalse(any(result.isChecked() for result in panel.results), "nothing pre-selected")
+        self.assertEqual([result.isChecked() for result in panel.results].index(True), 0, "Enter opens the lit one")
         with patch.object(panel, "choose") as choose:
             from PySide6.QtGui import QKeyEvent
             panel.eventFilter(panel.field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
@@ -414,7 +431,7 @@ class FeelTests(test_shell_motion.ShellMotionTests):
             install.assert_not_called()
 
     def test_a_failed_check_names_its_code_and_tries_again(self):
-        window, card_ = self.card_in({"checked": "failed", "check_problem": "no connection to sharever.app"})
+        window, card_ = self.card_in({"checked": "failed", "check_problem": "no connection to Sharever"})
         seen = self.shown(card_)
         self.assertEqual(seen["title"], "Couldn’t check for updates")
         self.assertEqual(seen["detail"], "Connect can’t reach the update server. Check your internet connection "

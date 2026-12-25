@@ -146,12 +146,13 @@ class CountdownTests(Base):
         self.assertFalse(ui.countdown.isVisible())
         self.assertEqual(engine.cancels, 0)
 
-    def test_a_refused_cancel_stays_open_and_says_what_to_do(self):
+    def test_the_window_closes_even_when_the_cancel_breaks(self):
         engine, adapter, ui = self.make(Engine(cancel_ok=False))
-        engine.shutdown_pending.emit(60)
-        ui.countdown.confirm_button.click()
-        self.assertTrue(ui.countdown.isVisible())
-        self.assertIn("Start → Power", ui.countdown.note.text())
+        for close in ("button", "esc"):
+            with self.subTest(close):
+                engine.shutdown_pending.emit(60)
+                ui.countdown.confirm_button.click() if close == "button" else ui.countdown.reject()
+                self.assertFalse(ui.countdown.isVisible())
 
     def test_countdown_stops_at_zero(self):
         adapter = ShutdownAdapter(Engine())

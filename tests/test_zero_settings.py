@@ -13,8 +13,9 @@ from sharever_connect.setting_ranges import value_hint
 from sharever_connect.social import SocialClient, SocialError
 from sharever_connect.social_qt import PARITY_ERRORS, call_code, message
 from sharever_connect.views import world_settings
+from sharever_connect.views.settings_board import SettingsEditor
 from sharever_connect.views.settings_editor import (CANT_EMPTY, ENGRAM_CATEGORY, NEEDS_UPDATE, REMOVED, EngramRow,
-                                                    NumberBox, SettingEditRow, SettingsEditor, grey_words_fit,
+                                                    NumberBox, SettingEditRow, grey_words_fit,
                                                     start_value)
 from sharever_connect.views.world_settings import NO_LINES_YET, WorldSettingsTab
 from tests.fake_parity_server import FakeParityServer
@@ -61,7 +62,7 @@ class UnsetNumberTests(Qt):
             self.assertIsInstance(row.box, NumberBox)
             self.assertEqual(row.box.text(), "", "never a 0")
             self.assertEqual(row.box.placeholderText(), "No cap · game default")
-            self.assertEqual(row.note.text(), "Empty: no cap (game default)")
+            self.assertIn("Empty: no cap (game default)", row.why.tip_text)
             self.assertTrue(row.mark.isHidden() and row.hint.isHidden() and row.problem.isHidden())
         self.assertEqual(seen, [])
         self.assertEqual(editor.edits, {})
@@ -82,11 +83,11 @@ class UnsetNumberTests(Qt):
         row, _seen = self.row("TheMaxStructuresInRange")
         self.assertEqual(row.box.placeholderText(), "Game default: 10500")
         row, _seen = self.row("MaxHexagonsPerCharacter")
-        self.assertEqual(row.box.placeholderText(), "Game default", "too long for the field: the line under it says")
-        self.assertIn("2,000,000,000", row.default_line.text())   # 0.5.1: a readable number
+        self.assertEqual(row.box.placeholderText(), "Game default", 'too long for the field: the "?" says')
+        self.assertIn("2,000,000,000", row.why.tip_text)   # 0.5.1: a readable number
         row, _seen = self.row("MaxAlliancesPerTribe")
-        self.assertEqual((row.box.placeholderText(), row.note.text()),
-                         ("Game default", "Empty: not set (game default)"))
+        self.assertEqual(row.box.placeholderText(), "Game default")
+        self.assertIn("Empty: not set (game default)", row.why.tip_text)
 
     def test_a_value_the_world_holds_shows_as_it_is(self):
         row, _seen = self.row("MaxPersonalTamedDinos", {"MaxPersonalTamedDinos": 0})
@@ -163,7 +164,7 @@ class HintTests(Qt):
         "MaxPersonalTamedDinos": (0, "No limit"),
         "MaxNumberOfPlayersInTribe": (0, "No limit"),
         "PlayerBaseStatMultipliers[0]": (0, "The game uses 1×. Use 0.01 to nearly turn off"),
-        "PlayerBaseStatMultipliers[11]": (0, "The game uses 1×. Use 0.01 to nearly turn off"),
+        "PlayerBaseStatMultipliers[11]": (2, "The game doesn’t change this one"),
         "PerLevelStatsMultiplier_Player[7]": (0, "The game uses 1×. Use 0.01 to nearly turn off"),
         "PerLevelStatsMultiplier_DinoTamed[0]": (0, "The game uses 1×. Use 0.01 to nearly turn off"),
         "PerLevelStatsMultiplier_DinoWild[8]": (0, "The game uses 1×. Use 0.01 to nearly turn off"),
@@ -402,7 +403,7 @@ class EngramTests(Qt):
         lines = []
         editor.engram_changed.connect(lines.append)
         editor.open_category(ENGRAM_CATEGORY)
-        self.assertIs(editor.list_layout.itemAt(editor.list_layout.count() - 1).widget(), editor.engram_row)
+        self.assertTrue(editor.engram_row.isVisibleTo(editor))
         self.assertNotIn(ENGRAM_KEY, editor.rows)
         row = editor.engram_row
         row.choices[EngramRow.SAME].click()
@@ -417,9 +418,9 @@ class EngramTests(Qt):
         self.assertNotIn("iniOverrides", body)
         self.assertNotIn("gameIniOverrides", request_body(Draft(name="Rex", other=other_with_engram(draft.other, []))))
         editor.search.setText("engram points per level")
-        editor.show_list()
+        editor.show_search()
         self.assertTrue(editor.engram_row.isVisibleTo(editor) or not editor.isVisible())
-        self.assertIs(editor.list_layout.itemAt(editor.list_layout.count() - 1).widget(), editor.engram_row)
+        self.assertTrue(editor.engram_row.isVisibleTo(editor))
 
 
 class RemoveSavedSettingTests(Qt):

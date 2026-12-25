@@ -1,4 +1,5 @@
 """Round 2 looks: the colours, the filled icon set, the emblems in the deeper reds and the app icon."""
+from dataclasses import replace
 import json
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "sharever_connect" / "assets"
@@ -117,22 +118,21 @@ class TopSearchTests(__import__("tests.test_shell_motion", fromlist=["x"]).Shell
         field.setText("update")
         self.pump(2)
         self.assertTrue(drop.isVisible())
-        self.assertEqual(drop.width(), 420)
-        self.assertGreater(drop.y(), field.mapTo(drop.parentWidget(), field.rect().bottomLeft()).y(), "under it")
-        right = field.mapTo(drop.parentWidget(), field.rect().topRight()).x()
-        self.assertLessEqual(abs(drop.geometry().right() - right), 2, "lined up with the field's right edge")
+        self.assertEqual(drop.width(), 640)
+        host = drop.parentWidget()
+        self.assertLessEqual(abs(drop.geometry().center().x() - host.rect().center().x()), 1, "in the middle (0.5.6)")
+        self.assertEqual(drop.shade.geometry(), host.rect(), "over the darkened window")
         groups = [w.text() for w in drop.list.findChildren(QLabel) if w.objectName() == "searchGroup"]
-        self.assertEqual(groups[0], "HELP")
-        self.assertTrue(set(groups) <= {"HELP", "WORLDS", "SETTINGS"})
-        tags = {r.tag_text for r in drop.results}
-        self.assertTrue(tags <= {"Guide", "Answer", "World", "Setting"})
-        self.assertIn("Guide", tags)
-        self.assertEqual(drop.report_row.title_text, "Can’t find it? Report a problem")
-        drop.report_row.click()
+        self.assertEqual(groups[0], "Help")
+        self.assertEqual(drop.results[0].title_text, "Check for updates")
+        field.setText("report a problem")
+        self.pump(2)
+        self.assertEqual((drop.results[0].title_text, drop.results[0].kind), ("Report a problem", "Do"))
+        drop.results[0].click()
         self.pump(2)
         report.assert_called_once()
         self.assertFalse(drop.isVisible())
-        self.assertEqual(field.text(), "", "a chosen result clears the field")
+        self.assertEqual((field.text(), drop.typed.text()), ("", ""), "a chosen result clears the field")
         # Esc closes it; so does a click outside.
         field.setText("settings")
         self.assertTrue(drop.isVisible())
@@ -164,70 +164,73 @@ class SettingsGroupTests(TopSearchTests):
         _, page = self.settings()
         for group in page.cards:
             self.assertIsInstance(group, FoldCard)
-            self.assertEqual(group.tile.width(), 36)
-            self.assertTrue(group.title.text() and group.summary.text())
-            self.assertEqual(group.chevron.size().width(), 18)
             self.assertTrue(group.rows, f"{group.title.text()} holds rows")
+            if page.places[group.title.text()] != "more":
+                self.assertTrue(group.header.isHidden(), "an open card: its name is above it")
+                continue
+            self.assertEqual(group.tile.width(), 36)
+            self.assertTrue(group.title.text())
+            self.assertEqual(group.chevron.size().width(), 18)
             self.assertFalse(group.expanded)
             self.assertFalse(group.body.isVisible(), "closed: nothing inside shows")
 
     def test_a_summary_follows_its_settings(self):
         _, page = self.settings()
-        group = page.groups["Notifications"]
-        self.assertTrue(group.summary.text().startswith("On"))
-        page.notifications.setChecked(False)
-        self.assertEqual(group.summary.text(), "Off")
-        page.notifications.setChecked(True)
-        self.assertTrue(group.summary.text().startswith("On"))
+        group = page.groups["Other switches"]
+        page.holiday.setChecked(True)
+        self.assertEqual(group.summary.text(), "On: holiday messages")
+        page.holiday.setChecked(False)
+        self.assertNotIn("holiday", group.summary.text())
+        page.holiday.setChecked(True)
 
-    def test_check_for_updates_sits_on_the_header_and_never_folds_it(self):
+    def test_check_for_updates_is_on_the_first_page(self):
         window, page = self.settings()
-        group = page.groups["App and updates"]
-        page.open_section("general", open_groups=False)   # build13 plan: the General page
-        self.pump(2)
-        self.assertTrue(group.extra.isAncestorOf(page.check_button))
         self.assertTrue(page.check_button.isVisible())
         with patch.object(type(window), "check_updates") as opened:
             page.check_button.click()
             opened.assert_called_once()
-        self.assertFalse(group.expanded)
 
     def test_a_header_click_opens_the_group_and_search_reaches_closed_ones(self):
         from sharever_connect import overlays
         window, page = self.settings()
-        group = page.groups["Network"]   # Steam Family Sharing is about who can join (build13 plan: Network)
+        page.open_section("more")
+        group = page.groups["ARK and server files"]
         group.header.clicked.emit()
         self.assertTrue(group.expanded)
         group.set_expanded(False, animate=False)
-        self.assertIn("Steam Family Sharing", [r[1] for r in overlays.find(window, "family") if r[3] == "Setting"])
-        window.search_field.setText("family sharing")
+        page.close_section()
+        self.assertIn("Server storage", [r[1] for r in overlays.find(window, "storage") if r[3] == "Setting"])
+        window.search_field.setText("server storage")
         self.pump(2)
-        row = next(r for r in window.search_panel.results if r.kind == "Setting")
-        row.click()
+        next(r for r in window.search_panel.results if r.kind == "Setting").click()
         self.pump(2)
         self.assertTrue(group.expanded, "choosing a setting opens its group")
-        self.assertEqual(page.section, "network", "and the page it is on")
+        self.assertEqual(page.section, "more", "and the page it is on")
 
+    def test_the_search_brings_the_first_page_back(self):
+        window, page = self.settings()
+        page.open_section("more")
+        window.search_field.setText("family sharing")
+        self.pump(2)
+        next(r for r in window.search_panel.results if r.kind == "Setting").click()
+        self.pump(2)
+        self.assertIsNone(page.section)
 
     def test_review_fixes(self):
-        from sharever_connect.components import SettingRow, label
         window, page = self.settings()
         texts = [w.text() for w in page.findChildren(QLabel)]
         self.assertNotIn("SETTINGS", [t.upper() for t in texts if w_is_eyebrow(page, t)], "no eyebrow")
-        hosting = page.groups["Hosting on this PC"]
-        hosting.set_expanded(True, animate=False)
+        self.assertIn("Steam Family Sharing", [r.title.text() for r in page.groups["Hosting"].rows])
+        page.open_section("more")
+        about = page.groups["About Connect"]
+        about.set_expanded(True, animate=False)
         self.pump(2)
-        self.assertIn("Steam Family Sharing", [r.title.text() for r in page.groups["Network"].rows])
-        title_x = hosting.title.mapTo(hosting, hosting.title.rect().topLeft()).x()
-        row = hosting.rows[0]
-        self.assertEqual(row.title.mapTo(hosting, row.title.rect().topLeft()).x(), title_x,
-                         "rows' words start under the group title")
-        app = page.groups["App and updates"]
-        self.assertRegex(app.summary.text(), r"^Sharever Connect \S+ · ")
-        self.assertNotIn("Sharever Connect", [r.title.text()[:17] for r in app.rows], "no row repeats the version")
-        opens = [b for r in app.rows for b in r.findChildren(QPushButton) if b.text() == "Open"]
-        self.assertTrue(opens)
-        self.assertTrue(all(b.property("kind") == "secondary" for b in opens))
+        title_x = about.title.mapTo(about, about.title.rect().topLeft()).x()
+        row = about.rows[0]
+        self.assertEqual(row.glyph.mapTo(about, row.glyph.rect().topLeft()).x(), title_x,
+                         "rows' pictures start under the group title")
+        kinds = {row.button.property("kind") for row in about.rows}
+        self.assertEqual(kinds, {"ghost"}, "every row's button is the same quiet one")
 
     def test_the_active_nav_item_follows_the_page(self):
         from sharever_connect.views.common import HELP, HOME, SETTINGS, WORLDS
@@ -258,7 +261,9 @@ class SettingsGroupTests(TopSearchTests):
         window = self.window()
         window.resize(1360, 900)
         self.pump(2)
-        window.search_field.setText("update")
+        window.views[0].ctx.hosting.worlds = tuple(replace(world, title="A world with a long name " * 6)
+                                                   for world in window.ctx.hosting.worlds)
+        window.search_field.setText("long name")
         self.pump(3)
         lines = [w for w in window.search_panel.list.findChildren(ElidedLabel) if w.isVisible()]
         self.assertTrue(lines)
@@ -266,7 +271,7 @@ class SettingsGroupTests(TopSearchTests):
             self.assertLessEqual(line.fontMetrics().horizontalAdvance(line.text()), line.width() + 1)
             if line.text() != line.full:
                 self.assertTrue(line.text().endswith("…"))
-        self.assertTrue(any(line.text() != line.full for line in lines), "the long Settings line is shortened")
+        self.assertTrue(any(line.text() != line.full for line in lines), "the long name is shortened")
 
 
 def w_is_eyebrow(page, text):
@@ -293,4 +298,3 @@ class IconSizeTests(unittest.TestCase):
             self.assertEqual((tile.width(), tile.glyph), (size, glyph), asked)
         self.assertEqual(button("Start", None, "primary", "Play").iconSize().height(), 14)
         self.assertEqual(button("", None, "ghost", "More").iconSize().toTuple(), (16, 16))
-

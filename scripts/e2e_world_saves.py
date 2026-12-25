@@ -77,7 +77,7 @@ def save_files(world):
 
 
 if "--allow-firewall-changes" not in flags:
-    def existing_rules_only(executable, ports):
+    def existing_rules_only(executable, ports, asking=None):
         if not ark_hosting.firewall.protected(executable, ports):
             raise SystemExit("Starting would add or change firewall rules. Rerun with --allow-firewall-changes "
                              "only if that is wanted.")

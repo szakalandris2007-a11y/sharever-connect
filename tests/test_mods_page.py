@@ -11,12 +11,12 @@ from unittest import mock
 
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QResizeEvent
-from PySide6.QtWidgets import QApplication, QBoxLayout, QPushButton
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from sharever_connect import mods_api
 from sharever_connect.components import Dialog, apply_theme
 from sharever_connect.mods_api import ModEntry
-from sharever_connect.views import mod_sheet, mods_dialogs, mods_list, mods_page, mods_parts
+from sharever_connect.views import mod_sheet, mods_board, mods_dialogs, mods_list, mods_page, mods_parts
 from sharever_connect.workshop_search import SearchPage, WorkshopItem
 from tests.fake_mods_server import FakeModsServer
 
@@ -73,8 +73,13 @@ class SheetLookup:
 class Base(unittest.TestCase):
     def setUp(self):
         apply_theme(APP)
+        self.pictures = mock.MagicMock()
+        self.pictures.cached.return_value = None
+        # The pictures are fake for the whole test: Browse is built only when it opens, and then took the app's own
+        # (this PC's picture cache, and Steam for what it doesn't hold).
         patches = [mock.patch.object(mods_page, "read_later", now), mock.patch.object(mod_sheet, "read_later", now),
-                   mock.patch.object(Dialog, "exec", lambda dialog: self.fake_exec(dialog))]
+                   mock.patch.object(Dialog, "exec", lambda dialog: self.fake_exec(dialog)),
+                   mock.patch("sharever_connect.mod_pictures.shared", return_value=self.pictures)]
         for target in (mods_page, mods_list, mods_dialogs):
             patches.append(mock.patch.object(target, "confirm", self.fake_confirm))
         for patcher in patches:
@@ -90,11 +95,8 @@ class Base(unittest.TestCase):
         self.ctx = SimpleNamespace(social=SimpleNamespace(features=self.features,
                                                           client=SimpleNamespace(mods_post=self.server.post)),
                                    toast=lambda title, body="", *a, **k: self.toasts.append((title, body)))
-        self.pictures = mock.MagicMock()
-        self.pictures.cached.return_value = None
         model = mods_page.ModsModel(self.ctx, worlds=lambda: [(WORLD, "Primal Sunday")], world_call=self.site.call)
-        with mock.patch("sharever_connect.mod_pictures.shared", return_value=self.pictures):
-            self.view = mods_page.ModsView(self.ctx, model)
+        self.view = mods_page.ModsView(self.ctx, model)
         self.view.resize(1180, 820)
         self.api = mods_api.ModsApi(self.server.post)
 
@@ -132,16 +134,17 @@ class Base(unittest.TestCase):
 class HeadAndStates(Base):
     def test_the_head_has_the_boards_tabs_and_enter_a_code(self):
         self.assertEqual([tab.text() for tab in self.view.tabs.tabs.values()],
-                         ["Browse", "My lists", "Following", "Community"])
+                         ["Browse", "My lists", "Community"])
         self.assertEqual(self.view.heading.text(), "Mods")
-        self.assertTrue(self.view.enter_code.isEnabled())
+        self.assertEqual(self.view.import_any.text(), "Import")
         self.assertTrue(self.view.panels["browse"].isVisibleTo(self.view))
         self.assertTrue(self.view.intro.isVisibleTo(self.view), "Browse says what to do before a search")
 
     def test_before_sharever_app_has_the_routes_only_browse_works_and_nothing_is_asked(self):
         self.features.live = False
-        self.view.render()
-        self.assertFalse(self.view.enter_code.isEnabled())
+        self.view.redraw()
+        menu = self.view.open_import_menu()
+        self.assertFalse(next(a for a in menu.actions() if a.text() == "A friend’s code").isEnabled())
         self.view.show_tab("mine")
         state = self.view.states["mine"]
         self.assertTrue(state.isVisibleTo(self.view))
@@ -187,7 +190,7 @@ class HeadAndStates(Base):
     def test_a_server_error_and_signed_out_have_their_own_words(self):
         self.server.fail["modlists/list"] = (500, {"error": "server_error"})
         self.view.show_tab("mine")
-        self.assertEqual(self.view.states["mine"].title.text(), "sharever.app isn’t answering")
+        self.assertEqual(self.view.states["mine"].title.text(), "Sharever isn’t answering")
         self.server.fail["modlists/list"] = (401, {})
         self.view.model.load("mine")
         self.assertEqual(self.view.states["mine"].title.text(), "Signed out")
@@ -209,8 +212,8 @@ class HeadAndStates(Base):
         self.assertTrue(panel.isVisibleTo(self.view))
 
     def test_no_page_words_use_we(self):
-        texts = [mods_page.SUBTITLE, mods_page.NOT_YET, mods_page.FOLLOW_LINE, mods_page.LISTS_LINE,
-                 mods_page.BROWSE_NOTE, *mods_page.SEARCH_FIRST, *mods_page.OFFLINE, *mods_page.ERRORS.values(),
+        texts = [mods_page.WHAT, mods_page.NOT_YET, mods_page.FOLLOW_HINT, mods_page.WHAT,
+                 *mods_page.SEARCH_FIRST, *mods_page.OFFLINE, *mods_page.ERRORS.values(),
                  mods_dialogs.CODE_LINE, mods_dialogs.NO_WORLDS, mods_dialogs.PUBLIC_NOTE, mods_list.FULL,
                  mods_list.NOT_KEPT, *(words for _, *words in mods_page.EMPTY.values() for words in words)]
         for text in texts:
@@ -222,25 +225,21 @@ class MyLists(Base):
         self.api.save(name="Starter", mods=[S_PLUS, PRIMAL])
         self.view.show_tab("mine")
         self.assertEqual(self.view.tabs.tabs["mine"].text(), "My lists · 1")
-        self.assertEqual(self.view.heads["mine"].text(), "1 list")
         card, = self.cards("mine")
         self.assertEqual(card.name.text(), "Starter")
-        self.assertEqual(card.line.text(), "Mod list · 2 mods · saved 21\u00a0Dec")
-        self.assertEqual(card.badge.text.text(), "Private")
-        self.assertEqual(list(card.buttons), ["Use in a world", "Share", "Check", "More"])   # Check: part B
-        self.assertEqual([words for words, _ in card.more_actions], ["Open", "Rename", "Duplicate", "Delete"])
+        self.assertEqual(card.line.text(), "2 mods · saved 21\u00a0Dec")
+        self.assertTrue(card.badge.isHidden(), "private is the usual")
+        self.assertEqual(list(card.buttons), ["Use in a world", "More"])
+        self.assertEqual([words for words, _ in card.more_actions], ["Open", "Check", "Share", "Rename", "Duplicate", "Delete"])
 
-    def test_a_small_window_puts_a_cards_buttons_under_its_words(self):
+    def test_a_small_window_puts_a_cards_buttons_under_more(self):
         self.api.save(name="Starter", mods=[S_PLUS])
         self.view.show_tab("mine")
         card, = self.cards("mine")
-        self.assertEqual(card.flow.direction(), QBoxLayout.Direction.LeftToRight)
-        self.view.resize(760, 640)
-        self.view.resizeEvent(QResizeEvent(QSize(760, 640), QSize(1180, 820)))
-        self.assertEqual(card.flow.direction(), QBoxLayout.Direction.TopToBottom)
-        self.view.resizeEvent(QResizeEvent(QSize(1180, 820), QSize(760, 640)))
-        self.assertEqual(card.flow.direction(), QBoxLayout.Direction.LeftToRight)
-
+        for width, there in ((1180, True), (560, False), (1180, True)):
+            self.view.resizeEvent(QResizeEvent(QSize(width, 700), QSize(1180, 820)))
+            self.assertEqual(card.buttons["Use in a world"].isVisibleTo(self.view), there, width)
+            self.assertEqual("Use in a world" in [words for words, _ in card.in_menu()], not there)
     def test_delete_asks_first_and_names_what_stays(self):
         made = self.api.save(name="Starter", mods=[S_PLUS])
         self.view.show_tab("mine")
@@ -258,12 +257,12 @@ class MyLists(Base):
         gone = self.api.save(name="Old Primal", mods=[PRIMAL, S_PLUS])
         self.view.show_tab("mine")
         self.view.model.read_members()
-        self.assertEqual(self.view.lists_words(PRIMAL.id), "In 2 of your lists")
+        self.assertEqual(len(self.view.model.lists_with(PRIMAL.id)), 2)
         card = next(card for card in self.cards("mine") if card.item.id == gone.id)
         card.more("Delete")
         self.assertNotIn(gone.id, self.server.lists)
-        self.assertEqual(self.view.lists_words(PRIMAL.id), "In Primal run")
-        self.assertEqual(self.view.lists_words(S_PLUS.id), "")
+        self.assertEqual([item.name for item in self.view.model.lists_with(PRIMAL.id)], ["Primal run"])
+        self.assertFalse(self.view.model.lists_with(S_PLUS.id))
         self.assertIn(kept.id, self.view.model.known)
 
     def test_a_list_deleted_on_the_site_stops_counting_when_your_lists_are_read(self):
@@ -271,10 +270,10 @@ class MyLists(Base):
         gone = self.api.save(name="Old Primal", mods=[PRIMAL])
         self.view.show_tab("mine")
         self.view.model.read_members()
-        self.assertEqual(self.view.lists_words(PRIMAL.id), "In 2 of your lists")
+        self.assertEqual(len(self.view.model.lists_with(PRIMAL.id)), 2)
         del self.server.lists[gone.id]   # deleted in the browser
         self.view.model.reload(("mine",))
-        self.assertEqual(self.view.lists_words(PRIMAL.id), "In Primal run")
+        self.assertEqual([item.name for item in self.view.model.lists_with(PRIMAL.id)], ["Primal run"])
 
     def test_rename_and_duplicate(self):
         made = self.api.save(name="Starter", mods=[S_PLUS])
@@ -325,9 +324,8 @@ class MyLists(Base):
         item = WorkshopItem("731604991", "Structures Plus (S+)", "Orionsun", 1_200_000, 50 * 1024**2, 1764633600)
         self.view.search.show_page(SearchPage("plus", (item,), 1))
         result, = self.view.search.cards
-        self.assertEqual(result.more.text(), "Details")
         self.view.search._workshop = SheetLookup()   # the sheet's lookup: never Steam in a test
-        result.more.click()
+        result.opened.emit(result.item)
         detail = self.view.sheet   # the one details sheet (board M02), over the page
         self.assertEqual(detail.heading.text(), "Structures Plus (S+)")
         self.assertEqual(detail.lists_pill.text.text(), "In 1 list of yours")
@@ -347,11 +345,12 @@ class ListScreenTests(Base):
         self.assertFalse(self.view.home.isVisibleTo(self.view))
         self.assertEqual(screen.title.text(), "Starter")
         self.assertEqual(screen.pill.text.text(), "Private")
-        self.assertEqual(list(screen.tool_buttons)[:5], ["Use in a world", "Share", "History", "Rename", "Delete"])
-        self.assertEqual([(row.place.text(), row.name.text()) for row in
-                          sorted(screen.rows.values(), key=lambda r: int(r.place.text()))],
-                         [("1", "Structures Plus (S+)"), ("2", "Primal Fear"), ("3", "ARK Eternal")])
-        self.assertEqual(screen.count.text(), "3 mods")
+        self.assertEqual(list(screen.tool_buttons), ["Use in a world", "Share", "History", "Rename",
+                                                     "Publish", "Check list", "Delete", "More"])
+        self.assertEqual([(row.picture.number, row.title.text()) for row in
+                          sorted(screen.rows.values(), key=lambda r: r.picture.number)],
+                         [(1, "Structures Plus (S+)"), (2, "Primal Fear"), (3, "ARK Eternal")])
+        self.assertEqual(screen.count.text(), "3 mods · saved 21\u00a0Dec")
         self.assertFalse(screen.bar.isVisibleTo(self.view), "nothing to save yet")
         self.assertTrue(self.view.back_one())
         self.assertIsNone(self.view.screen)
@@ -367,13 +366,11 @@ class ListScreenTests(Base):
         made, screen = self.open_mine()
         self.assertTrue(screen.rows[S_PLUS.id].tile.has_picture, "one in memory shows at once")
         (ids, side, done), = asked
-        self.assertEqual((ids, side), (sorted([PRIMAL.id, ETERNAL.id]), 40), "the rest by id, off the UI thread")
+        self.assertEqual((ids, side), (sorted([PRIMAL.id, ETERNAL.id]), mods_board.MemberCard.side), "the rest by id, off the UI thread")
         primal = screen.rows[PRIMAL.id].tile
         self.assertFalse(primal.has_picture)
-        self.assertTrue(primal.placeholder.isVisibleTo(primal), "the puzzle until it arrives")
         done(PRIMAL.id, arrived)
         self.assertTrue(primal.has_picture)
-        self.assertFalse(primal.placeholder.isVisibleTo(primal))
         self.assertFalse(screen.rows[ETERNAL.id].tile.has_picture, "a mod without a picture keeps its icon")
         self.assertEqual(primal.size(), screen.rows[ETERNAL.id].tile.size(), "nothing moves")
 
@@ -383,7 +380,7 @@ class ListScreenTests(Base):
         screen.rows[ETERNAL.id].up.click()
         screen.rows[S_PLUS.id].remove.click()
         self.assertTrue(screen.bar.isVisibleTo(self.view))
-        self.assertEqual(screen.count.text(), "2 mods · 1 on")
+        self.assertEqual(screen.count.text(), "2 mods, 1 on · saved 21\u00a0Dec")
         screen.save.click()
         stored = self.server.lists[made.id]
         self.assertEqual(stored["revision"], 2)
@@ -497,8 +494,8 @@ class ListScreenTests(Base):
         self.view.show_tab("following")
         self.cards("following")[0].more("Open")
         screen = self.view.screen
-        self.assertEqual(screen.back.text(), "Following")
-        self.assertEqual(list(screen.tool_buttons)[:3], ["Use in a world", "Save a copy", "Unfollow"])
+        self.assertEqual(screen.back.text(), "My lists")
+        self.assertEqual(list(screen.tool_buttons), ["Use in a world", "Save a copy", "Check list", "Unfollow", "More"])
         self.assertFalse(screen.add.isVisibleTo(self.view))
         self.assertFalse(any(row.switch.isVisibleTo(self.view) for row in screen.rows.values()))
         screen.tool_buttons["Save a copy"].click()
@@ -518,7 +515,7 @@ class ListScreenTests(Base):
 class Sharing(Base):
     def share_dialog(self, made):
         self.view.show_tab("mine")
-        self.cards("mine")[0].buttons["Share"].click()
+        self.cards("mine")[0].more("Share")
         return self.last(mods_dialogs.ShareDialog)
 
     def test_share_shows_who_sees_it_and_the_code_as_boxes(self):
@@ -581,8 +578,8 @@ class Sharing(Base):
         self.assertNotIn("worlds/modlist", [path for path, _ in self.server.calls])
         self.view.show_tab("following")
         card, = self.cards("following")
-        self.assertEqual(card.badge.text.text(), "Up to date")
-        self.assertEqual(self.view.tabs.tabs["following"].text(), "Following · 1")
+        self.assertTrue(card.badge.isHidden(), "up to date is the usual")
+        self.assertTrue(self.view.follow_part.isVisibleTo(self.view))
 
     def test_a_wrong_code_and_too_many_tries_say_so_under_the_boxes(self):
         dialog = mods_dialogs.CodeDialog(self.view, self.view.model, self.view.toast)
@@ -613,14 +610,13 @@ class Following(Base):
         self.api.follow(share_code=code)
         self.new_revision(made.id, (ETERNAL, S_PLUS, PRIMAL, ModEntry("1609138312", "Dino Storage v2")))
         self.view.show_tab("following")
-        following = self.view.tabs.tabs["following"]
-        self.assertEqual(following.text(), "Following · 1")   # 22 Dec: the app's red dot, not a "•" letter
-        self.assertFalse(following.dot.isHidden(), "the changed list's dot shows")
-        self.assertEqual(following.accessibleName(), "Following · 1, 1 changed")
+        mine = self.view.tabs.tabs["mine"]
+        self.assertFalse(mine.dot.isHidden(), "the changed list's dot shows")
+        self.assertIn("1 you follow changed", mine.accessibleName())
         card, = self.cards("following")
         self.assertEqual(card.badge.text.text(), "New version")
-        self.assertEqual(card.line.text(), "Mod list by Bence · 4 mods · saved 21\u00a0Dec · a newer version is available")
-        self.assertEqual(list(card.buttons), ["See what changed", "Save a copy", "Use in a world", "Check", "More"])
+        self.assertEqual(card.line.text(), "4 mods · by Bence · saved 21\u00a0Dec")
+        self.assertEqual(list(card.buttons), ["See what changed", "Use in a world", "More"])
         card.buttons["See what changed"].click()
         dialog = self.last(mods_list.WhatChanged)
         self.assertTrue(dialog.detail.isHidden(), "no version numbers")
@@ -628,8 +624,8 @@ class Following(Base):
                          [("moved", ETERNAL.id, "Moved from 3rd to 1st"), ("added", "1609138312", "Added"),
                           ("removed", SPYGLASS.id, "Removed")])
         dialog.done(0)
-        self.assertEqual(self.view.tabs.tabs["following"].text(), "Following · 1")
-        self.assertEqual(self.cards("following")[0].badge.text.text(), "Up to date")
+        self.assertTrue(mine.dot.isHidden())
+        self.assertTrue(self.cards("following")[0].badge.isHidden(), "up to date is the usual")
 
     def test_a_list_made_private_again_says_no_longer_shared(self):
         made, code = self.friends_list()
@@ -656,7 +652,7 @@ class Following(Base):
                          [("moved", d.id, "Moved from 4th to 1st"), ("off", b.id, "Turned off"),
                           ("added", "20000", "Added"), ("removed", c.id, "Removed")])
         self.assertEqual(mods_parts.changes((a, b), (a, b)), [])
-        self.assertEqual(mods_parts.mod_name(ModEntry("20000", "")), "Workshop item 20000")
+        self.assertEqual(mods_parts.mod_name(ModEntry("20000", "")), "Mod 20000")
 
 
 class UseInAWorld(Base):
@@ -666,7 +662,7 @@ class UseInAWorld(Base):
         self.cards("mine")[0].buttons["Use in a world"].click()
         dialog = self.last(mods_dialogs.UseInWorld)
         self.assertEqual(dialog.confirm_button.text(), "Use in Primal Sunday")   # the only world: chosen
-        self.assertIn("Primal Sunday’s mods become this list’s 2 mods", dialog.what_line.text.text())
+        self.assertIn("Primal Sunday gets this list’s 2 mods in place of its own.", dialog.what_line.text.text())
         self.assertIn("next start", dialog.when_line.text.text())
         self.assertEqual(self.site.calls, [], "nothing changes before Use")
         dialog.sync_rows["pinned"].click()
@@ -744,7 +740,7 @@ class Screenshots(Base):
         self.view.screen.rows[S_PLUS.id].switch.setChecked(False)
         shot("list")
         dialogs = []
-        self.view.screen.tool_buttons["Share"].click()
+        self.view.screen.tool_more("Share")
         dialogs.append(("share", self.last(mods_dialogs.ShareDialog)))
         self.view.screen.tool_buttons["Use in a world"].click()
         dialogs.append(("use-in-world", self.last(mods_dialogs.UseInWorld)))

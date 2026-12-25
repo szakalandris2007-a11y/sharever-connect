@@ -9,8 +9,10 @@ running host's mods, and daily allowances for Doctor, Builder and research answe
 ``post(path, body, limit)`` has the same shape as the app's real one: a reply dict, or ModsError.
 """
 
+import base64
 import bisect
 import copy
+import hashlib
 import itertools
 import json
 import re
@@ -31,7 +33,8 @@ LIMITS = {"doctor": 20, "deep": 3, "build": 20, "conversations": 3, "research": 
           "lists": 50, "reports": 5}
 MONTHLY = "monthly_limit"   # the month's shared AI budget used up: 503 ai_unavailable with this reason
 BUILD_BUDGET = 16_384       # mods/build: history + message + brief characters, else 413 field "history"
-BODY_LIMIT = {"modlists/save": 450_000, "mods/build": 65_536}   # whole bodies (social.SENT_LIMITS)
+# whole bodies (social.SENT_LIMITS)
+BODY_LIMIT = {"modlists/save": 450_000, "modlists/picture": 170_000, "mods/doctor": 65_536, "mods/build": 65_536}
 HIDE_AFTER = 3          # counted reports on a public list before it hides itself (0078 modlist_report)
 REPORTER_AGE_DAYS = 7  # an account's reports count toward hiding from this age (younger ones are kept, not counted)
 ADMIN_PAGE = 50        # admin-reported items per page
@@ -150,6 +153,13 @@ class FakeModsServer:
         # website 2c1e4e9, live after the owner's next Publish (False: the old server, as today)
         self.history_live = False    # modlists/history answers (False: 404 with no body, the route isn't there)
         self.get_sizes = False       # modlists/get and modlists/revision carry sizeBytes as modlists/list does
+        # web branch of 23 Dec, not published: modlists/collection, and collectionId on every list (null: none)
+        self.collections_live = False
+        # 0094: a list's own picture, its SHA-256 on every list and the admin's list (list_pictures.py)
+        self.pictures_live = False
+        self.picture_bytes = {}      # list id -> JPEG bytes
+        self.picture_blocked = set()
+        self.steam_down = False      # the site couldn't ask Steam about the collection
         self.saved_at = {}       # (list id, revision) -> when it was saved
         self.no_links = True     # a public list's description takes no links (invalid_request, reason no_links)
 
@@ -212,7 +222,12 @@ class FakeModsServer:
             "hidden": item.get("hidden") if mine else None,
             "seenRevision": seen,
             **({"sizeBytes": self.sizes[item["id"]]} if item["id"] in self.sizes else {}),
+            **({"picture": self.picture_of(item)} if self.pictures_live else {}),
         }
+
+    def picture_of(self, item):
+        data = self.picture_bytes.get(item["id"])
+        return hashlib.sha256(data).hexdigest() if data else None
 
     def size_of(self, mods):
         """sizeBytes for these mods: their sum, or None when one's size is unknown."""
@@ -234,6 +249,8 @@ class FakeModsServer:
                    settings=copy.deepcopy(body["settings"]), forkedFrom=item.get("forkedFrom"))
         if revision is not None:
             doc["revision"] = revision
+        if self.collections_live:
+            doc["collectionId"] = item.get("collectionId")
         if self.get_sizes and self.steam_sizes is not None:
             doc["sizeBytes"] = self.size_of(body["mods"])
         if self.revision_meta:
@@ -433,6 +450,42 @@ class FakeModsServer:
         item = self.lists.get(body.get("id"))
         return item if item and item["owner"] == self.user else None
 
+    def do_modlists_collection(self, body):
+        if not self.collections_live:
+            return self.err(404, "not_found")
+        item, number = self.mine(body), body["collectionId"]
+        if item is None:
+            return self.err(404, "not_found")
+        if number is not None and self.steam_down:
+            return self.err(503, "steam_unavailable")
+        if number is not None and number not in self.collections:
+            return self.err(400, "invalid_request", field="collectionId", reason="not_a_public_collection")
+        item["collectionId"] = number
+        return {"ok": True, "collectionId": number, "items": list(self.collections.get(number, []))}
+
+    def do_modlists_picture(self, body):
+        item = self.mine(body)
+        if not self.pictures_live or item is None:
+            return self.err(404, "not_found")
+        if body["jpeg"] is None:
+            self.picture_bytes.pop(item["id"], None)
+            return {"list": self.full(item)}
+        if item["id"] in self.picture_blocked or item.get("hidden") or item["owner"] in self.blocked:
+            return self.err(403, "forbidden", field="picture", reason="blocked")
+        data = base64.b64decode(body["jpeg"])
+        if not data.startswith(b"\xff\xd8\xff") or len(data) > 122_880:
+            return self.err(400, "invalid_request", field="picture")
+        self.picture_bytes[item["id"]] = data
+        return {"list": self.full(item)}
+
+    def do_modlists_pictures(self, body):
+        if not self.pictures_live:
+            return self.err(404, "not_found")
+        found = [self.lists[key] for key in body["ids"] if key in self.lists and key in self.picture_bytes]
+        return {"pictures": [{"id": item["id"], "sha": self.picture_of(item),
+                              "jpeg": base64.b64encode(self.picture_bytes[item["id"]]).decode()}
+                             for item in found if self.can_read(item, body.get("shareCode")) or self.admin]}
+
     def do_modlists_delete(self, body):
         item = self.mine(body)
         if item is None:
@@ -573,6 +626,8 @@ class FakeModsServer:
                                 "ignored": r["user"] in self.ignored,
                                 **({"reporterCreatedAt": self.created_at.get(r["user"])}
                                    if self.created_at is not None else {})} for r in reversed(pending)]}
+            if self.pictures_live:
+                doc["picture"] = self.picture_of(item)
             if self.send_owner_id:
                 doc["ownerId"] = None if item["id"] in self.owner_gone else self.user_id(item["owner"])
             items.append(doc)
@@ -601,6 +656,9 @@ class FakeModsServer:
             self.review_notes.pop(item["id"], None)
             for report in pending:
                 report["resolution"] = "upheld"
+        elif action == "remove_picture":
+            self.picture_bytes.pop(item["id"], None)
+            self.picture_blocked.add(item["id"])
         elif action == "restore":
             if item["owner"] in self.blocked:
                 return self.err(409, "conflict", reason="owner_blocked")
@@ -682,6 +740,16 @@ class FakeModsServer:
         mods = body.get("mods") or []
         if not 1 <= len(mods) <= 200:
             return self.err(400, "invalid_request", field="mods")
+        # build27 (web f7b4b71): the optional ``settings`` object, key -> value as Sharever writes them (a missing
+        # key is ARK's default): at most 400 keys of 1 to 160 characters, each a yes/no, a number or a text of at
+        # most 500. ``doctor_settings_live = False`` is the server before it, which refuses the unknown field.
+        if "settings" in body:
+            settings = body["settings"]
+            if not getattr(self, "doctor_settings_live", True) or not isinstance(settings, dict) \
+                    or len(settings) > 400 or any(
+                        not 1 <= len(key) <= 160 or not isinstance(value, (bool, int, float, str))
+                        or (isinstance(value, str) and len(value) > 500) for key, value in settings.items()):
+                return self.err(400, "invalid_request", field="settings")
         facts, findings, present = [], [], {entry["id"] for entry in mods if entry.get("enabled", True)}
         for entry in mods:
             known = STEAM_KNOWN.get(entry["id"])
@@ -706,6 +774,14 @@ class FakeModsServer:
         if sources:
             for finding in findings:
                 finding["source"] = "rules"
+        # build27: ``doctor_setting_keys`` (a list of catalog keys) adds a finding about settings, whose fix is
+        # of kind "setting" and names them in settingKeys. It never names a mod to add.
+        setting_keys = getattr(self, "doctor_setting_keys", None)
+        if setting_keys is not None:
+            findings.append({"label": "possible_issue", "origin": "rules", "modIds": [mods[0]["id"]],
+                             "title": "A setting works against this mod", "detail": "",
+                             "fix": {"kind": "setting", "modIds": [], "settingKeys": list(setting_keys)},
+                             "sources": []})
         ai = "skipped"
         left = None
         # web bd1345c, on with ``doctor_stored``: an AI answer is kept per mods and kind, and the same ask gets
@@ -750,6 +826,8 @@ class FakeModsServer:
         if getattr(self, "doctor_not_enough", False) and not findings:
             doc["label"] = "unknown"
             doc["summary"] = "Not enough info to judge: none of these mods has a description to read."
+        if getattr(self, "doctor_partial", False):
+            doc["partial"] = True   # build27: the time budget cut the check short; what is here is whole
         if stored_on:
             doc["fromCache"] = False
             doc.setdefault("checks", {})["rules"] = doc["checkedAt"]
@@ -942,7 +1020,27 @@ class FakeModsServer:
         self.conversations.add(conversation)
         return None
 
+    # build27 (web f7b4b71 + 4f3e860), every field optional (None here leaves it out, as the server before it):
+    # ``build_suggestions``: up to 3 short things to say next, new with every answer (a callable gets the turn's
+    # body); ``build_points``: the answer's points, which may now be only what changed, or empty;
+    # ``build_partial``: partial true, the time budget cut the answer short.
+    build_suggestions = None
+    build_points = None
+    build_partial = False
+
     def do_mods_build(self, body):
+        doc = self.build_answer(body)
+        if isinstance(doc, dict):
+            said = self.build_suggestions(body) if callable(self.build_suggestions) else self.build_suggestions
+            if said is not None:
+                doc["suggestions"] = said
+            if self.build_points is not None:
+                doc["points"] = list(self.build_points)
+            if self.build_partial:
+                doc["partial"] = True
+        return doc
+
+    def build_answer(self, body):
         refusal = self.start_build(body)
         if refusal:
             return refusal

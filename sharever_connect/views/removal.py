@@ -8,11 +8,12 @@ forwards to it instead, and the dialog doesn't change.
 
 import traceback
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtWidgets import QApplication, QLabel, QCheckBox, QFrame, QGridLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QLabel, QFrame, QGridLayout, QVBoxLayout, QWidget
 
-from ..components import Activity, CheckCircle, Dialog, button, label, line_edit, repolish, row
+from ..components import MEDIUM, Activity, CheckCircle, Dialog, button, label, line_edit, repolish, row
 from .state import size_text
+from ..plain_buttons import QCheckBox
 
 # Order the "Will be removed" list the way a person thinks about it: the app first, details last.
 KIND_ORDER = ("program", "app_data", "journal", "network", "credentials", "firewall", "autostart", "server")
@@ -34,43 +35,54 @@ STEP_LABELS = dict(STEPS)
 DONE_TEXT = "Sharever Connect was removed. Thanks for playing."
 
 
-def only_here(ctx):
-    """Worlds whose newest save is on this PC alone, as [{"worldId", "name", "crew"}], newest first.
+CHECKING_SAVES = "Checking whether someone else has the newest saves…"
+CANT_CHECK_SAVES = ("Connect can’t check who else has the newest saves, so all saves on this PC stay. Installing "
+                    "Connect again finds them.")
+LOOK_LIMIT = 60_000   # ms the look at the saves may take
 
-    A world counts unless a crew PC has confirmed holding its newest save (replication: "confirmed").
-    Worlds that never had a save here aren't listed. ``crew`` is True when "Send the saves to your crew
-    first" can help (this PC packed the world's newest save as its host)."""
+
+def only_here(ctx, then, ask=True):
+    """``then`` gets the worlds whose newest save may be on this PC alone, as [{"worldId", "name", "crew", "sure"}],
+    from the one decision (save_guard.newest), for every world on this PC and every copy another PC sent here. Read
+    off the UI thread; ``then(None)`` when it can't be checked. ``crew``: "Send the saves to your crew first" can help.
+    ``sure``: no other PC has it, as far as Connect knows. A newest save that is on the player's own other PC isn't one
+    of them: it stays there. ``ask``: "now" right before the removal."""
     import uuid as _uuid
 
-    hosting = getattr(ctx, "hosting", None)
-    engine = getattr(hosting, "engine", None)
-    worlds = getattr(engine, "worlds", None) or {}
-    sender = getattr(getattr(ctx, "crew", None), "sender", None)
-    latest = getattr(sender, "latest", None) or {}
-    out = []
-    for key, world in list(worlds.items()):
-        try:
-            world_id = str(_uuid.UUID(hex=key))
-        except (TypeError, ValueError):
-            continue
-        has_save = bool(getattr(world, "has_verified_save", False))
-        try:
-            has_save = has_save or any(world.directory.glob("*.ark"))
-        except OSError:
-            pass
-        if not has_save and world_id not in latest:
-            continue
-        state = None
-        if sender is not None:
-            try:
-                state, _ = sender.copy_state(world_id)
-            except Exception:   # noqa: BLE001  unknown counts as "only here": the safe side
-                state = None
-        if state == "confirmed":
-            continue
-        out.append({"worldId": world_id, "name": getattr(world, "title", None) or "A world",
-                    "crew": world_id in latest})
-    return out
+    from .. import save_guard
+
+    crew = getattr(ctx, "crew", None)
+    worlds = dict(getattr(getattr(getattr(ctx, "hosting", None), "engine", None), "worlds", None) or {})
+    sender, store = getattr(crew, "sender", None), getattr(crew, "store", None)
+    packed = list(getattr(sender, "latest", None) or {})
+    if crew is None or not callable(getattr(crew, "spawn", None)):
+        then(None if worlds else [])
+        return
+
+    def gather():
+        names = {world_id: "" for world_id in packed}
+        for world_id in store.worlds() if store is not None else ():
+            names[world_id] = (store.newest(world_id) or {}).get("title") or ""
+        for key, world in worlds.items():
+            names[str(_uuid.UUID(hex=key))] = getattr(world, "title", None) or ""
+        return names
+
+    def gathered(names, error):
+        if error is not None:
+            then(None)
+            return
+
+        def judged(found):
+            then([{"worldId": world_id, "name": names.get(world_id) or "A world", "sure": where.state == save_guard.HERE,
+                   "crew": where.state == save_guard.HERE or where.state == save_guard.UNSURE and world_id in packed}
+                  for world_id, where in found.items() if not where.safe and where.yours is not True])
+
+        if names:
+            save_guard.check(crew, list(names), judged, ask=ask)
+        else:
+            then([])
+
+    crew.spawn(gather, gathered)
 
 
 def send_to_crew(ctx, worlds):
@@ -298,16 +310,18 @@ class RemoveDialog(Dialog):
     WORD = "REMOVE"
     CONFIRM, PROGRESS, RESULT = range(3)
 
-    def __init__(self, parent, job, *, at_risk=(), send=None):
-        super().__init__(parent, "Remove Sharever Connect?",
-                         "Your Sharever account isn’t affected. Here’s exactly what happens on this PC.",
+    def __init__(self, parent, job, *, at_risk=(), send=None, look=None):
+        super().__init__(parent, "Remove Sharever Connect?", "Your Sharever account isn’t affected.",
                          confirm="Remove", destructive=True)
         self.job = job
-        self.at_risk = list(at_risk or ())   # worlds whose newest save is on this PC alone (only_here)
+        self.at_risk = []                    # worlds whose newest save may be on this PC alone (only_here)
         self.send = send                     # send(worlds) -> how many went to the crew, or None
+        self.look = look                     # look(then, ask): only_here for this PC, or None
+        self.looking = None                  # the look under way; an answer of an older one is never used
+        self.last_check = False
         self.exit_after = False
         self.outcome = None
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(MEDIUM)
         self.pages = Pages(self.body, [self._confirm_page(), self._progress_page(), self._result_page()])
         self.pages.changed = lambda: (self.layout().activate(), self.adjustSize())
         self.confirm_button.setEnabled(False)
@@ -321,6 +335,13 @@ class RemoveDialog(Dialog):
         else:
             self.describe()   # "Checking…" until the plan arrives
             job.measure()
+        if at_risk:
+            self.show_risk(at_risk)
+        if self.look is not None:
+            self.only_here.setText(CHECKING_SAVES)
+            self.only_here.setVisible(True)
+            self.delete_saves.setEnabled(False)   # until it is known what would go with them
+            self.ask_saves(self.first_answer)
 
     # Pages ----------------------------------------------------------------------------------
     def _confirm_page(self):
@@ -331,7 +352,7 @@ class RemoveDialog(Dialog):
         layout.addWidget(label("Will be removed", "group"))
         self.removed_box, self.removed_rows = self._list_card()
         layout.addWidget(self.removed_box)
-        layout.addWidget(label("Kept unless you choose otherwise", "group"))
+        layout.addWidget(label("Kept", "group"))
         self.kept_box, self.kept_rows = self._list_card()
         layout.addWidget(self.kept_box)
         self.delete_saves = QCheckBox("Also delete my world saves and server files")
@@ -345,17 +366,6 @@ class RemoveDialog(Dialog):
         self.send_button = button("Send the saves to your crew first", self.send_first, "secondary")
         self.send_button.setVisible(False)
         layout.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignLeft)
-        if self.at_risk:
-            names = [world["name"] for world in self.at_risk]
-            listed = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
-            self.delete_saves.setChecked(False)
-            self.delete_saves.setEnabled(False)
-            self.delete_saves.setToolTip("Connect keeps these saves: this PC has the only copy.")
-            self.only_here.setText(f"Only this PC has the newest save of {listed}. Removing Connect keeps "
-                                   "these saves on this PC, and installing Connect again finds them.")
-            self.only_here.setProperty("role", "warning-small")
-            self.only_here.setVisible(True)
-            self.send_button.setVisible(callable(self.send) and any(world.get("crew") for world in self.at_risk))
         self.saves_note = label("", "small", wrap=True)
         self.saves_note.setVisible(False)
         layout.addWidget(self.saves_note)
@@ -440,8 +450,8 @@ class RemoveDialog(Dialog):
         if not items:
             self.removed_rows.addWidget(label("Connect couldn’t list what it installed. Nothing will be removed.",
                                               "small", wrap=True))
-        else:
-            self.removed_rows.addWidget(label(f"About {size_text(total)} will be freed.", "small"))
+        elif total:
+            self.removed_rows.addWidget(label(f"About {amount_text(total)} will be freed.", "small"))
         for item in kept:
             self.kept_rows.addWidget(self._line("Worlds, saves, backups and the ARK server install",
                                                 item.size_bytes, item.path))
@@ -472,17 +482,78 @@ class RemoveDialog(Dialog):
         grid.setColumnStretch(0, 1)
         return line
 
+    # The newest saves -----------------------------------------------------------------------
+    def ask_saves(self, then, ask=True):
+        """Look where the newest saves are, off the UI thread. ``then(worlds)``, or ``then(None)`` when that can't be
+        found out in time."""
+        token = self.looking = object()
+
+        def told(worlds):
+            if self.looking is token:
+                self.looking = None
+                then(worlds)
+
+        self.look(told, ask)
+        if self.looking is token:
+            QTimer.singleShot(LOOK_LIMIT, self, lambda: told(None))
+
+    def first_answer(self, worlds):
+        if worlds is None or worlds:
+            self.show_risk(worlds)
+        else:
+            self.only_here.setVisible(False)
+            self.delete_saves.setEnabled(True)
+
+    def show_risk(self, worlds):
+        """These saves may be here alone (None: it can't be checked): they are kept, and the player hears it."""
+        self.at_risk = list(worlds or ())
+        names = [world["name"] for world in self.at_risk]
+        listed = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        self.delete_saves.setChecked(False)
+        self.delete_saves.setEnabled(False)
+        if worlds is None:
+            self.only_here.setText(CANT_CHECK_SAVES)
+        else:
+            sure = all(world.get("sure", True) for world in self.at_risk)
+            self.only_here.setText(("Only this PC has the newest save of " if sure else
+                                    "This PC may have the only copy of the newest save of ")
+                                   + f"{listed}. These saves stay on this PC, and installing Connect again finds "
+                                     "them.")
+        self.only_here.setProperty("role", "warning-small")
+        repolish(self.only_here)
+        self.only_here.setVisible(True)
+        self.send_button.setVisible(callable(self.send) and any(world.get("crew") for world in self.at_risk))
+
+    def check_and_begin(self):
+        """Right before the removal the saves are looked up once more: one that wasn't named yet is shown first."""
+        self.last_check = True
+        self.check()
+        self.confirm_button.setText("Checking…")
+
+        def answered(worlds):
+            self.last_check = False
+            self.confirm_button.setText("Remove")
+            self.check()
+            shown = {world["worldId"] for world in self.at_risk}
+            if worlds is None and not self.keep_worlds or {world["worldId"] for world in worlds or ()} - shown:
+                self.show_risk(worlds)
+            else:
+                self.begin()
+
+        self.ask_saves(answered, "now")
+
     def send_first(self):
         sent = self.send([world for world in self.at_risk if world.get("crew")]) if callable(self.send) else 0
         self.send_button.setEnabled(False)
         self.send_button.setText("Sending to your crew…" if sent else "Nothing to send")
         if sent:
-            self.only_here.setText(self.only_here.text() + " The copies go out while Connect is open: wait until "
-                                   "Worlds says your crew has them, then remove Connect.")
+            self.only_here.setText(self.only_here.text() + " Keep Connect open until Worlds says your crew has "
+                                                           "them, then remove it.")
 
     def check(self):
         listed = bool(getattr(self, "items", None))
-        self.confirm_button.setEnabled(listed and self.typed.text().strip().upper() == self.WORD)
+        self.confirm_button.setEnabled(listed and not self.last_check
+                                       and self.typed.text().strip().upper() == self.WORD)
 
     def kept_texts(self):
         return [w.text() for w in self.kept_box.findChildren(QLabel)]
@@ -499,7 +570,7 @@ class RemoveDialog(Dialog):
         page = self.pages.currentIndex()
         if page == self.CONFIRM:
             if self.confirm_button.isEnabled():
-                self.begin()
+                self.check_and_begin() if self.look is not None else self.begin()
         elif page == self.RESULT:
             super().accept()
 
@@ -509,12 +580,14 @@ class RemoveDialog(Dialog):
         if self.pages.currentIndex() == self.RESULT:
             super().accept()
             return
+        self.looking = None   # Cancel: an answer that comes now starts nothing
         super().reject()
 
     def closeEvent(self, event):
         if self.running:
             event.ignore()
             return
+        self.looking = None
         super().closeEvent(event)
 
     def begin(self):
@@ -571,6 +644,30 @@ class RemoveDialog(Dialog):
         self.copy_button.setText("Copied")
 
 
+BACKUP_FIRST = 2   # the dialog's answer beside Accepted and Rejected
+
+
+def leave_account(parent, account):
+    """Removing Connect takes this PC's key too. When nothing else opens the account, that is said first, with the
+    way that loses nothing beside it. True: remove anyway."""
+    if account.only_key():
+        ask = Dialog(parent, "Remove Connect and lose this account?",
+                     "This PC’s key goes too, and only it opens the account. Without a backup e-mail, nobody can open "
+                     "it again, not even you.", confirm="Remove anyway", destructive=True)
+    else:   # not known now (no connection): the player knows what else opens it
+        ask = Dialog(parent, "Can you get back into your account?",
+                     "This PC’s key goes too. To come back, you need another PC of yours or a backup e-mail.",
+                     confirm="Remove anyway", destructive=True)
+    keep = button("Add a backup e-mail", lambda: ask.done(BACKUP_FIRST), "primary")
+    ask.body.addWidget(keep, 0, Qt.AlignmentFlag.AlignLeft)
+    answer = ask.exec()
+    if answer == BACKUP_FIRST:
+        from .account import BackupDialog
+        BackupDialog(parent, account).exec()
+        return False
+    return answer == Dialog.DialogCode.Accepted
+
+
 def remove_connect(parent, hosting_active, finish_exit, *, uninstall=None, job=None, ctx=None):
     if uninstall is None:
         from .. import uninstall
@@ -578,12 +675,14 @@ def remove_connect(parent, hosting_active, finish_exit, *, uninstall=None, job=N
     environment = uninstall.WindowsEnvironment(hosting_active=hosting_active)
     if environment.hosting_running():
         Dialog(parent, "Stop your world first",
-               "A world is running or Connect can’t confirm that it stopped. "
-               "Use Stop… on Home to save and stop it, then try again.", confirm="OK", cancel=None).exec()
+               "A world may still be running. Press Save and stop on its page, then try again.", confirm="OK", cancel=None).exec()
+        return
+    account = getattr(ctx, "account", None)
+    if account is not None and account.only_key() is not False \
+            and account.names is not False and not leave_account(parent, account):
         return
     job = job or RemovalJob(uninstall, environment, parent)
-    at_risk = only_here(ctx) if ctx is not None else ()
-    chooser = RemoveDialog(parent, job, at_risk=at_risk,
+    chooser = RemoveDialog(parent, job, look=(lambda then, ask: only_here(ctx, then, ask)) if ctx is not None else None,
                            send=(lambda worlds: send_to_crew(ctx, worlds)) if ctx is not None else None)
     chooser.exec()
     if chooser.exit_after:

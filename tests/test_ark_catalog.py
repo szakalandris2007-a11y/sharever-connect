@@ -21,12 +21,15 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(set(labels["launchFlags"]), {switch.flag for switch in self.catalog.switches})
         self.assertEqual(len(self.catalog.maps), 12)
 
-    def test_340_on_a_form_23_as_ini_lines(self):
+    def test_339_on_a_form_24_as_ini_lines(self):
         # build26: engram points per level is one line per level, so it left the form (sharever.app 8d59454).
-        self.assertEqual(len(self.catalog.form()), 340)
-        self.assertEqual(len(self.catalog.ini_only()), 23)
+        # 0.5.5: PreventDinoTameClassNames is one line per creature, so it left it too (Creatures has it).
+        self.assertEqual(len(self.catalog.form()), 339)
+        self.assertEqual(len(self.catalog.ini_only()), 24)
         self.assertIn("OverridePlayerLevelEngramPoints", {item.key for item in self.catalog.ini_only()})
-        self.assertTrue(all(item.type == "structured" for item in self.catalog.ini_only()))
+        self.assertEqual([item.key for item in self.catalog.ini_only() if item.type != "structured"],
+                         ["PreventDinoTameClassNames"])
+        self.assertTrue(all(item.repeatable for item in self.catalog.ini_only()))
 
     def test_every_setting_reads_well(self):
         for item in self.catalog.settings.values():
@@ -40,7 +43,7 @@ class CatalogTests(unittest.TestCase):
     def test_twelve_categories_and_the_sixteen_quick_settings_in_the_plans_parts(self):
         groups = self.catalog.by_category()
         self.assertEqual(tuple(groups), CATEGORIES)
-        self.assertEqual(sum(len(rows) for rows in groups.values()), 340)
+        self.assertEqual(sum(len(rows) for rows in groups.values()), 339)
         quick = {key for item in self.catalog.settings.values() if item.tier == "quick" for key in [item.key]}
         self.assertEqual(quick, {key for _, keys in QUICK_PARTS for key in keys})
         self.assertEqual(len(quick), 16)   # the plan's 14, and stack size with carry weight (the owner, 20 Dec)
@@ -52,8 +55,8 @@ class CatalogTests(unittest.TestCase):
         only = {item.key for item in self.catalog.settings.values() if item.maps}
         self.assertEqual(only, {"AllowMultipleTamedUnicorns", "EnableVolcano", "UnicornSpawnInterval",
                                 "VolcanoIntensity", "VolcanoInterval"})
-        self.assertEqual(len(self.catalog.form("TheIsland")), 335)
-        self.assertEqual(len(self.catalog.form("Ragnarok")), 340)
+        self.assertEqual(len(self.catalog.form("TheIsland")), 334)
+        self.assertEqual(len(self.catalog.form("Ragnarok")), 339)
         self.assertNotIn("EnableVolcano", {item.key for item in self.catalog.form("TheIsland")})
 
     def test_no_secret_is_in_the_catalog(self):

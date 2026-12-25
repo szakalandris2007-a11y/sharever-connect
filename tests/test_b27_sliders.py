@@ -13,7 +13,8 @@ from PySide6.QtWidgets import QApplication
 from sharever_connect import ark_profiles as profiles
 from sharever_connect.ark_catalog import typed_value
 from sharever_connect.setting_ranges import LOG_STEPS, default_number
-from sharever_connect.views.settings_editor import SettingsEditor, start_value
+from sharever_connect.views.settings_board import SettingsEditor
+from sharever_connect.views.settings_editor import start_value
 from tests.test_profiles_view import sample_zip
 
 APP = QApplication.instance() or QApplication([])
@@ -179,7 +180,9 @@ class ImportThenSave(unittest.TestCase):
         tab.import_path(path)
         tab.leave_review(use=True)
         # What the file says, read here: the catalog's settings on this tab that differ from the world's.
+        from sharever_connect.views.settings_editor import switch_settings
         known = {item.key: item for item in tab.settings()}
+        known.update(switch_settings())
         expected = {}
         for key, text in dict(profiles.read(path.name, path.read_bytes()).settings).items():
             if key in known and key not in ("ServerPassword", "ServerAdminPassword", "SpectatorPassword"):

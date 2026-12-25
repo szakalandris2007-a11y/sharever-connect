@@ -11,17 +11,19 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSpacerItem,
+    QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QScrollArea, QSizePolicy, QSpacerItem,
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget, QWidgetAction,
 )
 
-from . import SITE_ORIGIN
+from . import SITE_ORIGIN, code_ahead
 from .device_protocol import AGENT_VERSION
 from .crash_guard import guarded
-from .popover import Chevron, PopMenu
-from .components import (plain_canvas, 
+from .plain_buttons import QPushButton, plain
+from .popover import Chevron, PopMenu, refuse, refuse_native
+from .components import (
     ASSETS, COLORS, TOKENS, TONES, Avatar, Backdrop, Dialog, Dot, IconButton, NavButton, SearchButton, SelectionPill,
-    ToastHost, button, confirm, dialog, divider, icon, label, stable_gutter,
+    ToastHost, button, confirm, dialog, divider, FrameGate, icon, label, lay_out_inside, plain_canvas, repaint_now,
+    stable_gutter,
 )
 from .overlays import NotesPanel, SearchDrop, TopSearch
 from .platform import game_in_front
@@ -29,9 +31,13 @@ from .theme import PageEnter, Scrim, SmoothScroll, font as theme_font, styled_me
 
 log = logging.getLogger("sharever.window")
 from .device_session import ConnectionState
+from .layouts import shows_at
+from .page_trail import PageTrail
 from .local import Event, Preferences, StateError
 from . import brand, title_bar
 from .platform import set_dark_caption
+from .refresh_all import AppRefresh
+from .shortcuts import Shortcuts
 from .views.common import (
     DIAGNOSTICS, FRIENDS, GAMES, HELP, HOME, HOSTING, MODS, NEW_WORLD, SETTINGS, SUPPORT, WORLDS, Context,
     save_and_stop,
@@ -48,37 +54,38 @@ from .views.mods_page import ModsView
 from .views.help import HelpView
 from .views.home import HomeView
 from .views.world_page import WorldPage as HostingPage
-from .views.create_world import CreateWorldView
+from .views.create_world import CreateStrip, CreateWorldView
 from .views.idle import AutoStop, IdleTracker
 from .views.shutdown import ShutdownAdapter, ShutdownUi
 from .views.network import FirewallPrompt, network_of, visit_name
+from .views.note_pictures import NotePicture, face_of, picture_for
 from .views.notify import Notifier
 from .views.settings import SettingsView
+from .views.repairs import repair
 from .views.support import SupportView
 from .views.state import (CrewWorldsModel, DeviceModel, HandoffModel, HostingView, PreparationModel, TransferModel,
                           ago)
 from .views.ui_state import UiState
+from .views.unsaved import SaveStrip, may_quit
 from .views.worlds import WorldsView
 from .painting import ends_painters
 
-UPDATE_PROMISE = ("Nothing will be lost: your worlds, saves, this PC’s sign-in and your settings "
-                  "stay as they are. Connect closes, updates and opens again in about a minute.")
+UPDATE_PROMISE = ("Your worlds, saves, sign-in and settings stay. It takes about a minute.")
 
 # (page, name) in the order the sidebar shows them. Hosting shows only while a world runs or the
 # server files are on their way: the rest of the time it lives behind Worlds.
 NAVIGATION = ((HOME, "Home"), (WORLDS, "Worlds"), (HOSTING, "Hosting"), (SETTINGS, "Settings"), (MODS, "Mods"),
-              (FRIENDS, "Friends"), (GAMES, "Games"))
-NAV_NAMES = dict(NAVIGATION)
+              (FRIENDS, "Friends"))   # Games comes back with the second game; until then Help opens its page
+NAV_NAMES = {**dict(NAVIGATION), GAMES: "Games"}
 SIGNED_IN_MS = (120, 180)   # sign-in content out, then the sidebar and Home in (signin.HOME_OUT_MS, HOME_IN_MS)
 GUIDE_AFTER_SIGNIN_MS = 1500   # a new player sees Home and "You're in" before the setup guide opens
 WARM_APP_MS = 1200   # after the sign-in screen has settled: Home is laid out ahead, once
 ACCOUNT_FIRST_LOOK_MS = 20_000   # the account's PCs, once a little after start (a new one toasts)
 LATER = ()   # sidebar items shown greyed until their version (Games opened in build13)
-OFFLINE_TEXT = ("Friends see you as offline. While you’re offline, your PCs don’t host or take over worlds, "
-                "and you can’t join friends’ worlds. A world that’s already running keeps running, but friends can’t "
-                "find it.")
+OFFLINE_TEXT = ("Friends see you as offline. Your PCs don’t host, and you can’t join. A world that’s already "
+                "running keeps running, but friends can’t find it.")
 ACCOUNT_MENU_WIDTH = 300   # px: the account menu, its choices' detail lines wrapped inside it
-ONLINE_TEXT = "Friends can see that you’re online and what you’re playing, and you can join each other’s worlds."
+ONLINE_TEXT = "Friends see that you’re online and what you play, and you can join each other’s worlds."
 
 
 def whats_new(layout, sections):
@@ -184,7 +191,7 @@ def warm_page(page, area):
         page.setGeometry(area)
     if page.layout() is not None:
         page.layout().activate()
-    QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+    lay_out_inside(page)   # not the page on screen: it moved right after its frame was drawn, seen one frame late
     # Paint it once off screen: the first real paint no longer builds every glyph, emblem and text layout during
     # the click (the first visit to Worlds took 45 ms to draw for the fade).
     from PySide6.QtGui import QImage
@@ -256,6 +263,35 @@ ABOUT_TEXT = ("Made by one person, with a lot of help from AI.\n"
               "Free forever and open source (GPL-3.0).")
 
 
+class Sidebar(QWidget):
+    """The sidebar's column. In a window too short for its 8 px gaps they shrink first, then the room above and
+    below, so the account at the bottom is never cut (24 Dec: 7 px of it were, on a small laptop at 150 %)."""
+
+    def resizeEvent(self, event):   # noqa: N802
+        super().resizeEvent(event)
+        self.fit()
+
+    def fit(self):
+        column, tokens = self.layout(), TOKENS["season"]["layout"]
+        if column is None:
+            return
+        gap, top, bottom = tokens["navPitch"] - tokens["navItem"][1], tokens["sidebarTop"], 16
+        now, room = column.contentsMargins(), self.height()
+        gaps = sum(shows_at(column, i) for i in range(column.count())) - 1
+        rows = column.minimumSize().height() - now.top() - now.bottom() - gaps * column.spacing()
+        over = rows + top + bottom + gaps * gap - room
+        if over > 0:
+            less = min(gap, -(-over // gaps))
+            gap, over = gap - less, over - less * gaps
+        if over > 0:
+            above = min(top - 8, over)
+            top, bottom = top - above, max(4, bottom - (over - above))
+        if (gap, top, bottom) != (column.spacing(), now.top(), now.bottom()):
+            column.setSpacing(gap)
+            column.setContentsMargins(now.left(), top, now.right(), bottom)
+            column.activate()
+
+
 class _FriendsHover(QObject):
     """The pointer on the Friends sidebar item starts (and leaving it stops) the window's prepare timer. A class of
     its own, not one made inside each window: a class lives as long as Connect, and one defined per window kept
@@ -276,6 +312,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         from .components import install_guard
         install_guard(QApplication.instance())   # also where Connect is built without __main__ (tests, tools)
+        self.frame_gate = FrameGate(self)
         self.store = store
         self.diagnostics = diagnostics
         self.host_activity = host_activity
@@ -305,7 +342,7 @@ class MainWindow(QMainWindow):
             preferences = Preferences()
             self.can_save = False
             diagnostics.record(Event.STATE_READ_FAILED)
-            self.show_state_error("Couldn’t read your saved settings, so Connect is using the defaults. Your original file is safe.")
+            self.show_state_error("Couldn’t read your settings, so Connect uses the defaults. Your file is safe.")
         # One holder for every preference, so Settings switches and UI progress never overwrite each other.
         self.ui = UiState(store, preferences, writable=self.can_save)
         # World pictures chosen on this PC (round 2, step 9): every world picture follows them.
@@ -319,10 +356,13 @@ class MainWindow(QMainWindow):
 
         device = DeviceModel(device_session, self.record_device_state, self) if device_session is not None else None
         prep = PreparationModel(preparation, self) if preparation is not None else None
-        view = HostingView(hosting, preparation) if hosting is not None and preparation is not None else None
+        view = HostingView(hosting, prep) if hosting is not None and prep is not None else None
         self.ctx = Context(self, device, prep, hosting, view, diagnostics,
                            lambda index: self.open_view(index, focus_nav=False), self.open_web, self.ui,
                            toast=lambda *args, **kwargs: self.toast(*args, **kwargs))
+        code_ahead.load(code_ahead.WITH_THE_WINDOW)
+        if prep is not None and hosting is not None:
+            QTimer.singleShot(20_000, self, lambda: prep.tidy(hosting))   # what an unfinished move left behind
         self.tray_target = None
         folder = getattr(store, "path", None)
         self.ctx.social = social
@@ -360,6 +400,7 @@ class MainWindow(QMainWindow):
 
                 prep.changed.connect(files_changed)
             QApplication.instance().aboutToQuit.connect(self.ctx.client_mods.close)
+            self.ctx.client_mods.look_for_interrupted()   # a mod download Connect was closed in: offered again
             # Back to the window after a while: the world mod lists read over 5 minutes ago are read again.
             QApplication.instance().applicationStateChanged.connect(self.client_mods_active)
         # Downloaded updates live next to the state folder, in Connect's "updates" folder.
@@ -387,6 +428,7 @@ class MainWindow(QMainWindow):
         outer.setSpacing(0)
         self.setCentralWidget(root)
         self.top_bar = self.build_top_bar()
+        self.full_screen = title_bar.FullScreen(self, self.top_bar)   # F11; never remembered
         self.search_panel   # the results under the search field exist before the first letter is typed
         outer.addWidget(self.top_bar)
         # Under the top bar: the app (sidebar and pages), or the sign-in screens while this PC has no key.
@@ -398,6 +440,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         self.shell.addWidget(self.main_area)
         self.sidebar = self.build_sidebar()
+        self.keys = Shortcuts(self)   # F11, F5, the search, and Esc's last steps
         layout.addWidget(self.sidebar)
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
@@ -417,6 +460,7 @@ class MainWindow(QMainWindow):
         self.help_bar.hide()
         column.addWidget(self.help_bar)
         self.stack = QStackedWidget()
+        self.trail = PageTrail(self)   # back and forward
         self.page_focus = {}   # page -> the control that had the focus when the page was left
         self.stack.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         column.addWidget(self.stack, 1)
@@ -436,6 +480,8 @@ class MainWindow(QMainWindow):
 
         self.toasts = ToastHost(root)
         self.shutdown_ui = ShutdownUi(self, self.ctx.shutdown) if self.ctx.shutdown is not None else None
+        if hosting is not None:
+            hosting.connect_in_front = self.in_front
         # A page that fails to build shows "This part couldn't load" in its place; Connect still starts.
         settings_view = guarded("The Settings page", lambda: SettingsView(self.ctx, self.preferences,
                                                                            self.change_preference, self.state_error),
@@ -465,6 +511,20 @@ class MainWindow(QMainWindow):
             scroll.viewport().setAutoFillBackground(False)
             SmoothScroll(scroll)   # a wheel step glides (about 200 ms) instead of jumping
             self.stack.addWidget(scroll)
+        world_page = self.views[HOSTING]
+        self.save_strip = None
+        if hasattr(type(world_page), "unsaved"):   # not when the page couldn't be built
+            self.save_strip = SaveStrip(self.stack, HOSTING, world_page, self.toasts.keep_free)
+            column.addWidget(self.save_strip)   # under the page: changes of a world that aren't saved yet
+        self.list_strip = None
+        if hasattr(type(self.views[MODS]), "strip"):   # not when the page couldn't be built
+            from .views.mods_list import ListStrip
+            self.list_strip = ListStrip(self.stack, MODS, self.views[MODS], self.toasts.keep_free)
+            column.addWidget(self.list_strip)   # an open list's changes that aren't saved yet
+        self.create_strip = None
+        if isinstance(self.views[NEW_WORLD], CreateWorldView):   # not when the page couldn't be built
+            self.create_strip = CreateStrip(self.stack, NEW_WORLD, self.views[NEW_WORLD], self.toasts.keep_free)
+            column.addWidget(self.create_strip)   # Create world, always in sight under New world
         self.guide = SetupGuide(self.ctx, self.ui, root, on_close=self.guide_closed)
         from .views.tour import Tour
         self.tour = Tour(self, self.ui, root)   # the Sharever tour, over everything like the guide
@@ -511,7 +571,9 @@ class MainWindow(QMainWindow):
             if hosting is None or not hosting.active():
                 return None
             key = getattr(getattr(hosting, "evidence", None), "world", None)
-            world = getattr(getattr(hosting, "engine", None), "worlds", {}).get(key) if key else None
+            named = getattr(hosting, "world_named", None)
+            world = (named(key) if callable(named) else
+                     getattr(getattr(hosting, "engine", None), "worlds", {}).get(key)) if key else None
             return getattr(world, "title", None) or "A world"
 
         def moving():
@@ -583,7 +645,7 @@ class MainWindow(QMainWindow):
             return new_pc_toast(self.ctx, words, pc, review)
         from .views.notify import Note
         # feedback=True: a security notice is shown even with notifications turned off
-        notifier.emit(Note("new_pc", words, "", "warning", "Remove", remove, SETTINGS, feedback=True,
+        notifier.emit(Note("new_pc", "New PC on your account", words, "warning", "Remove", remove, SETTINGS, feedback=True,
                            lifetime=20_000))
 
     def crew_joined(self, joins):
@@ -591,15 +653,16 @@ class MainWindow(QMainWindow):
         notifier = getattr(self.ctx, "notifier", None)
         if notifier is None:
             return
-        from .views.notify import Note
+        from .views.notify import Note, named
         for crew_name, member_name in joins[:5]:
-            notifier.emit(Note("crew_join", f"{member_name} joined {crew_name}", "", "info", page=FRIENDS))
+            notifier.emit(Note("crew_join", "New crew member", f"{named(member_name)} joined {named(crew_name)}.", "info", page=FRIENDS))
 
     # Sign in -----------------------------------------------------------------------------------
     def request_signin(self):
         """A "Sign in" button outside the sign-in screens (a key sharever.app refused, a page that needs the
-        account): the sign-in screens. A key that is still here was refused, so it goes first; never while a
-        world runs here. False when this window has no sign-in screens (the caller falls back)."""
+        account): the sign-in screens. A key that is still here is never thrown away for it: sharever.app is asked
+        whether it still opens the account, and only its no brings the screens. Never while a world runs here.
+        False when this window has no sign-in screens (the caller falls back)."""
         session = self.device_session
         if session is None or self.signin_auth is None:
             return False
@@ -609,8 +672,8 @@ class MainWindow(QMainWindow):
         if self.hosting is not None and self.hosting.active() is not False:
             self.toast("Stop the world first, then sign in again.", tone="info")
             return True
-        if session.has_key:
-            session.sign_out()   # the sign-in screens follow (consider_signin)
+        if session.ask_again():
+            self.toast("Checking your sign-in", tone="info")   # refused: the screens follow (consider_signin)
         else:
             self.consider_signin()
         return True
@@ -695,7 +758,7 @@ class MainWindow(QMainWindow):
 
     def set_app_controls(self, shown):
         """The top bar keeps only the logo, the name and the window buttons while signing in."""
-        for widget in (self.search_field, self.bell, self.more_button):
+        for widget in (self.search_field, self.refresh_button, self.bell, self.more_button):
             widget.setVisible(shown)
 
     def close_guide_for_signin(self):
@@ -823,7 +886,7 @@ class MainWindow(QMainWindow):
     # Top bar ---------------------------------------------------------------------------------
     def build_top_bar(self):
         """Mossort's top bar (76 high, a 1 px line under it): the 44 px logo, "sharever." and "Connect" on the
-        left; the search field (320 x 40), the bell and the ☰ menu on the right."""
+        left; the search field (320 x 40), Refresh, the bell and the ☰ menu on the right."""
         layout = TOKENS["season"]["layout"]
         bar = QWidget()
         bar.setObjectName("topbar")
@@ -855,6 +918,13 @@ class MainWindow(QMainWindow):
         row.addWidget(self.search_field, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addSpacing(12)
 
+        self.refresh_button = IconButton("Refresh", "Refresh", self.refresh_page)   # the whole app's (22 Dec)
+        self.refresh_button.setToolTip("Refresh (F5)")
+        self.refresh_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.refreshing = AppRefresh(self, self.refresh_button)
+        row.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addSpacing(4)
+
         self.notes = []          # (time, title, body, tone): what toasts and Windows notifications said, newest first
         self.notes_seen = 0      # how many of them were there when the list was last opened
         self.bell = IconButton("Bell", "Notifications", self.show_notes)
@@ -873,18 +943,23 @@ class MainWindow(QMainWindow):
         self.check_action = menu.addAction(icon("Download", "secondary", 16), "Check for updates", self.check_updates)
         menu.addAction(icon("Sparkle", "secondary", 16), "What's new", lambda: self.open_web("/releases"))
         menu.addSeparator()
-        menu.addAction(icon("Alert", "secondary", 16), "Report a problem", self.report_problem)
+        menu.addAction(icon("Alert", "secondary", 16), "Report a problem",
+                       self.report_problem).setProperty("rightText", "F8")
         self.my_reports_action = menu.addAction(icon("Clock", "secondary", 16), "My reports", self.show_reports)
         self.my_reports_action.setVisible(self.ctx.reports is not None)
         # build13 feedback: one Diagnostics item for the checks, the activity log and saving a report; the logs
         # folder opens from that page.
         menu.addAction(icon("Activity", "secondary", 16), "Diagnostics", self.open_activity_log)
         menu.addSeparator()
+        self.full_action = menu.addAction(icon("FullScreen", "secondary", 16), "Full screen",
+                                          lambda: self.full_screen.toggle())
+        self.full_action.setProperty("rightText", "F11")
         menu.addAction(icon("Info", "secondary", 16), "About", self.show_about)
         menu.addSeparator()
         menu.addAction(icon("Close", "secondary", 16), "Quit Sharever", self.request_exit)
         self.version_action = QWidgetAction(menu)
-        caption = label(f"Sharever Connect {AGENT_VERSION} · Early test", "menu-caption")
+        # kept here: the menu lets go of it while it makes its rows anew, and an unheld one was gone for good
+        caption = self.version_caption = label(f"Sharever Connect {AGENT_VERSION} · Early test", "menu-caption")
         caption.setContentsMargins(18, 6, 12, 4)
         self.version_action.setDefaultWidget(caption)
         menu.addAction(self.version_action)
@@ -894,17 +969,21 @@ class MainWindow(QMainWindow):
         return bar
 
     def update_more_menu(self):
+        full = self.full_screen.on
+        self.full_action.setText("Leave full screen" if full else "Full screen")
+        self.full_action.setIcon(icon("LeaveFullScreen" if full else "FullScreen", "secondary", 16))
         updates = self.ctx.updates
         state = updates.state if updates is not None else "none"
         offered = state in ("available", "downloading", "ready", "failed")
         self.update_action.setVisible(offered)
-        self.update_action.setEnabled(state != "downloading")
+        refuse(self.update_action, "You can install it once it’s here." if state == "downloading" else "")
         version = getattr(updates, "version", None)
         self.update_action.setText({"ready": "Install update", "downloading": "Downloading update…",
                                     "failed": "Update again"}.get(state, f"Update to {version}" if version
                                                                     else "Update Connect"))
         self.check_action.setVisible(updates is not None and not offered)
-        self.check_action.setEnabled(updates is not None and updates.checked != "checking")
+        refuse(self.check_action, "Connect is checking right now." if updates is not None
+               and updates.checked == "checking" else "")
 
     def open_activity_log(self):
         """The bell's "Open activity log" and ☰ → Activity log: Diagnostics, where the log is."""
@@ -948,10 +1027,12 @@ class MainWindow(QMainWindow):
             open_licenses(found)
 
     # Notifications list ----------------------------------------------------------------------
-    def remember_note(self, title, body="", tone="info", action=None, kind=""):
+    def remember_note(self, title, body="", tone="info", action=None, kind="", picture=None):
         """Toasts leave after a few seconds: the bell keeps the last 30 so they can be read again (with their
-        button, while it still does something). ``kind`` lets a condition's notice be marked resolved later."""
-        self.notes.insert(0, (time.time(), title, body, tone, action, kind, False))
+        button, while it still does something). ``kind`` lets a condition's notice be marked resolved later;
+        ``picture``: the face or the map it wears there (note_pictures)."""
+        self.notes.insert(0, (time.time(), title, body, tone, action, kind, False,
+                              picture or picture_for(self, title, body, kind)))
         del self.notes[30:]
         self.update_bell()
 
@@ -961,13 +1042,20 @@ class MainWindow(QMainWindow):
         changed = False
         for index, note in enumerate(self.notes):
             if len(note) > 6 and note[5] == kind and not note[6] and body in (None, note[2]):
-                self.notes[index] = note[:4] + (None, kind, True)
+                self.notes[index] = note[:4] + (None, kind, True) + note[7:]
                 changed = True
         if changed and getattr(self, "notes_panel", None) is not None and self.notes_panel.menu.is_open():
             self.notes_panel.build(self.notes, self.notes_seen)
 
     def toast(self, title, body="", tone="info", action=None, lifetime=None, **kwargs):
-        self.remember_note(title, body, tone, action if isinstance(action, tuple) else None)
+        if action is None and tone in ("error", "warning"):
+            action = repair(self.ctx, f"{title} {body}")   # what it says to do, in one press
+        face = face_of(kwargs.get("tile"))   # a friend request: answered on the Friends page once the toast is gone
+        kept = action if isinstance(action, tuple) else ("Show", lambda: self.open_view(FRIENDS)) if face else None
+        self.remember_note(title, body, tone, kept, picture=face)
+        picture = picture_for(self, title, body)
+        if picture and kwargs.get("tile") is None:
+            kwargs["tile"] = NotePicture(picture, tone, size=40)
         if lifetime is None:
             return self.toasts.show(title, body, tone, action, **kwargs)
         return self.toasts.show(title, body, tone, action, lifetime, **kwargs)
@@ -1026,7 +1114,7 @@ class MainWindow(QMainWindow):
         behind them that slides to the open page; a divider between where you play (Home, Worlds, Hosting,
         Friends, Games) and the rest (Help, Support Sharever, Settings); the account at the bottom."""
         layout = TOKENS["season"]["layout"]
-        sidebar = QWidget()
+        sidebar = Sidebar()
         sidebar.setObjectName("sidebar")
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(12, layout["sidebarTop"], 12, 16)
@@ -1046,7 +1134,7 @@ class MainWindow(QMainWindow):
         for index, name in main:
             add(index, name, nav_position(index))
         # Hosting opens from Home and the running world's row; while it is open, Worlds stays selected.
-        # build13 (the owner): no keyboard shortcuts beyond typing, Enter, Esc, Ctrl+K and the clipboard.
+        # build13 (the owner): no keyboard shortcuts for the pages. build27, his wish: F11, F5 and a few (shortcuts.py).
         # Games is on its way: shown so the sidebar keeps its shape, but it does nothing yet.
         self.later = []
         for name in LATER:
@@ -1070,7 +1158,7 @@ class MainWindow(QMainWindow):
         self.nav[SUPPORT].setToolTip("Support Sharever")
         # Ctrl+K: search Connect and the help pages from anywhere.
         find = QShortcut(QKeySequence("Ctrl+K"), self)
-        find.activated.connect(self.open_search)
+        find.activated.connect(lambda: self.keys.search())
         self.shortcuts.append(find)
         side.addStretch()
 
@@ -1223,7 +1311,8 @@ class MainWindow(QMainWindow):
         for action, kind in ((self.online_action, "online"), (self.invisible_action, "invisible"),
                              (self.offline_action, "offline")):
             action.setChecked(mode == kind)
-            action.setEnabled(usable and not self.offline_busy)
+            refuse(action, "Sign in to Sharever first." if not usable else
+                   "Your last choice is still on its way." if self.offline_busy else "")
         # Board M21: with three choices each says what it means on a line under it; the two-choice menu of an
         # older sharever.app keeps one longer line about the chosen one.
         for action, kind in ((self.online_action, "online"), (self.invisible_action, "invisible"),
@@ -1327,7 +1416,7 @@ class MainWindow(QMainWindow):
 
     def ask_sign_out(self):
         rows = self.sign_out_rows()
-        if rows is not None:
+        if rows is not None and may_quit(self, self.ask_sign_out):
             return rows.ask_sign_out()
         return None
 
@@ -1458,24 +1547,37 @@ class MainWindow(QMainWindow):
         sub-page), else the page the player came from. True when it went somewhere."""
         if getattr(self, "signin", None) is not None and self.shell.currentWidget() is self.signin:
             return False
-        view = self.views[self.stack.currentIndex()] if hasattr(self, "views") else None
-        back_one = getattr(view, "back_one", None)
-        if callable(back_one) and back_one():
+        return self.trail.back()
+
+    def step_back_inside(self):
+        """A step back that stays on this page (Esc in full screen: before leaving it). True when there was one."""
+        if getattr(self, "signin", None) is not None and self.shell.currentWidget() is self.signin:
+            return False
+        return self.trail.back_inside()
+
+    def go_forward_page(self):
+        """The mouse's forward button: the step back, taken again."""
+        if getattr(self, "signin", None) is not None and self.shell.currentWidget() is self.signin:
+            return False
+        return self.trail.forward()
+
+    def may_leave_world(self, index, then):
+        """False while the world's page holds changes the player wants to keep: they stay there, or ``then`` runs
+        once they are saved."""
+        strip = getattr(self, "save_strip", None)
+        if strip is None or self.stack.currentIndex() != HOSTING:
             return True
-        trail = getattr(self, "page_trail", None) or []
-        current = self.stack.currentIndex()
-        while trail:
-            index = trail.pop()
-            if index != current and 0 <= index < self.stack.count():
-                self._going_back = True
-                try:
-                    self.open_view(index)
-                finally:
-                    self._going_back = False
-                return True
-        return False
+        page = strip.page
+        if index == HOSTING and (page.chosen or page.key is None):
+            return True   # the world just picked (it asked itself), or the page as it is
+        if not page.guard.may_go(then):
+            return False
+        strip.put_away()
+        return True
 
     def open_view(self, index, focus_nav=False):
+        if not self.may_leave_world(index, lambda: self.open_view(index, focus_nav)):
+            return
         if index == HOSTING and hasattr(self, "views") and hasattr(self.views[HOSTING], "arrive"):
             self.views[HOSTING].arrive()   # a world's page: the card just opened, or the world running here
         leaving = self.stack.currentIndex()
@@ -1492,19 +1594,19 @@ class MainWindow(QMainWindow):
 
     def _open_view(self, index, leaving, focus_nav):
         page = self.stack.currentWidget()
+        create_strip = getattr(self, "create_strip", None)
+        if create_strip is not None and index != leaving:
+            create_strip.put_away()
+        list_strip = getattr(self, "list_strip", None)
+        if list_strip is not None and index != leaving:
+            list_strip.put_away()
         if index != leaving and hasattr(self, "page_enter"):
             self.page_enter.leave(page)   # the picture of the page being left, while it is still on screen
         focused = QApplication.focusWidget()
         if index != leaving and page is not None and focused is not None and page.isAncestorOf(focused):
             self.page_focus[leaving] = focused   # back on this page, the same control has the focus again
         if index != leaving and leaving >= 0:
-            # The mouse's back button goes back one page (build13 feedback): remember where the player was.
-            trail = getattr(self, "page_trail", None)
-            if trail is None:
-                trail = self.page_trail = []
-            if not getattr(self, "_going_back", False):
-                trail.append(leaving)
-                del trail[:-30]
+            self.trail.leaving()   # the way back (build13 feedback)
         self.stack.setCurrentIndex(index)
         if index != leaving and not focus_nav:
             self.restore_focus(index)
@@ -1513,6 +1615,12 @@ class MainWindow(QMainWindow):
             control.setChecked(page == shown)
         if hasattr(self, "views"):
             self.update_live()
+        if getattr(self, "save_strip", None) is not None:
+            self.save_strip.follow()
+        if create_strip is not None:
+            create_strip.follow()
+        if list_strip is not None:
+            list_strip.follow()
         self.pill.select(self.nav.get(shown))
         if getattr(self, "friends_feed", None) is not None:
             self.friends_feed.set_visible(index == FRIENDS)
@@ -1540,13 +1648,8 @@ class MainWindow(QMainWindow):
         self.page_focus.pop(index, None)
 
     def refresh_page(self):
-        """What the open page's Refresh does, or read its state again when it has none."""
-        view = self.views[self.stack.currentIndex()] if hasattr(self, "views") else None
-        reload = getattr(view, "reload", None)
-        if reload is not None and reload.isVisible() and reload.isEnabled():
-            reload.click()
-        elif view is not None and hasattr(view, "refresh"):
-            view.refresh()
+        """The top bar's Refresh: worlds, friends, requests, crews and your profile, on every page (refresh_all)."""
+        return self.refreshing.press() if hasattr(self, "views") else False
 
     @property
     def search_panel(self):
@@ -1563,7 +1666,7 @@ class MainWindow(QMainWindow):
     def take_me_there(self, page, target=None):
         """Help's "Take me there" (build13 plan): open ``page`` and light up the exact control: a setting's
         row with its group and Settings page opened, Check for updates, the account menu, a page's nav item."""
-        from .components import SettingRow, Spotlight
+        from .components import SettingRow
         from .overlays import open_setting
         spot = None
         settings = self.views[SETTINGS]
@@ -1575,13 +1678,7 @@ class MainWindow(QMainWindow):
         if target == "report":   # Report a problem is the place itself
             self.report_problem()
             return None
-        if target == "crew-host":   # Friends → Crews, its own switch (it moved off Settings)
-            self.open_view(FRIENDS)
-            friends = self.views[FRIENDS]
-            if hasattr(friends, "show_tab"):
-                friends.show_tab("crews")
-            spot = getattr(friends, "host_switch", None) or self.nav.get(FRIENDS)
-        elif target == "ready":   # Home's Get this PC ready (or this PC's status once it is)
+        if target == "ready":   # Home's Get this PC ready (or this PC's status once it is)
             from .views.tour import target as tour_target
             self.open_view(HOME)
             spot = tour_target(self, "ready") or self.nav.get(HOME)
@@ -1605,22 +1702,28 @@ class MainWindow(QMainWindow):
             else:
                 spot = self.nav.get(WORLDS if self.stack.currentIndex() in (HOSTING, NEW_WORLD)
                                     else self.stack.currentIndex())
+        self.light_up(spot)
+        return spot
+
+    def light_up(self, spot):
+        """An accent ring around ``spot`` for a moment: what a search or an answer led to."""
+        from .components import Spotlight
         if getattr(self, "spotlight", None) is None:
             self.spotlight = Spotlight(self.root)
         self.spotlight_target = spot
         # After the page has come in and laid out (and the row scrolled into view).
         QTimer.singleShot(0, self.spotlight, lambda: self.spotlight.show_on(spot))   # gone with the window
-        return spot
 
     def worlds_spot(self, target):
         """The control on Worlds an answer is about: a world's Start, Stop or Join (the first one shown), the
         world's card, or New world. Worlds' own nav item when the list has none of them."""
-        from PySide6.QtWidgets import QFrame, QPushButton
+        from PySide6.QtWidgets import QFrame
+        from .plain_buttons import QPushButton
         worlds = self.views[WORLDS]
         if target == "new-world":
             control = getattr(worlds, "new_world", None)
             return control if control is not None and control.isVisibleTo(worlds) else self.nav.get(WORLDS)
-        plays = ("Start", "Start here", "Stop", "Join", "Use the save on this PC…")
+        plays = ("Start", "Stop", "Join", "Use the save on this PC…")
         action = next((b for b in worlds.findChildren(QPushButton)
                        if (b.property("web") or b.text() in plays) and b.isVisibleTo(worlds)), None)
         if action is None:
@@ -1713,9 +1816,9 @@ class MainWindow(QMainWindow):
         width = round(wide + (slim - wide) * fold)
         if width != self.sidebar.width() or force:
             self.sidebar.setFixedWidth(width)
-            top = TOKENS["season"]["layout"]["sidebarTop"]
             side = round(12 - 3 * fold)
-            self.sidebar.layout().setContentsMargins(side, top, side, 16)
+            kept = self.sidebar.layout().contentsMargins()   # above and below: the sidebar's own (Sidebar.fit)
+            self.sidebar.layout().setContentsMargins(side, kept.top(), side, kept.bottom())
         for control in [*self.nav.values(), *self.later, self.fold_button]:
             control.set_fold(fold)
         icons = fold >= 0.5   # the words beside the sidebar switch half-way, while they are already faint
@@ -1801,7 +1904,7 @@ class MainWindow(QMainWindow):
             # after the fold showed the page's old pixels at its old place for one refresh (a jump at the end).
             self.main_area.layout().activate()
             QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-            self.stack.repaint()
+            repaint_now(self.stack)
             cover.close_cover()
 
     def toggle_sidebar(self):
@@ -1841,8 +1944,17 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QEvent.Type.WindowStateChange and getattr(self, "title_frame", None) is not None:
-            self.caption_buttons.sync()
+        if event.type() == QEvent.Type.WindowStateChange and getattr(self, "full_screen", None) is not None:
+            if getattr(self, "title_frame", None) is not None:
+                self.caption_buttons.sync()
+            self.full_screen.state_changed()
+
+    def keyPressEvent(self, event):
+        """Keys nothing on the page took: Esc's last steps (shortcuts.py)."""
+        if event.key() == Qt.Key.Key_Escape and self.keys.escape(event):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1880,6 +1992,14 @@ class MainWindow(QMainWindow):
             page.setVisible(False)
         if focus is not None and focus.isVisible() and QApplication.focusWidget() is not focus:
             focus.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def show_part_ahead(self, index, key):
+        """The same for the page ``key`` inside page ``index`` (views' AHEAD): its first visit cost 53 ms in the press."""
+        view = self.views[index]
+        if index != self.stack.currentIndex():
+            with view.standing_on(key) as there:
+                if there:
+                    self.show_ahead(index)
 
     def warm_pages(self, pages=None):
         """Lay out every page once, one per idle moment after the window opens, so the first visit to a page
@@ -1920,8 +2040,13 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(60, self, self.warm_popups)
             return
         index = pages.pop(0)
-        guarded("laying out a page ahead", lambda: warm_page(self.stack.widget(index), self.stack.contentsRect()))
-        guarded("showing a page ahead", lambda: self.show_ahead(index))
+        if isinstance(index, tuple):   # a page inside a page (Settings' My game)
+            guarded("showing a page's own page ahead", lambda: self.show_part_ahead(*index))
+        else:
+            guarded("laying out a page ahead", lambda: warm_page(self.stack.widget(index), self.stack.contentsRect()))
+            guarded("showing a page ahead", lambda: self.show_ahead(index))
+            view = self.views[index] if hasattr(self, "views") else None
+            pages[:0] = [(index, key) for key in getattr(view, "AHEAD", ())]
         QTimer.singleShot(60, self, lambda: self.warm_pages(pages))
 
     def warm_popups(self):
@@ -1946,7 +2071,8 @@ class MainWindow(QMainWindow):
         if hasattr(backdrop, "warm_straight"):
             guarded("preparing the background ahead", backdrop.warm_straight)
         from .frame_clock import clock, settle_heap
-        clock().when_idle("settle the heap", settle_heap)   # every page is built: out of the collector's way
+        # Then every page is built and loaded: out of the collector's way.
+        code_ahead.load_the_rest(self, lambda: clock().when_idle("settle the heap", settle_heap))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1991,7 +2117,7 @@ class MainWindow(QMainWindow):
             samples = []
             for _ in range(3):
                 started = time.perf_counter()
-                probe.repaint()
+                repaint_now(probe)
                 samples.append((time.perf_counter() - started) * 1000)
         finally:
             probe.hide()
@@ -2095,7 +2221,6 @@ class MainWindow(QMainWindow):
             return
         view = self.ctx.view
         running = view is not None and view.running
-        controllable = running and view.can_control() and not self.hosting.busy
         title = view.world_title() if running else ""
         if running:
             players = view.players_text()
@@ -2112,14 +2237,19 @@ class MainWindow(QMainWindow):
             status = f"{word} {title} · {visiting}" if running and word == "Hosting" else (
                 f"{status} · {visiting}" if running or live else visiting)
             live = True
-        self.tray_status.setText(status)
+        self.tray_status.setText(plain(status))   # a world's name can have "&" in it
         self.save_action.setVisible(running)
         self.stop_action.setVisible(running)
-        self.save_action.setEnabled(controllable)
-        self.stop_action.setEnabled(controllable)
+        # Windows' own menu has no line for a reason: it follows the words.
+        busy = "Connect is busy with another step" if running and self.hosting.busy else ""
+        why = busy if running and view.can_control() else {
+            "Starting": "the world is still starting", "Saving": "the world is being saved",
+            "Stopping": "the world is stopping"}.get(word, "Connect is checking the world")
+        refuse_native(self.save_action, "Save now", why)
+        refuse_native(self.stop_action, "Save and stop", why)
         if self.detach_action is not None:
             self.detach_action.setVisible(running)
-            self.detach_action.setEnabled(running and not self.hosting.busy)
+            refuse_native(self.detach_action, "Quit, keep world running", busy)
         self.tray.setToolTip(f"Sharever Connect · {status}" if live else "Sharever Connect")
         self.tray.setIcon(tray_icon(self.app_icon, tone if live and tone != "neutral" else None))
 
@@ -2136,7 +2266,7 @@ class MainWindow(QMainWindow):
         self.restore_window()
         title = self.ctx.view.world_title() or "this world"
         if confirm(self, f"Stop {title}?",
-                   "Connect saves your world first, then shuts the server down. Everyone playing will be disconnected.",
+                   "Connect saves it first. Everyone playing will be disconnected.",
                    "Save and stop"):
             save_and_stop(self.ctx)
 
@@ -2152,7 +2282,11 @@ class MainWindow(QMainWindow):
                            (note.action, note.run) if note.action and note.run else None, note.kind)
         if self.in_front():
             action = (note.action, note.run) if note.action and note.run else None
-            self.toasts.show(note.title, note.body, note.tone, action, note.lifetime)   # already in the list
+            if action and note.more:
+                action = [action, *note.more]
+            picture = picture_for(self, note.title, note.body, note.kind)
+            self.toasts.show(note.title, note.body, note.tone, action, note.lifetime,   # already in the list
+                             tile=NotePicture(picture, note.tone, note.kind, 40) if picture else None)
             return
         if note.kind == "saving" or not self.ui.notifications or not self.tray_available():
             return
@@ -2161,7 +2295,9 @@ class MainWindow(QMainWindow):
         icons = {"error": QSystemTrayIcon.MessageIcon.Critical, "warning": QSystemTrayIcon.MessageIcon.Warning}
         self.tray_target = note
         self.tray.show()
-        self.tray.showMessage(note.title, note.body or "Sharever Connect", icons.get(note.tone, self.app_icon), 6000)
+        from .views.notify import BODY_MOST, TITLE_MOST, cut_at_word
+        self.tray.showMessage(cut_at_word(note.title, TITLE_MOST), cut_at_word(note.body, BODY_MOST) or
+                              "Sharever Connect", icons.get(note.tone, self.app_icon), 6000)
 
     def tray_message_clicked(self):
         note, self.tray_target = self.tray_target, None
@@ -2201,6 +2337,8 @@ class MainWindow(QMainWindow):
         self.restore_window()
         message = ("Your world keeps running in the background, so your friends can keep playing. Open Connect "
                    "again to save or stop it.")
+        if not may_quit(self, lambda: self.request_detach()):
+            return
         if confirm(self, "Keep your world running?", message, "Quit Connect") and not self.hosting.busy:
             self.finish_exit()
 
@@ -2213,10 +2351,13 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.tray.show()
             self.hide()
+            self.full_screen.leave()   # hidden already: it comes back from the tray at its normal size
             self.diagnostics.record(Event.TRAY)
         elif activity != HostActivity.IDLE or (self.preparation and self.preparation.busy):
             event.ignore()
             self.request_exit()
+        elif not may_quit(self, lambda: self.request_exit()):
+            event.ignore()
         else:
             event.accept()
             self.finish_exit()
@@ -2225,20 +2366,26 @@ class MainWindow(QMainWindow):
         if self.preparation and self.preparation.busy:
             self.restore_window()
             self.open_view(HOSTING, focus_nav=True)
-            Dialog(self, "Server files are still downloading",
-                   "Let the download finish, or choose Cancel next to it on the Hosting page that’s open now.",
+            doing = self.ctx.preparation.doing()
+            Dialog(self, "Server files are still downloading" if doing == "Downloading" else
+                   f"Connect is {doing.lower()} the server files",
+                   "Let it finish first. It only takes a moment." if doing == "Deleting" else
+                   f"Let the {'download' if doing == 'Downloading' else 'move' if doing == 'Moving' else 'check'} "
+                   "finish, or press Cancel next to it.",
                    confirm="OK", cancel=None).exec()
             return
         activity = self.activity()
         if activity != HostActivity.IDLE:
             self.restore_window()
             if activity == HostActivity.ACTIVE:
-                detail = ("Your world is still running. Stop it first, or just close the window: Connect keeps "
-                          "running in the notification area.")
+                detail = ("Your world is still running. Stop it first, or just close the window: Connect stays by "
+                          "the clock.")
             else:
                 detail = "Connect couldn’t confirm whether a world is running. Check Home before quitting."
                 self.open_view(DIAGNOSTICS)
             Dialog(self, "Connect needs to stay open", detail, confirm="OK", cancel=None).exec()
+            return
+        if not may_quit(self, lambda: self.request_exit()):
             return
         crew = getattr(self.ctx, "crew", None)
         unsent = getattr(crew, "unsent_last_saves", None)
@@ -2253,10 +2400,12 @@ class MainWindow(QMainWindow):
                 online = None if others is not False else False       # nobody else can host: nothing to wait for
             if online is not False:
                 self.restore_window()
-                if Dialog(self, "Your crew doesn’t have the last save yet",
-                          "Keep Connect open for a minute so it can send it. If you quit now, your crew can’t "
-                          "continue the world until this PC runs Connect again.",
-                          confirm="Keep Connect open", cancel="Quit anyway").exec():
+                # Only a press on Quit anyway quits. Esc and the × close the question, never Connect (25 Dec review:
+                # Quit anyway was the window's way back, so the × every dialog has now quit).
+                if not confirm(self, "Your crew doesn’t have the last save yet",
+                               "Keep Connect open for a minute so it can send it. If you quit now, your crew can’t "
+                               "go on until Connect runs here again.", "Quit anyway", cancel=None,
+                               recommend=("Keep Connect open", lambda: None)):
                     return
             elif others:
                 self.restore_window()
@@ -2285,7 +2434,10 @@ class MainWindow(QMainWindow):
     def update_blocked(self):
         """Why Connect can't close for an update right now, or ""."""
         if self.preparation and self.preparation.busy:
-            return "Let the server files finish downloading first. Connect closes while it updates."
+            doing = self.ctx.preparation.doing()
+            return ("Let the server files finish downloading first. Connect closes while it updates."
+                    if doing == "Downloading" else
+                    f"Connect is {doing.lower()} the server files. Let that finish first. Connect closes while it updates.")
         transfers = self.ctx.transfers
         if transfers is not None and transfers.moving():
             return "Wait until the world copy has finished. Connect closes while it updates."
@@ -2318,8 +2470,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self, lambda version=updates.version: self.offer_update_popup(version))
             else:
                 self.ctx.toast(f"Sharever Connect {updates.version} is available",
-                               "Install it from Settings. Your worlds, link and settings stay as they are. It takes "
-                               "about a minute.", "info",
+                               "Your worlds and settings stay. It takes about a minute.", "info",
                                ("Update…", lambda: self.open_view(SETTINGS)))
         if updates.state == "ready" and self.update_requested:
             self.install_update()
@@ -2365,10 +2516,12 @@ class MainWindow(QMainWindow):
             Dialog(self, "Update downloaded", blocked + " Then choose Install update in Settings.",
                    confirm="OK", cancel=None).exec()
             return False
+        if not may_quit(self, lambda: self.install_update()):
+            return False
         if (updates.file is None or updates.update is None
                 or not install_after_exit(updates.file, updates.update.sha256)):
             Dialog(self, "Couldn’t start the update",
-                   "Download it from sharever.app instead. Your link and settings stay as they are.",
+                   "Download it from sharever.app instead. Your worlds and settings stay.",
                    confirm="OK", cancel=None).exec()
             return False
         self.finish_exit()

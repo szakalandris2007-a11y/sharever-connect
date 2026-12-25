@@ -1,11 +1,11 @@
 """A mod's own settings from a list's page (build26).
 
-Five mods have a settings form in Connect (assets/ark-mod-settings-v1.json). On a list's page each of them gets
-"Mod settings" under its name:
+The mods that mod_descriptor describes have a settings form in Connect, or a line that says why there is nothing
+to set. On a list's page each of them gets "Mod settings" under its name:
 
-* A world or settings profile keeps INI text, so the form (profiles_view.ModFieldsDialog, the one New world
-  uses) reads the mod's section from the profile's GameUserSettings.ini and writes it back there. The page then
-  has unsaved changes, saved with Save changes like any other edit.
+* A world or settings profile keeps INI text, so the form (mod_form.ModFieldsDialog, the one New world and a
+  world's Mods tab use) reads the mod's lines from the profile's two texts and writes them back there. The page
+  then has unsaved changes, saved with Save changes like any other edit.
 * A mod list holds only mods (sharever.app refuses settings on one), so the button makes a world profile with
   the same mods in the same order, "<list name> · with settings", and opens that at the mod's form. The mod list
   itself is never saved or changed by it.
@@ -14,21 +14,18 @@ Five mods have a settings form in Connect (assets/ark-mod-settings-v1.json). On 
   world profile; a settings profile stays a settings profile), and opens that at the mod's form.
 * A mod Connect has no form for yet opens a short sheet instead, with "Request easy settings". The request goes
   out as an ordinary report (reports/create has no category, so its text starts with REQUEST_MARK). Supported
-  mods have "Request more settings" in their form.
-
-"Settings for this list" brings a profile's Settings card into view. A settings profile has no mod rows, so its
-"Mod settings" beside that link asks which mod first."""
+  mods have "Request more settings" in their form."""
 
 from types import SimpleNamespace
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
-from ..ark_profiles import changed_values, mod_infos, section_values, with_section
+from ..ark_profiles import mod_infos
 from ..components import Dialog, button, set_shown
+from ..mod_lines import ModLines, edited_texts
 
 MOD_SETTINGS = "Mod settings"
-LIST_SETTINGS = "Settings for this list"
 WITH_SETTINGS = "{name} · with settings"
 SAVED_AS_PROFILE = "Saved as a world profile; your mod list stays as it is"
 SAVED_OWN_COPY = "Saved as your own copy; the original stays as it is"
@@ -42,8 +39,8 @@ REQUEST_SENT = "Request sent"
 REQUEST_KEPT = "Request saved on this PC"
 NO_REPORTS = "Requests can’t be sent from this PC yet."
 NOTE_MAX = 200
+TILE, TILE_AT = 24, 10   # a choice's picture and how far in it stands
 NOT_YOURS = "This profile is someone else’s. Save a copy to change its mod settings."
-WHICH_MOD = "Which mod?"
 ADD_MOD_SETTINGS = "Add a mod’s settings"
 NONE_SET = "No mod has settings in this profile yet."
 WORLD_CANT_STORE = ("Sharever’s server can’t keep a world’s mod settings yet. Ask for it here and it can be "
@@ -84,49 +81,29 @@ def add_request_more(dialog, screen, info):
 
 
 def info_for(mod_id):
-    """The settings form of a Workshop mod (ark_profiles.ModInfo), or None when Connect has none for it."""
+    """What Connect knows of a Workshop mod's settings (mod_descriptor.ModInfo), or None. One without ``fields``
+    has no form: nothing to set, or only in the game (show_note)."""
     return next((info for info in mod_infos().values() if info.workshop_id == str(mod_id)), None)
 
 
-def settings_button(entry, layout):
-    """ "Mod settings" for ``entry`` added under its name in ``layout`` (a word and an icon). A mod without a form
-    has it too: there it opens the request sheet."""
-    control = button(MOD_SETTINGS, None, "link", "Settings")
-    control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    control.setAccessibleName(f"{MOD_SETTINGS}: {entry.label or entry.id}")
-    layout.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft)   # a line of its own: the row gets no wider
-    return control
+def forms():
+    """The mods with a settings form."""
+    return [info for info in mod_infos().values() if info.fields]
 
 
-def settings_link(screen):
-    """The row under a profile's tools: "Settings for this list" (to its Settings card) and, for a settings
-    profile, "Mod settings". Hidden for a mod list, which has no settings."""
-    holder = QWidget()
-    row = QHBoxLayout(holder)
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(14)
-    holder.link = button(LIST_SETTINGS, lambda: show_settings(screen), "link", "Settings")
-    holder.mods = button(MOD_SETTINGS, lambda: choose_mod(screen), "link", "Puzzle")
-    for control in (holder.link, holder.mods):
-        control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        row.addWidget(control)
-    row.addStretch()
-    set_shown(holder.mods, screen.kind == "settings")
-    set_shown(holder, screen.kind != "mods")
-    return holder
+def show_note(widget, info, mods, go):
+    """A mod without a form: why, or the steps in the game. ``mods``: the Workshop numbers beside it; when the mod
+    whose page holds its settings is one of them, one link opens that (``go(its ModInfo)``)."""
+    from .mod_form import mod_note
+    there = info_for(info.settings_in) if info.settings_in in {str(mod) for mod in mods} else None
+    there = there if there is not None and there.fields else None
+    return mod_note(widget.window(), info, there, None if there is None else lambda: go(there))
 
 
-def show_settings(screen):
-    """Bring the profile's Settings card into view (the page scrolls to it)."""
-    card = screen.settings_card
-    if card is None:
-        return False
-    parent = screen.parentWidget()
-    while parent is not None and not isinstance(parent, QScrollArea):
-        parent = parent.parentWidget()
-    if parent is not None:
-        parent.ensureWidgetVisible(card, 0, 24)
-    return True
+def lines_of(card):
+    """The mod settings in a Settings card's two texts (ModLines)."""
+    return ModLines.of_texts(*(card.texts[name].toPlainText() for name in ("ini", "gameIni"))) if card is not None \
+        else ModLines()
 
 
 def features_available(screen):
@@ -140,6 +117,10 @@ def open_mod_settings(screen, entry):
     info = info_for(entry.id)
     if info is None:
         return request_settings(screen, entry)
+    if not info.fields:
+        from ..mods_api import ModEntry
+        return show_note(screen, info, [mod.id for mod in screen.draft],
+                         lambda there: open_mod_settings(screen, ModEntry(there.workshop_id, there.name)))
     if screen.kind == "mods" or not screen.mine:
         return make_world_profile(screen, info)   # a mod list, or someone else's: the edit lands in your copy
     return edit_section(screen, info)
@@ -285,44 +266,53 @@ def request_settings(screen, entry, line=NOT_READY_LINE):
 
 
 def edit_section(screen, info):
-    """The mod's form over the profile's GameUserSettings.ini text: read from its section, written back to it.
-    Nothing is sent: the page shows Save changes."""
+    """The mod's form over the profile's two INI texts: read from its lines, written back to them. Nothing is
+    sent: the page shows Save changes."""
     card = screen.settings_card
     if card is None:
         return False
     if not screen.mine:
         return make_world_profile(screen, info)   # never theirs: your own "<name> · with settings"
-    from .profiles_view import ModFieldsDialog
-    field = card.texts["ini"]
-    text = field.toPlainText()
-    values = section_values(text, info.section)
-    dialog = ModFieldsDialog(screen.window(), info, values, features_available(screen))
+    from .mod_form import ModFieldsDialog
+    dialog = ModFieldsDialog(screen.window(), info, lines_of(card), features_available(screen),
+                             mods=[mod.id for mod in getattr(screen, "draft", None) or ()])
     add_request_more(dialog, screen, info)   # one click: the mod and the list's kind filled in, the form stays
     if dialog.exec() != Dialog.DialogCode.Accepted:
         return False
-    new = dialog.result_values()
-    if new == values:
+    changes = dialog.changes()
+    if not changes:
         return False
     # Only what the form changed: every other line (a repeated key, one the form doesn't know) stays as it is.
-    field.setPlainText(with_section(text, info.section, changed_values(values, new)))   # Save changes shows
+    fields = [card.texts[name] for name in ("ini", "gameIni")]
+    for field, text in zip(fields, edited_texts([field.toPlainText() for field in fields], changes)):
+        if text != field.toPlainText():
+            field.setPlainText(text)   # Save changes shows
     return True
 
 
-def choose_mod(screen):
-    """A settings profile has no mod rows: which mod's settings, then its form."""
-    dialog = Dialog(screen.window(), WHICH_MOD, confirm="Close", cancel=None, header_icon="Puzzle", close_x=True)
-    picked = []
-    text = screen.settings_card.texts["ini"].toPlainText() if screen.settings_card is not None else ""
-    for info in mod_infos().values():
-        count = len(section_values(text, info.section))
-        words = info.name + (f" · {count} set" if count else "")
-        control = button(words, lambda checked=False, i=info: (picked.append(i), dialog.accept()), "secondary",
-                         "Puzzle")
-        control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        dialog.body.addWidget(control)
-    dialog.choices = picked
-    dialog.exec()
-    return edit_section(screen, picked[0]) if picked else False
+def mod_button(info, words, pick):
+    """A mod to choose: its Workshop picture (the lists' tile, there from the start as the puzzle) and its name."""
+    from .mods_parts import ModTile
+    control = button(words, lambda checked=False: pick(info), "secondary")
+    control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    control.setStyleSheet(f"QPushButton {{ text-align: left; padding-left: {TILE_AT + TILE + 10}px; }}")
+    control.tile = ModTile(info.workshop_id, TILE)
+    control.tile.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # a click on it is the button's
+    line = QHBoxLayout(control)
+    line.setContentsMargins(TILE_AT, 0, 0, 0)
+    line.addWidget(control.tile, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    return control
+
+
+def fill_choices(dialog, screen, controls):
+    """The choices' pictures, from the lists' own cache and in one lookup at most."""
+    from .. import mod_pictures
+    from .mods_parts import fill_pictures, learn_pictures
+    view = getattr(screen, "view", None)
+    pictures = getattr(view, "pictures", None) or mod_pictures.shared()
+    learn_pictures(pictures, getattr(getattr(getattr(view, "model", None), "ctx", None), "client_mods", None),
+                   [control.tile.mod_id for control in controls])
+    fill_pictures(dialog, pictures, [control.tile for control in controls])
 
 
 class ModSettingsSection(QFrame):
@@ -352,9 +342,6 @@ class ModSettingsSection(QFrame):
         self.shown = None
         self.hide()
 
-    def text(self):
-        card = self.screen.settings_card
-        return card.texts["ini"].toPlainText() if card is not None else ""
 
     def refresh(self):
         screen = self.screen
@@ -362,9 +349,8 @@ class ModSettingsSection(QFrame):
         set_shown(self, usable)
         if not usable:
             return
-        text = self.text()
-        found = tuple((info, len(section_values(text, info.section))) for info in mod_infos().values())
-        found = tuple((info, count) for info, count in found if count)
+        lines = lines_of(screen.settings_card)
+        found = tuple((info, count) for info, count in ((info, lines.count(info)) for info in forms()) if count)
         now = tuple((info.workshop_id, count) for info, count in found)
         if now == self.shown:
             return
@@ -381,8 +367,8 @@ class ModSettingsSection(QFrame):
             row = QHBoxLayout(holder)
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(10)
-            row.addWidget(label(info.name, "body"), 0, Qt.AlignmentFlag.AlignVCenter)
-            row.addWidget(label(f"{count} set", "small"), 1, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(label(info.name, "body", wrap=True), 1, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(label(f"{count} set", "small"), 0, Qt.AlignmentFlag.AlignVCenter)
             control = button("Edit", lambda checked=False, i=info: self.edit(i), "secondary", "edit")
             control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             control.setAccessibleName(f"Edit the settings of {info.name}")
@@ -390,7 +376,7 @@ class ModSettingsSection(QFrame):
             self.edit_buttons[info.workshop_id] = control
             self.rows.addWidget(holder)
         set_shown(self.empty, not found)
-        set_shown(self.add, len(found) < len(mod_infos()))
+        set_shown(self.add, len(found) < len(forms()))
 
     def edit(self, info):
         changed = edit_section(self.screen, info)
@@ -401,21 +387,20 @@ class ModSettingsSection(QFrame):
 
     def add_mod(self):
         """Pick one of the mods Connect has a form for that has no values here yet, then its form."""
-        text = self.text()
+        lines = lines_of(self.screen.settings_card)
         dialog = Dialog(self.screen.window(), ADD_MOD_SETTINGS, confirm="Close", cancel=None, header_icon="Puzzle",
                         close_x=True)
-        picked = []
-        for info in mod_infos().values():
-            if section_values(text, info.section):
+        picked, controls = [], []
+        for info in forms():
+            if lines.count(info):
                 continue
-            control = button(info.name, lambda checked=False, i=info: (picked.append(i), dialog.accept()),
-                             "secondary", "Puzzle")
-            control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            dialog.body.addWidget(control)
+            controls.append(mod_button(info, info.name, lambda i: (picked.append(i), dialog.accept())))
+            dialog.body.addWidget(controls[-1])
         dialog.choices = picked
+        fill_choices(dialog, self.screen, controls)
         dialog.exec()
         return self.edit(picked[0]) if picked else False
 
 
-__all__ = ["Asker", "ModSettingsSection", "add_request_more", "choose_mod", "edit_section", "info_for", "make_world_profile", "open_mod_settings", "request_settings",
-           "request_text", "send_request", "settings_button", "settings_link", "show_settings"]
+__all__ = ["Asker", "ModSettingsSection", "add_request_more", "edit_section", "info_for", "make_world_profile", "open_mod_settings", "request_settings", "show_note",
+           "request_text", "send_request"]

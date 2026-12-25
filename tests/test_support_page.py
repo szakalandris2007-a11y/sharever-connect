@@ -46,9 +46,8 @@ class SupportPageTests(test_ui.ScreenTests):
     def test_the_hero_promises_free_forever_in_owner_words(self):
         _, page = self.page()
         self.assertEqual(page.heading.text(), "Sharever is free. Forever.")
-        self.assertEqual(page.subtitle.text(), "No Pro version, no subscription, no premium dinos. If you want to "
-                                               "help keep the lights on, here's how.")
-        self.assertEqual(page.heading.property("role"), "support-hero")
+        self.assertEqual(page.subtitle.text(), "No Pro version, no subscription, no premium dinos.")
+        self.assertEqual(page.heading.text_label.property("role"), "support-hero")
 
     def test_no_memberships_anywhere(self):
         _, page = self.page()
@@ -61,10 +60,12 @@ class SupportPageTests(test_ui.ScreenTests):
         self.assertTrue(page.report_card.isVisible())
         self.assertTrue(page.help_card.isVisible())
         self.assertEqual([f.title.text() for f in page.folds],
-                         ["Where the money goes", "Supporters", "Why free forever?"])
+                         ["Where the money goes", "Supporters"])
+        self.assertIn("no server farm", page.heading.mark.tip_text, "why it is free sits behind the ?")
         self.assertTrue(all(isinstance(f, FoldCard) and not f.expanded for f in page.folds), "closed at first")
-        self.assertLess(page.hero.y(), page.report_card.y())
-        self.assertEqual(page.report_card.y(), page.help_card.y(), "the ring beside the ways to help")
+        self.assertLess(page.hero.y(), page.top.y())
+        self.assertEqual(page.report_card.y(), page.options["patreon"].y(), "the ring beside the ways to help")
+        self.assertEqual(page.report_card.height(), page.options["patreon"].height(), "one line, one height")
         self.assertEqual(page.thanks.text(), support.THANKS)
         self.assertEqual(page.thanks.alignment() & Qt.AlignmentFlag.AlignHCenter, Qt.AlignmentFlag.AlignHCenter)
 
@@ -74,7 +75,7 @@ class SupportPageTests(test_ui.ScreenTests):
         self.assertEqual(page.ring.accessibleName(), "First report coming soon")
         self.assertIsNone(page.received)
         self.assertNotRegex(self.texts(page.report_card), r"[€$£]|\d")
-        self.assertIn("First report coming soon", self.texts(page.report_card))
+        self.assertIn("Soon", page.ring.word())
 
     def test_with_a_report_the_ring_shows_how_much_of_the_costs_support_covers(self):
         view = support.SupportView(None, open_url=lambda url: None, data=REPORTED)
@@ -84,7 +85,7 @@ class SupportPageTests(test_ui.ScreenTests):
         self.assertAlmostEqual(view.ring.share(), 0.5)
         self.assertEqual(view.ring.accessibleName(), "500 EUR received, 50% of this month's costs covered")
         text = self.texts(view)
-        for words in ("This month, of 112.5 EUR in costs", "As of 2027-01-31", "112.5 EUR", "Ana", "Bo", "2 names"):
+        for words in ("this month, of 112.5 EUR", "112.5 EUR", "Ana", "Bo", "2 names"):
             self.assertIn(words, text)
         self.assertNotIn(support.SUPPORTERS_EMPTY, text)
 
@@ -98,19 +99,17 @@ class SupportPageTests(test_ui.ScreenTests):
     def test_the_costs_list_names_with_amounts_to_come(self):
         _, page = self.page()
         text = self.texts(page.costs)
-        for name in ("Claude Max", "ChatGPT Plus", "Lovable", "Relay server", "Total each month"):
+        for name in ("Claude Max", "ChatGPT Plus", "Lovable", "Relay server"):
             self.assertIn(name, text)
-        self.assertIn("amount coming", text)
         self.assertIn(support.SUPPORTERS_EMPTY, self.texts(page.supporters))
 
     def test_money_links_are_patreon_and_buy_me_a_coffee_only(self):
         _, page = self.page()
         self.assertEqual(list(page.options), ["patreon", "coffee"])
-        self.assertEqual(page.options["patreon"].button.property("kind"), "primary", "one crimson button")
-        self.assertEqual(page.options["coffee"].button.property("kind"), "secondary")
+        self.assertEqual([o.first for o in page.options.values()], [True, False], "one crimson button")
         with patch("sharever_connect.views.support.QDesktopServices.openUrl", return_value=True) as browser:
-            page.options["patreon"].button.click()
-            page.options["coffee"].button.click()
+            page.options["patreon"].click()
+            page.options["coffee"].click()
             page.star.click()
         self.assertEqual([c.args[0].toString() for c in browser.call_args_list],
                          [support.SUPPORT_LINKS["patreon"], support.SUPPORT_LINKS["coffee"], support.SOURCE_URL])

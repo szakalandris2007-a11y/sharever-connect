@@ -57,13 +57,15 @@ class SearchFieldTests(Base):
             QApplication.sendEvent(field, event)
             self.assertEqual(field.cursor().shape(), shape, point)
 
-    def test_ctrl_k_focuses_the_field(self):
+    def test_ctrl_k_opens_the_search_ready_to_type(self):
         window = self.window()
         window.activateWindow()
         self.pump(2)
         QTest.keyClick(window, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
         self.pump(2)
-        self.assertIs(window.focusWidget(), window.search_field)
+        self.assertTrue(window.search_panel.isVisible())
+        self.assertIs(window.focusWidget(), window.search_panel.typed)
+        window.search_panel.close_panel()
         window.hide()
 
     def test_the_empty_field_says_ctrl_k_until_it_is_used(self):

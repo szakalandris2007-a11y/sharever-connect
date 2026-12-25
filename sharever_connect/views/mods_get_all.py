@@ -9,18 +9,21 @@ mod_sync.list_on_pc (read off the UI thread by the list screen) and from the mod
 disk or asks Steam.
 """
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ..client_mods import ARK_OPEN, BUILT_IN, MISSING, READY, UPDATE
+from ..ark_workshop import missing_words
 from ..client_mods_qt import size_text
 from ..components import COLORS, Meter, button, label, set_shown
+from ..mod_progress import DONE, of_words
 from ..mod_sync import GET, UPDATE as STEP_UPDATE, Step, shortage
-from ..steam_get import page_words
+from ..steam_get import CollectionPlace, collection_id, page_words
 from ..workshop_search import shown_size
 
 IDLE, RUNNING, PAUSED = "idle", "running", "paused"
 GAME = "game"   # client_mods_qt.GAME
+SETTLE_MS, SETTLE_ROUNDS = 20000, 90   # how often, and how many times, an open list looks at ARK's folder
 OTHER_FIRST = "Waiting for the other download to finish."
 NOT_STARTED = "The download couldn’t start. Try again in a moment."
 TONES = {"success": "success", "error": "error", "accent": "accentHighlight"}
@@ -33,18 +36,6 @@ def run_key(list_id):
 
 def mods_words(count):
     return f"{count} mod" if count == 1 else f"{count} mods"
-
-
-def of_words(done, total):
-    """ "2.1 of 6.8 GB", "850 MB of 6.8 GB", "0 of 6.8 GB"."""
-    whole = shown_size(total)
-    if not done:
-        return f"0 of {whole}"
-    part = shown_size(min(done, total))
-    unit = whole.rsplit(" ", 1)[-1]
-    if part.endswith(" " + unit):
-        part = part[:-len(unit) - 1]
-    return f"{part} of {whole}"
 
 
 class GetAll(QWidget):
@@ -64,6 +55,11 @@ class GetAll(QWidget):
         self.last_job = None
         self.problem_words = ""
         self.stale = None           # the on_pc answer a run ended on: the next one says what is here now
+        self.in_steam_run = False   # this list's pages are being opened in Steam
+        self.waited_for, self.rounds = None, 0   # the mods ARK still has to install, and how often they were looked at
+        self.settling = QTimer(self)
+        self.settling.setInterval(SETTLE_MS)
+        self.settling.timeout.connect(self.settle)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
@@ -178,7 +174,7 @@ class GetAll(QWidget):
             self.last_job = job
             if self.state != RUNNING and not self.run_ids:   # this screen was opened during the run
                 self.run_ids = tuple(job.numbers)
-            self.done_ids.update(job.numbers[:job.index])
+            self.done_ids.update(job.numbers[:job.index + (job.phase == DONE)])
         elif self.queued():
             active = True
             if not self.run_ids:
@@ -202,7 +198,7 @@ class GetAll(QWidget):
         elif intent == "pause":
             self.state = PAUSED
         else:
-            if last is not None and not intent:
+            if last is not None and not intent and not last.stopped:
                 self.done_ids.update(last.numbers)   # all of them are in
             self.state, self.run_ids = IDLE, ()
         self.screen.read_on_pc(force=True)   # what is on this PC now, off the UI thread
@@ -219,8 +215,12 @@ class GetAll(QWidget):
         if total is None:
             return len(done), len(run), None, None, (len(done) / len(run) if run else None)
         got = sum(self.screen.size_of(mod_id) for mod_id in done)
-        if job is not None and job.index < len(job.numbers):
+        if job is not None and job.number is not None and job.number not in self.done_ids:
             size = self.screen.size_of(job.numbers[job.index]) or 0
+            together = getattr(job, "batch", ())   # mods that come down in one session count together
+            if together:
+                size = max(size, getattr(job, "size", 0) or 0,
+                           sum(self.screen.size_of(mod_id) or 0 for mod_id in together))
             got += min(job.done, size)
         return len(done), len(run), got, total, max(0.0, min(1.0, got / total))
 
@@ -229,6 +229,11 @@ class GetAll(QWidget):
         if not self.usable():
             return "", "", False
         ready = self.states().get(mod_id) == READY or mod_id in self.done_ids
+        if self.through_steam():
+            steam = self.client().steam
+            if steam.key != self.key() or mod_id not in steam.numbers:
+                return "", "", False
+            return ("In Steam", "success", False) if mod_id in steam.have else ("Not in Steam yet", "", False)
         if self.state == IDLE:
             if mod_id == self.failed_id and not ready:
                 return "Failed", "error", True
@@ -238,31 +243,31 @@ class GetAll(QWidget):
         if mod_id not in self.run_ids:
             return "", "", False
         job = self.job()
-        if self.state == RUNNING and job is not None and job.index < len(job.numbers) \
-                and job.numbers[job.index] == mod_id:
-            if job.checking:
-                return "Checking", "accent", False
-            if job.installing:
-                return "Installing", "accent", False
-            size = self.screen.size_of(mod_id)
-            if size and job.done:
-                return f"Downloading {min(99, round(job.done * 100 / size))}%", "accent", False
-            return "Downloading", "accent", False
+        if self.state == RUNNING and job is not None and mod_id in job.numbers:
+            # Its own step and percentage: "Downloading 40%", "Unpacking 40%", "Downloaded", "Waiting"
+            words = job.row_words(mod_id)
+            return words, "" if words == "Waiting" else "accent", False
         return "Waiting", "", False
 
     # Showing ----------------------------------------------------------------------------------------------
     def through_steam(self):
         return getattr(self.client(), "through_steam", False) is True
 
+    def collection(self):
+        """The Steam collection the list names, or None."""
+        return collection_id(getattr(self.screen.item, "collection_id", None))
+
     def refresh_steam(self):
-        """0.5.0: ARK only takes mods the player's own Steam has, so the button opens them there, one by one."""
+        """0.5.0: ARK only takes mods the player's own Steam has, so the button opens them there, one by one, or the
+        list's Steam collection with all of them."""
         steam = self.client().steam
         place = steam.place(self.key())
         pending = self.pending()
         wanted = [mod_id for mod_id in pending if mod_id not in steam.have]
         ids, states = self.ids(), self.states()
         if wanted:
-            words = f"Get {mods_words(len(wanted))} in Steam"
+            every = "all " if len(wanted) > 1 and self.collection() else ""
+            words = f"Get {every}{mods_words(len(wanted))} in Steam"
             self.start_button.setText(words)
             self.start_button.setAccessibleName(f"{words}: the ones this list still needs")
         self.start_button.setEnabled(True)
@@ -276,13 +281,38 @@ class GetAll(QWidget):
             if pending and not wanted else "")
         self.line.setText(line)
         set_shown(self.line, bool(line))
-        self.resume_button.setText("Next mod")
-        self.resume_button.setAccessibleName("Open the next mod in Steam")
+        whole = isinstance(place, CollectionPlace)
+        self.resume_button.setText("One by one" if whole else "Next mod")
+        self.resume_button.setAccessibleName("Open the missing mods in Steam one by one" if whole else
+                                             "Open the next mod in Steam")
         self.resume_button.setEnabled(True)
         set_shown(self.resume_button, place is not None)
         set_shown(self.cancel_button, place is not None)
         self.problem.setText(steam.problem)
         set_shown(self.problem, bool(steam.problem))
+        self.wait_for_ark(tuple(pending) if place is None and not wanted else ())
+        ended, self.in_steam_run = self.in_steam_run and place is None, place is not None
+        if ended:
+            self.screen.read_on_pc(force=True)   # what is ready now
+
+    def wait_for_ark(self, mods):
+        """ARK installs ``mods`` outside Connect: look at its folder now and then while they are missing, so "ready"
+        shows up by itself (steam_get.SteamGet.settle does it for the worlds)."""
+        if not mods:
+            self.settling.stop()
+            self.waited_for = None
+        elif mods != self.waited_for:   # new ones, or one more is in: ARK is at work
+            self.waited_for, self.rounds = mods, SETTLE_ROUNDS
+            self.settling.start()
+
+    def settle(self):
+        if not self.isVisible():
+            return   # another page is open: looked at again once this one is back
+        self.rounds -= 1
+        if self.rounds <= 0:
+            self.settling.stop()
+            return
+        self.screen.read_on_pc(force=True)
 
     def refresh(self):
         self.follow()
@@ -332,6 +362,10 @@ class GetAll(QWidget):
                 words = ("Pausing" if self.intent == "pause" else "Stopping") + f" · {words}"
             elif self.job() is None:
                 words = OTHER_FIRST
+            else:
+                job = self.job()   # the mod it is at, not how many are in: "Unpacking · 3 of 16 · 4.1 of 6.7 GB"
+                at = min(whole, count + (job.phase != DONE))
+                words = job.line(f"{at} of {whole}", of_words(got, total) if total else "")
             if self.line.text() != words:
                 self.line.setText(words)
             self.meter.set_value(fraction)
@@ -355,7 +389,7 @@ class GetAll(QWidget):
         if not ids:
             return False
         if self.through_steam():
-            return client.download_list(self.key(), ids)
+            return client.download_list(self.key(), ids, collection=self.collection())
         if self.ark_open():
             self.refresh()
             return False
@@ -363,8 +397,8 @@ class GetAll(QWidget):
         short = self.short(ids)
         if short is not None:
             need = ("about " if short.about else "") + size_text(short.need)
-            self.problem_words = (f"Needs {need}, and {short.drive} has {size_text(short.free)} free. Free up space "
-                                  f"on {short.drive}, then try again.")
+            self.problem_words = (f"Needs {need}, and {short.drive} has {size_text(short.free)} free. Free up "
+                                  f"{missing_words(short.need, short.free)} on {short.drive}, then try again.")
             check = getattr(client, "check", None)
             if callable(check):
                 check()   # the free space is read again (a worker thread), for the next press

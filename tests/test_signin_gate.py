@@ -7,9 +7,11 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
+from sharever_connect.device_protocol import Reply
 from tests.test_device import ID, OLD, SCOPES, TIME, Fixture, stamp
-from tests.test_signin_flow import FakeAuth
+from tests.signin_fakes import FakeService
 
 
 class GateWindow:
@@ -33,7 +35,7 @@ class GateWindow:
         if linked:
             self.fixture.credential = Credential(ID, OLD, stamp(TIME + 90 * 86400), SCOPES, "0.5.0")
         self.session = self.fixture.session("0.5.0")
-        self.auth = FakeAuth()
+        self.auth = FakeService()
         window = MainWindow(PreferencesStore(folder / "preferences.json"), log, device_session=self.session,
                             signin_auth=self.auth)
         self.addCleanup(window.tray.hide)
@@ -68,6 +70,36 @@ class SignInGateTests(GateWindow, unittest.TestCase):
         self.assertTrue(window.search_field.isVisible() and window.bell.isVisible())
         self.assertEqual(self.auth.calls, [], "a linked PC never asks the sign-in service")
 
+    def test_a_key_that_opens_a_moment_later_never_brings_the_sign_in_screens(self):
+        with mock.patch.object(Fixture, "fail_reads", 2):
+            window = self.window(linked=True)
+            self.assertIsNone(window.signin)
+            self.fixture.advance(3)
+        self.app.processEvents()
+        self.assertTrue(self.session.has_key)
+        self.assertIsNone(window.signin)
+
+    def test_a_key_that_stays_shut_brings_them_with_the_reason(self):
+        from sharever_connect.signin_flow import BANNERS
+        with mock.patch.object(Fixture, "fail_reads", 9):
+            window = self.window(linked=True)
+            self.fixture.advance(5)
+        self.app.processEvents()
+        self.assertEqual((window.signin.flow.screen, window.signin.flow.banner), ("existing", BANNERS["unreadable"]))
+        self.assertTrue(window.signin.neither.text().startswith("Neither of these? Restart this PC first."))
+
+    def test_sign_in_pressed_with_a_key_asks_sharever_app_and_keeps_it(self):
+        window = self.window(linked=True)
+        saved, sent = self.fixture.credential, len(self.fixture.requests)
+        self.fixture.requests[-1][3](Reply())   # the first look got no answer
+        self.assertTrue(window.request_signin())
+        self.fixture.advance(0)
+        self.assertEqual(self.fixture.credential, saved)
+        self.assertTrue(self.session.has_key)
+        self.assertEqual((len(self.fixture.requests), self.fixture.requests[-1][0]), (sent + 1, "heartbeat"))
+        self.assertIsNone(window.signin)
+        self.assertEqual(self.toasts, ["Checking your sign-in"])
+
     def test_a_pc_without_a_key_shows_welcome_under_the_top_bar(self):
         window = self.window(linked=False)
         self.assertIsNotNone(window.signin)
@@ -79,25 +111,21 @@ class SignInGateTests(GateWindow, unittest.TestCase):
             self.assertFalse(widget.isVisible())
         self.assertTrue(window.signin.isAncestorOf(window.focusWidget()), "the keyboard starts on the form")
 
-    def test_mouse_from_welcome_to_the_sign_in_form_then_tab_between_fields(self):
+    def test_the_name_field_is_ready_and_buttons_take_no_focus(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         window = self.window(linked=False)
-        self.wait(150)   # the sign-in service's settings answer (a fake) arrives on the UI thread
+        self.wait(150)
         screen = window.signin
-        self.assertTrue(screen.flow.reachable)
-        # Mouse first (the owner, build11): the buttons take no focus and show no ring; a click opens the form.
-        for control in (screen.create, screen.open_sign_in):
+        self.assertIs(window.focusWidget(), screen.name)
+        for control in (screen.start, screen.existing):   # mouse first (the owner, build11)
             self.assertEqual(control.focusPolicy(), Qt.FocusPolicy.NoFocus)
-            self.assertFalse(control.hasFocus())
-        QTest.mouseClick(screen.open_sign_in, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(screen.existing, Qt.MouseButton.LeftButton)
         self.wait(400)   # the form's fade
-        self.assertEqual(screen.flow.screen, "sign_in")
-        self.assertIs(window.focusWidget(), screen.email)
-        QTest.keyClicks(screen.email, "player@example.test")
-        QTest.keyClick(screen.email, Qt.Key.Key_Tab)
-        self.assertIs(window.focusWidget(), screen.password, "Tab goes to the next field, past every link")
-        self.assertEqual(self.auth.calls.count("sign_in"), 0, "nothing is sent before Enter")
+        self.assertEqual(screen.flow.screen, "existing")
+        QTest.keyClick(window.focusWidget(), Qt.Key.Key_Escape)
+        self.assertEqual(screen.flow.screen, "welcome")
+        self.assertEqual([call[0] for call in self.auth.calls], ["reach"], "nothing is sent before Start")
 
     def removed(self, window, detail):
         self.session._require_reconnect(detail)
@@ -111,14 +139,14 @@ class SignInGateTests(GateWindow, unittest.TestCase):
         window = self.window(linked=True)
         self.assertIsNone(window.signin)
         flow = self.removed(window, REVOKED)
-        self.assertEqual(flow.screen, "sign_in")
+        self.assertEqual(flow.screen, "existing")
         self.assertEqual(flow.banner, BANNERS["removed"])
 
     def test_b7_ninety_days_offline_comes_back_to_sign_in_with_its_banner(self):
         from sharever_connect.signin_flow import BANNERS
         window = self.window(linked=True)
         flow = self.removed(window, "This PC's link ran out after 90 days.")
-        self.assertEqual(flow.screen, "sign_in")
+        self.assertEqual(flow.screen, "existing")
         self.assertEqual(flow.banner, BANNERS["expired"])
 
     def test_a_running_world_keeps_its_controls_until_it_has_stopped(self):

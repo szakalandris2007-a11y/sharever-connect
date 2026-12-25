@@ -49,9 +49,14 @@ class CardTests(unittest.TestCase):
         steps.set("Starting Ragnarok", (MODS, "Mod 1 of 2: Up to date", 1, 2))
         self.assertFalse(steps.widget.isHidden())
         self.assertEqual([state.text() for state in steps.states], ["Done", "In progress", "", "", "", ""])
-        self.assertEqual([dot.tone for dot in steps.dots][:3], ["success", "warning", "neutral"])
+        self.assertEqual([place.tone for place in steps.states][:3], ["success", "warning", "neutral"])
+        self.assertEqual((steps.now_name.text(), steps.now_name.mark.tip_text), STEPS[MODS])
+        self.assertEqual(steps.track.accessibleName(), "Files: Done, Mods: In progress")
         self.assertEqual(steps.bar.value(), 500)
-        self.assertEqual(len(steps.names), len(STEPS))
+        self.assertEqual(len(steps.states), len(STEPS))
+        steps.fail("Starting Ragnarok didn’t finish", MODS, "Steam didn’t answer.", None, None)
+        self.assertEqual([place.tone for place in steps.states][:3], ["success", "error", "neutral"])
+        self.assertTrue(steps.now.isHidden(), "nothing is under way")
         steps.set("", None)
         self.assertTrue(steps.widget.isHidden())
 
@@ -75,7 +80,7 @@ class CardTests(unittest.TestCase):
         again = StartSteps(history)
         again.set("Starting", (FILES, ASKING, None, None), now=0)
         self.assertIn("about 17 min", again.expect.text())
-        self.assertIn("On this PC it took about 10 min lately.", again.hints[SERVER].tip_text)
+        self.assertIn("On this PC it took about 10 min lately.", again.tips[SERVER])
 
     def test_a_start_seen_from_the_middle_doesnt_count_its_first_step(self):
         from sharever_connect.views.start_steps import StepHistory
@@ -95,17 +100,12 @@ class CrewLineTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_says_where_the_latest_save_is_in_plain_words(self):
-        from sharever_connect.views.worlds import crew_line
-
-        def texts(layout):
-            return [layout.itemAt(i).widget() for i in range(layout.count()) if layout.itemAt(i).widget()]
+        from sharever_connect.views.worlds import crew_words
         crew = SimpleNamespace(available=True, status=lambda world_id: "Your copy is from 11:02")
-        first, = texts(crew_line(SimpleNamespace(crew=crew), "W"))
-        self.assertEqual(first.text(), "Your copy is from 11:02")
-        self.assertFalse(hasattr(first, "mark"), "a status, with no ? and nothing to open (the owner, build12)")
+        self.assertEqual(crew_words(SimpleNamespace(crew=crew), "W"), "Your copy is from 11:02")
         crew.status = lambda world_id: "No copy on this PC yet"
-        self.assertEqual(texts(crew_line(SimpleNamespace(crew=crew), "W"))[0].text(), "No copy on this PC yet")
-        self.assertIsNone(crew_line(SimpleNamespace(crew=None), "W"))
+        self.assertEqual(crew_words(SimpleNamespace(crew=crew), "W"), "No copy on this PC yet")
+        self.assertEqual(crew_words(SimpleNamespace(crew=None), "W"), "")
 
 
 

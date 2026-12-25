@@ -16,6 +16,8 @@ Crews' "Paste the invite code a crew's owner…").
 Used by tests/test_layout_fit.py at the window sizes and scales CI runs (scripts/layout_check.py), and by hand.
 """
 
+import re
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QScrollArea, QWidget
 
@@ -49,6 +51,10 @@ def problems(root):
                     need = widget.heightForWidth(widget.width())
                     if need > widget.height() + SLACK:
                         found.append(("wrap-cut", text[:60], need, widget.height()))
+                elif len(getattr(widget, "words", ())) > 1 and callable(getattr(widget, "shown_text", None)):
+                    if widget.shown_text() not in widget.words:   # parts.FitLine: a shorter way to say it may stand there
+                        found.append(("cut", widget.words[-1][:60], metrics.horizontalAdvance(widget.words[-1]),
+                                      inner.width()))
                 elif not widget.property("elides"):
                     widest = max(metrics.horizontalAdvance(line) for line in text.split("\n"))
                     if widest > inner.width() + SLACK:
@@ -57,7 +63,11 @@ def problems(root):
                         found.append(("cut", text[:60], widget.sizeHint().width(), widget.width()))
         elif isinstance(widget, QAbstractButton) and _text(widget) and not _paints_itself(widget):
             hint = widget.sizeHint()
-            if hint.width() > widget.width() + SLACK or hint.height() > widget.height() + SLACK:
+            if callable(getattr(widget, "wordWrap", None)) and widget.wordWrap():   # its words wrap: as tall as they need
+                need = widget.heightForWidth(widget.width())
+                if need > widget.height() + SLACK:
+                    found.append(("wrap-cut", _text(widget)[:60], need, widget.height()))
+            elif hint.width() > widget.width() + SLACK or hint.height() > widget.height() + SLACK:
                 found.append(("button-cut", _text(widget)[:60], hint.width(), widget.width()))
         parent = widget.parentWidget()
         if parent is None or not parent.isVisibleTo(root) or _inside_scroll(widget):
@@ -105,3 +115,125 @@ def too_wide(root):
         if page.width() > area.viewport().width() + SLACK:
             found.append(("too-wide", type(page).__name__, page.width(), area.viewport().width()))
     return found
+
+
+# Small windows (23 Dec: a friend's small laptop) ----------------------------------------------------------------
+# The inside of Connect's window as it opens there, in Qt's own pixels (window.opening_geometry with a 48 px task
+# bar and Windows' own frame; the window can't be made smaller), and the room Windows leaves above the task bar:
+# 1366x768 and 1920x1080 at 100, 125, 150 and 175 %. Logical sizes: no scale needed, so one process does them all.
+SCREENS = tuple((width, height, scale) for width, height in ((1366, 768), (1920, 1080))
+                for scale in (1, 1.25, 1.5, 1.75))
+TASK_BAR = 48
+FEW_LETTERS = 9   # a name cut to fewer than these says nothing any more ("Pri…")
+
+
+def small_windows():
+    """[(window size, work area size)] for SCREENS, narrowest window first."""
+    from sharever_connect.components import TOKENS
+    from sharever_connect.window import opening_geometry
+    desktop = TOKENS["desktop"]
+    found = {}
+    for width, height, scale in SCREENS:
+        area = (int(width / scale), int(height / scale) - TASK_BAR)
+        size = opening_geometry(tuple(desktop["defaultWindow"]), tuple(desktop["minimumWindow"]), (0, 0, *area),
+                                (8, 31, 8, 8))[2:]
+        found[size] = area
+    return sorted(found.items())
+
+
+def _managed(layout):
+    """Every widget ``layout`` places, nested layouts included."""
+    from sharever_connect.layouts import layout_at, widget_at
+
+    for index in range(layout.count()):
+        widget, inner = widget_at(layout, index), layout_at(layout, index)
+        if widget is not None:
+            yield widget
+        elif inner is not None:
+            yield from _managed(inner)
+
+
+def _say(widget):
+    words = " ".join(_text(widget).split())[:50]
+    return f"{type(widget).__name__} {words!r}" if words else f"{type(widget).__name__} #{widget.objectName()}"
+
+
+def squeezed(root):
+    """What a window too narrow for a page's columns does to them, besides cut words (``problems``):
+
+    - squeezed: a wrapping label narrower than its longest word, or a column a few letters wide;
+    - few letters: a name that may end in "…" with next to nothing of it left;
+    - under minimum: a control or label narrower than the least it asks for;
+    - overlap: two parts of one layout on top of each other;
+    - sideways: anything but a box of settings lines or a log that scrolls across."""
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit
+    found = []
+    for widget in [root, *root.findChildren(QWidget)]:
+        if not widget.isVisibleTo(root) or _folded(widget, root):
+            continue
+        if isinstance(widget, QLabel) and widget.pixmap().isNull() and widget.text() \
+                and not widget.text().lstrip().startswith("<"):
+            words, metrics = widget.text(), widget.fontMetrics()
+            shows = re.sub(r"<[^>]+>", "", QLabel.text(widget)) if widget.textFormat() == Qt.TextFormat.RichText \
+                else QLabel.text(widget)   # a link's words, not its address
+            pieces = shows.replace("\u200b", " ").split() or [""]   # where a long word may break
+            if widget.wordWrap():
+                longest = max(pieces, key=metrics.horizontalAdvance)
+                if metrics.horizontalAdvance(longest) > widget.contentsRect().width() + SLACK:
+                    found.append(("squeezed", _say(widget), f"{longest[:30]!r} in {widget.width()} px"))
+                elif widget.width() < 110 and widget.height() >= 4 * metrics.height():
+                    found.append(("squeezed", _say(widget), f"a column of {widget.width()} px"))
+            shown = getattr(widget, "shown_text", None)
+            if callable(shown) and shown() != words and len(shown().rstrip("\u2026")) < FEW_LETTERS:
+                found.append(("few letters", _say(widget), f"{shown()!r} in {widget.width()} px"))
+        if isinstance(widget, (QLabel, QAbstractButton, QLineEdit, QComboBox, QAbstractSpinBox)) \
+                and not isinstance(widget.parentWidget(), QLineEdit):   # its own small x
+            least = max(widget.minimumWidth(), min(widget.minimumSizeHint().width(), widget.maximumWidth()))
+            if widget.width() + SLACK < least and not (isinstance(widget, QLabel) and widget.wordWrap()):
+                found.append(("under minimum", _say(widget), widget.width(), least))
+        if isinstance(widget, QAbstractScrollArea) and not isinstance(widget, (QPlainTextEdit, QTextEdit)):
+            across = widget.horizontalScrollBar()
+            if across.maximum() > 0 and widget.horizontalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOff:
+                found.append(("sideways", _say(widget), across.maximum()))
+        layout = widget.layout()
+        if layout is None or layout.inherits("QStackedLayout"):
+            continue
+        placed = [part for part in _managed(layout) if part.parentWidget() is widget and part.isVisibleTo(root)
+                  and part.width() > 2 and part.height() > 2]
+        for index, first in enumerate(placed):
+            for second in placed[index + 1:]:
+                both = first.geometry().intersected(second.geometry())
+                if both.width() > SLACK and both.height() > SLACK:
+                    found.append(("overlap", _say(first), _say(second), f"{both.width()}x{both.height()} px"))
+    return found
+
+
+def _folded(widget, root):
+    """In a closed or closing group, held lower than what it holds (its maximum height)."""
+    while widget is not root and widget is not None:
+        parent = widget.parentWidget()
+        if parent is not None and (parent.height() <= 2 or parent.maximumHeight() < 16_777_215
+                                   and widget.geometry().bottom() > parent.height()):
+            return True
+        widget = parent
+    return False
+
+
+def shortcut_marks(root):
+    """Controls with words whose "&" Qt takes as a shortcut mark: it is left out, and Alt and a letter presses them.
+    Every button in the app comes from plain_buttons, which shows it as written (test_plain_buttons)."""
+    found = []
+    for widget in [root, *root.findChildren(QWidget)]:
+        if isinstance(widget, QAbstractButton) and not widget.shortcut().isEmpty() \
+                or isinstance(widget, QLabel) and widget.buddy() is not None and "&" in widget.text():
+            found.append(f"shortcut mark in {widget.text()!r}")
+    return found
+
+
+def every_problem(root):
+    """What is wrong with ``root`` as it is laid out now, each once: ``problems``, ``squeezed``, ``shortcut_marks`` and
+    the words cut in tests/test_no_clipping.py."""
+    from tests.test_no_clipping import clipped
+    found = [" ".join(str(part) for part in problem) for problem in problems(root) + squeezed(root)]
+    found += shortcut_marks(root)
+    return list(dict.fromkeys(found + clipped(root)))

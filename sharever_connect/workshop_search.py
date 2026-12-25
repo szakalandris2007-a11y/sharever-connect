@@ -21,12 +21,16 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from functools import lru_cache
+
+from . import matching
 
 APP_ID = 346110                       # ARK: Survival Evolved
 SEARCH_URL = "https://steamcommunity.com/workshop/browse/"
@@ -47,6 +51,7 @@ ID = re.compile(r"[1-9][0-9]{4,19}")
 TITLES_KEPT = 2000                    # Workshop titles remembered for this run (known_title)
 _titles = {}
 _titles_lock = threading.Lock()
+_sizes = {}                          # Workshop id -> its download size, from any answer of this run (known_size)
 
 
 def remember_titles(titles):
@@ -66,7 +71,26 @@ def known_title(item_id):
     """The title remembered for Workshop id ``item_id``, or ""."""
     with _titles_lock:
         return _titles.get(str(item_id), "")
-UNAVAILABLE = "Search isn't available right now, paste a Workshop link or ID instead."
+
+
+def known_size(item_id):
+    """A mod's download size in bytes, once any search or lookup of this run had it, else None."""
+    return _sizes.get(str(item_id))
+
+
+def label_titles(mods):
+    """The names a world's own list from sharever.app carries, for the ids nothing better is known of."""
+    from .parity import mod_title
+    remember_titles({number: mod_title(number, item.get("label")) for item in mods or () if isinstance(item, dict)
+                     for number in (str(item.get("id") or ""),) if not known_title(number)})
+
+
+def shown_title(item_id, folder_name=None):
+    """A mod's Workshop name; ``folder_name`` (its mod.info: "AEPFCompat2") only while Connect knows no better."""
+    return known_title(item_id) or folder_name
+
+
+UNAVAILABLE = "Search isn’t available right now. Paste the mod’s Steam link instead."
 
 
 class SearchUnavailable(Exception):
@@ -253,22 +277,18 @@ def common_tags(items, limit=FILTER_TAGS):
     return tuple(kept[:limit])
 
 
-def _name_key(text):
-    """A name as it is compared: case, spaces, punctuation and "!" don't count ("Auto Engrams!" = "auto engrams")."""
-    return re.sub(r"[\W_]+", "", str(text or "").casefold())
-
-
 def rank_matches(text, items, tags=()):
     """A typed search's first page, best match first (23 Dec, the owner: "Auto Engrams" found "Auto Engrams!" in a
     list's Add search but not in Browse). A mod whose name IS the words typed comes first (most subscribed first
     among those); then, with filters on, the mods that carry all of them; the rest keep the order they came in.
     Nothing is ever left out."""
-    wanted, tags = _name_key(text), tuple(tags or ())
+    # Case, accents, spaces, punctuation and "!" don't count: "Auto Engrams!" = "auto engrams"
+    wanted, tags = matching.squeeze(text), tuple(tags or ())
     if not wanted:
         return tuple(items)
 
     def tier(item):
-        if _name_key(item.title) == wanted:
+        if matching.squeeze(item.title) == wanted:
             return 0
         return 1 if tags and all(tag in item.tags for tag in tags) else 2
 
@@ -405,9 +425,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+@lru_cache(maxsize=1)
+def _trust():
+    """The certificates Windows trusts, read once: every single picture read them all again (25 Dec)."""
+    context = ssl.create_default_context()
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
 def _opener():
     # No cookie handler, no proxy auth, no redirects: one plain GET.
-    return urllib.request.build_opener(_NoRedirect()).open
+    return urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=_trust())).open
 
 
 def _get(url, host_ok, limit, opener=None):
@@ -465,6 +493,7 @@ class Searcher:
         self.clock, self.sleep = clock, sleep
         self.cache = {}            # text (casefolded) -> (time, SearchPage)
         self.last = None           # when Steam was last asked
+        self.line = []             # the searches waiting for their turn, the newest last
         self.lock = threading.Lock()
 
     def cached(self, text):
@@ -475,6 +504,28 @@ class Searcher:
                 return hit[1]
         return None
 
+    def take_turn(self):
+        """Wait until Steam may be asked again (MIN_GAP_S after the last time). Of several searches waiting, the
+        newest goes first: a new search never waits for the ones typed before it."""
+        me = object()
+        with self.lock:
+            self.line.append(me)
+        rested = None   # the last request this one has already waited the whole gap for
+        while True:
+            with self.lock:
+                last = self.last
+                wait = 0.0 if last is None or last == rested else MIN_GAP_S - (self.clock() - last)
+                first = self.line[-1] is me
+                if first and wait <= 0:
+                    self.line.remove(me)
+                    self.last = self.clock()
+                    return
+            if wait > 0:
+                self.sleep(wait)
+                rested = last
+            else:
+                self.sleep(0.05)   # a newer one is just going
+
     def search(self, text):
         """The first page of results for ``text``. Raises SearchUnavailable."""
         text = search_text(text)
@@ -483,11 +534,7 @@ class Searcher:
         hit = self.cached(text)
         if hit is not None:
             return hit
-        with self.lock:
-            wait = 0.0 if self.last is None else MIN_GAP_S - (self.clock() - self.last)
-            self.last = self.clock() + max(0.0, wait)
-        if wait > 0:
-            self.sleep(wait)
+        self.take_turn()
         page = parse_page(self.fetch_page(search_url(text)), text)
         with self.lock:
             self.cache[text.casefold()] = (self.clock(), page)
@@ -613,7 +660,10 @@ def server_item(raw):
     if not isinstance(item_id, str) or not ID.fullmatch(item_id) or not title:
         return None
     size = raw.get("sizeBytes")
-    return WorkshopItem(item_id, title, size=int(size) if isinstance(size, (int, float)) and size > 0 else None,
+    size = int(size) if isinstance(size, (int, float)) and size > 0 else None
+    if size and len(_sizes) < 5 * TITLES_KEPT:
+        _sizes[item_id] = size
+    return WorkshopItem(item_id, title, size=size,
                         updated=_unix(raw.get("updatedAt")), preview_url=image_url(raw.get("previewUrl")),
                         **_extra_facts(raw))
 
@@ -664,13 +714,22 @@ def _extra_facts(raw):
     return facts
 
 
+def _steam_collection(number):
+    from .client_mods import fetch_collection
+    return fetch_collection(number)
+
+
+SERVER_COLLECTION = 50   # sharever.app's mods/lookup names at most this many mods of a collection
+
+
 class ServerWorkshop(WorkshopProvider):
     """sharever.app's mods/search and mods/lookup (21 Dec): the Steam Web API through the server's key, which never
     reaches this PC. On a network error or "steam_unavailable" the keyless page answers instead; a rate limit is
     its own calm line; a 404 (the route went away) hands the search back to the page for good."""
 
-    def __init__(self, route, fallback=None):
+    def __init__(self, route, fallback=None, whole_collection=None):
         self.route = route              # route(path, body) -> dict, raises SocialError
+        self.whole_collection = whole_collection or _steam_collection
         self.fallback = fallback or SteamWorkshop()
         self.gone = False
         self.cache = {}
@@ -870,7 +929,8 @@ class ServerWorkshop(WorkshopProvider):
         return {item.id: item for item in map(server_item, found) if item is not None and item.id in ids}
 
     def collection(self, collection_id):
-        """The mod ids in a public Workshop collection, in its order (at most 50), or None."""
+        """The mod ids in a public Workshop collection, in its order, or None. sharever.app reads at most 50 of
+        them, so for a collection that long Steam itself is asked for all."""
         if not ID.fullmatch(str(collection_id)):
             return None
         try:
@@ -878,7 +938,13 @@ class ServerWorkshop(WorkshopProvider):
         except SearchUnavailable:
             return None
         found = doc.get("collection") if isinstance(doc, dict) else None
-        return [i for i in found if isinstance(i, str) and ID.fullmatch(i)] if isinstance(found, list) else None
+        if not isinstance(found, list):
+            return None
+        found = [i for i in found if isinstance(i, str) and ID.fullmatch(i)]
+        if len(found) < SERVER_COLLECTION:
+            return found
+        whole = self.whole_collection(str(collection_id)) or []
+        return whole if len(whole) > len(found) else found
 
 
 _shared = None

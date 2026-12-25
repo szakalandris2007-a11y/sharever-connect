@@ -5,12 +5,12 @@ from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..components import Emblem, icon_pixmap, label
+from ..components import Emblem, hinted, icon_pixmap, label
 from ..world_pictures import NAMES, PICTURES, picture_key
 from ..painting import ends_painters
 
 TITLE = "World picture"
-FOOTNOTE = "For now this picture shows only on this PC."
+FOOTNOTE = "This picture shows only on this PC."
 TILE = 76
 ACCENT = QColor("#E5202E")
 
@@ -104,7 +104,8 @@ class PicturePicker(QFrame):
         layout = QVBoxLayout(self.card)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(14)
-        layout.addWidget(label(TITLE, "card-title"))
+        self.title = hinted(TITLE, FOOTNOTE, "card-title")
+        layout.addWidget(self.title)
         row = QHBoxLayout()
         row.setSpacing(14)
         self.tiles = {}
@@ -114,8 +115,6 @@ class PicturePicker(QFrame):
             self.tiles[name] = tile
             row.addWidget(tile)
         layout.addLayout(row)
-        self.footnote = label(FOOTNOTE, "small")
-        layout.addWidget(self.footnote)
         self.show_chosen()
 
     def current(self):

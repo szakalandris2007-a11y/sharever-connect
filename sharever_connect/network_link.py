@@ -40,21 +40,19 @@ PROBLEMS = {
     "start": "Sharever Network couldn’t start. Friends on your home network can still join. Restart Connect to try "
              "again.",
     "restarting": "Sharever Network stopped. Reconnecting, usually within a few seconds…",
-    "port": "Another program is using a network port the game needs. Connect keeps trying. Closing other game "
-            "servers may help.",
+    "port": "Another program uses a port the game needs. Connect keeps trying. Closing other game servers may help.",
     "unauthorized": "Sign in to Sharever again to use Sharever Network.",
-    "forbidden": ("sharever.app doesn’t let this PC into this world. Check on sharever.app that you’re a "
-                  "member of it; Connect keeps trying."),
-    "not_running": ("Waiting for sharever.app to see the world running. Connect keeps asking; friends can "
-                    "join as soon as it does."),
-    "key_in_use": ("Another PC is using this PC’s network identity. If you copied Windows from another PC, close "
+    "forbidden": ("Sharever doesn’t let this PC into this world. Ask its owner whether you’re still invited. "
+                  "Connect keeps trying."),
+    "not_running": ("Almost there: friends can join as soon as Sharever sees the world running."),
+    "key_in_use": ("Another PC uses this PC’s network identity. If you copied Windows from another PC, close "
                    "Connect there."),
     "offline": "Can’t reach Sharever right now. Your friends stay connected and Connect keeps trying.",
     "rate_limited": "Sharever is busy. Connect tries again in a minute.",
     "backend": "Couldn’t update the list of friends who can connect. Connect keeps trying.",
     "netd": "Sharever Network isn’t answering. Connect keeps trying.",
-    "firewall": "Windows Firewall may block direct connections. Your friends can still connect through the Sharever "
-                "Relay, a backup route with a slightly higher ping.",
+    "firewall": "Windows Firewall may block direct connections. Friends can still join, with a slightly higher "
+                "ping.",
 }
 
 
@@ -414,12 +412,15 @@ def default_factory(token, name=lambda: None, strict_hosts=lambda: False, transf
         from sharever_network import HttpBackend, NetworkSupervisor
 
         from . import SITE_ORIGIN
+        from .http_reuse import KeepAlive
+
+        opener = KeepAlive()   # it asks every few seconds while friends connect: not a new connection each time
 
         if transfer_root is not None:   # netd offers and saves files only inside Connect's handover folder
             Path(transfer_root).mkdir(parents=True, exist_ok=True)
         try:
-            return NetworkSupervisor(HttpBackend(SITE_ORIGIN, token), name=name() or None, on_change=on_change,
-                                     reserved_ports=RESERVED_PORTS, strict_hosts=strict_hosts,
+            return NetworkSupervisor(HttpBackend(SITE_ORIGIN, token, opener=opener), name=name() or None,
+                                     on_change=on_change, reserved_ports=RESERVED_PORTS, strict_hosts=strict_hosts,
                                      transfer_root=transfer_root)
         except TypeError:   # an older Sharever Network package
             return NetworkSupervisor(HttpBackend(SITE_ORIGIN, token), name=name() or None, on_change=on_change,
@@ -438,10 +439,16 @@ def crew_source(token):
     if not callable(getattr(HttpBackend, "joinable", None)):
         return None
 
-    def read():
-        from . import SITE_ORIGIN
+    from . import SITE_ORIGIN
+    from .http_reuse import KeepAlive
 
-        return HttpBackend(SITE_ORIGIN, token).joinable()
+    try:
+        backend = HttpBackend(SITE_ORIGIN, token, opener=KeepAlive())
+    except TypeError:   # an older Sharever Network package
+        backend = HttpBackend(SITE_ORIGIN, token)
+
+    def read():
+        return backend.joinable()
 
     return read
 
@@ -507,17 +514,19 @@ class HandoverTransport:
                 and isinstance(item.get("sha256"), str) and isinstance(item.get("deviceId"), str)]
 
     def members(self, world_id):
-        """The world's other PCs Sharever Network knows now: [{deviceId, name, connected, mayHost}]."""
+        """The world's other PCs Sharever Network knows now: [{deviceId, name, connected, mayHost}], with "yours"
+        (True/False) on the ones sharever.app said it about."""
         status = self.status() or {}
-        seen = {str(p.get("deviceId")): p.get("mayHost") for p in (self.peers_seen(world_id) or [])
-                if isinstance(p, dict)}
+        listed = {str(p.get("deviceId")): p for p in (self.peers_seen(world_id) or []) if isinstance(p, dict)}
         out = []
         for item in status.get("members") or []:
             if not isinstance(item, dict) or world_id not in (item.get("worlds") or []) or not item.get("deviceId"):
                 continue
             device = str(item["deviceId"])
+            seen = listed.get(device) or {}
             out.append({"deviceId": device, "name": str(item.get("name") or "")[:40],
-                        "connected": item.get("state") == "connected", "mayHost": seen.get(device)})
+                        "connected": item.get("state") == "connected", "mayHost": seen.get("mayHost"),
+                        **({"yours": seen["yours"]} if isinstance(seen.get("yours"), bool) else {})})
         return out
 
     def fetch_file(self, world_id, from_device_id, sha256, size, dest_dir):
@@ -833,7 +842,11 @@ class NetworkLink:
                     if self.applied.get(world) != session or self.failed:
                         role, ports, port_map = session
                         # A guest passes no ports of its own: netd mirrors the host's ports (portMap moves them).
-                        supervisor.start(world, role, ports=list(ports) if role == "host" else [], port_map=port_map)
+                        # Only a visit is play: a session that just copies a save says so.
+                        visit = self.guest_session is not None and self.guest_session[0] == world
+                        why = {"purpose": "play" if visit else "sync"} if role == "guest" else {}
+                        supervisor.start(world, role, ports=list(ports) if role == "host" else [], port_map=port_map,
+                                         **why)
                         self.applied[world] = session
             self.applied = dict(wanted)
             self.failed = False

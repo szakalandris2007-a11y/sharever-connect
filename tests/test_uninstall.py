@@ -67,6 +67,7 @@ class UninstallTests(unittest.TestCase):
         self.paths = Paths(self.base / "LocalAppData/Sharever/Connect")
         self.paths.create()
         write(self.paths.state / "device-v2.dpapi", b"sealed")
+        write(self.paths.state / "device-v2.old.dpapi", b"sealed")   # a key that was replaced
         write(self.paths.state / "commands-v2.sqlite3", b"journal")
         write(self.paths.state / "preferences.json", b"{}")
         write(self.paths.logs / "connect.jsonl", b"{}\n")
@@ -123,7 +124,7 @@ class UninstallTests(unittest.TestCase):
         self.assertIn(str(self.elsewhere), results["servers"].detail)
         self.assertEqual(env.rules, [])
         self.assertEqual(env.autostart, [])
-        self.assertIn("sharever.app/link", results["device"].detail)
+        self.assertIn("still on your list", results["device"].detail)
         self.assert_untouched()
 
     def test_delete_worlds_removes_marked_folders_and_connect_folder(self):
@@ -148,6 +149,7 @@ class UninstallTests(unittest.TestCase):
         self.assertIn(("empty", self.paths.root), targets)
         self.assertIsNone(product)
         self.assertFalse((self.paths.state / "device-v2.dpapi").exists())
+        self.assertFalse((self.paths.state / "device-v2.old.dpapi").exists())
 
     def network(self):
         folder = self.base / "AppData/Roaming/Sharever/Network"
@@ -232,7 +234,7 @@ class UninstallTests(unittest.TestCase):
         results = {r.step: r for r in run(True, env=self.env(), before_removal=lambda: [None, DEVICE_FORGOTTEN])}
         self.assertIn("removed from your Sharever account", results["device"].detail)
         results = {r.step: r for r in run(True, env=self.env(), before_removal=lambda: [None])}
-        self.assertIn("shows twice", results["device"].detail)
+        self.assertIn("still on your list", results["device"].detail)
 
     def test_before_removal_is_skipped_when_a_world_runs_and_its_failure_does_not_stop_removal(self):
         seen = []
@@ -346,7 +348,7 @@ class UninstallTests(unittest.TestCase):
         env.remove_firewall_rules = declined
         results = {r.step: r for r in run(True, env=env)}
         self.assertIs(results["firewall"].ok, False)
-        self.assertIn("declined", results["firewall"].detail)
+        self.assertIn("didn’t allow it", results["firewall"].detail)
         self.assertIn("sharever-netd, Sharever Network", results["firewall"].detail)
         self.assertFalse(self.paths.state.exists())   # the rest of the removal still ran
 
@@ -557,7 +559,7 @@ class RemoveLinkTests(unittest.TestCase):
         apply_theme(app)
         window = MagicMock()
         view = settings.SettingsView(Context(window), Preferences(), lambda *a: None, QLabel())
-        links = [b for b in view.findChildren(QPushButton) if b.text() == "Remove Sharever Connect…"]
+        links = [b for b in view.findChildren(QPushButton) if b.text() == "Remove…"]
         self.assertEqual(len(links), 1)
 
         environment = MagicMock()

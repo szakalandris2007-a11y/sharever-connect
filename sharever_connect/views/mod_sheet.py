@@ -14,19 +14,17 @@ what is known: a field the server didn't send is simply not there, never a place
 - Needs: the mods it requires, whether each is on this PC or in a list of yours, and "Add with it", so Add to
   list and Add to world add them together;
 - Known issues: what a recent Mod Doctor check said about it (remember_doctor) and what Connect's own mod notes
-  say (assets/ark-mod-settings-v1.json), with Check with Mod Doctor; nothing here costs an AI call;
+  say (mod_descriptor), with Check with Mod Doctor; nothing here costs an AI call;
 - Settings: how many of its settings Connect can change;
 - Add to list, Add to world, Open on Steam (Steam's own page) and Copy ID.
 
 Every read (the lookup, the mod notes, the copy on this PC) runs off the UI thread. While the sheet slides, the
 page under it is one still picture, so the slide never repaints the page."""
 
-import json
 import logging
 import threading
 import time
 from dataclasses import fields, replace
-from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractAnimation, QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
@@ -38,6 +36,7 @@ from .. import workshop_search as ws
 from ..background import read_later
 from ..components import (OneLine, Pill, SpillRow, Toggle, button, divider, label, motion_ms, plain_tip,
                           set_shown)
+from ..mod_progress import size_words
 from ..mod_tags import shown_tags
 from ..mod_text import BULLETS, HEADING, PARAGRAPH, Block, clean_description, plain_text
 from ..mods_ai import AI_SUMMARY, SUMMARY_PAUSED
@@ -47,7 +46,6 @@ from ..painting import ends_painters
 log = logging.getLogger("sharever.mod_sheet")
 
 STEAM_PAGE = "https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
-SETTINGS_ASSET = Path(__file__).resolve().parent.parent / "assets" / "ark-mod-settings-v1.json"
 WIDTH = 480              # the sheet's width; a narrower page gives it most of its width
 STACK_BELOW = 420        # a sheet narrower than this has its name and pills under the picture, not beside it
 PICTURE = 136            # the big picture (Steam sends 160 px: it stays sharp)
@@ -109,12 +107,13 @@ def freshness(updated, here=None, now=None):
     return days_words(updated, now)
 
 
-def fact_cells(item, here=None, now=None):
-    """[(value, caption, under)] for the facts row: only what the item really has."""
+def fact_cells(item, here=None, now=None, disk=None):
+    """[(value, caption, under)] for the facts row: only what the item really has. ``disk``: the bytes it takes
+    unpacked, where that was measured on this PC (ClientModsModel.disk_size)."""
     cells = []
     size = ws.shown_size(item.size)
     if size:
-        cells.append((size, "Size", ""))
+        cells.append((size, "Size", f"{ws.shown_size(disk)} on disk" if disk else ""))
     if item.updated:
         day = when(item.updated)
         if day:
@@ -162,12 +161,12 @@ def short_ago(words):
     return f"{days // 365} years ago"
 
 
-def shown_facts(item, here=None, now=None):
+def shown_facts(item, here=None, now=None, disk=None):
     """{caption: (shown value, shown line under it, the whole of it for a tooltip)} for the facts box: fact_cells
     made short enough for five even cells (12.3K, "2 Dec", "10 days ago"). A fact the item lacks has no entry."""
     shown = {}
-    for value, caption, under in fact_cells(item, here, now):
-        whole = ""
+    for value, caption, under in fact_cells(item, here, now, disk):
+        whole = size_words(item.size, disk) if caption == "Size" and under else ""
         if caption == "Updated":
             whole = f"{value} · {under}" if under else value
             value, under = short_date(item.updated, now) or value, short_ago(under)
@@ -185,34 +184,25 @@ def shown_facts(item, here=None, now=None):
 
 
 # What Connect knows without asking anyone -------------------------------------------------------------------------
-@lru_cache(maxsize=1)
-def _mod_notes():
-    try:
-        doc = json.loads(SETTINGS_ASSET.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    mods = doc.get("mods") if isinstance(doc, dict) else None
-    return mods if isinstance(mods, dict) else {}
-
-
 def asset_facts(mod_id):
-    """What Connect's own mod notes (ark-mod-settings-v1.json) say about ``mod_id``: {settings, requires, notes:
-    [(chip words, text)]}, or {} when they don't describe it. Reads the file: off the UI thread."""
-    mod = _mod_notes().get(str(mod_id))
+    """What Connect's own mod notes (mod_descriptor) say about ``mod_id``: {settings, requires, notes:
+    [(chip words, text)]}, or {} when they don't describe it. Reads the files: off the UI thread."""
+    from ..mod_descriptor import described, mods
+    mod, info = mods().get(str(mod_id)), described().get(str(mod_id))
     if not isinstance(mod, dict):
         return {}
     notes = []
     rule = mod.get("loadOrderRule")
     if isinstance(rule, dict) and isinstance(rule.get("text"), str) and rule["text"].strip():
         notes.append(("Load order", rule["text"].strip()))
-    if isinstance(mod.get("inGameNote"), str) and mod["inGameNote"].strip():
-        notes.append(("In the game", mod["inGameNote"].strip()))
+    if info is not None and info.in_game_note:
+        notes.append(("In the game", info.in_game_note))
     requires = tuple(str(entry.get("workshopId")) for entry in mod.get("requires") or ()
                      if isinstance(entry, dict) and entry.get("workshopId"))
     names = {str(entry.get("workshopId")): str(entry.get("name") or "") for entry in mod.get("requires") or ()
              if isinstance(entry, dict) and entry.get("workshopId")}
-    settings = [entry for entry in mod.get("settings") or () if isinstance(entry, dict) and entry.get("key")]
-    return {"settings": len(settings), "requires": requires, "names": names, "notes": tuple(notes)}
+    return {"settings": len(info.fields) if info is not None else 0, "requires": requires, "names": names,
+            "notes": tuple(notes), "no_settings": info.no_settings if info is not None else ""}
 
 
 _doctor = {}            # mod id -> (when, (Finding, ...)) from the newest Doctor answer that checked it
@@ -282,10 +272,7 @@ class ModSubject:
 
     @property
     def name(self):
-        return self.item.title or f"Workshop item {self.item.id}"
-
-    def ready_line(self):
-        return None
+        return self.item.title or f"Mod {self.item.id}"
 
     def apply(self, owner, mods, done):
         done(self.blocked, "")
@@ -505,6 +492,7 @@ class ModSheet(QWidget):
         self.summary_loading = bool(describer is not None and self.summary is None and describer.ready())
         self.original_open = False
         self.keep = {}               # required id -> "Add with it" switch
+        self.page_bar = None         # the page's scroll bar, under the sheet while it is open
         self.backdrop = None         # the page under it as one still, dimmed picture while it slides
         self.still = None            # that picture, taken as it opened and used again as it closes
         self.closing = False
@@ -562,10 +550,11 @@ class ModSheet(QWidget):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(16)
         self.picture = ModTile(item.id, PICTURE)
+        self.picture.setProperty("big", True)   # the faint square a picture waits in, as in the results
         top.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         words = QVBoxLayout()
         words.setSpacing(4)
-        self.heading = label(item.title or f"Workshop item {item.id}", "dialog-title", wrap=True)
+        self.heading = label(item.title or f"Mod {item.id}", "dialog-title", wrap=True)
         words.addWidget(self.heading)
         self.by = label("", "small", wrap=True)
         words.addWidget(self.by)
@@ -589,7 +578,7 @@ class ModSheet(QWidget):
         self.body = None
         self.gallery = None          # the strip of its other pictures (mod_gallery), kept across renders
         self.viewer = None           # one of them opened large
-        self.render()
+        self.redraw()
         self.picture_wanted()
         self.load()
         if self.summary_loading:
@@ -598,7 +587,7 @@ class ModSheet(QWidget):
     def summary_arrived(self, found):
         self.summary_loading = False
         self.summary = found
-        self.render()
+        self.redraw()
 
     # Opening and closing ----------------------------------------------------------------------------------------
     @classmethod
@@ -610,6 +599,9 @@ class ModSheet(QWidget):
     def open(self):
         self.follow_host()
         self.host.installEventFilter(self)
+        if isinstance(self.host, QScrollArea):   # Qt puts a page's scroll bar on top each time the page is laid out
+            self.page_bar = self.host.verticalScrollBar().parentWidget()
+            self.page_bar.installEventFilter(self)
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)   # Esc and the mouse's back button close the sheet first
@@ -642,6 +634,8 @@ class ModSheet(QWidget):
         if app is not None:
             app.removeEventFilter(self)
         self.host.removeEventFilter(self)
+        if self.page_bar is not None:
+            self.page_bar.removeEventFilter(self)
         self.give_back_focus()
         length = motion_ms(SLIDE)
         if length and self.isVisible():
@@ -784,6 +778,9 @@ class ModSheet(QWidget):
         if watched is self.host and kind == QEvent.Type.Resize:
             self.follow_host()
             return False
+        if watched is self.page_bar and kind == QEvent.Type.ZOrderChange:
+            self.raise_()   # over the page's bar again: it showed beside the sheet's own
+            return False
         if self.closing or not self.isVisible() or QApplication.activeModalWidget() is not None:
             return False   # a dialog opened from the sheet takes Esc for itself
         if kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and not event.modifiers():
@@ -823,7 +820,7 @@ class ModSheet(QWidget):
         if strip is None or self.closing:
             return None
         self.close_viewer()
-        self.viewer = PreviewViewer(self, strip.mod_id, strip.previews, strip.pictures, index, strip.thumb_pixmap)
+        self.viewer = PreviewViewer(self, strip.mod_id, strip.previews, strip.pictures, index)
         self.viewer.closed.connect(self.viewer_closed)
         return self.viewer
 
@@ -879,7 +876,7 @@ class ModSheet(QWidget):
                       for mod_id in needs}
         self.notes = notes or {}
         self.here = here
-        self.render()
+        self.redraw()
         self.picture_wanted()
 
     # Showing ---------------------------------------------------------------------------------------------------
@@ -897,10 +894,10 @@ class ModSheet(QWidget):
             pictures.want(self, [(self.item.id, url)], PICTURE, ratio,
                           lambda _id, pixmap: self.picture.show_picture(pixmap, fade=True))
 
-    def render(self):
+    def redraw(self):
         item = self.shown_item
         actions = self.actions
-        self.heading.setText(item.title or f"Workshop item {item.id}")
+        self.heading.setText(item.title or f"Mod {item.id}")
         self.by.setText(f"by {item.author}" if item.author else "")
         set_shown(self.by, bool(item.author))
         installed = bool(actions.installed(item.id))
@@ -944,11 +941,12 @@ class ModSheet(QWidget):
         self.needs_part(column)
         self.issues_part(column)
         count = self.notes.get("settings", 0) if self.notes else 0
+        words = f"{plural(count, 'setting')} you can change in Connect" if count else \
+            self.notes.get("no_settings", "") if self.notes else ""
         self.settings_line = None
-        if count:
+        if words:
             column.addWidget(eyebrow("Settings"))
-            self.settings_line = NoteLine("Settings", f"{plural(count, 'setting')} you can change in Connect",
-                                          "secondary")
+            self.settings_line = NoteLine("Settings", words, "secondary")
             column.addWidget(self.settings_line)
         column.addStretch()
         old = self.scroll.takeWidget()
@@ -966,10 +964,12 @@ class ModSheet(QWidget):
         end in "…" with the whole on hover. A fact Steam didn't give leaves its cell empty, in its place: nothing
         is made up, and no cell ever moves. No box at all for a mod nothing is known about."""
         here = self.here if installed else None
-        cells = fact_cells(item, here, self.clock())
+        look = getattr(self.actions.client_mods, "disk_size", None)
+        disk = look(item.id) if callable(look) else None
+        cells = fact_cells(item, here, self.clock(), disk)
         if not cells:
             return None
-        shown = shown_facts(item, here, self.clock())
+        shown = shown_facts(item, here, self.clock(), disk)
         self.fact_labels = {caption: (value, under) for value, caption, under in cells}
         self.fact_boxes = {}
         holder = QFrame()
@@ -988,7 +988,7 @@ class ModSheet(QWidget):
             cell.setSpacing(2)
             lines = [OneLine(caption if caption in shown else "", "small"),
                      OneLine("" if isinstance(value, tuple) else value, "row-title"),
-                     OneLine(under, "small")]
+                     OneLine(under.replace(" months ago", " mo ago"), "small")]   # the long form is on hover
             for line, height in zip(lines, heights):
                 line.setProperty("elides", True)   # the last resort: "…" and the whole on hover
                 line.setFixedHeight(height)
@@ -1058,11 +1058,11 @@ class ModSheet(QWidget):
 
     def toggle_original(self):
         self.original_open = not self.original_open
-        self.render()
+        self.redraw()
 
     def toggle_more(self):
         self.expanded = not self.expanded
-        self.render()
+        self.redraw()
 
     def needs_part(self, column):
         self.need_rows = {}
@@ -1075,7 +1075,7 @@ class ModSheet(QWidget):
             box = QFrame()
             box.setObjectName("card")
             # The pills and the switch go under the name when the sheet is narrow: the name was "…" (22 Dec)
-            row = SpillRow(box, spacing=12, room=150)
+            row = SpillRow(box, spacing=12, room=230)
             row.setContentsMargins(14, 10, 14, 10)
             head = QHBoxLayout()
             head.setSpacing(12)
@@ -1084,8 +1084,7 @@ class ModSheet(QWidget):
             head.addWidget(tile, 0, Qt.AlignmentFlag.AlignVCenter)
             words = QVBoxLayout()
             words.setSpacing(1)
-            name = OneLine(need.title or f"Workshop item {mod_id}", "row-title")
-            name.setProperty("elides", True)   # a name: the whole of it on hover
+            name = label(need.title or f"Mod {mod_id}", "row-title", wrap=True)
             words.addWidget(name)
             words.addWidget(label("Has to load above this mod", "small", wrap=True))
             head.addLayout(words, 1)
@@ -1104,7 +1103,6 @@ class ModSheet(QWidget):
                 both = QHBoxLayout(pair)
                 both.setContentsMargins(0, 0, 0, 0)
                 both.setSpacing(8)
-                both.addWidget(label("Add with it", "small"), 0, Qt.AlignmentFlag.AlignVCenter)
                 both.addWidget(switch, 0, Qt.AlignmentFlag.AlignVCenter)
                 row.addWidget(pair)
             self.need_rows[mod_id] = box

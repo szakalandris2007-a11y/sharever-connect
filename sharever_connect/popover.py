@@ -22,7 +22,7 @@ import time
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, \
     QVariantAnimation, Signal
 from PySide6.QtGui import QAction, QColor, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget, QWidgetAction
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QWidgetAction
 
 OPEN_MS = 200
 CLOSE_MS = 140
@@ -40,6 +40,7 @@ SEPARATOR = QColor(255, 255, 255, 26)   # white 10 %
 
 from .frame_clock import ClockAnimation
 from .painting import ends_painters
+from .plain_buttons import QPushButton
 
 
 def _reduced():
@@ -190,6 +191,7 @@ class Popover(QWidget):
         self.state = "closed"
         self.face = None
         self.origin = QPointF(0, 0)
+        self.anchor = None   # the rect it was opened at, when that isn't its button
         self.align = "right"
         self.vertical = "below"
         self.opened_at = 0.0
@@ -269,6 +271,9 @@ class Popover(QWidget):
         self.origin = QPointF(ox, oy)
 
     # Opening and closing ----------------------------------------------------------------------------------
+    def told_to_show(self):
+        """What listens to aboutToShow has spoken: a menu takes over what it changed."""
+
     def open(self, anchor_rect=None, align=None, vertical=None):
         if not isinstance(anchor_rect, QRect):
             # Connected straight to a button's clicked(bool), the "checked" False came in as the anchor and
@@ -278,6 +283,8 @@ class Popover(QWidget):
             return
         if self.state == "closed":
             self.aboutToShow.emit()
+            self.told_to_show()
+            self.anchor = anchor_rect
             self.place(anchor_rect, align, vertical)
             self.opened_at = time.monotonic()
             focus = QApplication.focusWidget()
@@ -462,10 +469,44 @@ class Popover(QWidget):
 
 
 # Menus ----------------------------------------------------------------------------------------------------
+def refuse(action, why=""):
+    """Turn a menu's action off and say why, or on again with no ``why``. The one place a reason comes from: a PopMenu
+    shows it on a line under the row's words. An action's tooltip says what it does; it is never shown as a reason."""
+    changed = action.isEnabled() == (not why) and (action.property("why") or "") != why
+    action.setProperty("why", why)
+    action.setEnabled(not why)
+    if changed:
+        action.changed.emit()   # off as before, for another reason: Qt says nothing of a property
+    return action
+
+
+def refuse_native(action, words, why=""):
+    """The same for Windows' own menu (the tray's), whose rows have one line: the reason follows the words."""
+    action.setText(f"{words} ({why})" if why else words)
+    return refuse(action, why)
+
+
+@ends_painters
+def dimmed(pixmap, strength):
+    """``pixmap`` at ``strength`` of itself (0 to 1): a refused row's icon."""
+    out = QPixmap(pixmap.size())
+    out.setDevicePixelRatio(pixmap.devicePixelRatio())
+    out.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(out)
+    painter.setOpacity(strength)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    return out
+
+
 class MenuRow(QPushButton):
     """One row of a PopMenu: icon, words and, for a checkable action, a check. An action's ``detail`` property is
     a short line under its words (board M21: what each presence choice means); its ``badge`` property, a count
-    above 0, a small numeric badge on the right (in place of ``rightText``)."""
+    above 0, a small numeric badge on the right (in place of ``rightText``). A row that is off is dimmer, has no
+    hover shade and no hand, and its reason (``refuse``) stands on the line under its words."""
+
+    OFF_STRENGTH = 0.38    # its icon; its words the same (QLabel#menuRowText:disabled)
+    DETAIL_WIDTH = 260     # px a line under the words asks for before it wraps, in a menu of no fixed width
 
     def __init__(self, action, menu):
         super().__init__()
@@ -483,6 +524,7 @@ class MenuRow(QPushButton):
         self.mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         layout.addWidget(self.mark)
         self.words = QLabel()
+        self.words.setTextFormat(Qt.TextFormat.PlainText)   # a world's or crew's name can be in it
         self.words.setObjectName("menuRowText")
         self.words.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         column = QVBoxLayout()
@@ -496,6 +538,7 @@ class MenuRow(QPushButton):
         self.detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.detail.hide()
         column.addWidget(self.detail)
+        self.column = column
         layout.addLayout(column, 1)
         self.badge = QLabel()
         self.badge.setObjectName("menuBadge")
@@ -518,7 +561,13 @@ class MenuRow(QPushButton):
     HOVER_MS = 120
 
     def sizeHint(self):   # noqa: N802 - the row is as wide as its icon, words and right-hand text
-        return self.layout().sizeHint().expandedTo(QSize(0, self.minimumHeight()))
+        hint = self.layout().sizeHint().expandedTo(QSize(0, self.minimumHeight()))
+        if self.detail.isHidden():
+            return hint
+        self.detail.ensurePolished()   # its own small letters: a wrapped label's hint is a narrow guess
+        line = min(self.DETAIL_WIDTH, self.detail.fontMetrics().horizontalAdvance(self.detail.text()) + 2)
+        width = hint.width() - self.column.sizeHint().width() + max(self.words.sizeHint().width(), line)
+        return QSize(width, self.heightForWidth(width))
 
     def minimumSizeHint(self):   # noqa: N802
         if not self.detail.isHidden():   # the detail wraps: only its words' width is needed
@@ -562,10 +611,19 @@ class MenuRow(QPushButton):
         painter.end()
 
     def sync(self):
-        action = self.action
-        self.words.setText(action.text().replace("&", ""))
-        self.setToolTip(action.toolTip() if action.toolTip() != action.text() else "")
-        self.setEnabled(action.isEnabled())
+        """The row as its action is now. True when the line under its words changed, so its height may have."""
+        action, on = self.action, self.action.isEnabled()
+        words = action.text()   # shown as written: a PopMenu has no shortcut marks
+        self.words.setText(words)
+        tip = action.toolTip() if on else words   # what it does is no reason why it is off
+        self.setToolTip(tip if tip != words and tip != QAction(words).toolTip() else "")   # not Qt's own copy of the words
+        if self.isEnabled() != on:
+            self.setEnabled(on)
+        hand = Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor
+        if self.cursor().shape() != hand:
+            self.setCursor(hand)
+        if not on and self.shade.value > 0:
+            self.shade.to(0.0, 0, "out")
         badge = action.property("badge")
         count = badge if isinstance(badge, int) and not isinstance(badge, bool) and badge > 0 else 0
         self.badge.setText(str(count) if count < 100 else "99+")
@@ -573,24 +631,25 @@ class MenuRow(QPushButton):
         right = "" if badge is not None else action.property("rightText") or ""   # a badge takes its place
         self.right.setText(right)
         self.right.setVisible(bool(right))
-        detail = action.property("detail") or ""
-        if detail != self.detail.text() or bool(detail) == self.detail.isHidden():
+        detail = (not on and action.property("why")) or action.property("detail") or ""
+        moved = detail != self.detail.text() or bool(detail) == self.detail.isHidden()
+        if moved:
             self.detail.setText(detail)
             self.detail.setVisible(bool(detail))
             self.layout().setContentsMargins(12, 8 if detail else 0, 16, 8 if detail else 0)
             self.updateGeometry()
-        words = action.text().replace("&", "")
         self.setAccessibleName(words + (f", {count} waiting" if count else f", {right}" if right else "")
                                + (f". {detail}" if detail else ""))
         from .components import icon
+        picture = QPixmap()
         if action.isCheckable():
-            self.mark.setPixmap(icon("Check", "accentHighlight", 14).pixmap(14, 14) if action.isChecked()
-                                else QPixmap())
+            if action.isChecked():
+                picture = icon("Check", "accentHighlight", 14).pixmap(14, 14)
         elif not action.icon().isNull():
-            self.mark.setPixmap(action.icon().pixmap(16, 16))
-        else:
-            self.mark.setPixmap(QPixmap())
+            picture = action.icon().pixmap(16, 16)
+        self.mark.setPixmap(picture if on or picture.isNull() else dimmed(picture, self.OFF_STRENGTH))
         self.mark.setVisible(self.menu.has_marks)
+        return moved
 
     def choose(self):
         if not self.action.isEnabled():
@@ -698,10 +757,13 @@ class PopMenu(Popover):
         # actions builds the rows again (a select's tick moving rebuilt every row on each opening).
         if tuple(action for action in self._actions if action.isVisible()) != getattr(self, "_built", None):
             self.dirty = True
-        if self.is_open():
-            for row in self.rows:
-                if isinstance(row, MenuRow):
-                    row.sync()
+        if self.is_open() and any([row.sync() for row in self.rows if isinstance(row, MenuRow)]):
+            self.place(self.anchor)   # a line under a row came or went: as tall as its rows are now
+            if self.face is not None:
+                self.face = self._picture()
+
+    def told_to_show(self):
+        self._rebuild_if_needed()   # an entry switched on or off, or a new reason, by a listener that came later
 
     def _rebuild_if_needed(self):
         if not self.dirty:
@@ -731,12 +793,13 @@ class PopMenu(Popover):
                 previous_separator = True
             elif isinstance(action, QWidgetAction) and action.defaultWidget() is not None:
                 row = action.defaultWidget()
-                row.show()
                 previous_separator = False
             else:
                 row = MenuRow(action, self)
                 previous_separator = False
             self.rows_layout.addWidget(row)
+            if row.isHidden():
+                row.show()   # only once it is in the menu: shown before, it is a window of its own for a moment
             self.rows.append(row)
         while self.rows and isinstance(self.rows[-1], Separator):
             self.rows_layout.removeWidget(self.rows[-1])
@@ -752,7 +815,7 @@ class PopMenu(Popover):
     def trigger_text(self, text):
         """Choose the action called ``text`` (tests, keyboard helpers)."""
         for action in self._actions:
-            if action.text().replace("&", "") == text and action.isEnabled():
+            if action.text() == text and action.isEnabled():
                 action.trigger()
                 return action
         return None

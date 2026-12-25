@@ -1,5 +1,5 @@
-"""Import on the Mods page (build26): a ZIP, a folder, INI files or a Steam Collection, shown before anything is
-saved.
+"""Import on the Mods page (build26): a ZIP, a folder, INI files, pasted settings (build27) or a Steam Collection,
+shown before anything is saved.
 
 the owner had a settings pack (GameUserSettings.ini, Game.ini and a ModID file in a ZIP) and found no place for it
 on Mods. Import in the page's head takes it as it is: the ZIP, the folder it was unpacked to, or the INI files
@@ -10,12 +10,13 @@ saved before one of the three is pressed."""
 
 from dataclasses import replace
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QScrollArea, QVBoxLayout,
+                               QWidget)
 
 from .. import ark_profiles as profiles
 from ..background import read_later
-from ..components import Dialog, OneLine, button, label, set_shown
+from ..components import MEDIUM, Dialog, OneLine, button, label, set_shown
 from .mods_parts import ChoiceRow, NoteLine, plural
 
 TITLE = "Import"
@@ -23,11 +24,13 @@ DETAIL = "Settings and mods from another server. You see what was found before a
 SOURCES = (("zip", "A ZIP file", "A server’s settings packed into one file."),
            ("folder", "A folder", "Its GameUserSettings.ini, Game.ini and ModID file are found inside."),
            ("files", "INI files", "GameUserSettings.ini, Game.ini, or both."),
+           ("paste", "Pasted settings", "INI lines, an ActiveMods line, or Workshop IDs and links."),
            ("collection", "A Steam Collection", "Paste the collection’s link or ID. It must be public."))
 CHOOSE = {"zip": "Choose a ZIP", "folder": "Choose a folder", "files": "Choose files"}
 COLLECTION_HINT = "https://steamcommunity.com/sharedfiles/filedetails/?id=…"
 PREVIEW_TITLE = "What was found"
 PREVIEW_LINE = "Nothing is saved until you choose what to make of it."
+SAVE_SETTINGS = "Save as settings profile"
 SAVE_LIST, SAVE_PROFILE, MAKE_WORLD = "Save as mod list", "Save as world profile", "Create a world with this"
 NO_MODS = "No mods in this import."
 MODS_HEIGHT = 216        # the mods' rows before they scroll
@@ -46,7 +49,7 @@ def choose_folder(parent):
 
 def choose_files(parent):
     paths, _filter = QFileDialog.getOpenFileNames(parent, CHOOSE["files"], "",
-                                                  "Settings (*.ini *.txt *.sharever.world);;All files (*)")
+                                                  "Settings (*.zip *.ini *.txt *.sharever.world);;All files (*)")
     return list(paths)
 
 
@@ -59,6 +62,8 @@ def read_source(choice, paths=(), text="", provider=None):
         return profiles.Profile(kind="mods", source="Steam Collection",
                                 mods=tuple((entry.id, entry.label, entry.enabled) for entry in entries))
     try:
+        if choice == "paste":
+            return replace(profiles.read("", text), source="")
         return profiles.read_paths(paths)
     except profiles.ImportProblem as error:
         raise ValueError(str(error)) from None
@@ -67,9 +72,10 @@ def read_source(choice, paths=(), text="", provider=None):
 class ImportSource(Dialog):
     """Import: what to read. ``profile`` holds what was read once it closes with Read."""
 
-    def __init__(self, parent, provider=None, pickers=None):
-        """``pickers``: {"zip" | "folder" | "files": (parent) -> [paths]}; Windows' own pickers by default."""
-        super().__init__(parent, TITLE, DETAIL, confirm="Read", header_icon="Download")
+    def __init__(self, parent, provider=None, pickers=None, start=None):
+        """``start``: the source already chosen in the page's Import menu; only that one shows.
+        ``pickers``: {"zip" | "folder" | "files": (parent) -> [paths]}; Windows' own pickers by default."""
+        super().__init__(parent, TITLE, confirm="Read", header_icon="Download", why=DETAIL)
         self.provider = provider
         self.pickers = {"zip": choose_zip, "folder": choose_folder, "files": choose_files, **(pickers or {})}
         self.paths = {}          # choice -> [paths] picked for it
@@ -99,17 +105,30 @@ class ImportSource(Dialog):
         self.link.textChanged.connect(lambda _text: (self.status.set("Alert", ""), self.check()))
         self.link.returnPressed.connect(self.accept)
         self.body.addWidget(self.link)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText("ActiveMods=839162288,1681125667\nXPMultiplier=2.0")
+        self.text.setFixedHeight(120)
+        self.text.setAccessibleName("Settings to paste")
+        self.text.textChanged.connect(lambda: (self.status.set("Alert", ""), self.check()))
+        self.body.addWidget(self.text)
         self.status = NoteLine("Alert", "")
         self.body.addWidget(self.status)
-        self.pick("zip")
+        self.pick(start if start in self.rows else "zip")
+        if start in self.rows:
+            for row in self.rows.values():
+                row.hide()
 
     def pick(self, key):
         self.choice = key
         for name, row in self.rows.items():
             row.setChecked(name == key)
-        files = key != "collection"
+        files = key in CHOOSE
         set_shown(self.files, files)
-        set_shown(self.link, not files)
+        set_shown(self.link, key == "collection")
+        set_shown(self.text, key == "paste")
+        if key == "paste" and not self.text.toPlainText():
+            from .profiles_view import clipboard_settings
+            self.text.setPlainText(clipboard_settings())
         if files:
             self.choose.setText(CHOOSE[key])
             self.show_chosen()
@@ -131,8 +150,11 @@ class ImportSource(Dialog):
             self.status.set("Alert", "")
             self.check()
 
+    def typed(self):
+        return self.text.toPlainText() if self.choice == "paste" else self.link.text()
+
     def check(self):
-        ready = bool(self.link.text().strip()) if self.choice == "collection" else bool(self.paths.get(self.choice))
+        ready = bool(self.paths.get(self.choice) if self.choice in CHOOSE else self.typed().strip())
         self.confirm_button.setEnabled(ready and not self.busy)
 
     def accept(self):
@@ -141,7 +163,7 @@ class ImportSource(Dialog):
         self.busy = True
         self.check()
         self.status.set("Info", "Reading…", "secondary")
-        choice, paths, text, provider = self.choice, list(self.paths.get(self.choice, ())), self.link.text(), \
+        choice, paths, text, provider = self.choice, list(self.paths.get(self.choice, ())), self.typed(), \
             self.provider
 
         def work():
@@ -167,11 +189,13 @@ class ImportSource(Dialog):
 
 def count_lines(profile):
     """[(glyph, words)]: what an import holds besides its mods, one line each, only what is there."""
-    infos = profiles.mod_infos()
-    lines = []
+    lines, counts = [], {}
     for name, pairs in profile.sections:
-        info = infos.get(name.casefold())
-        lines.append(("Puzzle", f"{info.name if info else name}: {plural(len(pairs), 'mod setting')}"))
+        for key, _text in pairs:   # two mods can share a section: each line with its own mod
+            infos = profiles.line_infos(profiles.GUS, name, key)
+            whose = infos[0].name if infos else name
+            counts[whose] = counts.get(whose, 0) + 1
+    lines += [("Puzzle", f"{whose}: {plural(count, 'mod setting')}") for whose, count in counts.items()]
     if profile.resources:
         lines.append(("leaf", f"Resources: {plural(len(profile.resources), 'harvest row')}"))
     if profile.settings:
@@ -189,13 +213,13 @@ class ImportPreview(Dialog):
     Workshop number until then), each mod's own settings, the resource rows and the general settings. Then one of
     three: a mod list, a world profile, or a new world with it all applied."""
 
-    WIDTH = 560
-    MAX_WIDTH = 640
+    WIDTH = MEDIUM
+    MAX_WIDTH = MEDIUM
 
     def __init__(self, parent, profile, model, toast, opened=None, new_world=None, lookup=None):
         """``opened(list)``: a saved list is shown; ``new_world(profile)``: New world opens with the import in;
         ``lookup(ids) -> {id: title}``: the Workshop search's by default (blocking, asked off the UI thread)."""
-        super().__init__(parent, PREVIEW_TITLE, PREVIEW_LINE, confirm=MAKE_WORLD, header_icon="Download")
+        super().__init__(parent, PREVIEW_TITLE, confirm=MAKE_WORLD, header_icon="Download", why=PREVIEW_LINE)
         self.profile, self.model, self.toast = profile, model, toast
         self.opened, self.new_world, self.lookup = opened, new_world, lookup
         self.busy = False
@@ -210,7 +234,7 @@ class ImportPreview(Dialog):
         self.mods_title = label(f"{plural(len(profile.mods), 'mod').upper()}, IN LOAD ORDER" if profile.mods
                                 else "MODS", "eyebrow")
         self.body.addWidget(self.mods_title)
-        self.titles = {}         # mod id -> OneLine
+        self.titles = {}         # mod id -> its label
         if profile.mods:
             holder = QWidget()
             holder.setObjectName("clearScroll")
@@ -225,7 +249,7 @@ class ImportPreview(Dialog):
                 number = label(f"{index + 1}.", "small")
                 number.setFixedWidth(28)
                 line.addWidget(number)
-                name = OneLine(title_for(mod_id, title), "body")   # a Workshop name: plain text
+                name = label(title_for(mod_id, title), "body", wrap=True)   # a Workshop name: plain text
                 self.titles[mod_id] = name
                 line.addWidget(name, 1)
                 line.addWidget(label(mod_id if on else f"{mod_id} · off", "small"))
@@ -254,7 +278,10 @@ class ImportPreview(Dialog):
         saves = QHBoxLayout()
         saves.setSpacing(8)
         self.save_list = button(SAVE_LIST, lambda: self.save("mods"), "secondary", "Puzzle")
-        self.save_profile = button(SAVE_PROFILE, lambda: self.save("world"), "secondary", "Worlds")
+        # a settings file stays one: as a world profile it would stand for a world without mods
+        kind = "settings" if profile.kind == "settings" else "world"
+        self.save_profile = button(SAVE_SETTINGS if kind == "settings" else SAVE_PROFILE, lambda: self.save(kind),
+                                   "secondary", "Settings" if kind == "settings" else "Worlds")
         for control in (self.save_list, self.save_profile):
             control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             saves.addWidget(control)
@@ -348,7 +375,7 @@ class ImportPreview(Dialog):
         def made(full):
             self.busy = False
             self.made = kind
-            what = "Mod list saved" if kind == "mods" else "World profile saved"
+            what = {"mods": "Mod list saved", "settings": "Settings profile saved"}.get(kind, "World profile saved")
             self.toast(what, f"{full.name}: private until you share it.")
             Dialog.accept(self)
             if self.opened is not None:
@@ -377,9 +404,16 @@ class ImportPreview(Dialog):
         self.new_world(self.named_profile())
 
 
-def open_import(view, provider=None, pickers=None):
-    """The Mods page's Import: what to read, then the preview. ``view`` is the ModsView."""
-    source = ImportSource(view.window(), provider=provider, pickers=pickers)
+def open_import(view, provider=None, pickers=None, start=None):
+    """The Mods page's Import: what to read, then the preview. ``view`` is the ModsView. ``start``: a source chosen in
+    the page's menu; a file or a folder is then picked at once and read, with no step between."""
+    source = ImportSource(view.window(), provider=provider, pickers=pickers, start=start)
+    if start in CHOOSE:
+        source.choose_paths()
+        if not source.paths.get(start):
+            source.deleteLater()
+            return None
+        QTimer.singleShot(0, source, source.accept)
     if source.exec() != Dialog.DialogCode.Accepted or source.profile is None:
         return None
     preview = ImportPreview(view.window(), source.profile, view.model, view.toast,

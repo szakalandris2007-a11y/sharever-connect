@@ -1,16 +1,14 @@
-"""Every ARK setting, editable (build13, the owner: "Custom, where every setting can be set right here"; the
-presets are only starting points). Used under New world's How it plays, prefilled with the chosen preset.
+"""One ARK setting as a row: its name with a "?" on the left, its control on the right (build13, the owner: "Custom,
+where every setting can be set right here"). settings_board puts the rows on a world's Settings tab, under New
+world and in a settings profile.
 
-20 Dec (the owner: "the settings aren't clear, the categories should be icons like Settings, more things should be
-sliders"): the editor opens on a grid of the twelve categories, each a card with its icon, name and one line; a
-click opens the category (Back, the mouse's back button or Esc return to the grid, the slide mirrored). The search
-above always searches every category. A category's rows are built the first time it opens and kept.
+The right column lines up down the list and is full width from the first paint: a switch, a slider with its number,
+or a field, and one button that puts the setting back. Multipliers slide on a logarithmic scale with a mark at the
+game's default (setting_ranges). Values are checked with the same rules sharever.app uses (ark_catalog.typed_value);
+a value it would refuse shows its reason under the row and is not kept.
 
-Each row: the setting's name, a small "Changed" tag once it moved, and its Help line on the left; on the right, in
-one column that lines up down the list, its control at full width from the first paint (a switch, a slider with
-its number, or a field), the game's default under it and a reset beside it. Multipliers slide on a logarithmic
-scale with a mark at 1× (setting_ranges). Values are checked with the same rules sharever.app uses
-(ark_catalog.typed_value); a value it would refuse shows its reason under the row and is not kept.
+0.5.6: what a setting does sits behind the "?" beside its name, with the game's default; a switch ARK stores as a
+"don't" has a name that reads straight (simple_settings.POSITIVE).
 
 23 Dec (build26, the owner: "at 0, is there no cap or a cap of 0?"): a number nobody set shows an EMPTY field with
 grey words ("Game default: 15", "No cap · game default"), never a 0, and nothing is sent for it. Emptying a field
@@ -21,14 +19,16 @@ line per level, as raw lines beside the settings.
 
 from PySide6.QtCore import QLocale, QPointF, QRectF, QRegularExpression, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QRegularExpressionValidator
-from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QRadioButton,
-                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QSlider,
+                               QVBoxLayout, QWidget)
 
-from ..ark_catalog import (CATEGORIES, ENGRAM_KEY, ENGRAM_LEVELS, ENGRAM_MOST, catalog, engram_points, plain,
+from ..ark_catalog import (ENGRAM_KEY, ENGRAM_LEVELS, ENGRAM_MOST, NEW_WORLD, catalog, engram_points, plain,
                            typed_value)
-from ..components import COLORS, IconTile, Toggle, button, label, square_icon
-from ..setting_ranges import (default_number, empty_note, help_without_default, placeholder, shown_default,
-                              spec_for, value_hint)
+from ..components import COLORS, Toggle, button, hinted, label
+from ..plain_buttons import QRadioButton
+from ..settings_search import find_settings
+from ..setting_ranges import default_number, empty_note, placeholder, shown_default, spec_for, value_hint
+from ..simple_settings import flipped, name_of, why_of
 from ..painting import ends_painters
 
 NUMBER_LIMIT = 2_147_483_647   # where the catalog gives no range: the largest a whole-number box holds
@@ -37,10 +37,11 @@ NUMBER_LIMIT = 2_147_483_647   # where the catalog gives no range: the largest a
 NUMBERS = QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
 SEARCH_LIMIT = 60              # rows a search shows at most
 SEARCH_DELAY_MS = 120          # typing settles before the list changes
-PREBUILD_ROWS = 4              # rows built per quiet moment once the grid shows, so a category opens at once
 LEFT_OUT = ("serverPVE", "AllowSharedConnections")   # these have their own switches above the editor
 CONTROL_SHARE = 0.5            # the right column's share of a row
 CONTROL_MIN, CONTROL_MAX = 310, 560
+SWITCH_COLUMN = 98             # a switch and the button that puts it back
+RESET_WIDTH = 42               # "Reset" at a row's end, whether it shows or not
 BOX_WIDTH = 168                # a number field beside a slider: room for "Game default: 10500"
 # Grey words a field shows whole, by their length: "Game default: 10500" (19 characters, 125 px in the theme's
 # 14 px face) in the 134 px a slider's field has for text, "No cap · game default" (21, 137 px) in a wide one's
@@ -49,6 +50,137 @@ GREY_ROOM = {BOX_WIDTH: 19}
 GREY_ROOM_WIDE = 22
 WIDE_BOX = 190                 # a number field on its own: room for "No cap · game default"
 ENGRAM_CATEGORY = "Engrams & progression"
+NOT_SAVED = "● Not saved"
+# Mod Doctor's Open setting: the settings a finding names, a list of their own and lit for a moment (as Show in list
+# lights a mod's row).
+HIGHLIGHT_MS = 2400
+LIT_ROW = "QWidget#settingEditRow { background: rgba(255, 255, 255, 0.07); border-radius: 10px; }"
+
+
+def named_settings(settings, keys):
+    """The ones of ``settings`` (catalog Settings) that ``keys`` name, in the keys' order, each once. A key is
+    matched as the catalog spells it, whatever its capitals."""
+    known = {item.key.casefold(): item for item in settings}
+    found = []
+    for key in keys or ():
+        item = known.get(key.casefold()) if isinstance(key, str) else None
+        if item is not None and item not in found:
+            found.append(item)
+    return found
+
+
+def reveal(widget, margin=96):
+    """Glide the page ``widget`` is on until it shows. Nothing happens when it isn't on a scrolling page."""
+    import shiboken6
+    from ..components import scroll_area_of
+    from ..theme import SmoothScroll
+    area = scroll_area_of(widget) if widget is not None and shiboken6.isValid(widget) else None
+    return area is not None and SmoothScroll.bring(area, widget, margin)
+
+
+def light(widget, on):
+    """The same calm light behind a row that isn't the editor's (a switch's row above it); it needs a name."""
+    if bool(widget.property("lit")) != bool(on):
+        widget.setProperty("lit", bool(on))
+        widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, bool(on))
+        widget.setStyleSheet(LIT_ROW.replace("settingEditRow", widget.objectName()) if on else "")
+
+
+# The two settings that are a switch of their own wherever settings are changed, never a row of the editor.
+PVE_TITLE, PVE_TEXT = "Players can’t attack each other", "On: you play together (PvE).\nOff: players can fight and raid each other (PvP)."
+FAMILY_TITLE, FAMILY_TEXT = "Steam Family Sharing", "On: friends who play a shared copy of ARK can join.\nOff: only people who own ARK can."
+SWITCHES = (("serverPVE", PVE_TITLE, PVE_TEXT), ("AllowSharedConnections", FAMILY_TITLE, FAMILY_TEXT))
+
+
+def not_in_profile(key):
+    """A profile that doesn't name a switch's setting: what comes of it, in the row's own place."""
+    return f"Not in this profile. A new world gets it {'on' if new_world_value(key) else 'off'}."
+
+
+def new_world_value(key):
+    """What a new world has a switch at when nothing else says so."""
+    return NEW_WORLD.get(key) == "True"
+
+
+class SwitchRows(QWidget):
+    """PvE and Steam Family Sharing as switches above a settings editor (a world's Settings tab, a profile's
+    settings card). ``whose`` ends each switch's accessible name ("this world"). ``edited(key, on)`` on a press
+    only; show_values never emits. ``can_leave_out`` (a profile): a switch the profile doesn't name says what a
+    new world gets, with Set it to put that value in."""
+
+    edited = Signal(str, bool)
+    named = Signal(str)          # Set it was pressed
+
+    def __init__(self, whose, can_leave_out=False):
+        super().__init__()
+        from .setting_rows import Row
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        self.rows, self.toggles, self.set_it = {}, {}, {}
+        for key, title, words in SWITCHES:
+            toggle = Toggle(f"{title} for {whose}")
+            toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            toggle.toggled.connect(lambda on, k=key: self.edited.emit(k, bool(on)))
+            row = Row(title, why=words)
+            row.setObjectName("switchRow")
+            row.key = key
+            if can_leave_out:
+                put = self.set_it[key] = button("Set it", lambda _checked=False, k=key: self.named.emit(k), "link")
+                put.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                put.setAccessibleName(f"Set {title} for {whose}")
+                put.hide()
+                row.controls.addWidget(put)
+            row.controls.addWidget(toggle)
+            box.addWidget(row)
+            self.rows[key.casefold()] = row
+            self.toggles[key] = toggle
+
+    def show_values(self, values, enabled=True):
+        """``values``: {key: on}. The switches follow without saying they were pressed."""
+        for key, toggle in self.toggles.items():
+            blocked = toggle.blockSignals(True)
+            toggle.setChecked(bool(values.get(key)))
+            toggle.blockSignals(blocked)
+            toggle.setEnabled(bool(enabled))
+
+    def show_left_out(self, keys):
+        """The switches the profile doesn't name say so; the others say what they do."""
+        for key, _title, _words in SWITCHES:
+            out = key in keys
+            self.set_it[key].setVisible(out)
+            self.rows[key.casefold()].set_detail(not_in_profile(key) if out else "")
+
+    def highlight(self, keys):
+        """Mod Doctor's Open setting: the rows of the switches ``keys`` name are lit (the others dimmed).
+        Returns (the rows lit, the keys that are no switch)."""
+        rows, rest = [], []
+        for key in keys or ():
+            row = self.rows.get(key.casefold()) if isinstance(key, str) else None
+            if row is None:
+                rest.append(key)
+            elif row not in rows:
+                rows.append(row)
+        for row in self.rows.values():
+            light(row, row in rows)
+        return rows, tuple(rest)
+
+    def dim(self):
+        for row in self.rows.values():
+            light(row, False)
+
+
+def switch_settings():
+    """{key: its catalog Setting} for the switches."""
+    known = catalog().settings
+    return {key: known[key] for key, _title, _words in SWITCHES if key in known}
+
+
+def dim_rows(rows):
+    import shiboken6
+    for row in rows:
+        if shiboken6.isValid(row):
+            row.set_highlight(False)
 CANT_EMPTY = "This value comes with the play style. It can be changed, but not emptied."
 NEEDS_UPDATE = "Resetting to game default needs a server update."
 
@@ -62,24 +194,21 @@ class _Removed:
 
 REMOVED = _Removed()
 STACK_BELOW = 600              # a row narrower than this puts its control under its words
-GRID_TWO, GRID_THREE = 520, 1000   # the category grid's widths for two and three columns
 
-QUICK = "Quick settings"       # the catalog's quick parts, first on the grid
 # The categories: (icon, one line). Lines say what is inside, from the catalog's own rows.
-CATEGORY_INFO = {
-    QUICK: ("Rocket", "What most worlds change first: progress, breeding, stacks"),
-    "Breeding": ("Egg", "Mating, eggs, baby growth and imprinting"),
-    "Creatures": ("Paw", "Wild and tamed creatures: damage, food, healing, uploads"),
-    "Engrams & progression": ("Book", "Experience, level caps and engram points"),
-    "Loot & crafting": ("Box", "Harvesting, stack sizes, spoiling and supply drops"),
-    "Players": ("Users", "Player food, water, damage, idle kicks and the map"),
-    "PvP & rules": ("Shield", "PvE or PvP, offline protection and cryosickness"),
-    "Server": ("Cpu", "Autosave, chat, voice and the server's own rules"),
-    "Spawns": ("Sparkle", "Wild creature numbers, respawns and supply drops"),
-    "Stats": ("Chart", "Points per level for survivors and tames"),
-    "Structures": ("Hammer", "Building limits, decay, damage and pickup"),
-    "Taming": ("Heart", "Taming speed, tame limits and wake-up"),
-    "World": ("Globe", "Day and night, difficulty, volcano and Hexagons"),
+CATEGORY_ICONS = {
+    "Breeding": "Egg",
+    "Creatures": "Paw",
+    "Engrams & progression": "Book",
+    "Loot & crafting": "Box",
+    "Players": "Users",
+    "PvP & rules": "Shield",
+    "Server": "Cpu",
+    "Spawns": "Sparkle",
+    "Stats": "Chart",
+    "Structures": "Hammer",
+    "Taming": "Heart",
+    "World": "Globe",
 }
 
 
@@ -100,6 +229,24 @@ class NumberBox(QLineEdit):
         self.setValidator(QRegularExpressionValidator(
             QRegularExpression(r"-?[0-9]*" if integer else r"-?[0-9]*[.,]?[0-9]*"), self))
         self.editingFinished.connect(self.commit)
+
+    def set_unit(self, unit):
+        """"×" before the number (after it, it looked like a cross that empties the field), any other unit after it."""
+        self.unit = label(unit, "small")
+        self.unit.setParent(self)
+        self.unit.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.unit.setVisible(bool(unit))
+        room = self.unit.sizeHint().width() + 4 if unit else 0
+        self.setTextMargins(room if unit == "×" else 0, 0, 0 if unit == "×" else room, 0)
+
+    unit = None
+
+    def resizeEvent(self, event):   # noqa: N802
+        super().resizeEvent(event)
+        if self.unit is not None:
+            self.unit.adjustSize()
+            left = 13 if self.unit.text() == "×" else self.width() - self.unit.width() - 11
+            self.unit.move(left, (self.height() - self.unit.height()) // 2)
 
     def is_empty(self):
         return self._value is None
@@ -153,6 +300,8 @@ class NumberBox(QLineEdit):
 class ValueSlider(QSlider):
     """A slider drawn in Connect's look: a thin track, filled up to the handle, a short mark at the game's default
     (``mark``, a slider position), a round handle. The wheel scrolls the page, never the value."""
+
+    quiet = False   # True: it only shows a default nobody set (views/mod_form)
 
     def __init__(self, mark=None):
         super().__init__(Qt.Orientation.Horizontal)
@@ -219,117 +368,118 @@ class ValueSlider(QSlider):
         painter.setBrush(QColor(COLORS["border"]))
         painter.drawRoundedRect(track, 2, 2)
         x = self._x(self.value(), left, width)
-        painter.setBrush(QColor(COLORS["accent"] if self.isEnabled() else COLORS["muted"]))
+        lit = self.isEnabled() and not self.quiet
+        painter.setBrush(QColor(COLORS["accent"] if lit else COLORS["muted"]))
         painter.drawRoundedRect(QRectF(left, middle - 2, max(0.0, x - left), 4), 2, 2)
         if self.mark is not None and self.minimum() <= self.mark <= self.maximum():
             mark_x = self._x(self.mark, left, width)
             painter.setPen(QPen(QColor(COLORS["secondary"]), 2))
             painter.drawLine(QPointF(mark_x, middle - 7), QPointF(mark_x, middle + 7))
-        painter.setPen(QPen(QColor(COLORS["accent"] if self.isEnabled() else COLORS["muted"]), 2))
+        painter.setPen(QPen(QColor(COLORS["accent"] if lit else COLORS["muted"]), 2))
         painter.setBrush(QColor(COLORS["text"] if self.underMouse() or self.isSliderDown() else COLORS["surface"]))
         painter.drawEllipse(QPointF(x, middle), radius - 1, radius - 1)
         painter.end()
 
 
-class SettingEditRow(QWidget):
-    """One setting: words on the left, its control in the right column, a Changed tag and a reset once changed."""
+def set_toggle(toggle, on):
+    """Show ``on`` without saying it changed; the knob still glides there."""
+    blocked = toggle.blockSignals(True)
+    toggle.setChecked(bool(on))
+    toggle.blockSignals(blocked)
+    toggle.knob.to(1.0 if on else 0.0, animate=toggle.isVisible())
 
-    edited = Signal(str, object)   # key, typed value (or None: back to where it started)
 
-    def __init__(self, setting, start, current, parent=None, unset=None, removal=None):
-        """``unset``: nobody set this setting (``start`` is then only the game's default, or None): its number
-        field shows empty. Left out, a setting counts as set whenever ``start`` is a value.
-        ``removal``: what emptying a field with a saved value does. "send": the edit is REMOVED (a world on
-        sharever.app: the key is taken away). "refused": the site can't do that yet, the value stays and the row
-        says so. None (New world, where the value is the play style's): the game's default is sent in its place.
-        ``current`` may be REMOVED: an emptied field waiting for Save."""
+class EditRow(QWidget):
+    """The shape every setting's row has: the name with its "?" and what belongs to it on the left, the control in
+    a column that lines up down the list, and one button that puts the setting back."""
+
+    BACK, DEFAULT = "Undo this change", "Back to the game’s default"
+
+    def __init__(self, name, why, parent=None):
         super().__init__(parent)
-        self.setting, self.start, self.removal = setting, start, removal
-        removed, current = current is REMOVED, None if current is REMOVED else current
-        self.unset = start is None if unset is None else bool(unset)
         self.setObjectName("settingEditRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)   # the thin line under each row
-        self.slider = self.box = self.field = self.spec = self.shown_start = None
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 14, 0, 14)
-        outer.setSpacing(6)
-        self.line = row = QBoxLayout(QBoxLayout.Direction.LeftToRight)   # under the words when the row is narrow
-        row.setSpacing(24)
-        words = QVBoxLayout()
-        words.setSpacing(3)
+        self.toggle = None
+        self.outer = QVBoxLayout(self)
+        self.outer.setContentsMargins(0, 12, 0, 12)
+        self.outer.setSpacing(6)
+        self.line = QBoxLayout(QBoxLayout.Direction.LeftToRight)   # under the words when the row is narrow
+        self.line.setSpacing(24)
+        self.words = QVBoxLayout()
+        self.words.setSpacing(2)
         head = QHBoxLayout()
         head.setSpacing(8)
-        self.name = label(setting.label or setting.key, "row-heading", wrap=True)
-        head.addWidget(self.name, 1)   # as wide as its words (resizeEvent), so the tag follows the name
+        self.name = hinted(name, why, "row-heading") if why else label(name, "row-heading", wrap=True)
+        self.why = self.name.mark if why else None   # the "?"
+        head.addWidget(self.name, 1)   # as wide as its words (fit_width), so the tag follows the name
         self.mark = label("● Changed", "small")
         self.mark.setObjectName("changedMark")
         self.mark.setToolTip("Changed from where it started")
         head.addWidget(self.mark, 0, Qt.AlignmentFlag.AlignVCenter)
         head.addStretch(0)   # only what the name leaves over: with a share of its own it took the name's room, and
         #                      "Time between matings" wrapped and was cut beside an empty half of the line
-        words.addLayout(head)
-        self.help = None
-        text = help_without_default(plain(setting.help)) if setting.help else ""
-        if text:
-            self.help = label(text, "small", wrap=True)
-            words.addWidget(self.help)
-        self.note = None   # what an empty field means, where the game has no value of its own
-        if setting.type in ("float", "integer") and empty_note(setting):
-            self.note = label(empty_note(setting), "small", wrap=True)
-            self.note.setObjectName("emptyNote")
-            words.addWidget(self.note)
-        words.addStretch(1)   # the words stay at the top of a row the control makes taller
-        row.addLayout(words, 1)
-        # The right column: the control on top, the game's default under it; the reset beside both.
+        self.words.addStretch(1)   # the words sit in the middle beside a taller control
+        self.words.addLayout(head)
+        self.words.addStretch(1)
+        self.lines = []   # the wrapped lines under the name, each given the height it needs (fit_width)
+        self.line.addLayout(self.words, 1)
         self.column = QWidget(self)
         self.column.setObjectName("settingControls")
-        column = QHBoxLayout(self.column)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(8)
-        stack = QVBoxLayout()
-        stack.setContentsMargins(0, 0, 0, 0)
-        stack.setSpacing(2)
-        column.addLayout(stack, 1)   # in its widget before anything is shown or hidden: never a window of its own
-        value = current if current is not None else start
-        if current is None and (self.unset or removed) and setting.type in ("float", "integer"):
-            value = None   # not set: an empty field with the game's default in grey, never a 0
-        # What the typed value does in the game ("No limit", "Off"): visible words under the field.
-        self.hint = label("", "small", wrap=True)
-        self.hint.setObjectName("valueHint")
-        self.hint.hide()
-        self.control = self.make_control(setting, value)
-        stack.addWidget(self.control)
-        stack.addWidget(self.hint)
-        if self.box is not None and not self.box.is_empty():
-            self.show_hint(value_hint(setting, self.box.value()))
-        default = shown_default(setting)
-        self.default_line = label(f"Game default: {default}" if default else "", "small", wrap=True)
-        stack.addWidget(self.default_line)
-        self.default_line.setVisible(bool(default) and setting.type != "boolean")
-        self.reset = button("", self.reset_value, "ghost", "Refresh")
+        self.controls = QHBoxLayout(self.column)
+        self.controls.setContentsMargins(0, 0, 0, 0)
+        self.controls.setSpacing(8)
+        self.stack = QVBoxLayout()
+        self.stack.setContentsMargins(0, 0, 0, 0)
+        self.stack.setSpacing(2)
+        self.controls.addLayout(self.stack, 1)   # in its widget before anything is shown or hidden: never a window
+        self.reset = button("Reset", self.put_back, "link")   # a word: a round arrow is Refresh at the top (25 Dec)
         self.reset.setObjectName("resetSetting")
-        self.reset.setToolTip("Back to where it started")
-        self.reset.setAccessibleName(f"Reset {setting.label or setting.key}")
-        square_icon(self.reset, 34)
+        self.reset.setToolTip(self.BACK)
+        self.reset.setAccessibleName(f"Reset {name}")
+        self.reset.setFixedWidth(RESET_WIDTH)
         keep = self.reset.sizePolicy()
         keep.setRetainSizeWhenHidden(True)   # the column keeps its place whether or not it was changed
         self.reset.setSizePolicy(keep)
-        column.addWidget(self.reset, 0, Qt.AlignmentFlag.AlignTop)
-        row.addWidget(self.column, 0, Qt.AlignmentFlag.AlignTop)
-        outer.addLayout(row)
+        # Before the control: the room it keeps doesn't show there, and every control ends at the card's edge.
+        self.controls.insertWidget(0, self.reset, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.line.addWidget(self.column, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.outer.addLayout(self.line)
         self.problem = label("", "error", wrap=True)
         self.problem.hide()
-        outer.addWidget(self.problem)
-        self.fit_width(parent.width() if parent is not None and parent.width() > 0 else 900)
-        self.show_changed(removed or (current is not None and current != start))
+        self.outer.addWidget(self.problem)
+
+    def under(self, text, name=""):
+        """A line of small words under the name."""
+        line = label(text, "small", wrap=True)
+        if name:
+            line.setObjectName(name)
+        self.words.insertWidget(self.words.count() - 1, line)
+        self.lines.append(line)
+        return line
+
+    def set_editable(self, on):
+        """Off for a world somebody else owns: the values stay readable and the "?" still opens."""
+        self.column.setEnabled(on)
+
+    def set_highlight(self, on):
+        """A calm light behind the row for a moment (Mod Doctor's Open setting): the row only, no motion."""
+        if bool(self.property("lit")) != bool(on):
+            self.setProperty("lit", bool(on))
+            self.setStyleSheet(LIT_ROW if on else "")
 
     def fit_column(self, width):
-        """The control column's width; under STACK_BELOW the controls go under the words, at full width."""
+        """The control column's width; under STACK_BELOW the controls go under the words, at full width. A switch
+        always fits beside its words."""
+        if self.toggle is not None:
+            self.column.setFixedWidth(SWITCH_COLUMN)
+            return
         stacked = width < STACK_BELOW
         direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
         if self.line.direction() != direction:
             self.line.setDirection(direction)
             self.line.setSpacing(10 if stacked else 24)
+            self.controls.removeWidget(self.reset)
+            self.controls.insertWidget(1 if stacked else 0, self.reset, 0, Qt.AlignmentFlag.AlignVCenter)
         if stacked:
             if self.column.maximumWidth() != 16777215 or self.column.minimumWidth() != 0:
                 self.column.setMinimumWidth(0)
@@ -346,31 +496,117 @@ class SettingEditRow(QWidget):
     def fit_width(self, width):
         """Everything that depends on the row's width, set before it is shown at that width (a fold measures
         its rows once, as it starts to open: heights that changed a frame later left a stale frame)."""
+        margins = self.outer.contentsMargins()
+        width -= margins.left() + margins.right()
         if width <= 0:
             return
         if width != getattr(self, "_fitted", None):
             self._fitted = width
             self.fit_column(width)
         # A wrapped line inside a row with a control beside it isn't given its height by Qt's layouts:
-        # ask for it, so a long Help line is never cut at its last line.
+        # ask for it, so a long line is never cut at its last line.
         # The words' width is the row's less the control column: the labels' own width is still the old one here.
-        stacked = width < STACK_BELOW
+        stacked = width < STACK_BELOW and self.toggle is None
         words = width - (0 if stacked else self.column.minimumWidth() + 24)
         if words <= 40:
             return
         head = words - (self.mark.sizeHint().width() + 8 if not self.mark.isHidden() else 0)
-        whole = self.name.fontMetrics().horizontalAdvance(QLabel.text(self.name)) + 4
+        whole = (self.name.sizeHint().width() if self.why is not None
+                 else self.name.fontMetrics().horizontalAdvance(QLabel.text(self.name)) + 4)
         widest = max(40, min(whole, head))
         if self.name.maximumWidth() != widest:
             self.name.setMaximumWidth(widest)
-        head = widest
+        need = self.name.heightForWidth(widest) if self.why is not None else wrapped_height(self.name, widest)
+        if need > 0 and self.name.minimumHeight() != need:
+            self.name.setMinimumHeight(need)
+        for line in self.lines:
+            need = wrapped_height(line, words)
+            if need > 0 and line.minimumHeight() != need:
+                line.setMinimumHeight(need)
+
+    def refit(self):
+        margins = self.outer.contentsMargins()
+        self.fit_width((getattr(self, "_fitted", None) or self.width() - margins.left() - margins.right())
+                       + margins.left() + margins.right())
+
+
+class SettingEditRow(EditRow):
+    """One setting: words on the left, its control in the right column, a Changed tag and a reset once changed."""
+
+    edited = Signal(str, object)   # key, typed value (or None: back to where it started)
+
+    def __init__(self, setting, start, current, parent=None, unset=None, removal=None):
+        """``unset``: nobody set this setting (``start`` is then only the game's default, or None): its number
+        field shows empty. Left out, a setting counts as set whenever ``start`` is a value.
+        ``removal``: what emptying a field with a saved value does. "send": the edit is REMOVED (a world on
+        sharever.app: the key is taken away). "refused": the site can't do that yet, the value stays and the row
+        says so. None (New world, where the value is the play style's): the game's default is sent in its place.
+        ``current`` may be REMOVED: an emptied field waiting for Save."""
+        self.title = name_of(setting)
+        empty = empty_note(setting) if setting.type in ("float", "integer") else ""   # where the game has no value
+        super().__init__(self.title, "\n".join(part for part in (why_of(setting, plain), empty) if part), parent)
+        self.setting, self.start, self.removal = setting, start, removal
+        self.flipped = flipped(setting.key)
+        self.unset = start is None if unset is None else bool(unset)
+        self.slider = self.box = self.field = self.spec = self.toggle = None
+        if removal is not None:
+            self.mark.setText(NOT_SAVED)
+            self.mark.setToolTip("Waits for Save changes")
+        # What the typed value does in the game ("No limit", "Off"): visible words under the field.
+        self.hint = label("", "small", wrap=True)
+        self.hint.setObjectName("valueHint")
+        self.hint.hide()
+        self.stack.addWidget(self.make_control(setting, self.value_now(current)))
+        self.stack.addWidget(self.hint)
+        if self.box is not None and not self.box.is_empty():
+            self.show_hint(value_hint(setting, self.box.value()))
+        self.fit_width(parent.width() if parent is not None and parent.width() > 0 else 900)
+        self.show_changed(self.is_changed(current))
+
+    def value_now(self, current):
+        """What the control shows for ``current`` (the edit waiting, REMOVED or None)."""
+        removed, current = current is REMOVED, None if current is REMOVED else current
+        if current is None and (self.unset or removed) and self.setting.type in ("float", "integer"):
+            return None   # not set: an empty field with the game's default in grey, never a 0
+        if removed:
+            return self.default_value()
+        return current if current is not None else self.start
+
+    def is_changed(self, current):
+        return current is REMOVED or (current is not None and current != self.start)
+
+    def show_current(self, current, start=None, unset=None, removal=None):
+        """The value another row or a save gave this setting, shown without saying it changed. ``start`` and
+        ``unset`` when what is saved changed too."""
+        if unset is not None:
+            self.start, self.unset, self.removal = start, bool(unset), removal
+        value = self.value_now(current)
+        self.problem.hide()
+        if self.toggle is not None:
+            set_toggle(self.toggle, bool(value) != self.flipped)
+        elif self.box is not None:
+            self.widen(value)
+            self.box.set_silently(value)
+            self.sync_slider()
+            self.show_hint("" if value is None else value_hint(self.setting, self.box.value()))
+        elif self.field is not None:
+            self.field.setText("" if value is None else str(value))
+        self.show_changed(self.is_changed(current))
+
+    def widen(self, value):
+        """The slider reaches ``value`` when it lies past its usual range."""
+        spec = spec_for(self.setting, value, self.start) if self.slider is not None else None
+        if spec is not None and spec != self.spec:
+            self.spec = spec
+            blocked = self.slider.blockSignals(True)
+            self.slider.setRange(*spec.positions())
+            self.slider.mark = spec.to_position(spec.mark) if spec.mark is not None else None
+            self.slider.blockSignals(blocked)
+
+    def fit_width(self, width):
+        super().fit_width(width)
         if not self.hint.isHidden():
             self.fit_hint()
-        for line, width in ((self.name, head), (self.help, words), (self.note, words)):
-            if line is not None:
-                need = wrapped_height(line, width)
-                if need > 0 and line.minimumHeight() != need:
-                    line.setMinimumHeight(need)
 
     # The control for its type
     def make_control(self, setting, value):
@@ -380,9 +616,9 @@ class SettingEditRow(QWidget):
             line = QHBoxLayout(holder)
             line.setContentsMargins(0, 0, 0, 0)
             line.addStretch(1)
-            control = Toggle(setting.label or setting.key)
-            control.setChecked(bool(value))
-            control.toggled.connect(lambda on: self.take(bool(on)))
+            control = Toggle(self.title)
+            control.setChecked(bool(value) != self.flipped)
+            control.toggled.connect(lambda on: self.take(bool(on) != self.flipped))
             line.addWidget(control)
             self.toggle = control
             return holder
@@ -390,7 +626,7 @@ class SettingEditRow(QWidget):
             return self.number_control(setting, value)
         field = QLineEdit("" if value is None else str(value))
         field.setMaxLength(500)
-        field.setAccessibleName(setting.label or setting.key)
+        field.setAccessibleName(self.title)
         field.setPlaceholderText("Not set")
         field.editingFinished.connect(lambda: self.take(field.text()))
         self.field = field
@@ -400,7 +636,7 @@ class SettingEditRow(QWidget):
         integer = setting.type == "integer"
         fallback = default_number(setting)   # what an empty field stands for: the slider rests there
         box = NumberBox(integer, int(fallback) if integer and fallback is not None else fallback)
-        box.setAccessibleName(setting.label or setting.key)
+        box.setAccessibleName(self.title)
         self.spec = spec = spec_for(setting, value, self.start)
         box.setFixedWidth(BOX_WIDTH if spec is not None else WIDE_BOX)
         words = placeholder(setting)
@@ -418,13 +654,13 @@ class SettingEditRow(QWidget):
             low_position, high_position = spec.positions()
             slider = ValueSlider(spec.to_position(spec.mark) if spec.mark is not None else None)
             slider.setRange(low_position, high_position)
-            slider.setAccessibleName(f"{setting.label or setting.key} slider")
+            slider.setAccessibleName(f"{self.title} slider")
             slider.setPageStep(max(1, (high_position - low_position) // 10))
 
             def slid(position):
-                moved = spec.to_value(position, integer)
+                moved = self.spec.to_value(position, integer)
                 # The box's exact value stays while it fits; an empty box takes the slider's.
-                if box.is_empty() or spec.to_position(float(box.value())) != position:
+                if box.is_empty() or self.spec.to_position(float(box.value())) != position:
                     box.setValue(moved)
 
             self.slider = slider
@@ -452,7 +688,7 @@ class SettingEditRow(QWidget):
             self.fit_hint()
 
     def fit_hint(self):
-        room = (self.column.width() if self.column.width() > 100 else CONTROL_MIN) - 42   # less the reset
+        room = (self.column.width() if self.column.width() > 100 else CONTROL_MIN) - RESET_WIDTH - 8
         need = wrapped_height(self.hint, room)
         if need > 0 and self.hint.minimumHeight() != need:
             self.hint.setMinimumHeight(need)
@@ -528,16 +764,38 @@ class SettingEditRow(QWidget):
         self.show_changed(changed)
         self.edited.emit(self.setting.key, typed if changed else None)
 
+    def is_default(self):
+        """Whether the row shows the game's own value (or none it knows)."""
+        if self.box is not None and self.box.is_empty():
+            return True
+        default = self.default_value()
+        if default is None:
+            return True
+        if self.toggle is not None:
+            return (self.toggle.isChecked() != self.flipped) == default
+        return self.box is None or self.box.value() == default
+
     def show_changed(self, changed):
         if self.mark.isHidden() == changed:
             self.mark.setVisible(changed)
-            self.fit_width(getattr(self, "_fitted", None) or self.width())   # the name's room changed with the tag
-        self.reset.setVisible(changed)
+            self.refit()   # the name's room changed with the tag
+        # New world's play style is where its settings start: there the button only undoes a change.
+        self.reset.setVisible(changed or (self.removal is not None and not self.is_default()))
+        self.reset.setToolTip(self.BACK if changed else self.DEFAULT)
+
+    def put_back(self):
+        """The row's one button: undoes a change that isn't saved; else back to the game's own value."""
+        if not self.mark.isHidden():
+            self.reset_value()
+        elif self.toggle is not None:
+            self.toggle.setChecked(self.default_value() != self.flipped)
+        elif self.box is not None:
+            self.box.setValue(None)
 
     def reset_value(self):
         start = self.start
-        if self.setting.type == "boolean":
-            self.toggle.setChecked(bool(start))
+        if self.toggle is not None:
+            self.toggle.setChecked(bool(start) != self.flipped)
         elif self.box is not None:
             # Back where it started: nothing to send. A setting nobody set goes back to an empty field.
             self.box.set_silently(None if self.unset else start)
@@ -560,8 +818,7 @@ class EngramRow(QWidget):
     edited = Signal(object)
 
     DEFAULT, SAME, RANGES = 0, 1, 2
-    HELP = ("How many engram points a player gets at each level. Written to Game.ini as one line per level, in "
-            "level order.")
+    HELP = "How many engram points a player gets at each level."
     INCOMPLETE = "Enter the points and the last level."
 
     def __init__(self, start=(), current=None, parent=None):
@@ -576,7 +833,7 @@ class EngramRow(QWidget):
         outer.setSpacing(8)
         head = QHBoxLayout()
         head.setSpacing(8)
-        self.name = label(self.setting.label or ENGRAM_KEY, "row-heading")
+        self.name = hinted(self.setting.label or ENGRAM_KEY, self.HELP, "row-heading")
         head.addWidget(self.name)
         self.mark = label("● Changed", "small")
         self.mark.setObjectName("changedMark")
@@ -590,8 +847,6 @@ class EngramRow(QWidget):
         self.reset.setSizePolicy(keep)
         head.addWidget(self.reset)
         outer.addLayout(head)
-        self.help = label(self.HELP, "small", wrap=True)
-        outer.addWidget(self.help)
         self.group = QButtonGroup(self)
         self.choices = {}
         for mode, words in ((self.DEFAULT, "Use game default"), (self.SAME, "Same for every level"),
@@ -767,9 +1022,8 @@ class EngramRow(QWidget):
         self.problem.hide()
         if points:
             count = len(points)
-            self.summary.setText(f"{count} line{'' if count == 1 else 's'} in Game.ini, for level"
-                                 f"{' 1' if count == 1 else f's 1 to {count}'}. "
-                                 "ARK expects one line for every player level the world has.")
+            self.summary.setText(f"{count} line{'' if count == 1 else 's'} in Game.ini, for level{' 1' if count == 1 else f's 1 to {count}'}. "
+                                 "ARK needs one for every player level.")
         else:
             self.summary.setText("No lines are written: the game decides the points.")
         self.summary.show()
@@ -821,352 +1075,14 @@ def wrapped_height(line, width):
     return box.height() + margins.top() + margins.bottom() + 2 * line.margin()
 
 
-class CategoryCard(QWidget):
-    """A category on the editor's grid: its icon tile, its name with how many settings it holds, one line. A
-    click opens it."""
-
-    def __init__(self, name, count, action):
-        super().__init__()
-        glyph, line = CATEGORY_INFO.get(name, ("Settings", ""))
-        self.setObjectName("categoryCard")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAccessibleName(name)
-        self.setAccessibleDescription(line)
-        self.action = action
-        row = QHBoxLayout(self)
-        row.setContentsMargins(16, 14, 16, 14)
-        row.setSpacing(12)
-        row.addWidget(IconTile(glyph, 40), 0, Qt.AlignmentFlag.AlignTop)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        self.title = label(name, "row-heading", wrap=True)
-        words.addWidget(self.title)
-        self.line = label(line, "small", wrap=True)
-        words.addWidget(self.line)
-        self.count = label(f"{count} setting{'' if count == 1 else 's'}", "small")
-        self.count.setObjectName("categoryCount")
-        words.addWidget(self.count)
-        words.addStretch(1)
-        row.addLayout(words, 1)
-
-    def mousePressEvent(self, event):   # noqa: N802
-        self._pressed = event.button() == Qt.MouseButton.LeftButton
-        event.accept()
-
-    def mouseReleaseEvent(self, event):   # noqa: N802
-        pressed, self._pressed = getattr(self, "_pressed", False), False
-        if pressed and self.rect().contains(event.position().toPoint()):
-            self.action()
-        event.accept()
-
-
-class SettingsEditor(QWidget):
-    """Every form setting of the catalog, for one map, starting from ``base`` (the preset's values, or a
-    profile's saved ones). ``removal``: what emptying a field with a start value does (SettingEditRow's): "send"
-    where the owner can take a line away, so ``changed`` then carries REMOVED for that key."""
-
-    changed = Signal(dict)   # {key: typed value} where the player moved away from the start
-    engram_changed = Signal(object)   # engram points per level ([] for the game's default): raw lines, not a setting
-
-    def __init__(self, map_id=None, base=None, edits=None, engram=(), removal=None):
-        super().__init__()
-        self.catalog = catalog()
-        self.map_id = map_id
-        self.removal = removal
-        self.base = dict(base or {})
-        self.edits = dict(edits or {})
-        self.engram = list(engram or ())
-        self.engram_row = None
-        self.rows = {}       # key -> SettingEditRow, built once
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(12)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search all settings")
-        self.search.setAccessibleName("Search all settings")
-        self.search.setClearButtonEnabled(True)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(SEARCH_DELAY_MS)
-        self.timer.timeout.connect(self.show_list)
-        self.search.textChanged.connect(lambda _text: self.timer.start())
-        outer.addWidget(self.search)
-        # The top line of a category or a search: Back to the grid, where it is, how many.
-        top = QHBoxLayout()
-        top.setSpacing(12)
-        self.back = button("All categories", self.show_home, "ghost", "Back")
-        self.back.setAccessibleName("Back to all categories")
-        top.addWidget(self.back, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.note = label("", "small", wrap=True)
-        top.addWidget(self.note, 1, Qt.AlignmentFlag.AlignVCenter)
-        outer.addLayout(top)
-        # The grid of categories
-        self.home = QWidget()
-        self.grid = QGridLayout(self.home)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setHorizontalSpacing(12)
-        self.grid.setVerticalSpacing(12)
-        self.cards = {}
-        outer.addWidget(self.home)
-        self.list = QWidget()
-        self.list_layout = QVBoxLayout(self.list)
-        self.list_layout.setContentsMargins(0, 0, 0, 0)
-        self.list_layout.setSpacing(0)
-        outer.addWidget(self.list)
-        self.category = None
-        self.build_cards()
-        self.show_home(animate=False)
-
-    # The settings this map can use
-    def settings(self):
-        return [item for item in self.catalog.form(self.map_id) if item.key not in LEFT_OUT]
-
-    def in_category(self, name):
-        """A category's settings; Quick settings are the catalog's quick parts, in their order."""
-        if name == QUICK:
-            usable = {item.key for item in self.settings()}
-            return [item for _part, items in self.catalog.quick_parts() for item in items if item.key in usable]
-        return [item for item in self.settings() if item.category == name]
-
-    def build_cards(self):
-        for card in self.cards.values():
-            self.grid.removeWidget(card)
-            card.deleteLater()
-        counts = {}
-        for item in self.settings():
-            counts[item.category] = counts.get(item.category, 0) + 1
-        counts[QUICK] = len(self.in_category(QUICK))
-        counts[ENGRAM_CATEGORY] = counts.get(ENGRAM_CATEGORY, 0) + 1   # engram points per level, its own editor
-        self.cards = {name: CategoryCard(name, counts.get(name, 0), lambda n=name: self.open_category(n))
-                      for name in (QUICK, *CATEGORIES) if counts.get(name)}
-        self._columns = None
-        self.lay_out_cards()
-
-    def lay_out_cards(self):
-        width = self.width() or 900
-        columns = 1 if width < GRID_TWO else 2 if width < GRID_THREE else 3
-        if getattr(self, "_columns", None) == columns:
-            return
-        self._columns = columns
-        for card in self.cards.values():
-            self.grid.removeWidget(card)
-        for index, card in enumerate(self.cards.values()):
-            self.grid.addWidget(card, index // columns, index % columns)
-        for column in range(3):
-            self.grid.setColumnStretch(column, 1 if column < columns else 0)
-
-    def resizeEvent(self, event):   # noqa: N802
-        super().resizeEvent(event)
-        self.lay_out_cards()
-
-    def showEvent(self, event):   # noqa: N802
-        super().showEvent(event)
-        self.prebuild()
-
-    def prebuild(self):
-        """Build the rows a few at a time while nothing moves, so opening a category (72 rows for Stats) doesn't
-        wait for them. Stops when every row is built or the editor is hidden."""
-        if getattr(self, "_prebuilding", False):
-            return
-        self._prebuilding = True
-        from ..frame_clock import when_idle
-
-        def step():
-            import shiboken6
-            if not shiboken6.isValid(self):   # the editor went while the work waited
-                return
-            self._prebuilding = False
-            if not self.isVisible():
-                return
-            missing = [item for item in self.settings() if item.key not in self.rows][:PREBUILD_ROWS]
-            if not missing:
-                return
-            for item in missing:
-                self.row(item)
-            self._prebuilding = True
-            QTimer.singleShot(0, lambda: when_idle(("settings prebuild", id(self)), step))
-
-        QTimer.singleShot(0, lambda: when_idle(("settings prebuild", id(self)), step))
-
-    def row(self, setting):
-        row = self.rows.get(setting.key)
-        if row is None:
-            row = SettingEditRow(setting, start_value(setting, self.base), self.edits.get(setting.key), self.list,
-                                 unset=setting.key not in self.base, removal=self.removal)
-            row.hide()
-            row.edited.connect(self.take)
-            self.rows[setting.key] = row
-        return row
-
-    def engram_editor(self):
-        """Engram points per level: a row of its own, built once. It starts from the game's default (no lines)."""
-        if self.engram_row is None:
-            self.engram_row = EngramRow((), self.engram, self.list)
-            self.engram_row.hide()
-            self.engram_row.edited.connect(self.take_engram)
-        return self.engram_row
-
-    def take_engram(self, points):
-        self.engram = list(points)
-        self.engram_changed.emit(list(points))
-
-    def show_rows(self, settings, engram=False):
-        """The rows for ``settings``, in order. The list is hidden while it fills: each row shown inside a visible
-        list would lay out every row before it again (72 Stats rows took 1.7 s that way)."""
-        shown = self.list.isVisibleTo(self)
-        self.list.hide()
-        for index in reversed(range(self.list_layout.count())):
-            widget = self.list_layout.itemAt(index).widget()
-            if widget is not None:
-                widget.hide()
-                self.list_layout.removeWidget(widget)
-        width = self.width()
-        for setting in settings:
-            row = self.row(setting)
-            row.fit_width(width)
-            self.list_layout.addWidget(row)
-            row.setVisible(True)
-        if engram:
-            row = self.engram_editor()
-            self.list_layout.addWidget(row)
-            row.setVisible(True)
-        if shown:
-            self.list.show()
-
-    def slide(self, direction):
-        from ..components import slide_in
-        slide_in(self, direction)
-
-    def show_home(self, animate=True):
-        """The grid of categories (Back, the mouse's back button, Esc, or a search cleared)."""
-        was_open = self.category is not None or bool(self.search.text().strip())
-        self.category = None
-        if self.search.text():
-            self.search.blockSignals(True)
-            self.search.clear()
-            self.search.blockSignals(False)
-        self.show_rows([])
-        self.list.hide()
-        self.back.hide()
-        self.note.setText("Pick a category, or search every setting.")
-        self.home.show()
-        if animate and was_open:
-            self.slide(-1)
-
-    def open_category(self, name):
-        self.category = name
-        self.search.blockSignals(True)
-        self.search.clear()
-        self.search.blockSignals(False)
-        self.show_category(name)
-        self.slide(1)
-
-    def show_category(self, name):
-        if self.search.text().strip():
-            return self.show_list()
-        self.category = name
-        rows = self.in_category(name)
-        engram = name == ENGRAM_CATEGORY
-        count = len(rows) + engram
-        self.note.setText(f"{name} · {count} setting{'' if count == 1 else 's'}")
-        self.home.hide()
-        self.back.show()
-        self.list.show()
-        self.show_rows(rows, engram)
-
-    def show_list(self):
-        needle = self.search.text().strip().casefold()
-        if not needle:
-            if self.category is not None:
-                return self.show_category(self.category)
-            return self.show_home(animate=False)
-        found = search_settings(self.settings(), needle)
-        shown = found[:SEARCH_LIMIT]
-        engram = engram_matches(needle)
-        count = len(found) + engram
-        self.note.setText("Nothing matches that. Try another word." if not count else
-                          f"{count} match{'' if count == 1 else 'es'} in every category" +
-                          (f", the first {SEARCH_LIMIT} shown" if len(found) > SEARCH_LIMIT else ""))
-        self.home.hide()
-        self.back.show()
-        self.list.show()
-        self.show_rows(shown, engram)
-
-    def back_one(self):
-        """The mouse's back button or Esc: from a category or a search back to the grid. True when it went."""
-        if self.category is None and not self.search.text().strip():
-            return False
-        self.show_home()
-        return True
-
-    def keyPressEvent(self, event):   # noqa: N802
-        if event.key() == Qt.Key.Key_Escape and self.back_one():
-            return
-        super().keyPressEvent(event)
-
-    def take(self, key, value):
-        if value is None:
-            self.edits.pop(key, None)
-        else:
-            self.edits[key] = value
-        self.changed.emit(dict(self.edits))
-
-    def load(self, base, edits, map_id=None, engram=None):
-        """A new start with ``edits`` already made (an imported profile, or Undo of one)."""
-        self.restart(base, map_id, engram, edits)
-        self.changed.emit(dict(self.edits))
-
-    def restart(self, base, map_id=None, engram=None, edits=None):
-        """A new starting point (another preset or map): every row is built again, edits dropped. The engram
-        points per level stay as they are unless ``engram`` gives them (they are lines, not the preset's).
-        ``edits``: the ones already made (load), there before the rows on screen are built again, so an open
-        category shows them (build26: it showed the start's values until it was opened again)."""
-        self.base, self.edits, self.map_id = dict(base or {}), dict(edits or {}), map_id
-        if engram is not None:
-            self.engram = list(engram)
-        if self.engram_row is not None:
-            self.engram_row.hide()
-            self.engram_row.deleteLater()
-            self.engram_row = None
-        for row in self.rows.values():
-            row.deleteLater()
-        self.rows = {}
-        self.build_cards()
-        if self.category is not None or self.search.text().strip():
-            self.show_list()
-
-
-def match_rank(words, label_text, key, help_text):
-    """How well a setting answers a search (0 best), or None: its name with the words as typed, its name with all
-    of them, ARK's own name with or without spaces ("dino count" finds DinoCountMultiplier), then the help line.
-    ``words``: the search in small letters, split at its spaces; they may stand apart and in any order."""
-    if not words:
-        return None
-    name, own, text = label_text.casefold(), key.casefold(), help_text.casefold()
-    if " ".join(words) in name:
-        return 0
-    if all(word in name for word in words):
-        return 1
-    if "".join(words) in own:
-        return 2
-    if all(word in own for word in words):
-        return 3
-    return 4 if all(word in name or word in own or word in text for word in words) else None
-
-
 def search_settings(settings, typed):
     """The ``settings`` a search finds, best match first."""
-    words = typed.casefold().split()
-    ranked = [(match_rank(words, item.label or "", item.key, item.help or ""), item) for item in settings]
-    return [item for rank, item in sorted((pair for pair in ranked if pair[0] is not None), key=lambda pair: pair[0])]
+    return find_settings(settings, typed)
 
 
 def engram_matches(typed):
-    """A search finds Engram points per level by its name, its key or its Help line."""
-    item = catalog().setting(ENGRAM_KEY)
-    return match_rank(typed.casefold().split(), item.label or "", item.key, EngramRow.HELP) is not None
+    """A search finds Engram points per level by its name, its key, its Help line or another word for it."""
+    return bool(find_settings([catalog().setting(ENGRAM_KEY)], typed))
 
 
 def start_value(setting, base):

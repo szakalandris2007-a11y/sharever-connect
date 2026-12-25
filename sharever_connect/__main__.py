@@ -6,7 +6,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from . import SITE_ORIGIN, app_identity
-from .account_auth import AuthClient
+from .account_service import AccountService
 from .assistant import AssistantClient
 from .command_qt import CommandJobs
 from . import closing, crash_guard
@@ -28,8 +28,8 @@ from .window import MainWindow
 
 ALREADY_RUNNING = (
     "Sharever Connect is already running",
-    "Another copy of Sharever Connect is open but isn’t responding. "
-    "Close it from the system tray (or end “Sharever Connect” in Task Manager), then open Connect again.",
+    "Another copy of Sharever Connect is open but not responding. End “Sharever Connect” in Task Manager, then open "
+    "it again.",
 )
 CANNOT_OPEN = (
     "Couldn’t open Sharever Connect",
@@ -152,18 +152,23 @@ def main():
                           assistant=AssistantClient(device.network_token), unauthorized=device.check_now)
     hosting.link_wait = True   # friends' worlds load once the device session confirms the link
     hosting.changed.connect(preparation.availability_changed.emit)
-    social = SocialModel(SocialClient(SITE_ORIGIN, device.network_token), device, app,
+    from .http_reuse import KeepAlive
+    social = SocialModel(SocialClient(SITE_ORIGIN, device.network_token, opener=KeepAlive()), device, app,
                          unauthorized=device.check_now, attempts=paths.state / "claims.json")
-    commands = None
+    commands = live = None
     marks.append(("services", process_age_ms()))
     try:
         window = MainWindow(preferences, diagnostics,
                             device_session=device, preparation=preparation, hosting=hosting, social=social,
-                            signin_auth=AuthClient())
+                            signin_auth=AccountService(device.network_token))
         marks.append(("window", process_age_ms()))
         window.keep_opening_size_as_minimum()
         commands = CommandJobs(paths.state / "commands-v2.sqlite3", device, hosting, preparation, window,
                                transport=handover_transport(hosting))
+        from .live import Live, attach
+        live = attach(Live(SocialClient(SITE_ORIGIN, device.network_token, timeout=8), device, app), window)
+        from .who_plays import follow
+        follow(window)   # who plays and what runs, the same and as fresh on every page
         preparation.can_prepare = lambda: hosting.active() is False and not commands.reserving_host()
         hosting.start_stopper = commands.stop_start
         # Windows shutting down, restarting or signing out: Save and stop the running world first.
@@ -197,8 +202,9 @@ def main():
         def keep_lid():
             if ui.lid_while_hosting == "yes" and hosted["now"]:
                 if not lid.hold():
-                    window.toasts.show("Closing the lid may still stop your world", "Windows didn’t let Connect "
-                                       "change what the lid does. Keep the lid open while you host.", "warning")
+                    window.toasts.show("Closing the lid may still stop your world", "Keep the lid open while you "
+                                                                                    "host. Windows didn’t let "
+                                                                                    "Connect change what it does.", "warning")
 
         def hosting_began():
             if on_battery() is True:
@@ -212,8 +218,8 @@ def main():
                     keep_lid()
 
                 window.toasts.show("Closing the lid stops your world",
-                                   "This laptop sleeps when its lid closes. Connect can keep it running with the lid "
-                                   "closed while you host, and puts your setting back when hosting ends.", "info",
+                                   "Connect can keep it running while you host. Your own setting comes back "
+                                   "afterwards.", "info",
                                    ("Keep running when the lid is closed", agree))
             keep_lid()
 
@@ -225,6 +231,15 @@ def main():
             return bool(getattr(preparation, "busy", False) or getattr(crew, "starting", None) is not None
                         or getattr(crew, "pulling", None) is not None or getattr(sender, "busy", False)
                         or any(getattr(seed, "state", "") == "sending" for seed in seeds.values()))
+
+        def still_working():
+            """Before a shutdown: a start, a download or a save under way (not one only offered to the crew)."""
+            crew, mods = getattr(commands, "crew", None), getattr(window.ctx, "client_mods", None)
+            return bool(commands.reserving_host() or getattr(preparation, "busy", False)
+                        or getattr(crew, "starting", None) is not None or getattr(crew, "pulling", None) is not None
+                        or getattr(mods, "job", None) is not None)
+
+        hosting.still_working = still_working
 
         def keep_awake():
             on = wants_awake(hosting.evidence, commands.reserving_host(), working())
@@ -240,6 +255,7 @@ def main():
 
         def resumed(seconds):
             device.check_now()
+            live.woke()
             if preparation.resume_after_wake():
                 window.toasts.show("Continuing the server download", "It stopped while this PC was asleep. "
                                    "Steam continues where it left off.", "info")
@@ -249,7 +265,7 @@ def main():
                 mods.catch_up(0)   # worlds may have changed while this PC slept: read their mods again
             minutes = max(1, round(seconds / 60))
             window.toasts.show("This PC was asleep", f"For about {minutes} min. Connect reconnected to "
-                               "sharever.app and is checking your world.", "info")
+                               "Sharever and is checking your world.", "info")
 
         hosting.changed.connect(keep_awake)
         preparation.availability_changed.connect(keep_awake)
@@ -264,6 +280,9 @@ def main():
         parts = [("social", social.close), ("the device session", device.close), ("hosting", hosting.close),
                  ("preparation", preparation.close), ("the instance lock", instance.close),
                  ("diagnostics", diagnostics.close)]
+        if live is not None:
+            hosts = getattr(hosting.evidence, "process_running", None) is not False
+            parts.insert(0, ("the live line", lambda: live.close(leave=not hosts)))
         if commands is not None:
             parts.insert(0, ("commands", commands.close))
         closing.close_down(app, parts)

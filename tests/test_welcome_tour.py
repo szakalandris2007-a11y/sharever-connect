@@ -2,6 +2,7 @@
 It is a walk-through: it opens pages and lights up controls, but never links, downloads, starts or copies anything,
 and it leaves the setup guide's own progress as it was."""
 
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from sharever_connect.views.common import HELP, HOME
@@ -44,20 +45,29 @@ class WelcomeTourTests(test_ui.ScreenTests):
         self.assertEqual(window.ui.guide_step, guide_step, "the setup guide is where it was")
         self.assertEqual(QApplication.clipboard().text(), clipboard, "nothing copied")
 
-    def test_help_starts_with_its_search_and_finds_the_tour_on_home(self):
-        # the owner (21 Dec): the tour card on Home is enough; Help starts with its search, right under the title.
+    def test_the_light_stays_on_its_control_when_the_window_changes_size(self):
+        # Maximised in the middle of the tour, the red frame stood beside the button it was about.
+        window, _page = self.help_page()
+        tour = window.tour
+        for key in ("how", "ready", "new-world", "later"):
+            window.resize(1360, 900)
+            tour.open([step.key for step in STEPS].index(key))
+            for size in ((1000, 640), (1500, 950)):
+                window.resize(*size)
+                QTest.qWait(150)
+                self.assertEqual(tour.light.toRect(), tour.goal().toRect(), (key, size))
+
+    def test_help_starts_with_its_search_and_always_has_the_tour(self):
+        # 25 Dec, the owner asked whether the tour was gone: it is on Help for good, also once Home's card is not.
         window, page = self.help_page()
         from sharever_connect.views import help as help_view
         from sharever_connect.views.home import TourCard
-        self.assertFalse(page.findChildren(TourCard), "no tour card on Help")
-        self.assertFalse(hasattr(page, "tour"))
-        self.assertNotIn("tour", [step for *_, step in help_view.GUIDES])
-        layout = page.search_row.parentWidget().layout() if hasattr(page.search_row, "parentWidget") else None
-        layout = layout or page.heading.parentWidget().layout()
-        items = [layout.itemAt(i).widget() or layout.itemAt(i).layout() for i in range(layout.count())]
-        self.assertEqual(items.index(page.search_row), 1, "the search right after the header")
+        self.assertFalse(page.findChildren(TourCard), "Home's card stays Home's")
+        self.assertTrue(page.tour_tile.isVisibleTo(page))
         found = [title for title, _line, _page in help_view.in_app("tour")]
         self.assertEqual(found[0], "Take the Sharever tour")
-        spot = window.take_me_there(HOME, help_view.TARGETS["Take the Sharever tour"])
-        self.assertEqual(window.stack.currentIndex(), HOME)
+        page.tour_tile.click()
+        self.assertTrue(window.tour.isVisible())
+        window.tour.close_tour()
+        spot = window.take_me_there(HOME, "tour-card")
         self.assertIs(spot, window.views[HOME].tour, "Home's tour card is lit")

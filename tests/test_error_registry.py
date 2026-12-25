@@ -38,7 +38,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_no_code_twice_and_every_code_has_a_title_and_a_topic(self):
         rows = generator().read_codes(ROOT / "sharever_connect" / "assets" / "error-codes-v1.tsv")
-        self.assertEqual(len(rows), 280)
+        self.assertEqual(len(rows), 275)
         for code, (area, weight, round_, topic, _when, title, *_rest) in CODES.items():
             self.assertRegex(code, CODE, code)
             self.assertEqual(code.split("-")[1], area, code)
@@ -146,7 +146,7 @@ class HelpArticlesTests(unittest.TestCase):
 
     def test_the_data_file_loads(self):
         self.assertEqual(self.library.version, 1)
-        self.assertEqual(len(self.library.articles), 76)
+        self.assertEqual(len(self.library.articles), 78)
         self.assertEqual(len(self.library.groups()), 10)
         for article in self.library.articles.values():
             self.assertTrue(article.title and article.short, article.slug)

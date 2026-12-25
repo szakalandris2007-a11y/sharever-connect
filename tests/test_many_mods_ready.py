@@ -99,7 +99,7 @@ class ManyModsTests(HostCase):
                 evidence = self.look()
                 self.assertIs(evidence.phase, Phase.READY)
                 self.assertEqual(evidence.message, MODS_DIFFER)
-                self.assertEqual(evidence.studio_mods.mods, named, "sharever.app hears what ARK said")
+                self.assertEqual(evidence.studio_mods.mods, named, "Sharever hears what ARK said")
 
     def test_no_answer_about_mods_is_no_problem(self):
         for error in (ObservationError("cut"), TimeoutError(), ConnectionResetError()):
@@ -107,7 +107,7 @@ class ManyModsTests(HostCase):
             evidence = self.look()
             self.assertIs(evidence.phase, Phase.READY)
             self.assertEqual(evidence.message, "")
-            self.assertIsNotNone(evidence.studio_mods, "still a sharever.app world: joining asks for its access")
+            self.assertIsNotNone(evidence.studio_mods, "still a Sharever world: joining asks for its access")
 
     def test_a_join_is_not_refused_for_the_mods(self):
         self.look()
@@ -249,7 +249,7 @@ class SaveFirstTests(HostCase):
                     if state is None:
                         self.assertEqual(outcome.detail, "The disk is full.")
                     else:
-                        self.assertEqual("saved it before stopping" in outcome.detail, saved)
+                        self.assertEqual("before stopping" in outcome.detail, saved)
 
     def test_a_save_that_fails_leaves_the_world_running(self):
         with patch.object(self.host, "save", side_effect=PrepareError("full")), self.assertRaises(PrepareError):

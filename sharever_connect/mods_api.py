@@ -11,13 +11,17 @@ Which of these routes the server answers is decided by capability probes (server
 shown before the probe says the route is live.
 """
 
+import base64
 import json
 import logging
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
 
 from jsonschema import Draft202012Validator
+
+from .steam_get import collection_id as _collection
 
 GAME = "ark_se"
 SHARE_CODE = re.compile(r"[A-HJ-NP-Z2-9]{10}")
@@ -40,7 +44,8 @@ VISIBILITIES = ("private", "friends", "link", "public")
 SCOPES = ("mine", "following", "friends", "community")
 SYNC = ("follow", "pinned")
 LABELS = ("verified_issue", "documented_conflict", "likely_issue", "possible_issue", "no_known_issues", "unknown")
-FIX_KINDS = ("add", "remove", "disable", "reorder", "redownload", "none")
+# build27 (web f7b4b71): "setting" names settings to change (Fix.setting_keys); it opens them, it changes no list
+FIX_KINDS = ("add", "remove", "disable", "reorder", "redownload", "setting", "none")
 STYLES = ("relaxed", "balanced", "hardcore")
 MAX_MODS = 200
 SAVE_LIMIT = 450_000          # modlists/save may carry two 200 KB INI texts
@@ -74,12 +79,16 @@ def source_allowed(host, path):
 ROUTES = ("modlists/list", "modlists/get", "modlists/save", "modlists/delete", "modlists/share", "modlists/follow",
           "modlists/unfollow", "modlists/seen", "modlists/revision", "modlists/publish", "modlists/unpublish",
           "modlists/report", "modlists/review", "worlds/modlist", "worlds/host-mods", "mods/doctor", "mods/build",
-          "mods/research", "modlists/history", "mods/describe")
+          "mods/research", "modlists/history", "mods/describe", "modlists/collection",
+          "modlists/picture", "modlists/pictures")
 # The admin's moderation routes (0078, admin account only): shown only once a capability probe says the server
 # answers them.
 HISTORY_LIMIT = 20     # modlists/history: at most this many revisions (10 when not asked)
 ADMIN_ROUTES = ("modlists/admin-reported", "modlists/admin-action", "modlists/admin-block", "modlists/admin-ignore")
-ADMIN_ACTIONS = ("hide", "keep_hidden", "restore")
+ADMIN_ACTIONS = ("hide", "keep_hidden", "restore", "remove_picture")
+# A list's own picture (0094): a 512 x 512 JPEG named by its SHA-256, read six at a time.
+PICTURE_BYTES, PICTURES_AT_ONCE = 122_880, 6
+SHA = re.compile(r"[0-9a-f]{64}")
 HIDE_REASONS = ("reports", "rules", "spam")   # what the server takes as a Hide's reason
 ADMIN_PAGE = 50                                # items per admin-reported page
 # Today's AI allowance (free, no AI call; on sharever.app after the 22 Dec publish): asked behind a probe, and
@@ -176,6 +185,14 @@ _SETTINGS = {"type": "object", "additionalProperties": False,
              "properties": {"ini": {"type": "string", "maxLength": INI_MAX},
                             "gameIni": {"type": "string", "maxLength": INI_MAX}, "mapId": _MAP}}
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 300, "pattern": r"\S"}
+# build27 (web f7b4b71): what the checked world, list or profile sets, key -> value as Sharever writes them. A
+# key that is missing runs at ARK's default. Never a password (doctor_settings leaves those out).
+SETTINGS_MAX, SETTING_KEY_MAX, SETTING_TEXT_MAX = 400, 160, 500
+DOCTOR_BODY_MAX = 65_536    # a whole mods/doctor body as sent (social.SENT_LIMITS)
+_DOCTOR_SETTINGS = {"type": "object", "maxProperties": SETTINGS_MAX,
+                    "propertyNames": {"minLength": 1, "maxLength": SETTING_KEY_MAX},
+                    "additionalProperties": {"anyOf": [{"type": "boolean"}, {"type": "number"},
+                                                       {"type": "string", "maxLength": SETTING_TEXT_MAX}]}}
 _ONE_OF_ID_OR_CODE = {"oneOf": [{"required": ["id"], "not": {"required": ["shareCode"]}},
                                 {"required": ["shareCode"], "not": {"required": ["id"]}}]}
 
@@ -201,6 +218,13 @@ REQUESTS = {
         ["name", "gameId"],
         dependentRequired={"id": ["expectedRevision"]}),
     "modlists/delete": _strict({"id": _ID}, ["id"]),
+    # Its Steam collection, null to take it away (not on sharever.app yet, 23 Dec: only sent once lists have the key)
+    "modlists/collection": _strict({"id": _ID, "collectionId": {
+        "type": ["string", "null"], "pattern": "^[0-9]{5,12}$"}}, ["id", "collectionId"]),
+    "modlists/picture": _strict({"id": _ID, "jpeg": {"anyOf": [
+        {"type": "string", "minLength": 100, "maxLength": 163_840}, {"type": "null"}]}}, ["id", "jpeg"]),
+    "modlists/pictures": _strict({"ids": {"type": "array", "minItems": 1, "maxItems": PICTURES_AT_ONCE, "items": _ID},
+                                  "shareCode": _CODE}, ["ids"]),
     "modlists/unfollow": _strict({"id": _ID}, ["id"]),
     "modlists/publish": _strict({"id": _ID}, ["id"]),
     "modlists/unpublish": _strict({"id": _ID}, ["id"]),
@@ -234,7 +258,7 @@ REQUESTS = {
         "gameId": _GAME, "mapId": _MAP, "mods": {"type": "array", "minItems": 1, "maxItems": MAX_MODS, "items": _ENTRY},
         "ai": {"type": "boolean"}, "deep": {"type": "boolean"}, "log": {"type": "string", "maxLength": LOG_MAX},
         # web bd1345c: skip the stored answer and run the check again (uses one check of the day)
-        "fresh": {"type": "boolean"}},
+        "fresh": {"type": "boolean"}, "settings": _DOCTOR_SETTINGS},
         ["gameId", "mods"]),
     "mods/build": _strict({
         "gameId": _GAME, "conversationId": _ID,
@@ -300,6 +324,8 @@ class ModEntry:
     id: str
     label: str
     enabled: bool = True
+    # modlists/get's "unavailable": Steam doesn't have it any more. Never sent, and never a change of the list.
+    unavailable: bool = field(default=False, compare=False)
 
     def to_json(self):
         return {"id": self.id, "label": self.label[:120], "enabled": self.enabled}
@@ -308,7 +334,8 @@ class ModEntry:
     def read(cls, doc):
         if not isinstance(doc, dict) or not isinstance(doc.get("id"), str) or not WORKSHOP_ID.fullmatch(doc["id"]):
             return None
-        return cls(doc["id"], _text(doc.get("label"), 120), doc.get("enabled") is not False)
+        return cls(doc["id"], _text(doc.get("label"), 120), doc.get("enabled") is not False,
+                   doc.get("unavailable") is True)
 
 
 def _entries(values):
@@ -326,6 +353,10 @@ class Hidden:
     reason: str | None
     at: str
     review_asked: bool
+
+
+def _sha(value):
+    return value if isinstance(value, str) and SHA.fullmatch(value) else None
 
 
 @dataclass(frozen=True)
@@ -354,6 +385,10 @@ class ListSummary:
     # modlists/revision since 2c1e4e9): an integer >= 0 is kept, anything else (null, absent, not an integer) is
     # None. 0 for an empty list; None when the server doesn't know it (a mod's size unknown, Steam failed).
     size_bytes: int | None = None
+    # Its own picture by its SHA-256 ("picture", additive), None without one; ``takes_picture``: sharever.app keeps
+    # them (the reply has the key, null or not).
+    picture: str | None = None
+    takes_picture: bool = False
     # Connect's own: a followed list its owner deleted (sharever.app answers not_found or forbidden). Shown from
     # what this PC kept of it, never from the server.
     gone: bool = False
@@ -384,7 +419,7 @@ class ListSummary:
             tags=tuple(tag for tag in doc.get("tags", ()) if tag in TAGS)[:5] if isinstance(doc.get("tags"), list) else (),
             updated_at=_text(doc.get("updatedAt"), 40), published_at=_opt_text(doc.get("publishedAt"), 40),
             hidden=hidden, seen_revision=_int(doc.get("seenRevision"), minimum=1),
-            size_bytes=_int(doc.get("sizeBytes")))
+            size_bytes=_int(doc.get("sizeBytes")), picture=_sha(doc.get("picture")), takes_picture="picture" in doc)
 
     @classmethod
     def read(cls, doc):
@@ -475,6 +510,9 @@ class ModList(ListSummary):
     # Who saved this revision and when ("savedBy", "savedAt", additive): None while the server doesn't send them.
     saved_by: str | None = None
     saved_at: str | None = None
+    # The Steam collection with the same mods ("collectionId", additive), or None.
+    collection_id: str | None = None
+    keeps_collection: bool = False   # sharever.app stores one: the reply has the key, null or not
 
     @classmethod
     def read(cls, doc):
@@ -485,7 +523,8 @@ class ModList(ListSummary):
         return cls(**values, description=_text(doc.get("description"), 600), mods=_entries(doc.get("mods")),
                    settings=Settings.read(doc.get("settings")), forked_from=_uuid(doc.get("forkedFrom")),
                    saved_by=saved_by.strip() or None if saved_by else None,
-                   saved_at=_opt_text(doc.get("savedAt"), 40))
+                   saved_at=_opt_text(doc.get("savedAt"), 40), collection_id=_collection(doc.get("collectionId")),
+                   keeps_collection="collectionId" in doc)
 
 
 @dataclass(frozen=True)
@@ -580,8 +619,9 @@ class Source:
         tier = _int(doc.get("tier"), minimum=1)
         if tier is None or tier > 5:
             return None
+        quote = " ".join(_text(doc.get("quote"), 600).split())
         return cls(_opt_text(doc.get("title"), 200), _text(doc["url"], 500), tier,
-                   " ".join(_text(doc.get("quote"), 600).split()))
+                   quote if re.search(r"\w", quote) else "")   # only marks ("" or …) quote nothing
 
     @property
     def quoted(self):
@@ -615,6 +655,7 @@ def only_returned(text, sources):
 # build26 (website main 982b85b): which of Mod Doctor's checks a finding came from, and what the answer was based
 # on. All optional on the wire: an older server sends none of it.
 FINDING_SOURCES = ("rules", "quick", "deep", "research", "log")
+COMMENT = "comment"   # a research claim's source: a player's comment on the Workshop, never a fact
 CHECKS = ("rules", "quick", "deep", "research")   # web 51c82d0: plain ISO strings ({at} still read)
 NOT_ENOUGH = "not enough info to judge"   # how the summary of an "unknown" answer with too little input starts
 
@@ -661,10 +702,58 @@ def _checks(doc):
     return found
 
 
+SETTING_KEYS_MAX = 20   # settings one "setting" fix names at most, however many came
+
+
+def doctor_settings(settings):
+    """A subject's settings as mods/doctor takes them: at most SETTINGS_MAX keys of 1 to SETTING_KEY_MAX
+    characters, each a yes/no, a number or a text of at most SETTING_TEXT_MAX. A value of another kind is left
+    out, and so is every password. None when there are no settings to send (a mod list, a draft) or more than
+    the route takes."""
+    if not isinstance(settings, dict):
+        return None
+    secret = {key.casefold() for key in FORBIDDEN_KEYS}
+    kept = {}
+    for key, value in settings.items():
+        if not isinstance(key, str) or not 1 <= len(key) <= SETTING_KEY_MAX or _CONTROL.search(key):
+            continue
+        if key.casefold() in secret or "password" in key.casefold():
+            continue
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
+        if isinstance(value, str):
+            if len(value) > SETTING_TEXT_MAX:
+                continue
+        elif not isinstance(value, (bool, int, float)):
+            continue
+        kept[key] = value
+    # More than the route takes: none go, never a part of them (a key left out would read as ARK's default).
+    return kept if len(kept) <= SETTINGS_MAX else None
+
+
+def _setting_keys(values):
+    """A "setting" fix's settingKeys: catalog spellings, each once, plain text."""
+    kept = []
+    for value in _items(values):
+        key = _text(value, SETTING_KEY_MAX + 1).strip() if isinstance(value, str) else ""
+        if key and len(key) <= SETTING_KEY_MAX and key not in kept:
+            kept.append(key)
+    return tuple(kept[:SETTING_KEYS_MAX])
+
+
+def _order(values, sent):
+    """A "reorder" fix's order: every id of ``sent`` exactly once. () for anything else, as if it hadn't come."""
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        return ()
+    return tuple(values) if len(set(values)) == len(values) and sorted(values) == sorted(sent) else ()
+
+
 @dataclass(frozen=True)
 class Fix:
     kind: str
     mod_ids: tuple
+    setting_keys: tuple = ()    # kind "setting": the settings to look at, as the catalog spells them
+    order: tuple = ()           # kind "reorder": the whole new order of the mods that were sent; () without one
 
 
 @dataclass(frozen=True)
@@ -680,13 +769,22 @@ class Finding:
                                 # build doesn't know (no label); None when it sent none (an older server)
 
     @classmethod
-    def read(cls, doc):
+    def read(cls, doc, sent=()):
+        """``sent``: the ids of the mods that were checked, for a reorder fix's order."""
         if not isinstance(doc, dict) or doc.get("label") not in LABELS or doc.get("origin") not in ("rules", "ai"):
             return None
         if doc["origin"] == "ai" and doc["label"] == "verified_issue":
             return None   # the contract never lets inference claim a verified issue
         fix = doc.get("fix")
-        fix = Fix(fix["kind"], _ids(fix.get("modIds"))) if isinstance(fix, dict) and fix.get("kind") in FIX_KINDS else None
+        if isinstance(fix, dict) and fix.get("kind") in FIX_KINDS:
+            keys = _setting_keys(fix.get("settingKeys")) if fix["kind"] == "setting" else ()
+            order = fix.get("order") if fix["kind"] == "reorder" else None
+            if order is not None and order != fix.get("modIds"):   # both are the whole new order: neither is trusted
+                fix = Fix("reorder", ())
+            else:
+                fix = Fix(fix["kind"], _ids(fix.get("modIds")), keys, _order(order, sent))
+        else:
+            fix = None
         title = _text(doc.get("title"), 200).strip()
         if not title:
             return None
@@ -731,6 +829,9 @@ class DoctorResult:
     # web bd1345c: True when the answer is a stored one (ai "cached"), False when it isn't, None when the server
     # didn't say (an older one). ``checked_at`` is the reply's time: when the AI really ran is in ``checks``.
     from_cache: bool | None = None
+    # build27 (web f7b4b71): the server's time ran out before everything was looked at. What came is whole and
+    # is shown; its research goes on in the background.
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -770,7 +871,8 @@ WIRE_KINDS = {"compat": "compatibility", "compatibility": "compatibility", "perf
               "server": "server", "outdated": "outdated", "balance": "balance"}   # anything else: other
 SUMMARY_MAX = 300
 POINTS_MAX, POINT_MAX = 6, 240
-ORDER_MAX = 60                      # a pack holds at most 30 core and 30 optional picks
+PICKS_MAX = 100                     # core or optional picks read: all 60 mods sent can come back as core, and new ones
+ORDER_MAX = 200
 WARNINGS_MAX, WARNING_TITLE_MAX, WARNING_TEXT_MAX, WARNING_MODS_MAX = 12, 60, 240, 10
 BLOCKS_MAX, BLOCK_MAX = 40, 1000    # an older reply's paragraphs and bullet lines
 SUMMARY_LINE = 160                  # an older reply's first paragraph is the summary only when this short
@@ -912,12 +1014,32 @@ class BuildReply:
     # research.notResearched was true (a server before b814270): nothing in the pack was researched. Both are read.
     none_researched: bool = False
     answer: Answer | None = None    # the reply in parts (read_answer): what the chat and the pack's notes show
+    # build27 (web f7b4b71 + 4f3e860), both optional: up to SUGGESTIONS_MAX short things to say next, new with
+    # every answer (none: the Builder looks at the pack itself), and whether the server's time ran out before it was done.
+    suggestions: tuple = ()
+    partial: bool = False
+
+
+SUGGESTIONS_MAX, SUGGESTION_MAX = 3, 40
+
+
+def read_suggestions(value):
+    """mods/build's ``suggestions``: each one line of plain text, SUGGESTIONS_MAX at most. Left out: the empty ones,
+    the repeats, and one longer than SUGGESTION_MAX characters (cut in the middle it said nothing)."""
+    kept, seen = [], set()
+    for item in _items(value):
+        words = _line(item, 8 * SUGGESTION_MAX)
+        if words and len(words) <= SUGGESTION_MAX and words.casefold() not in seen:
+            seen.add(words.casefold())
+            kept.append(words)
+    return tuple(kept[:SUGGESTIONS_MAX])
 
 
 @dataclass(frozen=True)
 class Claim:
     text: str
     sources: tuple
+    source: str = ""            # COMMENT when a player said it, else ""
 
     @property
     def quoted(self):
@@ -1017,6 +1139,7 @@ class AdminCase:
         found = ModList.read({**{key: doc.get(key) for key in ("id", "kind", "name", "gameId", "visibility", "owner",
                                                                "tags", "description", "mods")},
                               "revision": 1, "modCount": len(mods), "hidden": hidden,
+                              "picture": doc.get("picture"),
                               "publishedAt": doc.get("publishedAt")})
         if found is None:
             return None
@@ -1121,8 +1244,24 @@ class Limits:
 
 # The client ------------------------------------------------------------------------------------------------
 class ModsApi:
+    _tell = staticmethod(lambda list_id, now: None)   # list_changes.ListChanges.tell: every page hears of a write
+
     def __init__(self, post):
         self._post_raw = post
+
+    def _wrote(self, path, list_id, now):
+        logging.getLogger(__name__).info("%s: %s", path, "it was gone already" if now is None else "done")
+        self._tell(list_id, now)
+        return now
+
+    def _gone_is_done(self, path, list_id, call):
+        """Delete and Unpublish of a list sharever.app doesn't have any more: that is what was asked for."""
+        try:
+            return call()
+        except ModsError as error:
+            if error.code != "not_found":
+                raise
+        return self._wrote(path, list_id, None)
 
     def _post(self, path, body, limit=REPLY_LIMIT):
         if not valid_request(path, body):
@@ -1201,10 +1340,41 @@ class ModsApi:
             error = ModsError("invalid_request", 400, field=problem[0], reason=problem[1])
             error.key = problem[2]
             raise error
-        return self._list(self._post("modlists/save", body, REPLY_LIMIT))
+        saved = self._list(self._post("modlists/save", body, REPLY_LIMIT))
+        return self._wrote("modlists/save", saved.id, saved)
 
     def delete(self, list_id):
-        self._ok("modlists/delete", {"id": list_id})
+        def delete():
+            self._ok("modlists/delete", {"id": list_id})
+            logging.getLogger(__name__).info("modlists/delete: done")
+            self._tell(list_id, None)
+        self._gone_is_done("modlists/delete", list_id, delete)
+
+    def set_collection(self, list_id, collection_id):
+        """The list's Steam collection, or None to take it away. No new revision: followers see no change."""
+        self._ok("modlists/collection", {"id": list_id, "collectionId": collection_id})
+
+    def set_picture(self, list_id, jpeg):
+        """The list's own picture (list_pictures.prepare's bytes), or None to take it away. No new revision."""
+        now = self._list(self._post("modlists/picture", {
+            "id": list_id, "jpeg": base64.b64encode(jpeg).decode("ascii") if jpeg is not None else None}))
+        return self._wrote("modlists/picture", list_id, now)
+
+    def list_pictures(self, ids, share_code=None):
+        """{list id: (sha, JPEG bytes)} for at most PICTURES_AT_ONCE lists; one without a picture is left out."""
+        from .list_pictures import read_picture
+        body = {"ids": list(dict.fromkeys(ids))[:PICTURES_AT_ONCE]}
+        if share_code:
+            body["shareCode"] = share_code
+        doc = self._post("modlists/pictures", body)
+        if not isinstance(doc.get("pictures"), list):
+            raise ModsError("bad_answer")
+        found = {}
+        for entry in doc["pictures"][:PICTURES_AT_ONCE]:
+            picture = read_picture(entry) if isinstance(entry, dict) else None
+            if picture is not None and entry.get("id") in body["ids"]:
+                found[entry["id"]] = picture
+        return found
 
     def share(self, list_id, *, rotate=False):
         """The list's share code (made on first use, a new one with ``rotate``) and its visibility now."""
@@ -1212,6 +1382,7 @@ class ModsApi:
         code = doc.get("shareCode")
         if not isinstance(code, str) or not SHARE_CODE.fullmatch(code) or doc.get("visibility") not in VISIBILITIES:
             raise ModsError("bad_answer")
+        self._tell(list_id, {"share_code": code, "visibility": doc["visibility"]})
         return code, doc["visibility"]
 
     def follow(self, list_id=None, *, share_code=None):
@@ -1230,10 +1401,17 @@ class ModsApi:
 
     def publish(self, list_id):
         """To the community. ModsError("not_verified", mod_ids=…) names mods Steam couldn't confirm."""
-        return self._list(self._post("modlists/publish", {"id": list_id}), allow_ok=True)
+        now = self._list(self._post("modlists/publish", {"id": list_id}), allow_ok=True)
+        self._wrote("modlists/publish", list_id, now or {"visibility": "public"})
+        return now
 
     def unpublish(self, list_id):
-        return self._list(self._post("modlists/unpublish", {"id": list_id}), allow_ok=True)
+        """Out of Community. None when the answer doesn't hold the list, or it doesn't exist any more."""
+        def unpublish():
+            now = self._list(self._post("modlists/unpublish", {"id": list_id}), allow_ok=True)
+            self._wrote("modlists/unpublish", list_id, now or {"visibility": "link"})
+            return now
+        return self._gone_is_done("modlists/unpublish", list_id, unpublish)
 
     def report(self, list_id, reason):
         self._ok("modlists/report", {"id": list_id, "reason": reason.strip()[:300]})
@@ -1251,7 +1429,7 @@ class ModsApi:
         return AdminPage(cases, page + 1 if full else None)
 
     def admin_action(self, list_id, action, reason=None):
-        """hide (``reason`` one of HIDE_REASONS), keep_hidden or restore."""
+        """hide (``reason`` one of HIDE_REASONS), keep_hidden, restore or remove_picture (for good)."""
         body = {"id": list_id, "action": action}
         if reason:
             body["reason"] = reason
@@ -1318,11 +1496,15 @@ class ModsApi:
                                   doc.get("modlistSync") if doc.get("modlistSync") in SYNC else None))
 
     # AI and rules
-    def doctor(self, mods, *, ai=True, deep=False, map_id=None, log=None, game=GAME, fresh=False):
+    settings_refused = False   # this run's server took no ``settings`` with mods/doctor (one before f7b4b71)
+
+    def doctor(self, mods, *, ai=True, deep=False, map_id=None, log=None, game=GAME, fresh=False, settings=None):
         """Mod Doctor. ``ai=False`` runs the server's rules only (free, uses nothing from today's allowance).
         ``log`` must already be cleaned (no paths, addresses, names or ids). ``fresh`` skips the server's stored
         answer and runs the AI again, which uses one check of the day; it is only sent when asked for, so a
-        server before it never sees the field."""
+        server before it never sees the field. ``settings``: what the checked world, list or profile sets
+        ({key: value}; a missing key is ARK's default), or None for a subject without settings. A server that
+        refuses the field is asked once more without it, and not sent it again this run."""
         body = {"gameId": game, "mods": [entry.to_json() for entry in mods], "ai": bool(ai), "deep": bool(deep)}
         if fresh and ai:
             body["fresh"] = True
@@ -1331,7 +1513,20 @@ class ModsApi:
         if log:
             from .mods_ai import redact_log_text   # again here: nothing unredacted is ever sent, whoever called
             body["log"] = redact_log_text(log)[:LOG_MAX]
-        doc = self._post("mods/doctor", body)
+        settings = None if self.settings_refused else doctor_settings(settings)
+        if settings is not None:
+            body["settings"] = settings
+            if len(json.dumps(body, ensure_ascii=False).encode("utf-8")) > DOCTOR_BODY_MAX:
+                del body["settings"]   # never half of them (a missing key would read as ARK's default): none
+        try:
+            doc = self._post("mods/doctor", body)
+        except ModsError as error:
+            if "settings" not in body or error.status != 400 or error.code != "invalid_request" \
+                    or error.field not in (None, "settings"):
+                raise
+            del body["settings"]
+            doc = self._post("mods/doctor", body)
+            self.settings_refused = True
         if doc.get("ai") not in ("used", "cached", "unavailable", "skipped") or doc.get("label") not in LABELS:
             raise ModsError("bad_answer")
         facts = []
@@ -1340,8 +1535,9 @@ class ModsApi:
                 facts.append(ModFacts(item["id"], _opt_text(item.get("title"), 200), item.get("found") is True,
                                       item.get("appMatches") is True, item.get("banned") is True,
                                       _opt_text(item.get("updatedAt"), 40), _ids(item.get("requires"))))
-        findings = tuple(item for item in map(Finding.read, doc.get("findings", ()) if isinstance(
-            doc.get("findings"), list) else ()) if item)
+        sent = [entry.id for entry in mods]
+        findings = tuple(item for item in (Finding.read(raw, sent) for raw in (doc.get("findings", ()) if isinstance(
+            doc.get("findings"), list) else ())) if item)
         return DoctorResult(_text(doc.get("checkedAt"), 40), doc["ai"], _opt_text(doc.get("aiReason"), 200),
                             doc["label"], _opt_text(doc.get("summary"), 2000), findings, tuple(facts[:MAX_MODS]),
                             _int(doc.get("left")),
@@ -1349,12 +1545,13 @@ class ModsApi:
                             Basis.read(doc.get("basis")),
                             tuple(_checks(doc.get("checks")).items()),
                             "deep" if ai and deep else "quick" if ai else "rules",
-                            doc.get("fromCache") if isinstance(doc.get("fromCache"), bool) else None)
+                            doc.get("fromCache") if isinstance(doc.get("fromCache"), bool) else None,
+                            doc.get("partial") is True)
 
     def build(self, conversation, message, *, brief, current_pack=(), research=False, game=GAME):
         message, brief = message.strip()[:1000], dict(brief)
         body = {"gameId": game, "conversationId": conversation.id, "brief": brief,
-                "currentPack": [entry.to_json() for entry in current_pack][:60],
+                "currentPack": [entry.to_json() for entry in current_pack],   # over 60 is refused, never cut
                 "history": fitting_history(conversation.history, message, brief), "message": message,
                 "research": bool(research)}
         doc = self._post("mods/build", body)
@@ -1366,8 +1563,8 @@ class ModsApi:
         pack = doc.get("pack")
         if isinstance(pack, dict):
             pack = Pack(_text(pack.get("name"), 80),
-                        tuple(item for item in map(Pick.read, pack.get("core") or ()) if item)[:30],
-                        tuple(item for item in map(Pick.read, pack.get("optional") or ()) if item)[:30])
+                        tuple(item for item in map(Pick.read, pack.get("core") or ()) if item)[:PICKS_MAX],
+                        tuple(item for item in map(Pick.read, pack.get("optional") or ()) if item)[:PICKS_MAX])
         else:
             pack = None
         research_doc = doc.get("research") if isinstance(doc.get("research"), dict) else {}
@@ -1384,7 +1581,8 @@ class ModsApi:
         reply = BuildReply(said, tuple(_text(item, 300) for item in questions[:2] if isinstance(item, str)),
                            pack, tuple(_text(item, 300) for item in warnings[:10] if isinstance(item, str)),
                            _ids(research_doc.get("done")), _ids(research_doc.get("notResearched")),
-                           _int(doc.get("left")), research_doc.get("notResearched") is True, answer)
+                           _int(doc.get("left")), research_doc.get("notResearched") is True, answer,
+                           read_suggestions(doc.get("suggestions")), doc.get("partial") is True)
         conversation.add("user", body["message"])
         conversation.add("assistant", reply.reply)
         return reply
@@ -1402,7 +1600,7 @@ class ModsApi:
                 sources = _sources(item.get("sources"))
                 text = only_returned(_text(item["text"], 1000), sources)
                 if sources and text:   # a claim is shown only with its source
-                    claims.append(Claim(text, sources))
+                    claims.append(Claim(text, sources, COMMENT if item.get("source") == COMMENT else ""))
         return Research(doc["scope"], tuple(claims[:20]), doc.get("noSources") is True or not claims,
                         _text(doc.get("checkedAt"), 40), doc.get("cached") is True, _int(doc.get("left")))
 

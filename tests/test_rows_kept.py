@@ -89,9 +89,8 @@ class TimeWordsTests(test_layout_048.Scenes):
         view.times_timer.timeout.emit()
         self.pump()
         self.assertEqual([id(view.list_layout.itemAt(i).widget()) for i in range(view.list_layout.count())], rows)
-        texts = [getattr(item, "words", None) or QLabel.text(item) for item in view.findChildren(QLabel)
-                 if item.isVisibleTo(view)]
-        self.assertTrue(any("4 min ago" in str(text) for text in texts), texts)
+        texts = [words for row in view.rows_by_key().values() for words in row.line.facts.said()]
+        self.assertTrue(any("4 min ago" in text.replace("\xa0", " ") for text in texts), texts)
 
 
 class OpenPageFollowsSyncTests(test_layout_048.Scenes):

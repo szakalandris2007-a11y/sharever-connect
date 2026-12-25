@@ -2680,7 +2680,7 @@
       "file": "Game.ini",
       "section": "/script/shootergame.shootergamemode",
       "type": "text",
-      "repeatable": false
+      "repeatable": true
     },
     {
       "key": "PreventOfflinePvPConnectionInvincibleInterval",

@@ -142,6 +142,9 @@ class FakeSteam(ClientMods):
         self.gate = None
         self.during = None
 
+    def prefetch(self, *_args, **_kwargs):
+        return ()   # no session of Steam's tool here: install() makes each mod
+
     def install(self, number, cancel, report, progress=None, keep=True):
         self.guard()
         self.workshop.guard = self.guard
@@ -294,7 +297,8 @@ class CardTests(SyncCase):
                                            "Primal Fear stays on Bence’s version until the world restarts.", ""))
         self.assertEqual(self.model.world(WORLD).needed, ())   # nothing offers the update now
         from sharever_connect.views import mods as view
-        with patch.object(view, "Dialog", side_effect=AssertionError("no question before Join")):
+        from sharever_connect.views import mods_ready
+        with patch.object(mods_ready, "Dialog", side_effect=AssertionError("no question before Join")):
             self.assertTrue(view.check_before_join(self.ctx, WORLD, "Bence’s Ragnarok", None))
         self.assertEqual(self.engine.fetched, [(PRIMAL, "100"), (STRUCT, "7")])
 
@@ -343,20 +347,23 @@ class CardTests(SyncCase):
         from sharever_connect.views import mods_ready
         asked = []
 
-        def answer(code):
-            def make(parent, title, detail, **buttons):
-                asked.append((title, detail, buttons))
-                return SimpleNamespace(exec=lambda: code)
-            return make
+        def answer(press):
+            def exec_(box):
+                asked.append((box.heading.text(), box.detail.text(),
+                              {"confirm": box.confirm_button.text(), "cancel": box.cancel_button.text()}))
+                getattr(box, press).click()
+                return box.result()
+            return patch.object(Dialog, "exec", exec_)
 
-        with patch.object(mods_ready, "Dialog", side_effect=answer(Dialog.DialogCode.Rejected)):
-            self.assertFalse(view.check_before_join(self.ctx, WORLD, "Bence’s Ragnarok", None))
+        for press in ("close_x", "confirm_button"):
+            with answer(press):
+                self.assertFalse(view.check_before_join(self.ctx, WORLD, "Bence’s Ragnarok", None))
         self.assertEqual(asked[0], ("The world has to restart first",
                                     "Primal Fear was updated on Steam after Bence’s Ragnarok started, so this PC has "
                                     "a newer version than the server. ARK can’t join until the host restarts the "
                                     "world.",
-                                    {"confirm": "Join anyway", "cancel": "Close"}))
-        with patch.object(mods_ready, "Dialog", side_effect=answer(Dialog.DialogCode.Accepted)):
+                                    {"confirm": "Wait", "cancel": "Join anyway"}))
+        with answer("cancel_button"):
             self.assertTrue(view.check_before_join(self.ctx, WORLD, "Bence’s Ragnarok", None))
 
     def test_ark_open_turns_get_mods_ready_off_and_says_why(self):
@@ -380,7 +387,7 @@ class CardTests(SyncCase):
         self.engine.during = None
         pill, words, action = self.look(line)
         self.assertEqual((pill, action), ("Getting mods", CANCEL))
-        self.assertTrue(words.startswith("Mod 1 of 2"))
+        self.assertTrue(words.startswith("Downloading · 1 of 2 · "), words)
         self.assertFalse(line.meter.isHidden())
         line.buttons[CANCEL].click()
         self.engine.gate.set()
@@ -438,7 +445,7 @@ class CardTests(SyncCase):
         pill, words, action = self.look(line)
         self.assertEqual((pill, action), ("Not enough space", CHECK))
         self.assertEqual(words, "Needs 2.2 GB, and D: has 1.0 GB free.")
-        self.assertEqual(line.detail.text(), "Free up space on D: for ARK’s Mods folder, then check again.")
+        self.assertEqual(line.detail.text(), "Free up 1.2 GB on D: for ARK’s Mods folder, then check again.")
         self.free["ark"] = 100 * GB
         line.buttons[CHECK].click()
         self.settle(lambda: self.look(line)[0] == "2 mods to get")
@@ -470,18 +477,19 @@ class CardTests(SyncCase):
         self.addCleanup(model.close)
         self.assertIsNone(model.sync)
 
-    def test_the_world_card_hook_uses_the_ready_line(self):
+    def test_the_worlds_page_uses_the_ready_line(self):
         from sharever_connect.views.mods import ModsLine
-        from sharever_connect.views.worlds import WorldsView
-        view = SimpleNamespace(ctx=self.ctx, mod_lines={}, web=SimpleNamespace(worlds=[self.world]))
-        holder = WorldsView.mods_line(view, WORLD, "Bence’s Ragnarok")
-        self.addCleanup(holder.deleteLater)
-        self.assertIsInstance(view.mod_lines[WORLD], ReadyLine)
-        self.assertEqual(view.mod_lines[WORLD].world(), self.world)
+        from sharever_connect.views.world_overview import ModsNeeds
+        needs = ModsNeeds(self.ctx, WORLD, "Bence’s Ragnarok", lambda: self.world, False)
+        self.addCleanup(needs.deleteLater)
+        self.assertIsInstance(needs.play, ReadyLine)
+        self.assertEqual(needs.play.world(), self.world)
+        self.assertIsNone(needs.server, "a friend’s world: only what joining needs")
         self.model.sync = None
-        holder = WorldsView.mods_line(view, WORLD, "Bence’s Ragnarok")
-        self.addCleanup(holder.deleteLater)
-        self.assertIsInstance(view.mod_lines[WORLD], ModsLine)
+        needs = ModsNeeds(self.ctx, WORLD, "Bence’s Ragnarok", lambda: self.world, True)
+        self.addCleanup(needs.deleteLater)
+        self.assertIsInstance(needs.play, ModsLine)
+        self.assertIsNotNone(needs.server)
 
 
 def _made(folder):

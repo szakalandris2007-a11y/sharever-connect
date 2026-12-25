@@ -1,5 +1,4 @@
-"""Worlds step 2: New world in three steps (plan rev35, boards 01-11). A fake server only: nothing is sent
-anywhere and no world is made."""
+"""New world on one page (0.5.6). A fake server only: nothing is sent anywhere and no world is made."""
 import os
 import unittest
 from dataclasses import replace
@@ -16,7 +15,7 @@ from sharever_connect.components import Dialog
 from sharever_connect.social import Crew, Friends, Person
 from sharever_connect.views import create_world
 from sharever_connect.views.common import NEW_WORLD, WORLDS
-from sharever_connect.views.create_world import CreateWorldView, Draft, name_problem, preview_lines, request_body
+from sharever_connect.views.create_world import CreateWorldView, Draft, draft_line, name_problem, request_body
 
 NEW_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
@@ -101,7 +100,7 @@ class CreateWorldTests(unittest.TestCase):
     def test_the_rules_for_a_name(self):
         self.assertEqual(name_problem("   "), create_world.NAME_MISSING)
         self.assertEqual(name_problem("  Island   Crew "), "")
-        self.assertIn("already have a world called Island Crew", name_problem("island crew", ["Island Crew"]))
+        self.assertIn("already have a world with this name", name_problem("island crew", ["Island Crew"]))
         self.assertIn("60 characters", name_problem("x" * 61))
         for bad in ("Dino | Land", "Dino\x07Land", "Dino\x9bLand"):
             self.assertIn("special characters", name_problem(bad), repr(bad))
@@ -127,61 +126,95 @@ class CreateWorldTests(unittest.TestCase):
         self.assertTrue(set(body) <= set(schema["properties"]))
 
     def test_the_preview_follows_every_choice(self):
-        self.assertEqual([words for _icon, words in preview_lines(Draft())],
-                         ["The Island", "PvE · Game defaults", "Me and friends I invite", "Hosted on this PC"])
-        self.assertEqual(preview_lines(Draft(who="solo"))[2][1], "Only me")
+        self.assertEqual(draft_line(Draft()), "The Island · PvE · Official · Friends")
+        self.assertTrue(draft_line(Draft(who="solo")).endswith(" · Only me"))
         draft = Draft(name="Island Crew", style="pvp1000", pve=False, friends=("a", "b"))
-        self.assertEqual(preview_lines(draft)[1:3], [("Rocket", "PvP · 1000x PvP"), ("Users", "Me and 2 friends")])
-        self.assertEqual(preview_lines(Draft(style="pvp1000", pve=False, edits=(("XPMultiplier", 5.0),)))[1][1],
-                         "PvP · 1000x PvP, adjusted")
-        self.assertEqual(preview_lines(Draft(pve=False))[1][1], "PvP · Game defaults, adjusted")
-        self.assertEqual(preview_lines(Draft(style="custom", edits=(("XPMultiplier", 5.0),)))[1][1], "PvE · Custom")
+        self.assertEqual(draft_line(draft), "The Island · PvP · 1000x PvP · 2 friends")
+        self.assertIn("1000x PvP, adjusted", draft_line(Draft(style="pvp1000", edits=(("XPMultiplier", 5.0),))))
+        self.assertEqual(draft_line(Draft(pve=False, mods=(("731604991", "S+", True),))),
+                         "The Island · PvP · Official · 1 mod · Friends")
         crews = (Crew("c1", "Night Owls", "owner"),)
-        self.assertEqual(preview_lines(Draft(who="crew", crew_id="c1"), crews)[2][1], "Night Owls")
+        self.assertTrue(draft_line(Draft(who="crew", crew_id="c1"), crews).endswith(" · Night Owls"))
 
-    def test_step_one_needs_a_name_and_shows_the_paid_note(self):
+    def test_a_name_is_all_it_needs(self):
+        """Every other choice has a good answer already: the free map, Official, PvE, friends."""
         h = self.harness()
         view = h.view
-        self.assertFalse(view.next_button.isEnabled())
-        self.assertTrue(view.tiles["The Island"].isChecked())
+        self.assertFalse(view.create_button.isEnabled())
+        self.assertEqual(view.problem.text(), create_world.NAME_MISSING)
+        self.assertEqual(view.problem.property("role"), "small", "nothing is wrong yet, so nothing is red")
+        self.assertTrue(view.tiles["The Island"].isChecked() and view.styles["defaults"].isChecked())
         view.name_field.setText("Island Crew")
-        self.assertTrue(view.next_button.isEnabled())
-        self.assertEqual(view.preview.texts()[0:2], ["Island Crew", "The Island"])
+        self.assertTrue(view.create_button.isEnabled())
+        self.assertEqual(view.create_button.text(), "Create world")
+        self.assertEqual((view.sum_name.text(), view.sum_line.text()),
+                         ("Island Crew", "The Island · PvE · Official · Friends"))
+        view.create_button.click()
+        self.assertEqual([path for path, _ in h.ctx.social.calls], ["worlds/create"])
+
+    def test_the_bar_and_the_notes_follow_the_choices(self):
+        view = self.harness().view
+        view.name_field.setText("Island Crew")
+        self.assertEqual(view.paid_note.text(), "")
         view.tiles["Aberration"].setChecked(True)
-        self.assertFalse(view.paid_note.isHidden())
-        self.assertEqual(view.preview.texts()[1], "Aberration")
+        self.assertEqual(view.paid_note.text(), create_world.PAID_NOTE)
+        view.styles["pvp1000"].setChecked(True)
+        self.assertFalse(view.pve.isChecked(), "1000x PvP starts with PvP")
+        self.assertEqual(view.sum_line.text(), "Aberration · PvP · 1000x PvP · Friends")
         view.name_field.setText("x" * 52)
         self.assertEqual(view.counter.text(), "52 / 60")
         self.assertFalse(view.counter.isHidden())
 
-    def test_a_name_already_used_keeps_continue_grey(self):
+    def test_the_chosen_map_is_in_the_row_while_the_others_are_folded(self):
+        view = self.harness().view
+        self.assertFalse(view.maps.open)
+        self.assertEqual(view.maps.more.text(), "All 12 maps")
+        view.maps.more.click()
+        view.tiles["Fjordur"].setChecked(True)
+        self.assertEqual(view.maps.grid.tiles[0].map_name, "The Island", "no tile moves under the hand")
+        view.maps.more.click()
+        self.assertEqual(view.maps.grid.tiles[0].map_name, "Fjordur")
+        self.assertEqual(len(set(view.maps.grid.tiles)), 12)
+
+    def test_a_name_already_used_keeps_create_grey(self):
         h = self.harness()
         h.web.worlds = [{"worldId": "x", "name": "Island Crew", "role": "owner"}]
         h.view.name_field.setText("Island Crew")
-        self.assertFalse(h.view.next_button.isEnabled())
+        self.assertFalse(h.view.create_button.isEnabled())
         self.assertIn("already have a world", h.view.problem.text())
+        self.assertEqual(h.view.problem.property("role"), "field-error")
 
-    def test_back_keeps_everything(self):
-        h = self.harness()
+    def test_another_worlds_settings_and_mods_in_one_press(self):
+        """Start from… names the player's other worlds: their settings, PvE and mods go in together, with Undo."""
+        reply = {"world": {"worldId": "w1", "name": "Old one", "map": "Ragnarok"},
+                 "settings": {"XPMultiplier": 3.0, "serverPVE": False}, "mods": [
+                     {"id": "731604991", "label": "S+", "enabled": True}]}
+        social = FakeSocial(replies={"worlds/get": reply})
+        h = Harness(social)
+        h.web.worlds = [{"worldId": "w1", "name": "Old one", "role": "owner"},
+                        {"worldId": "w2", "name": "Not mine", "role": "member"}]
         view = h.view
-        view.name_field.setText("Island Crew")
-        view.go_on()
-        view.styles["pvp1000"].setChecked(True)
-        view.go_on()
-        self.assertEqual(view.next_button.text(), "Create world")
-        view.go_back()
-        view.go_back()
-        self.assertEqual((view.step, view.name_field.text(), view.draft.style), (0, "Island Crew", "pvp1000"))
+        view.name_field.setText("New one")
+        menu = view.open_start_from()
+        words = [action.text() for action in menu.actions()]
+        self.assertIn("Old one", words)
+        self.assertNotIn("Not mine", words)
+        menu.close()
+        self.assertTrue(view.copy_world(h.web.worlds[0]))
+        self.assertEqual(dict(view.draft.edits).get("XPMultiplier"), 3.0)
+        self.assertEqual([mod[0] for mod in view.draft.mods], ["731604991"])
+        self.assertFalse(view.pve.isChecked())
+        self.assertEqual(view.draft.name, "New one", "the name stays")
 
     def test_closing_asks_only_when_something_was_filled_in(self):
         h = self.harness()
         with patch.object(Dialog, "exec", lambda d: self.fail("nothing to discard")):
-            h.view.close_flow()
+            h.view.go_back()
         self.assertEqual(h.opened, [WORLDS])
         h.view.name_field.setText("Island")
         asked = []
         with patch.object(Dialog, "exec", lambda d: asked.append(d.heading.text()) or Dialog.DialogCode.Rejected):
-            h.view.close_flow()
+            h.view.go_back()
         self.assertEqual((asked, h.view.name_field.text()), (["Discard this new world?"], "Island"))
 
     def test_create_sends_once_invites_friends_and_opens_the_world(self):
@@ -189,11 +222,9 @@ class CreateWorldTests(unittest.TestCase):
         h = Harness(social)
         view = h.view
         view.name_field.setText("Island Crew")
-        view.go_on()
-        view.go_on()
         view.friend_boxes["u1"].setChecked(True)
         view.friend_boxes["u2"].setChecked(True)
-        self.assertEqual(view.preview.texts()[3], "Me and 2 friends")
+        self.assertTrue(view.sum_line.text().endswith(" · 2 friends"))
         view.go_on()
         view.go_on()   # a second click while it's being made does nothing
         self.assertEqual([path for path, _ in social.calls], ["worlds/create"])
@@ -205,6 +236,18 @@ class CreateWorldTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertEqual(h.selected, [("web", NEW_ID)])
         self.assertFalse(view.draft.touched())
+
+    def test_a_second_world_can_be_made_right_after_the_first(self):
+        """Walk of 24 Dec: the page stayed grey after a world was made, until Connect was started again."""
+        social = FakeSocial()
+        view = Harness(social).view
+        for name in ("Island Crew", "Second World"):
+            self.assertTrue(view.name_field.isEnabled() and view.back_link.isEnabled(), name)
+            view.name_field.setText(name)
+            self.assertTrue(view.create_button.isEnabled(), name)
+            view.create_button.click()
+        self.assertEqual([body["name"] for path, body in social.calls if path == "worlds/create"],
+                         ["Island Crew", "Second World"])
 
     def test_settings_that_cant_be_sent_are_named_not_dropped(self):
         """20 Dec review: request_body dropped rejected settings and still said World created."""
@@ -218,7 +261,6 @@ class CreateWorldTests(unittest.TestCase):
         typed, problems = draft_settings(view.draft)
         self.assertEqual(sorted(problems), ["AlsoUnknown", "MaxPlayers", "NotARealSetting"])
         self.assertEqual(typed["XPMultiplier"], 2.0)
-        view.show_step(2)
         view.go_on()
         sent = social.calls[-1][1]["settings"]
         self.assertNotIn("NotARealSetting", sent)
@@ -235,56 +277,97 @@ class CreateWorldTests(unittest.TestCase):
         h = Harness(social)
         view = h.view
         view.name_field.setText("Night world")
-        view.show_step(2)
         view.crew_card.setChecked(True)
-        self.assertFalse(view.next_button.isEnabled())
+        self.assertFalse(view.create_button.isEnabled())
         view.crew_name.setText("Night Owls")
-        self.assertEqual(view.preview.texts()[3], "Night Owls")
+        self.assertTrue(view.sum_line.text().endswith(" · Night Owls"))
         view.go_on()
         self.assertEqual([path for path, _ in social.calls], ["crews/create", "worlds/create"])
         self.assertEqual(social.calls[1][1]["crewId"], "c0ffee00-0000-4000-8000-000000000001")
 
+    def test_a_crew_just_made_is_kept_when_the_world_fails(self):
+        """The crew list doesn't name it yet: that is no sign of a deleted crew, and no reason to make a second."""
+        social = FakeSocial(replies={"worlds/create": (None, "Sharever can't do that now", "server_error")})
+        view = Harness(social).view
+        view.name_field.setText("Night world")
+        view.crew_card.setChecked(True)
+        view.crew_name.setText("Night Owls")
+        view.go_on()
+        self.assertTrue(view.create_button.isEnabled())
+        view.go_on()
+        self.assertEqual([path for path, _ in social.calls], ["crews/create", "worlds/create", "worlds/create"])
+
+    def test_a_crew_deleted_meanwhile_is_not_sent(self):
+        crews = (Crew("a", "Work people", "member"), Crew("b", "Family", "owner"))
+        social = FakeSocial(crews=crews)
+        view = Harness(social).view
+        view.name_field.setText("Night world")
+        view.crew_card.setChecked(True)
+        view.crew_pick.setCurrentIndex(1)
+        self.assertEqual(view.draft.crew_id, "b")
+        social.crews = crews[:1]
+        view.go_on()
+        self.assertEqual(social.calls, [], "another crew is never taken unseen")
+        self.assertEqual((view.draft.crew_id, view.crew_pick.currentText()), ("a", "Work people"))
+        social.crews = ()
+        view.refresh()
+        self.assertEqual(view.draft.crew_id, "")
+
+    def test_a_crew_from_the_short_sheet_deleted_before_the_last_step_is_not_sent(self):
+        crews = (Crew("a", "Work people", "member"), Crew("b", "Family", "owner"))
+        social = FakeSocial(crews=crews)
+        view = Harness(social).view
+        view.prefill("Night world", None, "crew", "b")
+        self.assertEqual(view.draft.crew_id, "b")
+        social.crews = crews[:1]
+        view.refresh()
+        self.assertEqual((view.draft.crew_id, view.crew_pick.currentText()), ("a", "Work people"))
+
     def test_who_plays_is_one_choice_of_three(self):
         """build13 (the owner): two options showed as chosen at once and switching was odd. One choice of three;
         only the chosen card shows its own controls."""
-        social = FakeSocial()
+        social = FakeSocial(friends=[person("u1", "Bence")])
         h = Harness(social)
         view = h.view
-        view.show_step(2)
         cards = (view.solo_card, view.friends_card, view.crew_card)
-        self.assertEqual([c.text() for c in cards], ["Only me", "Me and friends I invite", "My crew"])
+        self.assertEqual([c.text() for c in cards], ["Only me", "Friends", "My crew"])
         for card, who in zip(cards * 2, ("solo", "friends", "crew") * 2):
             card.setChecked(True)
             self.assertEqual([c.isChecked() for c in cards], [c is card for c in cards], who)
             self.assertEqual(view.draft.who, who)
             self.assertEqual(view.friend_details.isHidden(), who != "friends")
+            self.assertTrue(view.who_line.text())
             self.assertEqual(view.crew_details.isHidden(), who != "crew")
         from PySide6.QtCore import QPoint
         from PySide6.QtTest import QTest
-        frame = view.solo_card.parentWidget()
-        QTest.mouseClick(frame, Qt.MouseButton.LeftButton, pos=QPoint(frame.width() - 10, frame.height() - 6))
-        self.assertTrue(view.solo_card.isChecked(), "a click anywhere on the card picks it")
+        tile = view.solo_card
+        tile.resize(tile.sizeHint())
+        QTest.mousePress(tile, Qt.MouseButton.LeftButton, pos=QPoint(tile.width() - 4, tile.height() - 4))
+        self.assertTrue(tile.isChecked(), "a press anywhere on the tile picks it")
+        QTest.mouseRelease(tile, Qt.MouseButton.LeftButton, pos=QPoint(tile.width() - 4, tile.height() - 4))
         self.assertFalse(view.crew_card.isChecked())
         view.name_field.setText("Just me")
         view.go_on()
         self.assertEqual(social.calls[-1][1]["privacy"], "private")
 
-    def test_appearing_offline_blocks_create_and_says_so(self):
+    def test_an_offline_pc_goes_online_first_with_the_same_button(self):
         h = self.harness(offline=True)
+        h.ctx.window.change_appear_offline = lambda value: setattr(h.ctx.social.session, "appear_offline", value)
         h.view.name_field.setText("Island Crew")
-        h.view.show_step(2)
-        self.assertFalse(h.view.next_button.isEnabled())
-        self.assertFalse(h.view.offline.isHidden())
+        self.assertEqual((h.view.create_button.text(), h.view.problem.text()),
+                         ("Go online", create_world.OFFLINE_SHORT))
+        h.view.create_button.click()
+        self.assertEqual(h.ctx.social.calls, [], "going online makes nothing yet")
+        self.assertEqual((h.view.create_button.text(), h.view.create_button.isEnabled()), ("Create world", True))
 
     def test_a_refusal_keeps_the_form_and_says_why(self):
         social = FakeSocial(replies={"worlds/create": (None, "Hosting is turned off for this PC.", "forbidden")})
         h = Harness(social)
         h.view.name_field.setText("Island Crew")
-        h.view.show_step(2)
         h.view.go_on()
         self.assertFalse(h.view.creating)
         self.assertIn("Hosting is turned off", h.view.problem.text())
-        self.assertEqual((h.view.step, h.view.name_field.text()), (2, "Island Crew"))
+        self.assertEqual(h.view.name_field.text(), "Island Crew")
         self.assertEqual(h.opened, [])
 
     def test_no_answer_reads_the_list_before_trying_again(self):
@@ -292,16 +375,14 @@ class CreateWorldTests(unittest.TestCase):
             {"worldId": NEW_ID, "name": "Island Crew", "role": "owner"}]}})
         h = Harness(social)
         h.view.name_field.setText("Island Crew")
-        h.view.show_step(2)
         h.view.go_on()
-        self.assertEqual(h.view.next_button.text(), "Creating…")
+        self.assertEqual(h.view.create_button.text(), "Creating…")
         h.view.find_or_retry("Island Crew", None, False)   # what the 20 s timer does
         self.assertEqual([path for path, _ in social.calls], ["worlds/create", "worlds/list"])
         self.assertEqual(h.page.created, NEW_ID, "it was made: no second create")
         social2 = FakeSocial(answer=False, replies={"worlds/list": {"worlds": []}})
         h2 = Harness(social2)
         h2.view.name_field.setText("Island Crew")
-        h2.view.show_step(2)
         h2.view.go_on()
         h2.view.attempt = None
         h2.view.find_or_retry("Island Crew", None, False)
@@ -311,7 +392,6 @@ class CreateWorldTests(unittest.TestCase):
         social = FakeSocial(answer=False)
         h = Harness(social)
         h.view.name_field.setText("Island Crew")
-        h.view.show_step(2)
         h.view.go_on()
         self.assertTrue(h.view.creating)
         social.call = lambda *_a: False   # signed out or the link dropped: the model sends nothing
@@ -394,13 +474,14 @@ class HowItPlaysTests(unittest.TestCase):
 
     def test_the_editor_starts_from_the_preset_and_marks_changes(self):
         from sharever_connect.ark_catalog import PVP_1000, catalog
-        from sharever_connect.views.settings_editor import SettingsEditor, start_value
+        from sharever_connect.views.settings_board import SettingsEditor
+        from sharever_connect.views.settings_editor import start_value
         editor = SettingsEditor("TheIsland", PVP_1000)
         self.addCleanup(discard, editor)
         seen = []
         editor.changed.connect(seen.append)
         editor.search.setText("XPMultiplier")
-        editor.show_list()
+        editor.show_search()
         row = editor.rows["XPMultiplier"]
         self.assertEqual(row.box.value(), 1000.0)
         self.assertTrue(row.mark.isHidden())
@@ -412,33 +493,28 @@ class HowItPlaysTests(unittest.TestCase):
         self.assertEqual(start_value(catalog().setting("XPMultiplier"), {}), 1.0, "the game's default")
         self.assertNotIn("serverPVE", [s.key for s in editor.settings()], "PvE has its own switch")
 
-    def test_the_editor_opens_on_the_category_grid_and_builds_a_category_when_opened(self):
+    def test_the_editor_opens_on_simple_and_builds_a_category_when_opened(self):
         from sharever_connect.ark_catalog import CATEGORIES
-        from sharever_connect.views.settings_editor import CATEGORY_INFO, QUICK, SettingsEditor
+        from sharever_connect.views.settings_board import SettingsEditor
+        from sharever_connect.views.settings_editor import CATEGORY_ICONS
         editor = SettingsEditor("TheIsland", {})
         self.addCleanup(discard, editor)
-        self.assertEqual(editor.rows, {}, "no row is built before a category opens")
-        self.assertEqual(list(editor.cards), [QUICK, *CATEGORIES])
-        self.assertEqual(len(editor.cards), 13)
-        for name, card in editor.cards.items():
-            self.assertIn(name, CATEGORY_INFO, "every category has its icon and line")
-            self.assertTrue(card.line.text())
-        self.assertTrue(editor.back.isHidden())
+        self.assertEqual((editor.view, editor.rows), ("simple", {}), "no full row is built before a category opens")
+        self.assertTrue(editor.simple.isVisibleTo(editor))
+        self.assertEqual(list(editor.folds), list(CATEGORIES))
+        for name in editor.folds:
+            self.assertTrue(CATEGORY_ICONS[name], "every category has its icon")
         editor.open_category("Taming")
         self.assertGreater(len(editor.rows), 0)
         self.assertTrue(all(r.setting.category == "Taming" for r in editor.rows.values()),
                         "only the opened category is built")
-        self.assertIn("Taming", editor.note.text())
-        self.assertFalse(editor.back.isHidden())
-        self.assertTrue(editor.back_one(), "the mouse's back button goes back to the grid")
-        self.assertIsNone(editor.category)
-        self.assertFalse(editor.back_one(), "on the grid it leaves the step to the page")
+        self.assertFalse(editor.back_one(), "without a search it leaves the step to the page")
 
     def test_rows_never_become_windows_of_their_own(self):
         """A label shown before its row had a parent opened as its own window for a moment (and cost 15 ms a row)."""
         from PySide6.QtCore import QEvent, QObject
         from PySide6.QtWidgets import QApplication, QWidget
-        from sharever_connect.views.settings_editor import SettingsEditor
+        from sharever_connect.views.settings_board import SettingsEditor
 
         class Windows(QObject):
             def __init__(self):
@@ -457,39 +533,36 @@ class HowItPlaysTests(unittest.TestCase):
         watch = Windows()
         app.installEventFilter(watch)
         self.addCleanup(app.removeEventFilter, watch)
-        for name in editor.cards:
+        for name in editor.folds:
             editor.open_category(name)
-            editor.show_home(animate=False)
+        editor.show_view("changed")
+        editor.show_view("simple")
         editor.search.setText("speed")
-        editor.show_list()
+        editor.show_search()
         self.assertEqual(watch.shown, [])
 
-    def test_quick_settings_come_first_with_stack_size_and_carry_weight(self):
-        from sharever_connect.ark_catalog import QUICK_PARTS
-        from sharever_connect.views.settings_editor import QUICK, SettingsEditor
+    def test_stack_size_says_that_items_keep_their_weight(self):
+        from sharever_connect.views.settings_board import SettingsEditor
         editor = SettingsEditor("TheIsland", {})
         self.addCleanup(discard, editor)
-        editor.open_category(QUICK)
-        shown = [editor.list_layout.itemAt(i).widget().setting.key for i in range(editor.list_layout.count())]
-        self.assertEqual(shown, [key for _, keys in QUICK_PARTS for key in keys if key != "serverPVE"],
-                         "PvE has its own switch above")
-        stack, weight = editor.rows["ItemStackSizeMultiplier"], editor.rows["PerLevelStatsMultiplier_Player[7]"]
-        self.assertEqual(stack.spec.kind, "log")
-        self.assertEqual(stack.box.value(), 1.0)
-        self.assertEqual(weight.box.value(), 1.0)
-        self.assertIn("Items keep their weight, so full stacks get heavier", stack.help.text())
-        self.assertIn("Weight", stack.help.text())
+        editor.search.setText("stack size")
+        editor.show_search()
+        stack = editor.rows["ItemStackSizeMultiplier"]
+        self.assertEqual((stack.spec.kind, stack.box.value()), ("log", 1.0))
+        self.assertIn("Items keep their weight, so full stacks get heavier", stack.why.tip_text)
 
     def test_stack_size_and_carry_weight_reach_the_right_ini_lines_and_1x_writes_nothing(self):
         """The fake server's part: what New world sends, rendered by the same code that writes the host's files."""
         from sharever_connect.ark_studio_config import render
         from sharever_connect.views.create_world import Draft, request_body
-        from sharever_connect.views.settings_editor import QUICK, SettingsEditor
+        from sharever_connect.ark_catalog import catalog
+        from sharever_connect.views.settings_board import SettingsEditor
         editor = SettingsEditor("TheIsland", {})
         self.addCleanup(discard, editor)
         seen = []
         editor.changed.connect(seen.append)
-        editor.open_category(QUICK)
+        for key in ("ItemStackSizeMultiplier", "PerLevelStatsMultiplier_Player[7]"):
+            editor.row(catalog().setting(key))
         editor.rows["ItemStackSizeMultiplier"].box.setValue(10.0)
         editor.rows["PerLevelStatsMultiplier_Player[7]"].slider.setValue(
             editor.rows["PerLevelStatsMultiplier_Player[7]"].spec.to_position(2.0))
@@ -509,19 +582,19 @@ class HowItPlaysTests(unittest.TestCase):
         self.assertNotIn("PerLevelStatsMultiplier_Player[7]", body["settings"])
 
     def test_the_search_finds_settings_in_every_category(self):
-        from sharever_connect.views.settings_editor import SettingsEditor
+        from sharever_connect.views.settings_board import SettingsEditor
         editor = SettingsEditor("TheIsland", {})
         self.addCleanup(discard, editor)
         editor.open_category("Breeding")
         editor.search.setText("taming")
-        editor.show_list()
-        self.assertIn("match", editor.note.text())
+        editor.show_search()
+        self.assertIn("match", editor.found_note.text())
         shown = {r.setting.category for r in editor.rows.values() if not r.isHidden() and r.parent() is not None
-                 and editor.list_layout.indexOf(r) >= 0}
+                 and editor.found_layout.indexOf(r) >= 0}
         self.assertGreater(len(shown), 1, "a search isn't limited to the open category")
         editor.search.setText("zzzz-nothing")
-        editor.show_list()
-        self.assertIn("Nothing matches", editor.note.text())
+        editor.show_search()
+        self.assertIn("Nothing matches", editor.found_note.text())
         self.assertTrue(editor.back_one())
         self.assertEqual(editor.search.text(), "")
 
@@ -574,7 +647,7 @@ class SettingSliderTests(unittest.TestCase):
                 self.assertIsNone(spec_for(setting), setting.key)
 
     def test_the_slider_and_the_box_move_together_and_the_box_keeps_exact_values(self):
-        from sharever_connect.views.settings_editor import SettingsEditor
+        from sharever_connect.views.settings_board import SettingsEditor
         editor = SettingsEditor("TheIsland", {})
         self.addCleanup(discard, editor)
         editor.open_category("Taming")
@@ -593,6 +666,48 @@ class SettingSliderTests(unittest.TestCase):
         self.assertEqual(row.box.value(), 1.0)
         self.assertEqual(seen[-1], {})
 
+    def test_no_rows_are_built_ahead_while_a_slider_is_dragged(self):
+        # 24 Dec: a drag is no animation, so four rows were built inside every step of it. They wait for the hand.
+        import time
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from sharever_connect.views.settings_board import SettingsEditor
+        app = QApplication.instance() or QApplication([])
+        editor = SettingsEditor("TheIsland", {})
+        self.addCleanup(discard, editor)
+        editor.resize(1100, 800)
+        editor.show()
+        editor.open_category("Taming")
+        for _ in range(5):
+            app.processEvents()
+        slider = editor.rows["TamingSpeedMultiplier"].slider
+        window = editor.windowHandle()
+        left, width = slider._track()
+
+        def at(share):
+            return slider.mapTo(editor.window(), QPoint(round(left + width * share), slider.height() // 2))
+
+        def turn(seconds, until=lambda: False):
+            end = time.perf_counter() + seconds
+            while time.perf_counter() < end and not until():
+                app.processEvents()
+                time.sleep(0.002)
+
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at(0.1))
+        try:
+            turn(0.02)
+            built = len(editor.rows)
+            self.assertLess(built, len(editor.settings()), "some rows are still to be built")
+            for step in range(1, 9):
+                QTest.mouseMove(window, at(0.1 + step / 10))
+                turn(0.02)
+            self.assertEqual(len(editor.rows), built, "none is built under the hand")
+        finally:
+            QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at(0.9))
+        turn(10, lambda: len(editor.rows) == len(editor.settings()))
+        self.assertEqual(len(editor.rows), len(editor.settings()), "and all of them once it lets go")
+
     def test_a_slider_drags_from_the_first_press_and_the_wheel_leaves_it(self):
         # the owner (21 Dec): a slider had to be clicked before it would drag. One press on the handle or anywhere on
         # the track, then a move, in one gesture: the value follows the mouse at every step, without a stall. The
@@ -602,7 +717,7 @@ class SettingSliderTests(unittest.TestCase):
         from PySide6.QtGui import QWheelEvent
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QApplication
-        from sharever_connect.views.settings_editor import SettingsEditor
+        from sharever_connect.views.settings_board import SettingsEditor
         app = QApplication.instance() or QApplication([])
         editor = SettingsEditor("TheIsland", {})
         self.addCleanup(discard, editor)
@@ -653,7 +768,7 @@ class SettingSliderTests(unittest.TestCase):
         self.assertEqual(slider.value(), value)
 
     def test_a_blank_per_stat_multiplier_shows_one_and_sends_nothing_until_moved(self):
-        from sharever_connect.views.settings_editor import SettingsEditor
+        from sharever_connect.views.settings_board import SettingsEditor
         editor = SettingsEditor("TheIsland", {})
         self.addCleanup(discard, editor)
         seen = []
@@ -697,12 +812,6 @@ class CreationFitsTests(unittest.TestCase):
         self.assertGreater(type_sizes(300)[0], type_sizes(180)[0], "the name grows with the tile")
         self.assertGreater(type_sizes(300)[1], type_sizes(180)[1], "and so does the chip")
 
-    def test_the_preview_goes_under_the_form_when_narrow(self):
-        from sharever_connect.views.create_world import PREVIEW_NARROW, PREVIEW_WIDE, preview_layout
-        self.assertEqual(preview_layout(800), (False, PREVIEW_WIDE))
-        self.assertEqual(preview_layout(1000), (True, PREVIEW_NARROW))
-        self.assertEqual(preview_layout(1600), (True, PREVIEW_WIDE))
-
 
 class ModsStepTests(unittest.TestCase):
     """build13 (the owner): mods belong in the creation flow. Pasted IDs and links, load order, names from Steam."""
@@ -732,7 +841,7 @@ class ModsStepTests(unittest.TestCase):
         picker.field.setText("731604991")
         picker.add_pasted()
         self.assertEqual(len(picker.value()), 2, "no repeats")
-        picker.move("889745138", -1)
+        picker.shift("889745138", -1)
         self.assertEqual([m[0] for m in picker.value()], ["889745138", "731604991"])
         picker.toggle("889745138", False)
         self.assertFalse(picker.value()[0][2])
@@ -754,13 +863,13 @@ class ModsStepTests(unittest.TestCase):
         discard(picker)
 
     def test_the_body_carries_mods_in_order_and_fits_the_contract(self):
-        from sharever_connect.views.create_world import Draft, preview_lines, request_body
+        from sharever_connect.views.create_world import Draft, draft_line, request_body
         draft = Draft(name="Rex", mods=(("889745138", "Awesome SpyGlass!", True), ("731604991", "", False)))
         body = request_body(draft)
         self.assertEqual(body["mods"], [{"id": "889745138", "label": "Awesome SpyGlass!", "enabled": True},
                                         # the site refuses a mod without a label (ParityMods)
                                         {"id": "731604991", "label": "Workshop mod 731604991", "enabled": False}])
-        self.assertIn("1 mod", preview_lines(draft)[1][1])
+        self.assertIn(" · 1 mod · ", draft_line(draft))
         self.assertNotIn("mods", request_body(Draft(name="Rex")))
         from sharever_connect import parity
         import jsonschema

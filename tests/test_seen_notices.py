@@ -22,7 +22,8 @@ from sharever_connect.social import Crew, Person
 from sharever_connect.social_qt import SocialModel
 from sharever_connect.views.common import FRIENDS, SETTINGS
 from tests import test_friends as friends
-from tests.test_account_settings import Account, Auth, Device, Now
+from tests.test_account_settings import Account, Device, Now
+from tests.signin_fakes import FakeService
 
 APP = QApplication.instance() or QApplication([])
 THIS = AccountPC("this-pc", "Gaming-PC", True, None, True, "0.5.0")
@@ -104,7 +105,7 @@ class NewPcNotice(Temp):
     def settings(self, device_id, account, toasts):
         store = SeenStore(self.root / "seen-pcs.json")
         key = account_key(device_id)
-        settings = AccountSettings(Auth(), account, Device(), Now(),
+        settings = AccountSettings(FakeService(), account, Device(), Now(),
                                    known_pcs=lambda: (set(store.load(key)) if store.load(key) is not None else None),
                                    remember_pcs=lambda ids: store.save(key, sorted(ids)),
                                    toast=lambda words, pc: toasts.append((words, pc)))
@@ -215,13 +216,13 @@ class NoticeWiring(unittest.TestCase):
                                views={SETTINGS: SimpleNamespace(account_rows=rows)}, open_view=opened.append)
         MainWindow.new_pc_toast(host, "New PC linked: DESKTOP-X1, 22 Dec 14:32. Not you? Remove it", STRANGER)
         note = notes[0]
-        self.assertEqual((note.title, note.action, note.tone, note.page), (
+        self.assertEqual((note.body, note.action, note.tone, note.page), (
             "New PC linked: DESKTOP-X1, 22 Dec 14:32. Not you? Remove it", "Remove", "warning", SETTINGS))
         self.assertTrue(note.feedback, "shown even with notifications off")
         note.run()
         self.assertEqual((opened, asked), ([SETTINGS], [STRANGER]))
         MainWindow.crew_joined(host, [("Friday crew", "<b>Bea</b>")])
-        self.assertEqual((notes[-1].title, notes[-1].page), ("<b>Bea</b> joined Friday crew", FRIENDS))
+        self.assertEqual((notes[-1].body, notes[-1].page), ("<b>Bea</b> joined Friday crew.", FRIENDS))
 
 
 class CrewNoticeFromTheRoster(Temp, friends.Case):

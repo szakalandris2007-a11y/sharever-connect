@@ -173,13 +173,12 @@ class DataTests(Case):
             self.assertIsNone(search_query(bad), bad)
 
     def test_nobody_found_and_no_match_copy(self):
-        self.assertEqual(nobody_text("Levi77"), "Nobody has the username “Levi77”. Check the spelling, or ask your "
-                                                "friend to copy it from their Friends page.")
-        self.assertEqual(no_match_text("lev"), "No username starts with “lev”")
+        self.assertEqual(nobody_text("Levi77"), "Nobody has the name “Levi77”. Check the spelling.")
+        self.assertEqual(no_match_text("lev"), "No name starts with “lev”")
         self.assertEqual(error_text("not_found", "send"), NOBODY)
 
     def test_error_words(self):
-        cases = {("forbidden", "send"): "Choose your own username first.",
+        cases = {("forbidden", "send"): "Choose your own name first.",
                  ("conflict", "send"): "Your friends list is full (300).",
                  ("already_friends", "send"): "You’re already friends.",
                  ("rate_limited", "send"): "Too many tries. Try again in a minute, or tomorrow.",
@@ -188,7 +187,7 @@ class DataTests(Case):
                  ("conflict", "join_crew"): "The crew is full, or you’re already in 30 crews.",
                  ("expired", "join_crew"): "That invite code has expired. Ask the crew’s owner for a new one.",
                  ("forbidden", "leave_crew"): "The owner can’t leave; delete the crew instead.",
-                 ("rate_limited", "block"): TOO_MANY, ("unauthorized", "remove"): "This PC is no longer linked.",
+                 ("rate_limited", "block"): TOO_MANY, ("unauthorized", "remove"): "This PC is signed out.",
                  ("server_error", "remove"): GENERIC, ("network", "invite"): GENERIC}
         for (code, action), words in cases.items():
             self.assertEqual(error_text(code, action), words, (code, action))
@@ -468,26 +467,37 @@ class ScreenTests(Case):
         window = self.make_window()
         view = self.open_friends(window)
         self.assertEqual(view.eyebrow.text(), "3 OF 4 ONLINE")
-        self.assertEqual([view.tabs.tabs[k].text() for k in ("friends", "requests", "crews", "blocked")],
-                         ["Friends · 4", "Requests · 1", "Crews · 1", "Blocked"])
-        captions = [c.text() for c in view.board.captions.values() if not c.isHidden()]
-        self.assertEqual(captions, ["IN A GAME · 2", "ONLINE · 1", "OFFLINE · 1"])
+        order = sorted(view.board.cards, key=lambda who: view.board.cards[who].y())
+        self.assertEqual(order, [ALEX, DANI, BEA, EVE], "in a game, then online, then offline")
+        self.assertTrue(view.requests_panel.isVisibleTo(view), "a request stands on top of the page")
+        self.assertTrue(view.crews_panel.isVisibleTo(view), "and the crews under the friends")
+        self.assertFalse(view.filter.isVisibleTo(view), "four friends need no search")
         alex = view.board.cards[ALEX]
         self.assertTrue(alex.join.isVisibleTo(alex))
-        self.assertEqual(alex.join.text(), "Join test5")
+        self.assertEqual(alex.join.text(), "Join")
+        self.assertIn("test5", alex.join.accessibleName())
         self.assertFalse(view.board.cards[DANI].join.isVisibleTo(view.board.cards[DANI]))
-        self.assertTrue(alex.crew.isVisibleTo(alex))                 # in your crew
-        self.assertFalse(view.board.cards[BEA].crew.isVisibleTo(view.board.cards[BEA]))
-        self.assertTrue(view.copy_name.isVisibleTo(view))
-        self.assertEqual(window.nav[7].count, 1)
+        self.assertEqual(window.nav[7].count, 0, "the request is on screen: seen")
+
+    def test_join_goes_while_this_pc_joins_or_plays_in_that_world(self):
+        window = self.make_window()
+        view = self.open_friends(window)
+        alex, hosting = view.board.cards[ALEX], window.ctx.hosting
+        for joining in (True, False):
+            hosting.joining = joining
+            hosting.join_target = SimpleNamespace(remote=True, world=alex.person.presence.world_id) if joining else None
+            view.visit_changed()
+            self.assertEqual(alex.join.isVisibleTo(alex), not joining)
 
     def test_gate_states_are_calm(self):
-        for minor, state, words in ((3, ConnectionState.CONNECTED, "newer sharever.app"),
-                                    (8, ConnectionState.LOST, "Sign in")):
+        for minor, state, words in ((3, ConnectionState.CONNECTED, "being updated"),
+                                    (8, ConnectionState.LOST, "can’t reach Sharever"),
+                                    (8, ConnectionState.RECONNECT, "Sign in")):
             with self.subTest(words):
                 window = self.make_window(minor, state)
                 view = self.open_friends(window)
                 self.assertIn(words, view.quiet_text.text())
+                self.assertEqual(view.quiet_action.isVisibleTo(view), words == "Sign in")
                 self.assertFalse(view.friends_panel.isVisibleTo(view))
                 self.assertEqual(self.fake.calls, [])
 
@@ -511,12 +521,12 @@ class ScreenTests(Case):
         view = self.open_friends(window)
         view.show_tab("requests")
         self.app.processEvents()
-        panel = view.requests_panel
-        self.assertEqual(len(self.buttons(panel, "Accept")), 1)
-        self.assertEqual(len(self.buttons(panel, "Cancel request")), 1)   # CAN_CANCEL_REQUEST
-        self.assertTrue(any("Waiting for an answer" in w.text() for w in panel.findChildren(OneLine)))
-        self.assertFalse(any("declined" in w.text().lower() for w in panel.findChildren(OneLine)))
-        self.assertEqual(window.nav[7].count, 0)                          # seen on the Requests tab
+        self.assertEqual(len(self.buttons(view.requests_panel, "Accept")), 1)
+        self.assertEqual(len(self.buttons(view.sent_panel, "Cancel")), 1)   # CAN_CANCEL_REQUEST
+        words = [w.text() for w in view.sent_panel.findChildren(OneLine)]
+        self.assertIn("Waiting", words)
+        self.assertFalse(any("declined" in w.lower() for w in words))
+        self.assertEqual(window.nav[7].count, 0)                          # seen
 
     def test_friend_menu_has_no_report_or_crew_invite(self):
         window = self.make_window()
@@ -524,7 +534,7 @@ class ScreenTests(Case):
         card_ = view.board.cards[BEA]
         card_.fill_menu()
         words = [a.text() for a in card_.menu.actions() if a.text()]
-        self.assertEqual(words, ["Copy Friday crew invite code", "Remove friend…", "Block…"])
+        self.assertEqual(words, ["Copy Friday crew invite code", "Remove friend", "Block"])
         self.assertFalse(friends_feed.CAN_REPORT)
 
     def test_crews_and_blocked_tabs(self):
@@ -534,22 +544,21 @@ class ScreenTests(Case):
         self.app.processEvents()
         self.assertEqual(len(self.buttons(view.crews_panel, "Copy invite code")), 1)
         self.assertTrue(hasattr(view, "host_switch") and view.host_switch.isChecked())
-        view.show_tab("blocked")
+        view.refresh()
         self.settle()
-        self.app.processEvents()
-        self.assertEqual(len(self.buttons(view.blocked_panel, "Unblock")), 1)
-        self.assertEqual(view.tabs.tabs["blocked"].text(), "Blocked · 1")
+        self.assertEqual(view.blocked_button.text(), "Blocked · 1")
+        self.assertTrue(view.blocked_button.isVisibleTo(view))
 
     def test_no_friends_yet(self):
         client = FakeSocialClient()
         client.state = Friends()
         window = self.make_window(client=client)
         view = self.open_friends(window)
-        self.assertEqual(view.eyebrow.text(), "NO FRIENDS YET")
+        self.assertEqual(view.eyebrow.text(), "", "the card below says it")
         self.assertTrue(view.empty.isVisibleTo(view))
         self.assertFalse(view.filter.isVisibleTo(view), "nobody to look through: no search box")
         self.assertFalse(view.board.isVisibleTo(view))
-        self.assertEqual(view.tabs.tabs["friends"].text(), "Friends")
+        self.assertTrue(view.copy_name.isVisibleTo(view))
         window.grab()
 
     def test_long_names_elide(self):
@@ -566,14 +575,13 @@ class ScreenTests(Case):
     def test_layout_at_800_and_2560(self):
         from sharever_connect.views.common import FRIENDS
         window = self.make_window()
-        for size, columns in (((800, 600), 1), ((2560, 1440), 2)):
+        for size in ((800, 600), (2560, 1440)):
             with self.subTest(size=size):
                 window.resize(*size)
                 view = self.open_friends(window)
                 self.app.processEvents()
                 scroll = window.stack.currentWidget()
                 self.assertLessEqual(scroll.widget().width(), scroll.viewport().width() + 1)
-                self.assertEqual(view.board.columns(), columns)
                 cards = list(view.board.cards.values())
                 for card_ in cards:
                     self.assertLessEqual(card_.geometry().right(), view.board.width())
@@ -600,7 +608,7 @@ class ScreenTests(Case):
         dialog.field.setText("levi77")
         dialog.search()
         self.settle()
-        self.assertEqual(dialog.note.text(), "No username starts with “levi77”")
+        self.assertEqual(dialog.note.text(), "No name starts with “levi77”")
 
     def test_forbidden_send_offers_choosing_a_username(self):
         window = self.make_window()
@@ -613,7 +621,7 @@ class ScreenTests(Case):
         self.settle()
         self.buttons(dialog, "Send request")[0].click()
         self.settle()
-        self.assertEqual(dialog.note.text(), "Choose your own username first.")
+        self.assertEqual(dialog.note.text(), "Choose your own name first.")
         self.assertTrue(dialog.fix.isVisibleTo(dialog))
 
 
@@ -684,6 +692,9 @@ class MenuAndRowTests(Case):
         window = self.make_window()
         view = self.open_friends(window)
         self.with_worlds(window, {WORLD: (ALEX,), WORLD2: (), WORLD3: ()})
+        self.assertEqual([name for _id, name in view.my_worlds()], ["test5"], "only its creator may invite to a world")
+        from sharever_connect.views.common import WORLDS
+        window.views[WORLDS].web.worlds[1]["role"] = "owner"
         view.read_members()
         self.settle()
         card_ = view.board.cards[ALEX]
@@ -701,14 +712,12 @@ class MenuAndRowTests(Case):
         view.show_tab("requests")
         self.app.processEvents()
         lines = [w.text() for w in view.requests_panel.findChildren(OneLine)]
-        self.assertTrue(any(line.startswith("carl · Sent") for line in lines), lines)
-        self.assertTrue(any(line.startswith("bea2 · Sent") and line.endswith("Waiting for an answer") for line in lines))
-        self.assertTrue(all(a.online is None for a in view.requests_panel.findChildren(Avatar)))
-        view.show_tab("blocked")
-        self.settle()
-        self.app.processEvents()
-        self.assertIn("carl · Blocked", [w.text() for w in view.blocked_panel.findChildren(OneLine)])
-        self.assertTrue(all(a.online is None for a in view.blocked_panel.findChildren(Avatar)))
+        self.assertIn("Carl", lines)
+        self.assertTrue(any(line.startswith("Wants to be friends · carl · ") for line in lines), lines)
+        blocked = self.blocked_window(view)
+        self.assertIn("carl", [w.text() for w in blocked.findChildren(OneLine)])
+        for part in (view.requests_panel, view.sent_panel, blocked):
+            self.assertTrue(all(a.online is None for a in part.findChildren(Avatar)))
         dialog = view.open_add_friend()
         self.addCleanup(dialog.close)
         dialog.field.setText("carl")
@@ -723,6 +732,13 @@ class MenuAndRowTests(Case):
         self.assertEqual(args[:2], ("Carl wants to be your friend", "carl"))
         self.assertIsNone(options["tile"].online)
 
+    def blocked_window(self, view):
+        from sharever_connect.views.friends import BlockedDialog
+        blocked = BlockedDialog(view.window(), view)
+        self.addCleanup(blocked.close)
+        self.settle()
+        return blocked
+
     def test_cancel_request_fades_the_row_out_without_asking(self):
         from sharever_connect.views import friends as page
         window = self.make_window()
@@ -731,9 +747,7 @@ class MenuAndRowTests(Case):
         self.app.processEvents()
         asked = []
         view.confirm = lambda *args: asked.append(args) or True
-        captions = lambda: [w.text() for w in view.requests_panel.findChildren(page.QLabel) if "SENT BY YOU" in w.text()]
-        self.assertEqual(captions(), ["SENT BY YOU · 1"])
-        self.buttons(view.requests_panel, "Cancel request")[0].click()
+        self.buttons(view.sent_panel, "Cancel")[0].click()
         self.settle(idle=False)   # the answer is in; the page redraws once the fade has ended
         self.assertIn(("parity", "social/friend-remove", {"userId": BEA}), self.fake.calls)
         row = view.sent_rows[REQ2]
@@ -743,8 +757,7 @@ class MenuAndRowTests(Case):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         self.app.processEvents()
         self.assertEqual(asked, [])
-        self.assertEqual(captions(), [])                    # the row is gone and the count with it
-        self.assertEqual(len(self.buttons(view.requests_panel, "Cancel request")), 0)
+        self.assertFalse(view.sent_panel.isVisibleTo(view), "the row is gone and its card with it")
 
 
 class SharedPartsTests(Case):
@@ -760,7 +773,7 @@ class SharedPartsTests(Case):
                      dict(confirm="Close", cancel=None)):
             box = Dialog(None, "Title", "Detail", **args)
             self.addCleanup(box.deleteLater)
-            self.assertIsNone(box.close_x)
+            self.assertIsNotNone(box.close_x, "every popup has its ×")
             self.assertIsNotNone(box.footer)
             self.assertFalse(box.confirm_button.isHidden())
         area = QWidget()
@@ -814,7 +827,7 @@ class SharedPartsTests(Case):
         window.ctx.toast = lambda *args, **kwargs: host.show(*args, **kwargs)
         toast = request_toast(window.ctx, self.feed, self.feed.friends.incoming[0])
         self.assertEqual([(b.text(), b.property("kind")) for b in toast.actions],
-                         [("Accept", "primary"), ("Decline", "ghost")])
+                         [("Accept", "primary"), ("No thanks", "ghost")])
 
 
 class HandleCaseTests(Case):
@@ -837,12 +850,8 @@ class HandleCaseTests(Case):
         view.show_tab("requests")
         self.app.processEvents()
         lines = [w.text() for w in view.requests_panel.findChildren(OneLine)]
-        self.assertTrue(any(line.startswith("marci_22 · Sent") for line in lines), lines)
-        self.assertTrue(any(line.startswith("zoli_x · Sent") for line in lines), lines)
-        view.show_tab("blocked")
-        self.settle()
-        self.app.processEvents()
-        self.assertIn("zoli_x · Blocked", [w.text() for w in view.blocked_panel.findChildren(OneLine)])
+        self.assertTrue(any(line.startswith("Wants to be friends · marci_22 · ") for line in lines), lines)
+        self.assertIn("zoli_x", [w.text() for w in MenuAndRowTests.blocked_window(self, view).findChildren(OneLine)])
         dialog = view.open_add_friend()
         self.addCleanup(dialog.close)
         dialog.field.setText("Levi")                      # typed with a capital: searched as typed, lowercased
@@ -991,21 +1000,6 @@ class FrameTests(Case):
     def steady(self, seen, total):
         steps = [abs(b - a) for a, b in zip(seen, seen[1:])]
         self.assertTrue(all(s <= max(4, total * 0.2) for s in steps), steps)
-
-    def test_tab_switch_slides_steadily(self):
-        screens = ScreenTests("test_page_groups_counts_and_header")
-        screens.app = self.app
-        self.addCleanup(screens.doCleanups)
-        window = screens.make_window()
-        view = screens.open_friends(window)
-        self.feed = screens.feed
-        start = view.tabs.selected_rect().x()
-        view.show_tab("crews")
-        end = view.tabs.selected_rect().x()
-        duration, seen = self.step(view.tabs.slide, lambda: view.tabs.rect_at(view.tabs.slide.value).x())
-        self.assertEqual(duration, 300)
-        self.assertAlmostEqual(seen[-1], end, delta=0.5)
-        self.steady(seen, abs(end - start))
 
     def test_a_card_changing_group_moves_once_per_two_seconds(self):
         screens = ScreenTests("test_page_groups_counts_and_header")

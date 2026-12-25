@@ -9,8 +9,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from sharever_connect import save_guard
+from sharever_connect.social import Crew
+from sharever_connect.views.common import FRIENDS as FRIENDS_PAGE
 from sharever_connect.ark_worlds import World
 from sharever_connect.components import Dialog
+from sharever_connect.views.undo import later, world_ref
 from sharever_connect.views import world_menu
 from sharever_connect.views.world_menu import WorldMenu, items
 
@@ -80,10 +84,32 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(names(items(("web", running), "", ctx))[-1],
                          ("Delete world", False, world_menu.STOP_FIRST))
         self.assertEqual(names(items(("web", FRIENDS), "", ctx)), [("Leave world", True, "")])
-        crew = names(items(("web", CREW_MEMBER), "", ctx))
-        self.assertEqual(crew[0][:2], ("Leave world", False))
-        self.assertIn("leave the crew", crew[0][2])
-        self.assertEqual(crew[1][0], "Open Friday crew")
+        ctx.social = SimpleNamespace(crews=(Crew("c-1", "Friday crew", "member", (), ((WORLD_ID, "Island"),)),))
+        self.assertEqual(names(items(("web", CREW_MEMBER), "", ctx)),
+                         [("Leave crew…", True, ""), ("Open Friday crew", True, "")])
+        ctx.social.crews = (Crew("c-1", "Friday crew", "owner", (), ((WORLD_ID, "Island"),)),)
+        self.assertEqual(names(items(("web", CREW_MEMBER), "", ctx)), [("Open Friday crew", True, "")], "your own crew")
+        ctx.social.crews = ()
+        self.assertEqual(names(items(("web", CREW_MEMBER), "", ctx)), [("Open Friday crew", True, "")], "not read yet")
+
+    def test_the_crew_of_a_world_is_never_another_one_of_the_same_name(self):
+        same = [Crew("c-1", "Friday crew", "member", (), ()), Crew("c-2", "Friday crew", "member", (), ())]
+        ctx = SimpleNamespace(social=SimpleNamespace(crews=tuple(same)))
+        self.assertIsNone(world_menu.crew_of(ctx, ("web", CREW_MEMBER)))
+        self.assertIs(world_menu.crew_of(ctx, ("web", dict(CREW_MEMBER, crewId="C-2"))), same[1])
+        ctx.social.crews = (same[0], Crew("c-2", "Friday crew", "member", (), ((WORLD_ID, "Island"),)))
+        self.assertEqual(world_menu.crew_of(ctx, ("web", CREW_MEMBER)).crew_id, "c-2")
+
+    def test_leave_crew_and_open_crew_go_to_that_crew(self):
+        crew = Crew("c-1", "Friday crew", "member", (), ((WORLD_ID, "Island"),))
+        page, done = FakePage(("web", CREW_MEMBER)), []
+        page.ctx.social.crews = (crew,)
+        friends = SimpleNamespace(leave=lambda crew, through: done.append((crew.crew_id, through)), show_crew=done.append)
+        page.window = lambda: SimpleNamespace(views=[friends] * (FRIENDS_PAGE + 1))
+        WorldMenu(page).run("leave_crew")
+        self.assertEqual((done, page.opened), ([("c-1", True)], []), "the dialog opens right here")
+        WorldMenu(page).run("crew")
+        self.assertEqual((done[1:], page.opened), (["c-1"], [FRIENDS_PAGE]))
 
     def test_a_world_only_on_this_pc_cant_be_renamed_here(self):
         local = ("local", World("a" * 32, "TheIsland", "Mine", "C:/x"))
@@ -117,7 +143,7 @@ class MenuTests(unittest.TestCase):
         dialog = world_menu.RenameDialog(None, "Island")
         self.addCleanup(dialog.deleteLater)
         dialog.field.setText("x" * 80)
-        self.assertEqual(len(dialog.field.text()), 60, "sharever.app takes 60 characters")
+        self.assertEqual(len(dialog.field.text()), 60, "Sharever takes 60 characters")
         for bad in ("Left | Right", "Bell\x07here"):   # a tab just turns into a space
             dialog.field.setText(bad)
             self.assertFalse(dialog.confirm_button.isEnabled(), bad)
@@ -129,7 +155,7 @@ class MenuTests(unittest.TestCase):
         with patch.object(world_menu.RenameDialog, "exec",
                           lambda d: d.field.setText("Left | Right") or Dialog.DialogCode.Accepted):
             WorldMenu(page).run("rename")
-        self.assertEqual(page.ctx.social.calls, [], "a name sharever.app refuses is never sent")
+        self.assertEqual(page.ctx.social.calls, [], "a name Sharever refuses is never sent")
 
     def test_a_cancelled_dialog_sends_nothing(self):
         for name, dialog in (("rename", world_menu.RenameDialog), ("delete", world_menu.DeleteWebDialog)):
@@ -186,10 +212,29 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(page.ctx.social.calls, [])
 
     def test_leave_asks_then_leaves_and_a_crew_world_is_left_through_its_crew(self):
+        from tests.test_b27_delete_leave import FakeCrew
         page = FakePage(("web", FRIENDS))
-        page.ctx.crew = never_hosted()
-        with patch.object(world_menu.LeaveDialog, "exec", lambda d: Dialog.DialogCode.Accepted):
+        page.ctx.crew = FakeCrew(worlds=())   # this PC never had a save of it
+        with patch.object(world_menu.LeaveDialog, "exec", lambda d: self.fail("nothing to lose: no question")):
             WorldMenu(page).run("leave")
+        waiting = later(page.ctx)
+        self.assertEqual((page.ctx.social.calls, page.toasts[-1][0]), ([], "You left Bence's Island"))
+        self.assertTrue(waiting.undo(waiting.entries[0]))
+        WorldMenu(page).run("leave")
+        waiting.go(waiting.entries[0])
+        self.assertEqual(page.ctx.social.calls, [("worlds/leave", {"worldId": WORLD_ID})])
+        self.assertTrue(waiting.hides(world_ref(WORLD_ID)), "a list that still names it doesn't bring it back")
+        page, said = FakePage(("web", FRIENDS)), []   # hosting isn't up: nothing is known about its saves, and that is said
+
+        def exec_(dialog):
+            dialog.guard.look()
+            said.append(dialog.guard.warning.text())
+            dialog.accept()
+            return Dialog.DialogCode.Accepted
+
+        with patch.object(world_menu.LeaveDialog, "exec", exec_):
+            WorldMenu(page).run("leave")
+        self.assertEqual(said, [save_guard.CANT_CHECK])
         self.assertEqual(page.ctx.social.calls, [("worlds/leave", {"worldId": WORLD_ID})])
         page = FakePage(("web", CREW_MEMBER))
         with patch.object(world_menu.LeaveDialog, "exec", lambda d: self.fail("no dialog")):
@@ -197,12 +242,12 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(page.ctx.social.calls, [])
 
     def test_a_server_error_is_said_and_nothing_else_happens(self):
-        social = FakeSocial({"worlds/delete": (None, "Connect couldn’t reach sharever.app.")})
+        social = FakeSocial({"worlds/delete": (None, "Connect couldn’t reach Sharever.")})
         page = FakePage(("web", MINE), social=social)
         with patch.object(world_menu.DeleteWebDialog, "exec",
                           lambda d: d.field.setText("Island Crew") or Dialog.DialogCode.Accepted):
             WorldMenu(page).run("delete")
-        self.assertEqual(page.toasts[-1][:2], ("The world wasn’t deleted", "Connect couldn’t reach sharever.app."))
+        self.assertEqual(page.toasts[-1][:2], ("The world wasn’t deleted", "Connect couldn’t reach Sharever."))
         self.assertEqual((page.opened, page.reloaded), ([], []))
 
     def test_the_menu_module_never_stops_a_world(self):

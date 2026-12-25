@@ -8,7 +8,7 @@ import time
 import unittest
 
 from PySide6.QtCore import QElapsedTimer, QTimer
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication
 
 from sharever_connect.views.common import WORLDS
 from tests import test_layout_048
@@ -52,8 +52,8 @@ class SmoothReceiveTests(test_layout_048.Scenes):
         self.pump()
         self.assertEqual([id(row) for row in self.rows(view)], [id(row) for row in before],
                          "rows were rebuilt while only the progress changed")
-        words = [QLabel.text(label) for label in view.findChildren(QLabel) if label.isVisible()]
-        self.assertTrue(any("getting it… 97%" in text for text in words), words)
+        said = view.mod_lines[target].said()   # on the card's picture
+        self.assertTrue(any("getting it… 97%" in text.replace("\xa0", " ") for text in said), said)
 
     def test_the_ui_thread_is_never_blocked_and_no_busy_cursor(self):
         window, view, crew, target, state = self.receiving()

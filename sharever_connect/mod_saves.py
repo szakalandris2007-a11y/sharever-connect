@@ -1,4 +1,4 @@
-"""Mods that keep their settings in a save of their own (20 Dec, ark-mod-settings-v1.json "modSave").
+"""Mods that keep their settings in a save of their own (20 Dec, the mod settings files' "modSave").
 
 Awesome SpyGlass! writes ShooterGame/Saved/SaveGames/AwesomeSpyGlassServerSettingsV2.sav from the INI on its
 first start, then ignores the INI: settings changed in the game live in that file. It is world state, but ARK
@@ -18,9 +18,10 @@ import logging
 import time
 from pathlib import Path, PurePosixPath
 
+from .mod_descriptor import mods as described_mods
+
 log = logging.getLogger("sharever_connect.mod_saves")
 
-DESCRIPTOR = Path(__file__).resolve().parent / "assets" / "ark-mod-settings-v1.json"
 STASH = "mod-saves"
 OWNERS = "sharever-mod-saves.json"
 MAX_BYTES = 96 * 1024          # each, raw: the package metadata stays far below its 256 KB limit
@@ -33,12 +34,9 @@ def names():
     global _NAMES
     if _NAMES is None:
         found = set()
-        try:
-            mods = json.loads(DESCRIPTOR.read_text(encoding="utf-8")).get("mods") or {}
-        except (OSError, ValueError):
-            mods = {}
-        for mod in mods.values():
-            path = PurePosixPath(str(((mod.get("modSave") or {}) if isinstance(mod, dict) else {}).get("file") or ""))
+        for mod in described_mods().values():
+            save = mod.get("modSave")
+            path = PurePosixPath(str((save if isinstance(save, dict) else {}).get("file") or ""))
             if path.parent == PurePosixPath("ShooterGame/Saved/SaveGames") and plain(path.name):
                 found.add(path.name)
         _NAMES = frozenset(found)
@@ -52,12 +50,8 @@ def owners():
     """The Workshop ids of the mods that keep data in a save of their own (the descriptor's "modSave")."""
     global _OWNERS_OF
     if _OWNERS_OF is None:
-        try:
-            mods = json.loads(DESCRIPTOR.read_text(encoding="utf-8")).get("mods") or {}
-        except (OSError, ValueError):
-            mods = {}
-        _OWNERS_OF = frozenset(str(key) for key, mod in mods.items()
-                               if isinstance(mod, dict) and isinstance(mod.get("modSave"), dict))
+        _OWNERS_OF = frozenset(str(key) for key, mod in described_mods().items()
+                               if isinstance(mod.get("modSave"), dict))
     return _OWNERS_OF
 
 

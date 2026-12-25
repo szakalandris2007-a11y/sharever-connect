@@ -12,16 +12,28 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+import shiboken6
+from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog
 
 from ..ark_hosting import Phase
 from ..ark_join import JoinTarget
-from ..ark_worlds import MAPS
-from ..components import Dialog, Toggle, button, dialog, label, row
+from ..ark_worlds import CHECK_TITLE, MAPS, server_build
+from ..background import NewestRead, read_later
+from ..components import (Dialog, OneLine, Toggle, button, confirm, dialog, label, plain_tip, repolish, row,
+                          set_shown)
 from ..device_session import ConnectionState
 from ..estimates import StartupHistory, TransferRate, duration_text, first_start, hardware, span_text
-from ..server_preparation import GIB, MIN_FREE, RECEIPT, Progress, need_text, seed_source, windows_supported
+from ..game_discovery import managed_marker_matches
+from ..preparation_io import PrepareCancelled, PrepareError, check_cancel
+from ..server_preparation import (CHECK_FREE, GIB, MIN_FREE, RECEIPT, Progress, has_partial_download, installed_here,
+                                  lock_policy, need_text, seed_source, windows_supported)
+from ..storage_move import (CLEAN, DELETE, MOVE, ROOM, anything_here, clean_up, delete_server_files, move_storage,
+                            server_size)
+from ..uninstall import tree_size
+from .moments import CHECKING_HERE
+from .room_bar import FromTo, RoomBar
 
 log = logging.getLogger("sharever_connect.preparation")
 
@@ -54,10 +66,8 @@ def ago(timestamp, now=None):
     return "Yesterday" if days == 1 else f"{days} days ago"
 
 
-JOIN_TIP = ("Opens ARK with its server list already filtered, so you can pick this world. The first "
-            "join can take a few minutes while ARK loads.")
-FIRST_JOIN_NOTE = ("The first time you join a world, ARK can take several minutes to load its data. That’s "
-                   "normal: ARK isn’t frozen.")
+JOIN_TIP = ("Opens ARK. The first join can take a few minutes.")
+FIRST_JOIN_NOTE = ("The first join can take several minutes while ARK loads. It hasn’t frozen.")
 
 
 def start_eta_text(evidence, now=None):
@@ -95,15 +105,17 @@ def first_start_text(hosting, root):
         estimate = first_start(*_hardware)
     except Exception:
         return ""
-    return (f"A world usually starts in {span_text(estimate.low, estimate.high)} on this PC. The first start of a "
-            "world takes longer while its mods download.")
+    return (f"Usually {span_text(estimate.low, estimate.high)} on this PC. The first start takes longer while its "
+            "mods download.")
 
 
 def size_text(value):
     if value is None:
         return "Unknown"
+    if value >= 1000 * GIB:
+        return f"{value / 1024 / GIB:.1f} TB"
     if value >= GIB:
-        return f"{value / GIB:.1f} GB"
+        return f"{value / GIB:.{0 if value >= 100 * GIB else 1}f} GB"
     return f"{value / 1024**2:.0f} MB"
 
 
@@ -175,7 +187,7 @@ class DeviceModel(QObject):
         if state is ConnectionState.CONNECTED:
             name = self.account_name
             return ("Connected", f"Signed in as {name} · {self.device_name}" if name
-                    else f"This PC is linked as {self.device_name}", "success")
+                    else f"This PC is signed in as {self.device_name}", "success")
         if state is ConnectionState.WAITING:
             return "Waiting for approval", "Approve the code on sharever.app", "warning"
         if state is ConnectionState.LOST:
@@ -186,7 +198,236 @@ class DeviceModel(QObject):
 
 
 SPACE_FRESH_S = 15   # how old a shown free-space reading may get before it is read again (off the UI thread)
+TIDY_AGAIN_MS = 60_000   # what a move left behind is deleted while no world runs: asked again this much later
 PROGRESS_EVERY_MS = 250   # how often the pages hear of server-file progress at most
+
+
+SERVERS_FOLDER = "Sharever Connect Servers"
+USE_HOME = "Use the folder with this save"
+
+
+def servers_folder(selected, default=None):
+    """Connect's own folder inside the one the player chose, or that one when it is Connect's already: by its name,
+    by Connect's mark in it, or as the ``default`` folder (its name is another one)."""
+    selected = Path(selected)
+    ours = (selected.name.casefold() == SERVERS_FOLDER.casefold() or selected == default
+            or managed_marker_matches(selected))
+    return selected if ours else selected / SERVERS_FOLDER
+
+
+def drive_name(folder):
+    return folder.anchor.rstrip("\\/") or str(folder)
+
+
+def free_at(folder):
+    """Free bytes on the drive ``folder`` is or would be on, or None when that can't be read."""
+    for candidate in (folder, *folder.parents):
+        try:
+            if candidate.is_dir():
+                return shutil.disk_usage(candidate).free
+        except OSError:
+            return None
+    return None
+
+
+def drive_away(folder):
+    """True when the drive of ``folder`` isn't connected to this PC now."""
+    try:
+        return not Path(folder.anchor).is_dir()
+    except OSError:
+        return True
+
+
+def look_at(folder):
+    """(free bytes or None, what is there): "ready" (verified server files), "part" (server files a download didn't
+    finish, or another version's), "away" (its drive isn't connected) or "" (nothing yet). On a worker."""
+    if drive_away(folder):
+        return None, "away"
+    try:
+        there = "ready" if (folder / RECEIPT).is_file() else "part" if (folder / "server").is_dir() else ""
+    except OSError:
+        there = ""
+    return free_at(folder), there
+
+
+class DownloadQuestion(Dialog):
+    """"Download ARK server files?": what it needs, where it goes and whether it fits there. Change… picks another
+    drive or folder; the folder, its free space, what is needed and whether it fits then change together here.
+    Nothing is kept until Download: Cancel leaves the folder as it was. ``saves_in``: the folder that holds the saves
+    of the world this is for; the world can't start from another one, so no other is taken. While the folder is another
+    one, one button uses the right one (go_home)."""
+
+    def __init__(self, parent, model, free, saves_in=None):
+        self.model, self.saves_in = model, saves_in
+        self.folder, self.free = model.jobs.root, free
+        self.there = "away" if free is None and drive_away(self.folder) else ""
+        self.needed = model.needed_bytes()
+        elsewhere, away = self.elsewhere(), saves_in is not None and self.there == "away"
+        self.about_save = elsewhere or away   # it opens about the save's folder, not about a download
+        self.here = model.installed and not elsewhere   # in this folder, only their last check didn't finish
+        super().__init__(
+            parent, "This world’s save is in another folder" if elsewhere else
+            "This world’s drive isn’t connected" if away else
+            "Check the ARK server files?" if self.here else "Download ARK server files?",
+            "This world can only start from the server folder its save is in. Use that folder, and it becomes your "
+            "Server storage. Nothing is moved or deleted." if elsewhere else
+            "Connect can only start this world from the server folder its save is in." if away else
+            "The last check of the ARK server files didn’t finish. Steam downloads only what is missing." if self.here else
+            "It usually takes 10–15 minutes.",
+            confirm="Check files" if self.here else "Download", header_icon="Download",
+            why="" if elsewhere or away or self.here else
+            f"The ARK server comes from Steam. It needs {need_text(self.needed)}.")
+        self.reads = NewestRead(self, "server folder")
+        self.where = OneLine("", "small")
+        self.change = button("Change…", self.choose, "secondary", "Folder")
+        self.change.setAccessibleName("Change the folder")
+        self.change.setProperty("scale", "small")
+        self.change.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.change.setAutoDefault(False)
+        # Another folder would mean all of it again, and a world with a save can't use another one at all
+        self.change.setVisible(not self.here and saves_in is None)
+        self.body.addLayout(row(self.where, self.change, stretch_at=0))
+        self.space_bar = RoomBar()
+        self.body.addWidget(self.space_bar)
+        self.space = label("", "small", wrap=True)
+        self.body.addWidget(self.space)
+        self.home = button(USE_HOME, self.go_home, "primary", "Folder")   # without words it would be an icon's size
+        self.home.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.home.setAutoDefault(False)
+        self.body.addWidget(self.home, 0, Qt.AlignmentFlag.AlignLeft)
+        self.show_folder()
+
+    def elsewhere(self):
+        """True while the folder isn't the one this world's saves are in."""
+        return self.saves_in is not None and self.folder != self.saves_in
+
+    def go_home(self):
+        """The button: the folder this world's saves are in. With its server files there the start just goes on."""
+        self.take(self.saves_in or self.folder, home=True)
+
+    def fits(self):
+        """True when the files are there already, there is room, or the room couldn't be read (the download itself
+        checks again). Never for a folder without this world's saves, or one whose drive isn't connected."""
+        if self.elsewhere() or self.there == "away":
+            return False
+        return self.there == "ready" or self.free is None or self.free >= self.needed
+
+    def show_folder(self, looking=False):
+        drive = drive_name(self.folder)
+        self.where.setText(f"{'Server storage now' if self.elsewhere() else 'Folder'}: {self.folder}")
+        fits = not looking and self.fits()
+        away = self.there == "away" and not looking and not self.elsewhere()
+        if looking:
+            words = f"Checking the free space on {drive}…"
+        elif self.elsewhere():
+            words = f"This world’s saves are in {self.saves_in}."
+        elif away and self.saves_in is not None:
+            words = (f"This world’s save is on {drive}, which isn’t connected. Connect it, then press Look again. "
+                     "Without it, only another PC that has the save can start the world.")
+        elif away:
+            words = (f"{drive} isn’t connected. Connect it and press Look again, or press Change… to pick another "
+                     "drive.")
+        elif self.there == "ready":
+            words = "The server files are in this folder already. Nothing has to be downloaded."
+        elif self.free is None:
+            words = f"The free space on {drive} couldn’t be checked."
+        elif fits:
+            words = f"{drive} has {size_text(self.free)} free. That is enough."
+            if self.about_save:   # the window's own words didn't say it: this folder has no (whole) server files
+                words = f"The ARK server files have to be downloaded there. They need {size_text(self.needed)}. " + words
+        else:
+            words = (f"{drive} has {size_text(self.free)} free and {size_text(self.needed)} is needed. " +
+                     ("Free up space there first." if self.here or self.saves_in is not None else
+                      "Press Change… to pick another drive, or free up space there."))
+        self.space.setText(words)
+        drawn = not (looking or away or self.elsewhere() or self.free is None or self.there == "ready")
+        set_shown(self.detail, self.here or self.about_save or self.there != "ready")   # nothing to wait for
+        self.space_bar.say(self.needed if drawn else None, self.free, drive)
+        set_shown(self.space, not (drawn and fits and not self.about_save))   # the bar says that it fits
+        self.space.setProperty("role", "small" if looking or fits or self.elsewhere() else "field-error")
+        self.space.style().unpolish(self.space)
+        self.space.style().polish(self.space)
+        self.confirm_button.setText("Use this folder" if self.there == "ready" and not looking else
+                                    "Check files" if self.here else "Download")
+        self.confirm_button.setEnabled(fits)
+        self.home.setText("Look again" if away else USE_HOME)
+        set_shown(self.home, away or self.elsewhere() and not looking)   # one red button at a time
+        set_shown(self.confirm_button, not (away or self.elsewhere() and not looking))
+        if self.isVisible():
+            self.fit()
+
+    def choose(self):
+        folder = self.model.pick_folder(
+            self, "Choose where the server files go",
+            f"The ARK server needs {need_text(self.needed)}.", self.needed)
+        if folder is not None:
+            self.take(folder)
+
+    def take(self, folder, home=False):
+        """Another folder: its free space and what is there are read off the UI thread, and show when they are in.
+        ``home``: the player asked to start from it, so with its server files there nothing is left to ask."""
+        self.folder, self.free, self.there = folder, None, ""
+        self.show_folder(looking=True)
+
+        def found(answer):
+            self.free, self.there, self.needed = answer
+            self.show_folder()
+            if home and self.saves_in is not None and self.there == "ready":
+                self.accept()
+
+        self.reads.ask(lambda: (*look_at(folder), self.model.needed_bytes(folder)), found, read_later)
+
+
+class MoveQuestion(Dialog):
+    """"Move everything to D:?": how much it is and whether it fits (both read off the UI thread), what happens to the
+    old copy, and a quiet way to switch without a move."""
+
+    SWITCH = 2
+
+    def __init__(self, parent, model, folder, stays):
+        old = model.jobs.root
+        super().__init__(parent, f"Move everything to {drive_name(folder)}?",
+                         "No world can run on this PC until that’s done.", confirm="Move", header_icon="Folder",
+                         why=f"The ARK server files and your worlds go to {folder}. The old copy on {drive_name(old)} "
+                             "is deleted once the new one is checked.")
+        self.folder = folder
+        self.body.addWidget(FromTo(drive_name(old), drive_name(folder)))
+        self.space_bar = RoomBar()
+        self.body.addWidget(self.space_bar)
+        self.space = label("Checking how much it is…", "small", wrap=True)
+        self.body.addWidget(self.space)
+        self.confirm_button.setEnabled(False)   # until it is known to fit
+        only = button("Switch without moving", lambda: self.done(self.SWITCH), "link")
+        only.setToolTip(plain_tip(stays))
+        only.setAutoDefault(False)
+        self.body.addWidget(only, 0, Qt.AlignmentFlag.AlignLeft)
+        read_later(self, "server folder size", lambda: (tree_size(old), free_at(folder)), self.measured)
+
+    def measured(self, answer):
+        size, free = answer
+        drive, fits = drive_name(self.folder), free is not None and free >= size + ROOM
+        self.space.setText(f"The free space on {drive} couldn’t be checked. Choose another drive." if free is None else
+                           f"{size_text(size)} to move. {drive} has {size_text(free)} free." if fits else
+                           f"{drive} has {size_text(free)} free and {size_text(size + ROOM)} is needed.")
+        self.space_bar.say(None if free is None else size + (0 if fits else ROOM), free, drive)
+        set_shown(self.space, not fits)   # the bar says that it fits
+        self.space.setProperty("role", "small" if fits else "field-error")
+        repolish(self.space)
+        self.confirm_button.setEnabled(fits)
+        if self.isVisible():
+            self.fit()
+
+
+class DeleteQuestion(Dialog):
+    """"Delete the ARK server files?": what it frees, read off the UI thread, and what stays."""
+
+    def __init__(self, parent, root):
+        super().__init__(parent, "Delete the ARK server files?",
+                         "Your worlds, saves and settings stay. To host here again, download the server again.", confirm="Delete", destructive=True)
+        self.space = label("Checking how much it frees…", "small", wrap=True)
+        self.body.addWidget(self.space)
+        read_later(self, "server files size", lambda: server_size(root),
+                   lambda size: self.space.setText(f"Frees {size_text(size)} on {drive_name(root)}."))
 
 
 class PreparationModel(QObject):
@@ -202,10 +443,15 @@ class PreparationModel(QObject):
         self.transfer = None  # (bytes per second, seconds left) once the download speed is known
         self.result = ""
         self.failed = False
+        self.checking = False   # the job under way, or the last one, is Check server files
+        self.work = ""   # "move" or "delete" while (or after) that is what is done with the server files
         self.scanning = False
+        self._start_when_found = False   # a download waits for the scan of its new folder
+        self._choose_next = None   # Change… was pressed during a download: asks for the folder once that has stopped
         jobs.discovered.connect(self._found, Qt.ConnectionType.QueuedConnection)
         jobs.updated.connect(self._update, Qt.ConnectionType.QueuedConnection)
         jobs.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
+        jobs.stored.connect(self._stored, Qt.ConnectionType.QueuedConnection)
         jobs.availability_changed.connect(self._availability)
         self._available = None
         QTimer.singleShot(0, self, self.scan)
@@ -278,19 +524,11 @@ class PreparationModel(QObject):
         if managed is not None:
             text += f" Server files on {managed.root.parent}" + (" (verified)." if self.ready else ".")
         elif seed is not None:
-            text += (f" ARK server files found on {seed}: Connect copies them instead of downloading everything "
-                     "again.")
+            text += (f" ARK server files found on {seed}: Connect copies them instead of downloading.")
         return text
 
     def free_bytes(self):
-        root = self.jobs.root
-        for candidate in (root, *root.parents):
-            try:
-                if candidate.is_dir():
-                    return shutil.disk_usage(candidate).free
-            except OSError:
-                return None
-        return None
+        return free_at(self.jobs.root)
 
     def free_bytes_shown(self, clock=time.monotonic):
         """Free space for what the screens show (Hosting's meter, Diagnostics, Settings): the last reading at
@@ -318,8 +556,10 @@ class PreparationModel(QObject):
 
     def storage_text(self):
         free = self.free_bytes_shown()
-        suffix = f" · {size_text(free)} free" if free is not None else ""
-        return f"{self.jobs.root}{suffix}"
+        if free is None:
+            return str(self.jobs.root)
+        amount = f"{size_text(free)} free".replace(" ", "\u00a0")   # the number and its words stay on one line
+        return f"{self.jobs.root} · {amount}"
 
     # Runtime callbacks -----------------------------------------------------------------------
     def _found(self, request, inventory):
@@ -327,6 +567,11 @@ class PreparationModel(QObject):
             return
         self.jobs.inventory = inventory
         self.scanning = False
+        start, self._start_when_found = self._start_when_found, False
+        if start and self.can_prepare:
+            return self.start_download()   # the folder chosen in the download window is looked at now
+        if start:
+            self.failed, self.result = True, "The new folder couldn’t be checked. Press Download to try again."
         self.changed.emit()
 
     def _update(self, current):
@@ -370,11 +615,66 @@ class PreparationModel(QObject):
         self.progress = None
         self.transfer = None
         self.failed = not prepared
-        self.result = "Server files verified." if prepared else error
+        self.result = (self._check_result(prepared, error) if self.checking else
+                       "Server files verified." if prepared else error)
         self.jobs.availability_changed.emit()
         if prepared:
             self.scan()
         self.changed.emit()
+        choose, self._choose_next = self._choose_next, None
+        if choose is not None and not self.jobs.closed:
+            QTimer.singleShot(0, self, choose)
+
+    def doing(self):
+        """What is done with the server files now, to put into words: "Moving", "Deleting", "Checking", "Downloading"."""
+        return {"move": "Moving", "delete": "Deleting"}.get(self.work) or ("Checking" if self.checking else "Downloading")
+
+    def _check_result(self, prepared, error):
+        if prepared:
+            build = getattr(getattr(prepared, "build", None), "build", None)
+            return ("The server files are complete and up to date." if build == self._build_before else
+                    "The server files are updated to the newest version from Steam.")
+        words = "The check was cancelled." if self.jobs.cancel.is_set() else error
+        return words + (" The server files here stay as they were." if self.ready else
+                        f" Worlds can’t start on this PC until the check has finished: press {CHECK_TITLE} again.")
+
+    # Check server files ----------------------------------------------------------------------
+    @property
+    def installed(self):
+        """A whole ARK server is in the folder, checked or not (a file lookup or two: ask only when not ready)."""
+        return installed_here(self.jobs.root)
+
+    def check_blocked(self, hosting=None, looked=True):
+        """Why the server files can't be checked right now, or "". Never while a world uses them, or a step on them.
+        ``looked``: it needs to know the games on this PC (deleting doesn't)."""
+        if not windows_supported():
+            return "Hosting needs Windows 10 or 11, 64-bit."
+        if self.jobs.busy:
+            return "Connect is working on the server files right now."
+        if hosting is not None:
+            active = hosting.active()
+            if active is None:
+                return CHECKING_HERE
+            if active:
+                phase = getattr(getattr(hosting, "evidence", None), "phase", None)
+                return {Phase.STARTING: "A world is starting on this PC. Wait until it’s up, then save and stop it first.",
+                        Phase.SAVING: "The world on this PC is saving. Save and stop it first.",
+                        Phase.STOPPING: "The world on this PC is stopping. Try again once it has stopped.",
+                        }.get(phase, "A world is running on this PC. Save and stop it first.")
+        if (hosting is not None and hosting.busy) or not self.jobs.can_prepare():
+            return "Connect is busy with a world on this PC. Try again once it’s done."
+        if looked and self.jobs.inventory is None:
+            return ("Connect is still looking at this PC’s game folders. Try again in a moment." if self.scanning else
+                    "Connect couldn’t look at this PC’s game folders. Press Scan again below first.")
+        return ""
+
+    def check_files(self, hosting=None):
+        """Have Steam check the server files here and fetch what is missing, changed or new. Worlds, saves and
+        settings are never touched. False when it can't run now (check_blocked says why)."""
+        if self.check_blocked(hosting):
+            return False
+        self.start_download(check=True)
+        return True
 
     # Actions ---------------------------------------------------------------------------------
     def scan(self):
@@ -389,7 +689,8 @@ class PreparationModel(QObject):
             self.jobs.save_paths()
         except OSError:
             dialog(parent, "Couldn’t save your changes",
-                   "Connect uses them until it closes, but they won’t be kept. Check that Connect can write to your Windows user folder.", warning=True)
+                   ("They work until Connect closes. To keep them, check that Connect can write to your Windows "
+                    "user folder."), warning=True)
 
     def set_sharing(self, enabled, parent=None):
         self.jobs.allow_steam_family_sharing = bool(enabled)
@@ -403,66 +704,297 @@ class PreparationModel(QObject):
             self.save_settings(parent)
             self.scan()
 
-    def choose_storage(self, parent):
-        if self.jobs.busy:
+    def choose_storage(self, parent, hosting=None):
+        """Settings: Server storage, Move… (or Change… with nothing to move). Another drive or folder for the server
+        files. While Connect downloads or checks them it asks first, stops that, and the drives show as soon as it has
+        stopped. What is in the folder used now moves along, unless the player only wants to switch."""
+        if parent is not None and not shiboken6.isValid(parent):
             return
-        selected = QFileDialog.getExistingDirectory(parent, "Choose where server files are stored")
-        if selected:
-            self.jobs.root = Path(selected) / "Sharever Connect Servers"
-            self.save_settings(parent)
-            self.scan()
+        old = self.jobs.root
+        if self.jobs.busy:
+            if self.work:
+                return dialog(parent, f"Connect is {self.doing().lower()} the server files",
+                              "You can pick another drive once that’s done.")
+            work = "checking the ARK server files on" if self.checking else "downloading the ARK server files to"
+            if not self.jobs.cancel.is_set() and not confirm(
+                    parent, "Stop the check first?" if self.checking else "Stop the download first?",
+                    f"Connect is {work} {drive_name(old)}. It has to stop before you can pick another drive.",
+                    "Stop and pick a drive"):
+                return
+            if self.jobs.busy:   # it may have finished while the question was open
+                self._choose_next = lambda: self.choose_storage(parent, hosting)
+                return self.cancel()
+        needed = self.needed_elsewhere()
+        folder = self.pick_folder(parent, "Choose a drive for the ARK server files",
+                                  f"The ARK server needs about {round(needed / GIB)} GB.", needed, leave=old)
+        if folder is None or folder == old or self.jobs.busy:
+            return
+        # Server files of Connect's that are in the new folder already stay: two folders are never put together.
+        if hosting is not None and self.to_move(hosting) and not managed_marker_matches(folder):
+            question = MoveQuestion(parent, self, folder, self.stays_text(hosting))
+            answer = question.exec()
+            if answer == MoveQuestion.SWITCH:
+                return self.switch_storage(folder, parent)
+            if answer == Dialog.DialogCode.Accepted:
+                self.move_storage(folder, parent, hosting)
+            return
+        unfinished = hosting is not None and not self.to_move(hosting) and has_partial_download(old / "server")
+        self.switch_storage(folder, parent)
+        if unfinished and confirm(parent, "Delete the unfinished download?",
+                                  f"What was downloaded to {drive_name(old)} so far isn’t needed any more.", "Delete",
+                                  destructive=True, cancel="Keep it"):
+            self.delete_server_files(parent, hosting, old)
 
-    def needed_bytes(self):
-        """Free space the first preparation needs on the chosen drive: less when server files on this PC are
-        copied (only what Steam changed since is downloaded)."""
+    def switch_storage(self, folder, parent):
+        """Use ``folder`` from now on. What is in the one used until now stays there."""
+        self.jobs.root = folder
+        log.info("Server files: the player chose %s (code P02)", drive_name(folder))
+        self.save_settings(parent)
+        self.scan()
+
+    def to_move(self, hosting=None):
+        """True with server files or a world in the folder used now."""
+        return anything_here(self.jobs.root) or self.used_by_world(self.jobs.root, hosting)
+
+    def used_by_world(self, folder, hosting=None):
+        worlds = getattr(getattr(hosting, "engine", None), "worlds", None)
+        return isinstance(worlds, dict) and any(Path(world.install) == folder for world in list(worlds.values()))
+
+    def stays_text(self, hosting=None):
+        """What switching without a move means for what is in the folder used now."""
+        if self.used_by_world(self.jobs.root, hosting):
+            return ("Nothing moves. Worlds on this PC stay in the folder you use now.")
+        return "Nothing moves. The files in the folder you use now stay there."
+
+    def move_storage(self, folder, parent, hosting):
+        """Everything in the server folder goes to ``folder`` (storage_move.move_storage), as a step of hosting: nothing
+        else is done with a world meanwhile."""
+        old, engine, jobs = self.jobs.root, hosting.engine, self.jobs
+
+        def switch(new):
+            engine.relocate(old, new)
+            jobs.root = new
+            try:
+                jobs.save_paths()
+            except BaseException:
+                jobs.root = old
+                engine.relocate(new, old)
+                raise
+
+        def work(report):
+            engine._need_idle()
+            return move_storage(old, folder, switch=switch, used=lambda place: self.uses(place, hosting),
+                                note=jobs.move_note, protected=jobs.protected(), cancel=jobs.cancel, report=report)
+
+        return self._store("move", work, parent, hosting)
+
+    def uses(self, folder, hosting):
+        return folder == self.jobs.root or self.used_by_world(folder, hosting)
+
+    def ask_delete(self, parent, hosting):
+        """Settings: Server storage, Delete…. Only what Steam can bring again."""
+        blocked = self.check_blocked(hosting, looked=False)
+        if blocked:
+            return dialog(parent, "Not right now", blocked)
+        if DeleteQuestion(parent, self.jobs.root).exec() == Dialog.DialogCode.Accepted:
+            self.delete_server_files(parent, hosting, self.jobs.root)
+
+    def delete_server_files(self, parent, hosting, root):
+        def work(report):
+            hosting.engine._need_idle()
+            delete_server_files(root, report)
+            return ""
+
+        return self._store("delete", work, parent, hosting)
+
+    def _store(self, kind, work, parent, hosting):
+        """Run ``work(report)`` as a step of hosting, with its progress and Cancel at Server storage."""
+        blocked = self.check_blocked(hosting, looked=kind == "move")
+        if blocked:
+            dialog(parent, "Not right now", blocked)
+            return False
+        jobs = self.jobs
+        self.result, self.failed, self.checking, self.work = "", False, False, kind
+        self.progress = Progress(MOVE if kind == "move" else DELETE)
+        jobs.cancel.clear()
+
+        def run():
+            try:
+                with lock_policy(f"the {kind} of the server files", wait=True, cancel=lambda: check_cancel(jobs.cancel),
+                                 report=lambda words: jobs.updated.emit(Progress(words))):
+                    words = work(jobs.updated.emit)
+            except PrepareCancelled:
+                jobs.stored.emit(False, "The move was cancelled. Everything is where it was.")
+            except PrepareError as error:
+                jobs.stored.emit(False, str(error))
+            except Exception:   # noqa: BLE001 - it always ends, or Connect would stay busy for good
+                log.exception("The server folder couldn't be changed (code P25)")
+                jobs.stored.emit(False, "Connect couldn’t finish that. Check that both drives are connected and have free "
+                                        "space, then try again.")
+            else:
+                jobs.stored.emit(True, words)
+
+        jobs.busy = True
+        if not hosting.submit(run, action=True):
+            jobs.busy = False
+            self.progress, self.work = None, ""
+            dialog(parent, "Not right now", "Connect is busy with a world on this PC. Try again once it’s done.")
+            return False
+        jobs.availability_changed.emit()
+        self.changed.emit()
+        return True
+
+    def _stored(self, done, words):
+        """The move or the deleting ended."""
+        timer = getattr(self, "_progress_timer", None)
+        if timer is not None:
+            timer.stop()
+        self.jobs.busy = False
+        self.progress = self.transfer = None
+        self._space = None   # the free space is another one now
+        self.failed, self.result = not done, words
+        self.jobs.availability_changed.emit()
+        self.scan()
+        self.changed.emit()
+
+    @property
+    def can_cancel(self):
+        """False while what runs can only go on to its end: deleting."""
+        return (self.busy and not self.jobs.cancel.is_set() and self.work != "delete"
+                and not (self.work and self.progress is not None and self.progress.stage == CLEAN))
+
+    def tidy(self, hosting):
+        """After a start: what a move left behind (this PC lost power, or a file was in use) is deleted, unseen. Decided
+        on hosting's worker, where the record of the worlds is read by then; a record that can't be read deletes nothing."""
+        note = getattr(self.jobs, "move_note", None)
+        if note is None or note.read() is None or self.jobs.closed:
+            return
+
+        def clean():
+            if hosting.engine.storage_available and not self.jobs.busy:
+                clean_up(note, lambda place: self.uses(place, hosting))
+
+        if self.jobs.busy or hosting.active() is not False or not hosting.submit(clean):
+            QTimer.singleShot(TIDY_AGAIN_MS, self, lambda: self.tidy(hosting))
+
+    def open_storage(self, parent):
+        """Settings: Server storage, Open folder."""
+        root = self.jobs.root
+        try:
+            there = root.is_dir()
+        except OSError:
+            there = False
+        if there and QDesktopServices.openUrl(QUrl.fromLocalFile(str(root))):
+            return
+        if there:
+            dialog(parent, "Windows couldn’t open the folder", f"You can open it yourself: {root}")
+        elif drive_away(root):
+            dialog(parent, f"{drive_name(root)} isn’t connected", "The server files are on that drive. Connect it, then "
+                   "try again.")
+        else:
+            dialog(parent, "The folder isn’t there yet", "Connect makes it when it downloads the ARK server files.")
+
+    def default_root(self):
+        """The folder Connect uses until the player picks one."""
+        return getattr(self.jobs, "default_root", None)
+
+    def needed_bytes(self, root=None):
+        """Free space the first preparation needs on the chosen drive (or in ``root``): less when server files on this
+        PC are copied (only what Steam changed since is downloaded)."""
+        if installed_here(root or self.jobs.root):
+            return CHECK_FREE   # only what is missing or changed comes down
+        return self.needed_elsewhere()
+
+    def needed_elsewhere(self):
+        """Free space all of the server files need in a folder that has none yet."""
         from ..server_preparation import ROOM_GIB, SERVER_GIB
         return (SERVER_GIB + ROOM_GIB) * GIB if seed_source(self.jobs.inventory) is not None else MIN_FREE
 
-    def drive_choices(self, needed=None):
-        """[(folder for the server files, free bytes, enough room)] for every local drive (0.4.9 laptop)."""
+    def drive_choices(self, needed=None, leave=None):
+        """[(folder for the server files, free bytes, enough room)] for every local drive (0.4.9 laptop). ``leave``:
+        the folder used now, when another drive is looked for: its drive isn't offered."""
         from ..game_discovery import local_drives
         needed = self.needed_bytes() if needed is None else needed
         choices = []
         for drive in local_drives():
+            if leave is not None and Path(leave.anchor) == Path(drive):
+                continue
             try:
                 free = shutil.disk_usage(drive).free
             except OSError:
                 continue
-            choices.append((drive / "Sharever Connect Servers", free, free >= needed))
+            folder, default = drive / SERVERS_FOLDER, self.default_root()
+            if (default is not None and Path(default.anchor) == Path(drive) and managed_marker_matches(default)
+                    and not managed_marker_matches(folder)):
+                folder = default   # Connect's folder on this drive already, under its first name
+            whole = leave is not None and installed_here(folder)   # server files from before are there: only what changed
+            choices.append((folder, free, free >= (min(needed, CHECK_FREE) if whole else needed)))
         return choices
+
+    def pick_folder(self, parent, title, detail, needed, leave=None):
+        """Ask for the folder of the server files: every drive here with its free space (read off the UI thread:
+        a sleeping drive takes seconds), or any folder. None when nothing was chosen. ``leave``: see drive_choices."""
+        choice = Dialog(parent, title, detail, confirm="Choose folder…", header_icon="Folder")
+        chosen = {}
+        looking = label("Looking at this PC’s drives…", "small")
+        choice.body.addWidget(looking)
+
+        def arrived(drives):
+            set_shown(looking, not drives)
+            looking.setText("No drive could be read. Choose a folder instead." if leave is None else
+                            "Connect found no other drive in this PC. You can still choose another folder.")
+            # One red button: the drive with the most room. Without one that has room it stays "Choose folder…".
+            best = max((space for _folder, space, enough in drives if enough), default=None)
+            if best is not None:
+                choice.confirm_button.setProperty("kind", "secondary")
+                repolish(choice.confirm_button)
+            for folder, space, enough in drives:
+                pick = button(f"Use {drive_name(folder)} · {size_text(space)} free" + ("" if enough else
+                                                                                       " (not enough)"),
+                              lambda _=False, folder=folder: (chosen.update(folder=folder), choice.done(2)),
+                              "primary" if enough and space == best else "secondary")
+                if enough and space == best:
+                    best = -1   # two drives with the same room: only the first is red
+                pick.setEnabled(enough)
+                pick.setAutoDefault(False)
+                choice.body.addWidget(pick)
+            if choice.isVisible():
+                choice.fit()
+
+        read_later(choice, "drives", lambda: self.drive_choices(needed, leave), arrived)
+        result = choice.exec()
+        folder = None
+        if result == 2:
+            folder = chosen["folder"]
+        elif result == Dialog.DialogCode.Accepted:
+            selected = QFileDialog.getExistingDirectory(parent, "Choose where server files are stored")
+            folder = servers_folder(selected, self.default_root()) if selected else None
+        note = getattr(self.jobs, "move_note", None)
+        move = note.read() if note is not None and folder is not None else None
+        if move is not None and folder == move.old != self.jobs.root:
+            # The files moved away from there, and a file in use kept the rest: half a folder is no place for a server.
+            dialog(parent, "The old copy is still there", "Connect couldn’t delete everything in that folder yet. "
+                                                          "Restart this PC, then pick it again.")
+            return None
+        return folder
 
     def choose_drive(self, parent, free):
         """The chosen drive hasn't room: say exactly why, with numbers, and offer every drive here (not only
         in Settings). True when a folder with room was chosen."""
         needed = self.needed_bytes()
-        drive = self.jobs.root.anchor.rstrip("\\/") or str(self.jobs.root)
+        drive = drive_name(self.jobs.root)
         log.warning("Server files: %s refused, %.1f GB free, needs %.1f GB (code P01)", drive, free / GIB,
                     needed / GIB)
         seed = seed_source(self.jobs.inventory)
         seed_drive = seed.anchor.rstrip("\\/") if seed is not None else ""
-        found = (f" ARK server files are already on {seed_drive}: pick {seed_drive} to copy them there quickly, or "
-                 "another drive to download them fresh." if seed_drive else "")
-        choice = Dialog(parent, "Choose a drive for the ARK server files",
-                        f"The ARK server needs {need_text(needed, download=0 if seed else None)}. {drive} has "
-                        f"{size_text(free)} free.{found}", confirm="Choose folder…")
-        chosen = {}
-        for folder, space, enough in self.drive_choices(needed):
-            name = folder.anchor.rstrip("\\/")
-            pick = button(f"Use {name} · {size_text(space)} free" + ("" if enough else " (not enough)"),
-                          lambda _=False, folder=folder: (chosen.update(folder=folder), choice.done(2)),
-                          "primary" if enough else "secondary")
-            pick.setEnabled(enough)
-            choice.body.addWidget(pick)
-        result = choice.exec()
-        if result == 2:
-            self.jobs.root = chosen["folder"]
-        elif result == Dialog.DialogCode.Accepted:
-            selected = QFileDialog.getExistingDirectory(parent, "Choose where server files are stored")
-            if not selected:
-                return False
-            self.jobs.root = Path(selected) / "Sharever Connect Servers"
-        else:
+        found = (f" The files are already on {seed_drive}. Pick it to copy them quickly, or another drive to "
+                 "download them again." if seed_drive else "")
+        folder = self.pick_folder(parent, "Choose a drive for the ARK server files",
+                                  f"The ARK server needs {need_text(needed, download=0 if seed else None)}. {drive} has "
+                                  f"{size_text(free)} free.{found}", needed)
+        if folder is None:
             return False
+        self.jobs.root = folder
         log.info("Server files: the player chose %s (code P02)", self.jobs.root.anchor.rstrip("\\/"))
         self.save_settings(parent)
         self.changed.emit()
@@ -472,39 +1004,47 @@ class PreparationModel(QObject):
     def prepare(self, parent):
         if not self.can_prepare:
             return
+        if self.installed:   # everything is here, only a check didn't finish: no 36 GB question, no other drive
+            return self.start_download(check=True)
         free = self.free_bytes()
         if free is not None and free < self.needed_bytes() and not self.choose_drive(parent, free):
             return
-        free = self.free_bytes()
-        space = f"{size_text(free)} free on that drive." if free is not None else "Free space couldn’t be checked."
-        confirm = Dialog(
-            parent, "Download ARK server files?",
-            f"Connect downloads the official ARK: Survival Evolved dedicated server from Steam. "
-            f"It needs {need_text(self.needed_bytes())} and usually takes 10–15 minutes. {space}",
-            confirm="Download",
-        )
-        where = label(f"Folder: {self.jobs.root}", "small", wrap=True)
-        confirm.body.addWidget(where)
+        confirm = DownloadQuestion(parent, self, self.free_bytes())
         sharing = Toggle("Allow Steam Family Sharing")
         sharing.setChecked(self.jobs.allow_steam_family_sharing)
         sharing_text = label("Allow Steam Family Sharing", "row-title")
         sharing_text.setBuddy(sharing)
         confirm.body.addLayout(row(sharing_text, None, sharing))
-        confirm.body.addWidget(label("Windows may ask you to approve Microsoft runtime installers. "
-                                     "Your game and saves stay where they are.", "small", wrap=True))
+        confirm.body.addWidget(label("If Windows asks about Microsoft installers, choose Yes. Your game and saves "
+                                     "stay where they are.", "small", wrap=True))
         if confirm.exec() != Dialog.DialogCode.Accepted or not self.can_prepare:
             return
         if sharing.isChecked() != self.jobs.allow_steam_family_sharing:
             self.set_sharing(sharing.isChecked(), parent)
+        if confirm.folder != self.jobs.root:
+            self.jobs.root = confirm.folder
+            log.info("Server files: the player chose %s (code P02)", drive_name(confirm.folder))
+            self.save_settings(parent)
+            if confirm.there:   # server files are in it already: look at them before anything is started
+                self._start_when_found = confirm.there == "part"
+                return self.scan()
+        self.start_download()
+
+    def start_download(self, check=False):
         self.result = ""
         self.failed = False
+        self.checking, self.work = check, ""
+        self._build_before = server_build(self.jobs.root) if check else None
         self.progress = Progress("Checking storage")
-        self.jobs.start()
+        if check:
+            self.jobs.start(check=True)
+        else:
+            self.jobs.start()
         self.changed.emit()
 
     def cancel(self):
-        if self.jobs.busy:
-            self.progress = Progress("Cancelling after the current step, usually within a few seconds…")
+        if self.jobs.busy and (self.can_cancel or not self.work):
+            self.progress = Progress("Cancelling, usually within a few seconds…")
             self.jobs.cancel.set()
             self.changed.emit()
 
@@ -536,9 +1076,16 @@ class HostingView:
         world = self.world()
         if world is None and self.evidence.world:
             # Studio worlds aren't in the local start list but still have their own name.
-            engine = getattr(self.jobs, "engine", None)
-            world = engine.worlds.get(self.evidence.world) if engine is not None else None
+            engine, named = getattr(self.jobs, "engine", None), getattr(self.jobs, "world_named", None)
+            world = named(self.evidence.world) if callable(named) else (
+                engine.worlds.get(self.evidence.world) if engine is not None else None)
         return world.title if world else ("Local world" if self.evidence.world else "")
+
+    def world_map(self):
+        """The map id to show for the world here: sharever.app's for one of its worlds."""
+        maps = getattr(self.jobs, "site_maps", None)
+        said = maps.get(self.evidence.world) if isinstance(maps, dict) and self.evidence.world else None
+        return said or self.evidence.map
 
     def status(self):
         """(word, tone, step index or None)."""
@@ -555,23 +1102,36 @@ class HostingView:
             return "Saving", "warning", 3
         if phase is Phase.STOPPING:
             return "Stopping", "warning", 4
-        if phase in (Phase.ATTENTION, Phase.CRASHED):
+        if phase is Phase.ATTENTION and self.running and getattr(self.jobs, "web_kind", None) == "world.start":
+            return "Starting", "warning", 1   # the start is still under way: Home, the menu and the page say the same
+        if phase in (Phase.ATTENTION, Phase.CRASHED) and not self.cancelled():
             return "Needs attention", "error", None
         return "Stopped", "neutral", None
+
+    def cancelled(self):
+        """True when nothing runs because the player cancelled the start: no problem, unless the start ended for
+        another reason too (hosting.start_failure)."""
+        from .start_steps import cancelled_words
+        failure = getattr(self.jobs, "start_failure", None)
+        return bool(not self.running and cancelled_words(self.evidence.message) and (
+            not isinstance(failure, dict) or cancelled_words(failure.get("reason"))))
 
     def can_control(self):
         return self.running and self.evidence.phase in (Phase.READY, Phase.PLAYING, Phase.ATTENTION)
 
-    def sentence(self, now=None):
+    def sentence(self, now=None, beside_state=False):
         """The world running here in one line: "Running on this PC · 3 players · saved 2 min ago" ("" when
-        nothing runs here). Players and the last save only when Connect knows them."""
+        nothing runs here). Players and the last save only when Connect knows them. ``beside_state``: the state
+        stands beside it already ("Running"), so it starts with where: "This PC · 3 players · saved 2 min ago"."""
         if not self.running:
             return ""
         word, _, _ = self.status()
-        parts = [{"Hosting": "Running on this PC"}.get(word, f"{word} on this PC")]
+        parts = ["This PC" if beside_state else {"Hosting": "Running on this PC"}.get(word, f"{word} on this PC")]
         count = self.evidence.players
-        if word == "Hosting" and count is not None:
+        if (word == "Hosting" or beside_state and word == "Saving") and count is not None:
             parts.append("nobody playing" if count == 0 else f"{count} player" + ("" if count == 1 else "s"))
+        if beside_state and word == "Saving":
+            return " · ".join([*parts, "saving now"])
         saved = getattr(self.evidence, "saved_at", None)
         if isinstance(saved, (int, float)) and saved > 0:
             parts.append(f"saved {ago(saved, now).lower()}")
@@ -598,7 +1158,11 @@ class HostingView:
         if word == "Stopping":
             return "Saving and shutting the server down safely, usually within a minute."
         if word == "Preparing":
-            return "Downloading and checking the server files. The first download usually takes 10–15 minutes."
+            return {"Moving": "Moving the server files to another drive.",
+                    "Deleting": "Deleting the ARK server files. Your worlds and saves stay.",
+                    "Checking": "Checking the ARK server files."}.get(
+                        self.preparation.doing(), "Downloading and checking the server files. The first download usually "
+                                                  "takes 10–15 minutes.")
         return ""
 
     def cpu_text(self):
@@ -625,6 +1189,7 @@ class CrewWorld:
     running: bool = False
     map: str = ""
     ports: tuple | None = None    # the host's (game, query) ports; the join needs them
+    running_name: str = ""        # what ARK lists it under now ("" from an older sharever.app): a rename counts later
 
     def target(self):
         """The remote JoinTarget for HostingJobs.request_join_friend(), or None while it can't be built."""
@@ -632,7 +1197,8 @@ class CrewWorld:
             return None
         try:
             game, query = self.ports[0], self.ports[-1]
-            return JoinTarget(self.world_id, self.name, self.map or "Unknown", game, query, remote=True)
+            return JoinTarget(self.world_id, self.name, self.map or "Unknown", game, query, remote=True,
+                              running_name=self.running_name)
         except (TypeError, ValueError, IndexError):
             return None
 
@@ -659,7 +1225,8 @@ def _crew_world(item):
         if item.get("canJoin") is False:   # 2.10: sharever.app says this player can't join it
             ports = None
         return CrewWorld(world, name[:60], str(host)[:40], item.get("running") is True,
-                         str(item.get("map") or item.get("mapId") or ""), ports)
+                         str(item.get("map") or item.get("mapId") or ""), ports,
+                         str(item.get("runningName") or "")[:80])
     return None
 
 
@@ -807,7 +1374,8 @@ class HandoffModel:
             key = uuid.UUID(str(world_id)).hex
         except ValueError:
             return ""
-        for world in getattr(self.hosting, "worlds", None) or ():
+        for world in (*(getattr(self.hosting, "worlds", None) or ()),
+                      *(getattr(self.hosting, "web_worlds", None) or ())):
             if getattr(world, "key", None) == key:
                 return world.title
         for item in getattr(self.hosting, "crew_worlds", None) or ():
@@ -983,9 +1551,9 @@ def replica_text(sent, count, now=None):
 
 
 # Appear offline --------------------------------------------------------------------------------
-OFFLINE_HOST = "You appear offline. Go online to host."
-OFFLINE_JOIN = "You appear offline. Go online to join your friends’ worlds."
-OFFLINE_LIVE = "You appear offline, so friends can’t find this world. Go online so they can join."
+OFFLINE_HOST = "You’re offline. Go online to host."
+OFFLINE_JOIN = "You’re offline. Go online to join your friends’ worlds."
+OFFLINE_LIVE = "You’re offline, so friends can’t find this world. Go online so they can join."
 
 
 def appearing_offline(ctx):
@@ -995,7 +1563,8 @@ def appearing_offline(ctx):
                 and getattr(getattr(social, "session", None), "appear_offline", None) is True)
 
 
-LIVE_WAITING = "Friends can join as soon as sharever.app sees the world running, usually within a moment."
+FRIENDS_CAN_JOIN = "Friends can join."
+LIVE_WAITING = "Friends can join as soon as Sharever sees the world running, usually within a moment."
 
 
 def live_line(ctx):
@@ -1008,4 +1577,4 @@ def live_line(ctx):
         if getattr(world, "role", None) == "host" and getattr(world, "backend_error", None) in ("not_running",
                                                                                                "forbidden"):
             return LIVE_WAITING
-    return "Friends can join."
+    return FRIENDS_CAN_JOIN

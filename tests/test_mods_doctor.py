@@ -47,9 +47,12 @@ class AiFakeServer(FakeModsServer):
                                       "detail": "Three separate reports describe the same thing.",
                                       "fix": {"kind": "disable", "modIds": ["1609138312"]}, "sources": [WIKI]})
         if "731604991" in ids and "839162288" in ids and ids.index("731604991") < ids.index("839162288"):
+            order = [mod_id for mod_id in ids if mod_id != "839162288"]
+            order.insert(order.index("731604991"), "839162288")
             reply["findings"].append({"label": "documented_conflict", "origin": "rules",
                                       "modIds": ["839162288", "731604991"], "title": "Primal Fear should load first",
-                                      "detail": "", "fix": {"kind": "reorder", "modIds": ["839162288", "731604991"]},
+                                      "detail": "", "fix": {"kind": "reorder", "modIds": order,
+                                                            "order": order},
                                       "sources": []})
         reply["label"] = min((item["label"] for item in reply["findings"]), key=mods_api.LABELS.index,
                              default="no_known_issues")
@@ -105,7 +108,7 @@ class RulesFirstTests(DoctorTestCase):
         self.assertEqual(card.chip.property("tone"), "error")
         self.assertEqual(card.fix.text(), "Add what is missing…")
         words = [panel.chips.itemAt(i).widget().words for i in range(panel.chips.count())]
-        self.assertEqual(words, ["Verified issue  1", "No known issues  1"])
+        self.assertEqual(words, ["Verified issue  1", "No known issues  1 of 2 mods"])
 
     def test_clean_and_unknown_mods_are_grouped(self):
         panel = self.doctor(mods=(S_PLUS, SPY))
@@ -120,6 +123,28 @@ class RulesFirstTests(DoctorTestCase):
         self.assertFalse(panel.ai_button.isEnabled())
 
 
+class SmallScreenTests(DoctorTestCase):
+    def test_many_findings_have_one_scroll_bar(self):
+        from PySide6.QtCore import QRect
+        from sharever_connect.components import Dialog
+        mods = tuple(ModEntry(str(9_000_000 + n), f"Mod number {n}") for n in range(8))   # none is on Steam
+        subject = SimpleNamespace(name="Trio", mods=mods, map_id=None, where="list", can_edit=True, blocked="")
+        self.size = (1920, 1032)
+        place = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, *self.size), devicePixelRatio=lambda: 1.0)
+        self.enterContext(mock.patch.object(Dialog, "screen", lambda dialog: place, create=True))
+        dialog = mods_doctor.DoctorDialog(None, subject, self.api)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.hide)
+        dialog.show()
+        self.assertGreaterEqual(len(dialog.panel.cards), 8)
+        for self.size in ((1920, 1032), (1092, 566), (1920, 1032), (960, 516)):
+            for _ in range(4):
+                APP.processEvents()
+            dialog.fit()
+            self.assertIsNone(dialog.scroller, f"{self.size}: the dialog scrolls and the panel in it too")
+            self.assertLessEqual(dialog.height(), self.size[1])
+
+
 class AiOnPressTests(DoctorTestCase):
     def test_check_with_ai_runs_once_per_press_and_shows_what_is_left(self):
         panel = self.doctor()
@@ -127,7 +152,7 @@ class AiOnPressTests(DoctorTestCase):
         calls = self.doctor_calls()
         self.assertEqual([call["ai"] for call in calls], [False, True])
         self.assertIs(calls[1]["deep"], False)
-        self.assertEqual(panel.left.text(), "19 AI checks left today")
+        self.assertIn("19 AI checks left today", panel.cost.text())
         self.assertIn("AI checked", panel.meta.text())
         ai_cards = [c for c in panel.cards if isinstance(c, mods_doctor.FindingCard) and c.finding.origin == "ai"]
         self.assertEqual(len(ai_cards), 1)
@@ -142,7 +167,7 @@ class AiOnPressTests(DoctorTestCase):
         panel.ai_button.click()
         self.assertFalse(panel.ai_button.isEnabled())
         self.assertIn("No AI checks left today", panel.notice.text())
-        self.assertIn("No AI checks left today", panel.left.text())
+        self.assertIn("No AI checks left today", panel.cost.text())
         count = len(self.doctor_calls())
         panel.check_ai()
         self.assertEqual(len(self.doctor_calls()), count, "nothing more is asked once none are left")
@@ -151,7 +176,7 @@ class AiOnPressTests(DoctorTestCase):
         panel = self.doctor()
         self.server.fail["mods/doctor"] = (429, {"error": "daily_limit", "retryAfterSec": 7200, "limit": 5})
         panel.ai_button.click()
-        self.assertEqual(panel.left.text(), "No AI checks left today · more in about 2 h")
+        self.assertIn("No AI checks left today · more in about 2 h", panel.cost.text())
 
     def test_deep_check_asks_first_and_runs_only_when_confirmed(self):
         panel = self.doctor()
@@ -188,7 +213,7 @@ class AiOnPressTests(DoctorTestCase):
         self.assertEqual(self.doctor_calls()[-1]["deep"], True)
         self.assertEqual(panel.cost.text(), "Rules checks are free · AI is paused until 1 January. "
                                             "Everything else works.")
-        self.assertEqual(panel.left.text(), "AI is paused until 1 January. Everything else works.")
+        self.assertIn("AI is paused until 1 January. Everything else works.", panel.cost.text())
 
     def test_an_ai_finding_without_a_quote_shows_as_a_possible_issue(self):
         reply = self.server.do_mods_doctor
@@ -214,6 +239,26 @@ class AiOnPressTests(DoctorTestCase):
         self.assertIs(link.parentWidget(), quote.parentWidget(), "each quote sits with its own source")
         layout = link.parentWidget().layout()
         self.assertLess(layout.indexOf(link), layout.indexOf(quote))
+
+    def test_a_long_source_wraps_and_a_press_on_any_line_of_it_opens_it(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from sharever_connect.mods_api import Source
+        sources = mods_doctor.Sources([Source("Which mods load above Primal Fear & why " * 5, WIKI["url"], 3, "")])
+        self.addCleanup(sources.deleteLater)
+        link, = sources.links
+        self.assertLess(sources.minimumSizeHint().width(), 320, "it never makes its page wider than the window")
+        sources.resize(320, sources.heightForWidth(320))
+        sources.show()
+        APP.processEvents()
+        self.assertGreater(link.height(), 3 * link.words.fontMetrics().height())
+        self.assertLessEqual(link.geometry().right(), sources.width())
+        with mock.patch.object(mods_doctor, "open_source") as opened:
+            for at in (link.words.geometry().topLeft() + QPoint(4, 4), QPoint(60, link.height() - 8), QPoint(6, 8)):
+                QTest.mouseClick(link, Qt.MouseButton.LeftButton, pos=at)
+                self.assertIs(link.childAt(at), None, "the words let the press through")
+        self.assertEqual([call.args for call in opened.call_args_list], [(WIKI["url"],)] * 3)
+        sources.hide()
 
     def test_sources_show_each_address_once_with_even_gaps(self):
         from sharever_connect import mods_api
@@ -245,7 +290,7 @@ class AiOnPressTests(DoctorTestCase):
         self.server.used["doctor"] = 18
         panel = self.doctor()
         self.assertIs(self.allowance.limits_live, True)
-        self.assertEqual(panel.left.text(), "2 of 20 AI checks left today")   # before any AI use, and free
+        self.assertIn("2 of 20 AI checks left today", panel.cost.text())   # before any AI use, and free
         self.assertEqual([path for path, _ in self.server.calls if path.startswith("mods/")],
                          ["mods/limits", "mods/doctor"])
         self.assertIs(self.doctor_calls()[0]["ai"], False)
@@ -262,8 +307,8 @@ class AiOnPressTests(DoctorTestCase):
         dialog.paste.setPlainText("[21:40:12] Mod 1999447172: file missing C:\\Users\\Bence\\x.mod\n"
                                   "[21:40:13] Bence joined this ARK!\n[21:40:14] Shutting down")
         self.assertNotIn("Bence", dialog.preview.toPlainText())
-        self.assertIn("line about players left out", dialog.size.text())
-        self.assertIn("of 8 KB", dialog.size.text())
+        self.assertIn("line about players left out", dialog.size_label.text())
+        self.assertIn("of 8 KB", dialog.size_label.text())
         with mock.patch.object(mods_doctor.LogDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
                 mock.patch.object(mods_doctor, "LogDialog", side_effect=lambda parent, text: dialog):
             panel.add_log()
@@ -423,13 +468,12 @@ class FixTests(DoctorTestCase):
             (mods_api.ModFacts(mod_id, title, True, True, False, None, ()),), None)
         panel.answered(tuple(panel.mods), False, False, result, None)
 
-    def test_download_again_only_explains_and_changes_nothing(self):
+    def test_download_again_only_says_how_and_changes_nothing(self):
         panel = self.doctor(mods=(ModEntry("55555", "Damaged mod"),))
         self.damaged(panel)
         card, = [c for c in panel.cards if isinstance(c, mods_doctor.FindingCard)]
-        self.assertEqual(card.fix.text(), "Download again…")
-        with self.accept():
-            card.fix.click()
+        self.assertIsNone(card.fix, "Connect can't do it, so it has no button")
+        self.assertEqual(card.note.text(), mods_ai.GET_AGAIN)
         self.assertNotIn("modlists/save", [path for path, _ in self.server.calls[1:]])
 
     def test_a_mod_not_on_steam_is_never_downloaded_again_only_removed(self):
@@ -446,63 +490,22 @@ class FixTests(DoctorTestCase):
         save = [body for path, body in self.server.calls if path == "modlists/save"][-1]
         self.assertEqual([m["id"] for m in save["mods"]], [S_PLUS.id])
 
-    def test_download_again_on_a_known_world_offers_its_get_mods_ready(self):
-        from PySide6.QtCore import QObject, Signal
-
-        from sharever_connect import mod_sync
-        from sharever_connect.views import mods_ready
+    def test_download_again_on_a_known_world_has_no_button_either(self):
         from sharever_connect.views.mod_picker import ModPicker
-
-        class Model(QObject):
-            changed = Signal()
-
-        class Sync:
-            def __init__(self):
-                self.asked, self.got = [], []
-                self.ready = mod_sync.Readiness(mod_sync.MISSING_CARD, todo=(
-                    SimpleNamespace(id="55555", title="Gone mod", action="download", size=2 * 1024 ** 2),), total=1)
-
-            def readiness(self, world_id, world=None):
-                self.asked.append(world_id)
-                return self.ready
-
-            def room(self, world_id):
-                return None
-
-            def get_ready(self, world_id, keep=True):
-                self.got.append(world_id)
-
-        sync, model = Sync(), Model()
-        model.sync = sync
-        ctx = SimpleNamespace(client_mods=model, hosting=SimpleNamespace(ark_client_open=False))
         picker = ModPicker(search=False)
+        self.addCleanup(picker.deleteLater)
         picker.set_mods((("55555", "Gone mod", True),))
-        tab = SimpleNamespace(picker=picker, can_edit=False, world_id="w1",
+        tab = SimpleNamespace(picker=picker, can_edit=True, world_id="w1",
                               source=("web", {"worldId": "w1", "name": "Ragnarok Trio"}))
+        ctx = SimpleNamespace(client_mods=SimpleNamespace(sync=object()), hosting=None)
         panel = mods_doctor.DoctorPanel(mods_doctor.WorldTabSubject(tab, ctx), self.api,
                                         lambda t, b="": self.toasts.append((t, b)), allowance=self.allowance)
         self.addCleanup(panel.deleteLater)
-        self.damaged(panel, title="Gone mod")   # Steam still has it: its files are fetched again
+        self.damaged(panel, title="Gone mod")   # Steam still has it: only Steam can get its files again
         card, = [c for c in panel.cards if isinstance(c, mods_doctor.FindingCard)]
-        self.assertEqual(card.fix.text(), "Download again…")
-        shown = []
-        with mock.patch.object(mods_doctor.FixDialog, "exec", lambda dialog: shown.append(dialog)):
-            card.fix.click()
-        dialog, = shown
-        line = dialog.ready
-        self.assertIsInstance(line, mods_ready.ReadyLine)
-        self.assertEqual(sync.asked[-1], "w1")
-        get = line.buttons[mods_ready.GET_READY]
-        self.assertTrue(get.isVisibleTo(line))
-        self.assertEqual(get.text(), "Get mods ready")
-        self.assertEqual(sync.got, [], "nothing downloads before the press")
-        get.click()
-        self.assertEqual(sync.got, ["w1"])
+        self.assertIsNone(card.fix)
+        self.assertEqual(card.note.text(), mods_ai.GET_AGAIN)
         self.assertEqual([m[0] for m in picker.value()], ["55555"], "the world's list is not changed")
-        model.changed.emit()   # the line follows the download like the world card's
-        sync.ready = None
-        self.assertIsNone(mods_doctor.WorldTabSubject(tab, ctx).ready_line(), "a world Smart Mod Sync doesn't know")
-        self.assertIsNone(mods_doctor.WorldTabSubject(tab).ready_line())
 
     def test_a_worlds_fix_becomes_an_unsaved_change_in_its_mods_tab(self):
         from sharever_connect.views.mod_picker import ModPicker
@@ -628,7 +631,7 @@ class WordsTests(unittest.TestCase):
     def test_no_page_words_use_we_or_i(self):
         import re
         texts = [mods_doctor.TITLE, mods_doctor.AI_NOTE, mods_doctor.FREE, mods_doctor.NOT_LIVE, mods_doctor.NO_MODS,
-                 mods_doctor.CLEAN_LINE, mods_doctor.UNKNOWN_LINE, mods_doctor.RULES_ORIGIN, mods_doctor.AI_ORIGIN,
+                 mods_doctor.CLEAN_LINE, mods_doctor.UNKNOWN_LINE,
                  mods_doctor.LOG_SENT, mods_doctor.DEEP_DOES, *mods_doctor.ERRORS.values()]
         for text in texts:
             self.assertIsNone(re.search(r"\b(we|our|us|I|me)\b", text), text)
@@ -650,7 +653,8 @@ class Screenshots(DoctorTestCase):
         for _ in range(5):
             APP.processEvents()
         panel.grab().save(os.path.join(folder, "doctor.png"))
-        plan = mods_ai.plan(mods_api.Fix("reorder", ("839162288", "731604991")), (S_PLUS, PRIMAL, STORAGE))
+        plan = mods_ai.plan(mods_api.Fix("reorder", ("839162288", "731604991"), (), (PRIMAL.id, S_PLUS.id, STORAGE.id)),
+                            (S_PLUS, PRIMAL, STORAGE))
         dialog = mods_doctor.FixDialog(None, plan, mods_ai.names((S_PLUS, PRIMAL, STORAGE)))
         dialog.show()
         APP.processEvents()

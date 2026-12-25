@@ -42,8 +42,7 @@ class Work:
         return {"contract": 2, "commandId": self.claim.command_id, "claimToken": self.claim.token}
 
 
-NEEDS_REVIEW = ("Connect couldn’t confirm how the website’s last command ended. Check your world here; "
-                "sharever.app catches up on its own.")
+NEEDS_REVIEW = ("Connect couldn’t confirm how the last request ended. Check your world here.")
 
 
 class CommandWorker:
@@ -91,6 +90,12 @@ class CommandWorker:
         self.pending = data["pendingCommands"]
         self.uncertain = data["uncertainCommands"]
         self.tick()
+
+    def fetch_now(self):
+        """sharever.app has work for this PC (live.py): ask for it now, not with the next heartbeat."""
+        if not self.closed and self.identity is not None:
+            self.pending = max(1, self.pending)
+            self.tick()
 
     def _deadline(self, date, reply):
         tick, server = self.clock
@@ -140,8 +145,7 @@ class CommandWorker:
         if work and not work.begun and (current != work.device or self.now() >= work.deadline
                                         or self.journal.blocker(work.device, work.claim.scope)):
             work.lease.cancel()
-            self.complete(work, Outcome("rejected", "The request timed out before Connect could run it. Try again "
-                                                    "on sharever.app."))
+            self.complete(work, Outcome("rejected", "The request timed out. Try again."))
         elif work and work.begun:
             if self.journal.blocker(work.device, work.claim.scope):
                 work.lease.cancel()  # the world moved to a newer host or revision: stop here
@@ -197,16 +201,14 @@ class CommandWorker:
         try:
             payload = parse_payload(claim)
         except CatalogVersionMismatch:
-            invalid = ("This world uses settings this version of Connect doesn’t know yet. Update Connect in "
-                       "Settings, then try again.")
+            invalid = ("This world has settings this version of Connect doesn’t know. Update Connect, then try "
+                       "again.")
         except SettingsRefused as refused:
             invalid = str(refused)   # the world's own lines, named plainly so its owner can fix them
         except (PrepareError, ValueError, TypeError, RecursionError):
-            invalid = ("Connect didn’t understand that request from sharever.app. Update Connect in Settings, then "
-                       "try again.")
+            invalid = ("This version of Connect doesn’t know that request. Update Connect, then try again.")
         if deadline <= self.now():
-            invalid = ("The request from sharever.app timed out before Connect could run it. Try again on "
-                       "sharever.app.")
+            invalid = ("The request timed out. Try again.")
         blocker = self.journal.receive(self.identity, claim, valid=invalid is None)
         if blocker == "seen":
             return
@@ -226,11 +228,12 @@ class CommandWorker:
         if reply.error:
             if work.begun:
                 # Keep the work going and its result for Sharever; ask again later.
+                if reply.error == "conflict":
+                    work.lease.changed = True   # the world changed since (or its start was ended): said at the end
                 work.next_lease = self.now() + PROGRESS_AT_LEAST
                 return
             work.lease.cancel()
-            self.complete(work, Outcome("rejected", "Sharever didn’t let this PC run that request. Nothing was "
-                                                    "changed here."))
+            self.complete(work, Outcome("rejected", "This PC isn’t allowed to do that. Nothing was changed."))
             return
         try:
             expiry = timestamp(reply.body["expiresAt"])
@@ -241,7 +244,7 @@ class CommandWorker:
             work.lease.cancel()
             if not work.begun:
                 self.complete(work, Outcome("rejected", "Sharever sent an answer Connect couldn’t read. Nothing was "
-                                                        "changed here. Try again."))
+                                                        "changed. Try again."))
             return
         if work.lease.is_set() or self.device.command_identity != work.device:
             return
@@ -252,11 +255,10 @@ class CommandWorker:
         if work.lease.is_set() or work.begun:
             return
         if self.journal.blocker(work.device, work.claim.scope):
-            self.complete(work, Outcome("rejected", "This world moved to a newer host or newer settings."))
+            self.complete(work, Outcome("rejected", "This world has a newer host or newer settings now."))
             return
         if not self.journal.begun(work.device, work.claim.command_id, time.time()):
-            raise sqlite3.DatabaseError("Connect couldn’t record the request before running it. Nothing was "
-                                        "changed. Try again.")
+            raise sqlite3.DatabaseError("Connect couldn’t write to this PC’s drive. Nothing was changed. Try again.")
         work.begun = True
         if not self.dispatch(work):
             self.complete(work, Outcome("rejected", "Connect is busy with another server task. Try again in a "
@@ -272,8 +274,8 @@ class CommandWorker:
                 self.journal.incomplete(work.device, work.claim.command_id)
                 self.warning(NEEDS_REVIEW)
             elif not self.journal.finish(work.device, work.claim.command_id, result.state, result.detail, time.time()):
-                raise sqlite3.DatabaseError("Connect couldn’t record how the request ended. Check the world’s "
-                                            "status on sharever.app.")
+                raise sqlite3.DatabaseError("Connect couldn’t note how that ended. Check the world’s status on its "
+                                            "page.")
             if result.report is not None and work.device == self.identity:
                 world = work.claim.scope.world_id
                 # A players list (v2.3) and a world report are kept apart.

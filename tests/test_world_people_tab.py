@@ -1,5 +1,5 @@
 """A world's People tab (build13 feedback): who can join, roles, removing someone after a question, and
-inviting friends; owners and admins only."""
+inviting friends; only the creator changes anything (sharever.app refuses it to everyone else)."""
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -57,23 +57,30 @@ class WorldPeopleTabTests(unittest.TestCase):
 
     def test_owner_changes_roles_and_removes_after_a_question(self):
         tab = self.tab()
-        found = self.buttons(tab)
-        self.assertNotIn("Remove Ábel", found, "nobody removes the owner")
-        found["Make Csaba admin"].click()
+        self.assertNotIn("u-1", tab.row_menus, "nobody removes the owner")
+        self.assertNotIn("u-1", tab.manager_toggles)
+        tab.manager_toggles["u-3"].click()
         self.assertEqual(self.social.calls[-2], ("worlds/member-role",
                                                  {"worldId": WORLD, "userId": "u-3", "role": "admin"}))
         with mock.patch.object(world_people, "confirm", return_value=False):
-            self.buttons(tab)["Remove Bea"].click()
+            self.remove(tab, "u-2")
         self.assertNotIn("worlds/member-remove", [path for path, _ in self.social.calls], "said no: nothing sent")
         with mock.patch.object(world_people, "confirm", return_value=True):
-            self.buttons(tab)["Remove Bea"].click()
+            self.remove(tab, "u-2")
         self.assertIn(("worlds/member-remove", {"worldId": WORLD, "userId": "u-2"}), self.social.calls)
 
-    def test_admin_removes_players_only_and_changes_no_role(self):
-        found = self.buttons(self.tab(role="admin"))
-        self.assertIn("Remove Csaba", found)
-        self.assertNotIn("Remove Bea", found)
-        self.assertFalse([name for name in found if name.startswith("Make ")])
+    def invite(self, tab, name):
+        next(action for action in tab.invite_menu.actions() if action.text() == name).trigger()
+
+    def remove(self, tab, user_id):
+        next(action for action in tab.row_menus[user_id].actions() if action.text() == "Remove…").trigger()
+
+    def test_a_manager_changes_nothing_here(self):
+        """sharever.app takes an invite, a removal and a role from the world's creator only."""
+        tab = self.tab(role="admin")
+        self.assertFalse(tab.row_menus or tab.manager_toggles or tab.toggles)
+        self.assertEqual(tab.status.text(), READ_ONLY)
+        self.assertIsNone(tab.inviting)
 
     def test_loading_that_cannot_be_sent_offers_to_try_again(self):
         social = PeopleSocial((OWNER,))
@@ -87,13 +94,12 @@ class WorldPeopleTabTests(unittest.TestCase):
         tab = self.tab()
         held = []
         self.social.invite = lambda world_id, users, callback: held.append(callback) or True
-        invite = self.buttons(tab)["Invite Dóra"]
-        invite.click()
-        invite.click()
+        self.invite(tab, "Dóra")
+        self.invite(tab, "Dóra")
         self.assertEqual(len(held), 1, "one invite while the first is on its way")
         held[0](1, None)
         self.social.invite = lambda *_a: False
-        self.buttons(tab)["Invite Dóra"].click()
+        self.invite(tab, "Dóra")
         self.assertEqual(self.toasts[-1][0], "Dóra wasn’t invited")
 
     def test_a_reply_after_the_page_was_rebuilt_is_left_alone(self):
@@ -106,20 +112,21 @@ class WorldPeopleTabTests(unittest.TestCase):
 
     def test_invite_a_friend_not_in_the_world(self):
         tab = self.tab()
-        self.buttons(tab)["Invite Dóra"].click()
+        self.invite(tab, "Dóra")
         self.assertEqual(self.social.invited, [(WORLD, ("u-4",))])
         self.assertEqual(self.toasts[-1][0], "Dóra was invited")
 
     def test_all_friends_in_already(self):
         tab = self.tab(friends=(PLAYER,))
-        texts = [w.text() for w in tab.invite_frame.findChildren(type(tab.status))]
-        self.assertIn(ALL_IN, texts)
+        self.assertEqual([action.text() for action in tab.invite_menu.actions()], [ALL_IN])
+        self.assertFalse(tab.invite_menu.actions()[0].isEnabled())
 
     def test_a_player_sees_the_list_only(self):
         tab = self.tab(role="player")
         self.assertEqual(tab.status.text(), READ_ONLY)
-        self.assertFalse(tab.invite_frame.isVisibleTo(tab))
-        self.assertFalse([n for n in self.buttons(tab) if n.startswith(("Remove", "Make", "Invite"))])
+        self.assertIsNone(tab.inviting)
+        self.assertFalse([n for n in self.buttons(tab) if n.startswith(("Remove", "Invite"))])
+        self.assertFalse(tab.row_menus or tab.manager_toggles)
 
 
 if __name__ == "__main__":

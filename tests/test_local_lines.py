@@ -1,7 +1,7 @@
 """Lines that live only on this PC (22 Dec, the owner: "One thing needs a look … but what exactly, and how do I fix
-it?"). The Save copies row says how many lines, in which file, what kind and what a friend's host does without
-them; Keep with the world sends them to the world's INI override fields at its revision (a fake server only);
-Leave on this PC stops warning about exactly these lines. And All checks' two columns keep each row's title and
+it?"). The World settings row says how many settings of which mod or kind are only in the save, as a tip and not as a
+fault; Keep with the world sends them to the world's INI override fields at its revision (a fake server only);
+Leave them as they are ends the tip for exactly these lines. And All checks' two columns keep each row's title and
 detail together. Nothing here touches a real install, INI or sharever.app."""
 import os
 import shutil
@@ -62,11 +62,9 @@ class WordsTests(TempInstall):
         report = travel.local_lines(self.root)
         self.assertEqual(report.count, 16)
         self.assertEqual(report.files, ("GameUserSettings.ini",))
-        self.assertEqual(travel.local_lines_words(report).splitlines(), [
-            "16 lines in GameUserSettings.ini live only on this PC",
-            "16 × loot tables (ConfigOverrideSupplyCrateItems): 9 supply crates, 6 creature drops, 1 fishing",
-            "If a friend hosts this world, these lines aren’t there, so crates use normal loot."])
-        self.assertEqual(travel.local_only_words(self.root)[1], "warning")
+        self.assertEqual(travel.local_lines_words(report, "Test3"),
+                         "16 settings for loot tables are only in the save of Test3. A friend with an older Connect hosts "
+                         "without them.")
 
     def test_whole_lines_never_the_cut_cross_check(self):
         long = crate_line("SupplyCrate_Cave_C", pad=1500)
@@ -76,37 +74,38 @@ class WordsTests(TempInstall):
         self.assertEqual(f"{report.entries[0][2]}={report.entries[0][3]}", long)
         self.assertLessEqual(len(travel.local_only(self.root, WORLD_ID)[0]), 1000, "the cross-check stays cut")
 
-    def test_groups_by_key_with_friendly_names_and_by_section_for_a_mod(self):
+    def test_groups_by_kind_with_plain_names_and_by_mod(self):
         entries = [(1, "/script/shootergame.shootergamemode", "ConfigOverrideItemMaxQuantity",
                     '(ItemClassString="PrimalItemResource_Stone_C",Quantity=(MaxItemQuantity=1000))')] * 3 + [
             (1, "/script/shootergame.shootergamemode", "HarvestResourceItemAmountClassMultipliers",
              '(ClassName="PrimalItemResource_Wood_C",Multiplier=2.0)'),
             (0, "AwesomeTeleporters", "TeleportCooldown", "30"),
             (1, "/script/shootergame.shootergamemode", "ConfigOverrideSomethingNew", '(ClassName="X")')]
-        groups = travel.local_groups(entries)
-        self.assertEqual(groups[0], (3, "3 × stack sizes (ConfigOverrideItemMaxQuantity)",
-                                     "items stack to the normal amounts"))
-        self.assertIn((1, "1 × resource multipliers (HarvestResourceItemAmountClassMultipliers)",
-                       "resources gather at the normal rates"), groups)
-        self.assertIn((1, "1 × AwesomeTeleporters mod settings", "the mod uses its own defaults"), groups)
-        self.assertIn((1, "1 × ConfigOverrideSomethingNew", travel.GENERIC), groups)
+        self.assertEqual(travel.local_groups(entries), [
+            (3, "stack sizes"), (1, "resource multipliers"), (1, "AwesomeTeleporters"),
+            (1, "ConfigOverrideSomethingNew")])
         report = travel.LocalLines("w", tuple(entries), travel.fingerprint(entries))
-        words = travel.local_lines_words(report).splitlines()
-        self.assertEqual(words[0], "6 lines in GameUserSettings.ini and Game.ini live only on this PC")
-        self.assertEqual(words[4], "and 1 more kind")
-        self.assertEqual(words[-1], "If a friend hosts this world, these lines aren’t there, so these settings aren’t "
-                                    "used.")
+        self.assertEqual(travel.local_lines_words(report, "Test3"),
+                         "6 settings for stack sizes, resource multipliers, AwesomeTeleporters and 1 more are only in the "
+                         "save of Test3. A friend with an older Connect hosts without them.")
         one = travel.LocalLines("w", tuple(entries[3:4]), "x" * 64)
-        self.assertEqual(travel.local_lines_words(one).splitlines()[0], "1 line in Game.ini lives only on this PC")
-        self.assertTrue(travel.local_lines_words(one).endswith(
-            "this line isn’t there, so resources gather at the normal rates."))
+        self.assertEqual(travel.local_lines_words(one, "Test3"),
+                         "1 setting for resource multipliers is only in the save of Test3. A friend with an older Connect "
+                         "hosts without it.")
 
-    def test_crate_kinds(self):
-        self.assertEqual(travel.crate_kinds(['(SupplyCrateClassString="SupplyCrate_Level03_C")',
-                                             '(SupplyCrateClassString="BeaverDam_C")',
-                                             '(SupplyCrateClassString="Mystery_C")']),
-                         "1 supply crate, 1 beaver dam, 1 other")
-
+    def test_a_mods_own_section_is_named_by_the_mod_never_by_its_path(self):
+        """25 Dec, the owner's PC: "16 × /Game/Mods/Primal_Fear/TestGameMode_Primal_Fear.TestGameMode_Primal_Fear_C mod
+        settings", broken in the middle of a word."""
+        path = "/Game/Mods/Primal_Fear/TestGameMode_Primal_Fear.TestGameMode_Primal_Fear_C"
+        report = travel.LocalLines("w", ((0, path, "Anything", "1"),) * 16, "x" * 64)
+        self.assertEqual(travel.local_lines_words(report, "Test3"),
+                         "16 settings for Primal Fear are only in the save of Test3. A friend with an older Connect hosts "
+                         "without them.")
+        for section, name in ((path.casefold(), "primal fear"), ("/Game/Mods/1234567/Thing.Thing_C", "a mod"),
+                              ("/Game/Mods/Super_Mod", "Super Mod"), ("DinoStorage2", "DinoStorage2"),
+                              ("/Script/SomeMod.Settings", "SomeMod"), ("731604991", "a mod")):
+            self.assertEqual(travel.line_name(section, "Key"), name)
+        self.assertEqual(travel.line_name("ServerSettings", "+ItemStatClamps"), "item stat limits")
 
 class FingerprintTests(TempInstall):
     def test_the_same_lines_in_another_order_are_the_same_a_change_is_not(self):
@@ -120,11 +119,11 @@ class FingerprintTests(TempInstall):
         report = travel.local_lines(self.root)
         travel.settle_local(self.root, report.world_id, report.fingerprint, "left")
         self.assertTrue(travel.local_lines(self.root).silenced)
-        self.assertIsNone(travel.local_only_words(self.root))
+        self.assertIsNone(diagnostics.world_settings_tip(None, travel.local_lines(self.root)))
         self.assertTrue((self.root / "studio" / f"local-lines-{WORLD_ID}.json").is_file(), "next to the travel state")
         changed = OWNERS_GUS.replace("MaxItemSets=2", "MaxItemSets=3", 1)
         applied(self.root, changed, "", owned=SERVER_OWNED)
-        self.assertFalse(travel.local_lines(self.root).silenced, "a change warns again")
+        self.assertFalse(travel.local_lines(self.root).silenced, "a change brings them up again")
         with self.assertRaises(ValueError):
             travel.settle_local(self.root, WORLD_ID, "short", "left")
 
@@ -134,9 +133,9 @@ class RuleTests(unittest.TestCase):
         problem = travel.line_problem
         for key in ("ServerPassword", "ServerAdminPassword", "SpectatorPassword", "RCONEnabled", "RCONPort"):
             self.assertEqual(problem(0, "ServerSettings", key, "x"), "passwords and RCON settings never go to "
-                                                                     "sharever.app")
+                                                                     "Sharever")
         self.assertEqual(problem(0, "ServerSettings", "BanListURL", "x"),
-                         "settings that hold a web address never go to sharever.app")
+                         "settings that hold a web address never go to Sharever")
         self.assertEqual(problem(0, "MyMod", "Motd", " https://example.test"), "it holds a web address")
         self.assertEqual(problem(0, "ServerSettings", "Port", "7777"), "the host sets it itself")
         self.assertEqual(problem(1, "X", "Rows", "(A=1"), "its value isn’t complete")
@@ -153,7 +152,7 @@ class RuleTests(unittest.TestCase):
         plan = travel.keep_plan(entries, current)
         self.assertEqual(plan["already"], 1, "a line already there isn't added twice")
         self.assertEqual([entry[3] for entry in plan["kept"]], ['(SupplyCrateClassString="B")', entries[3][3]])
-        self.assertEqual(plan["left_out"], [(entries[2], "settings that hold a web address never go to sharever.app")])
+        self.assertEqual(plan["left_out"], [(entries[2], "settings that hold a web address never go to Sharever")])
         self.assertEqual(plan["fields"]["iniOverrides"],
                          f"[ServerSettings]\r\nFoo=1\r\n[{SECTION}]\r\n"
                          'ConfigOverrideSupplyCrateItems=(SupplyCrateClassString="A")\r\n'
@@ -241,13 +240,10 @@ class KeepPreviewTests(unittest.TestCase):
     def test_one_line_joins_and_more_join(self):
         report = SimpleNamespace()
         one = local_lines.keep_words(report, self.plan(1), "Island Crew")
-        self.assertIn("1 line from GameUserSettings.ini", one)
-        self.assertIn(" joins Island Crew’s settings", one)
-        self.assertTrue(one.endswith("then uses it."), one)
+        self.assertEqual(one, "Every PC that hosts Island Crew then uses this setting.")
         two = local_lines.keep_words(report, self.plan(2), "Island Crew")
-        self.assertIn("2 lines from GameUserSettings.ini", two)
-        self.assertIn(" join Island Crew’s settings", two)
-        self.assertTrue(two.endswith("then uses them."), two)
+        self.assertEqual(two, "Every PC that hosts Island Crew then uses these 2 settings.")
+        self.assertTrue(local_lines.keep_words(report, {**self.plan(2), "already": 1}, "X").endswith(" 1 is already there."))
 
     def test_the_lines_box_is_as_tall_as_its_lines(self):
         _dialog, one = self.sheet(1)
@@ -273,6 +269,9 @@ class DiagnosticsRowTests(TempInstall):
         crew = SimpleNamespace(available=True, log=log, reports=None, sender=None, install=lambda: self.root)
         ctx = SimpleNamespace(hosting=None, preparation=None, device=None, view=STOPPED, crew=crew, social=server,
                               diagnostics=SimpleNamespace(sink=None), toast=lambda *a: self.toasts.append(a))
+        windows = mock.patch.object(diagnostics, "windows_supported", lambda: True)   # the same on any PC
+        windows.start()
+        self.addCleanup(windows.stop)
         view = diagnostics.DiagnosticsView(ctx)
         self.addCleanup(view.deleteLater)
         view.resize(1100, 900)
@@ -280,24 +279,25 @@ class DiagnosticsRowTests(TempInstall):
         self.assertTrue(wait_for(lambda: view.local_panel.isVisible()), "the actions show under the row")
         return view
 
-    def save_copies(self, view):
-        return next(result for result in view.results if result[0] == "Save copies")
+    def tip(self, view):
+        return next((result for result in view.results if result[0] == diagnostics.WORLD_SETTINGS), None)
 
-    def test_the_row_says_it_short_and_show_lines_reveals_them(self):
+    def test_the_row_says_it_short_and_show_settings_reveals_them(self):
         with mock.patch.object(local_lines, "overrides_storable", lambda social: True):
             view = self.view(FakeServer())
-        title, detail, tone = self.save_copies(view)
-        self.assertEqual(tone, "warning")
-        self.assertTrue(detail.startswith("16 lines in GameUserSettings.ini live only on this PC\n"))
-        self.assertNotIn("ConfigOverrideSupplyCrateItems=", detail, "no raw line in the row")
-        self.assertEqual(view.headline.text(), "One thing needs a look")
+        title, detail, tone = self.tip(view)
+        self.assertEqual(tone, "neutral", "25 Dec, the owner: \"?\". A tip is no fault")
+        self.assertTrue(detail.startswith("16 settings for loot tables are only in the save of Test3."), detail)
+        self.assertEqual(view.headline.text(), "Everything looks good")
+        self.assertTrue(view.glance()[2], "and Settings' tile says the PC is fine")
+        self.assertEqual(next(result for result in view.results if result[0] == "Save copies")[2], "neutral")
         panel = view.local_panel
         self.assertIs(view.problem_rows[0].attached, panel)
         self.assertTrue(panel.keep.isVisible(), "the owner, and the server stores the lines")
         self.assertFalse(panel.lines.isVisible())
         panel.toggle.click()
         self.assertTrue(panel.lines.isVisible())
-        self.assertEqual(panel.toggle.text(), "Hide lines")
+        self.assertEqual(panel.toggle.text(), "Hide settings")
         self.assertIn(crate_line(CRATES[0]), panel.lines.toPlainText())
         self.assertEqual(len(panel.lines.toPlainText().splitlines()), 16)
         from PySide6.QtCore import Qt
@@ -307,10 +307,10 @@ class DiagnosticsRowTests(TempInstall):
     def test_leave_on_this_pc_silences_it(self):
         view = self.view(FakeServer())
         view.local_panel.leave.click()
-        self.assertTrue(wait_for(lambda: self.save_copies(view)[2] != "warning"))
+        self.assertTrue(wait_for(lambda: self.tip(view) is None))
         self.assertFalse(any(result[2] == "warning" for result in view.results), view.results)
         self.assertFalse(view.local_panel.isVisible())
-        self.assertEqual(self.toasts[-1][0], "Left on this PC")
+        self.assertEqual(self.toasts[-1][0], "Left as they are")
 
     def test_keep_with_the_world_sends_the_merged_fields_at_the_revision(self):
         server = FakeServer(ini="[ServerSettings]\nFoo=1\n")
@@ -327,10 +327,18 @@ class DiagnosticsRowTests(TempInstall):
         expected = "[ServerSettings]\nFoo=1\n\n[" + SECTION + "]\n" + "".join(crate_line(n) + "\n" for n in CRATES)
         self.assertEqual(update[0], {"worldId": WORLD_ID, "expectedRevision": 7, "iniOverrides": expected})
         self.assertEqual(len(previews[0]["kept"]), 16)
-        self.assertTrue(wait_for(lambda: not any(result[2] == "warning" for result in view.results)),
-                        "the lines are the world's now: the warning goes")
+        self.assertTrue(wait_for(lambda: self.tip(view) is None), "the lines are the world's now: the tip goes")
         self.assertEqual(self.toasts[-1][0], "Kept with the world")
         self.assertEqual(travel.local_lines(self.root).silenced, True)
+
+    def test_a_real_fault_stands_above_the_tip(self):
+        view = self.view(FakeServer())
+        with mock.patch.object(view, "checks", return_value=[self.tip(view), ("Free space", "Low", "warning")]):
+            view.refresh()
+        self.assertEqual(view.headline.text(), "One thing needs a look")
+        self.assertEqual([row.title.text() for row in view.problem_rows if row.isVisible()],
+                         ["Free space", diagnostics.WORLD_SETTINGS])
+        self.assertIs(view.problem_rows[1].attached, view.local_panel)
 
     def test_a_stale_revision_reads_the_world_again_and_says_so(self):
         server = FakeServer()
@@ -375,15 +383,14 @@ class GridAlignmentTests(unittest.TestCase):
         view.refresh_soon = lambda *_: None   # the rows below stay as set here
         view.resize(1100, 900)
         view.show()
-        view.all_checks.header.setChecked(True)
-        view.all_checks.motion.set_open(True, animate=False)
+        view.all_checks.set_expanded(True, animate=False)
         tall, short = view.rows[0], view.rows[1]
-        tall.set("Saves and backups", "A long detail. " * 40, "success")
+        tall.set("Saves and backups", "A long detail. " * 40, "warning")   # a problem says all of it
         short.set("Sharever Network", "Running · 0.4.9", "success")
         tall.show()
         short.show()
         wait_for(lambda: False, 0.2)
-        self.assertGreater(tall.height(), short.height() + 20, "the short row isn't stretched to its neighbour")
+        self.assertGreater(tall.detail.height(), short.detail.height() + 20)
         self.assertEqual(tall.y(), short.y(), "both start at the row's top")
         top = lambda row, part: part.mapTo(view, QPoint(0, 0)).y()
         self.assertEqual(top(tall, tall.title), top(short, short.title), "titles on one line across the pair")

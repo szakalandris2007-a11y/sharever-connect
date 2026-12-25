@@ -1,8 +1,7 @@
 """The hero cards' art (round 3 design): one switch picks it for Home and Support together.
 
 ``ART`` is "ark" (version 7, the default: cut from the website's crimson ARK art, a T-rex roaring at the
-sunset on Home and a temple with long-necks on Support; built PNGs in assets/hero), "dusk" (version 6: a painted dusk with friends on a hill, a sun or a heart; built PNGs
-in assets/hero, game-general), "dusk1" (the first dusk, drawn from SVG, with dino silhouettes), "bighead" (a
+sunset on Home and a temple with long-necks on Support; built PNGs in assets/hero), "dusk1" (a dusk, drawn from SVG, with dino silhouettes), "bighead" (a
 large rex or parasaur head over a red glow) or "current" (the art before round 3). The art is drawn once per
 card size, 1:1 in device pixels: anchored to the card's right and bottom edges, scaled by max(1, height / 232) (the painted art: by height / 232, so a shorter card shows it whole)
 and never stretched, faded in from the left (alpha 0 at the art's left edge, 1 from 34 % of its width) and
@@ -18,8 +17,8 @@ from PySide6.QtSvg import QSvgRenderer
 
 from .painting import ends_painters
 
-ARTS = ("ark", "dusk", "dusk1", "bighead", "current")
-PAINTED = ("ark", "dusk")   # built PNGs only: their glow and left fade are in the file
+ARTS = ("ark", "dusk1", "bighead", "current")
+PAINTED = ("ark",)   # built PNGs only: their glow and left fade are in the file
 ART = os.environ.get("SHAREVER_HERO_ART", "ark") if os.environ.get("SHAREVER_HERO_ART") in ARTS else "ark"
 HIDE_UNDER = 820     # card width
 BASE_HEIGHT = 232    # the art's own height: taller cards scale it up

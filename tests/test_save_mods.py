@@ -41,6 +41,10 @@ class Base(unittest.TestCase):
         patcher = patch("sharever_connect.ark_studio.mod_name", side_effect=titles)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # A Workshop name Connect knows wins over the folder's: none that another test left here.
+        known = patch.dict("sharever_connect.workshop_search._titles", clear=True)
+        known.start()
+        self.addCleanup(known.stop)
 
     def prepared(self, mods, desired=None, map_id="TheIsland"):
         """What the host really prepared (and applied): studio/prepared-<id>.json and studio/applied.json."""

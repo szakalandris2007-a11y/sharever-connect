@@ -28,7 +28,7 @@ class GuideStateTests(unittest.TestCase):
         self.assertEqual(found["setup"].caption, "ARK wasn’t found on this PC yet.")
         self.assertEqual(found["setup"].tag, "Guide · 3 steps")
         self.assertEqual(found["world"].caption, "Pick a map and press Start.")
-        self.assertEqual(found["invite"].caption, "Add a friend by their username, then invite them.")
+        self.assertEqual(found["invite"].caption, "Add a friend by their name, then invite them.")
         self.assertFalse(any(x.done for x in found.values()))
 
     def test_partly_done_names_this_pcs_things(self):
@@ -79,12 +79,12 @@ class GuideWalkTests(test_ui.ScreenTests):
     def test_cards_show_this_pcs_state(self):
         window = self.window()
         help_view = window.views[HELP]
-        tags = [card.tag.text() for card in help_view.guide_cards]
-        self.assertTrue(all(t.startswith("Guide · ") or t == g.DONE_TAG for t in tags), tags)
-        self.assertNotIn("2 min", " ".join(tags))
+        lines = [card.line.text() for card in help_view.guide_cards]
+        self.assertTrue(all("steps" in line or line == "Done" for line in lines), lines)
+        self.assertNotIn("min", " ".join(lines))
         for card in help_view.guide_cards:
             self.assertIsNotNone(card.guide)
-            self.assertEqual(card.title.full, card.guide.title)
+            self.assertEqual(card.title.text(), card.guide.title)
 
     def test_each_walk_lights_real_controls_and_keeps_the_tours_place(self):
         window = self.window()

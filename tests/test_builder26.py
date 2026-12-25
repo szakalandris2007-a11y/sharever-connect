@@ -284,6 +284,26 @@ class Case(BuilderTestCase):
         for _ in range(6):
             APP.processEvents()
 
+    def check_fold(self, panel, fold, whole, folded):
+        """A long text: two lines and More when it needs four or more at this width, else all of it and no More."""
+        line = fold.words.fontMetrics().lineSpacing()
+        whole = " ".join(whole.split())
+        self.assertEqual(not fold.more.isHidden(), folded)
+        if not folded:
+            self.assertEqual(fold.words.text(), whole)
+            self.assertLessEqual(fold.words.height(), 3 * line + 6)
+            return
+        self.assertLessEqual(fold.words.height(), 2 * line + 4, "at most two lines")
+        self.assertTrue(fold.words.text().endswith("…"))
+        self.assertEqual(fold.more.text(), "More")
+        before = fold.height()
+        fold.more.click()
+        fold.motion.finish()
+        self.settle()
+        self.assertEqual(fold.words.text(), whole, "the whole of it in the same place, nothing said twice")
+        self.assertEqual(fold.more.text(), "Less")
+        self.assertGreater(fold.height(), before)
+
     @staticmethod
     def answer(panel):
         return panel.findChildren(mods_builder.AnswerBubble)[-1]
@@ -301,8 +321,8 @@ class AnswerInParts(Case):
         panel = self.started()
         bubble = self.answer(panel)
         self.assertEqual(bubble.summary.text(), "A small, safe start: 1 core mod and 2 optional ones.")
-        self.assertEqual(bubble.summary.lead.property("role"), "row-title", "bold")
-        self.assertIs(bubble.words, bubble.summary.lead)
+        self.assertEqual(bubble.summary.words.property("role"), "row-title", "bold")
+        self.assertIs(bubble.words, bubble.summary.words)
         self.assertEqual([point.text() for point in bubble.points],
                          ["Building is easier with Structures Plus.", "Both optional mods are light.",
                           "Nothing here changes creatures."])
@@ -433,39 +453,39 @@ class PackColumn(Case):
                 rows = self.picks(panel)
                 spy, storage = rows[SPYGLASS], rows[STORAGE]
                 self.assertEqual(storage.reason.text(), "Keeps tames safe and the server light.")
-                self.assertTrue(storage.reason.more.isHidden(), "it fits: nothing to open")
+                self.assertFalse(storage.reason_cut, "it fits: the whole of it is not said again inside")
+                self.assertEqual(storage.count_label.text(), "1 note", "the warning about it")
                 for row in (spy, storage):
-                    line = row.reason.lead
-                    self.assertLessEqual(line.heightForWidth(line.width()), line.fontMetrics().lineSpacing() + 4,
-                                         "one line")
-                self.assertTrue(spy.reason.lead.text().endswith("…"))
-                self.assertFalse(spy.reason.more.isHidden())
+                    line = row.reason
+                    self.assertFalse(line.wordWrap())
+                    self.assertLessEqual(line.height(), line.fontMetrics().lineSpacing() + 4, "one line")
+                self.assertTrue(spy.reason.shown_text().endswith("…"))
+                self.assertFalse(spy.chevron.isHidden(), "the rest of it is inside")
+                self.assertEqual(spy.notes, len(spy.warnings), "a long reason is no note")
                 self.assertIsNone(rows[S_PLUS].switch, "a core mod is always in")
                 edges = {row.switch.mapTo(panel, row.switch.rect().topRight()).x() for row in (spy, storage)}
                 self.assertEqual(len(edges), 1, "the switches stand in one column")
-                sizes = {row.size.mapTo(panel, row.size.rect().topRight()).x() for row in (spy, storage)}
+                sizes = {row.size_label.mapTo(panel, row.size_label.rect().topRight()).x() for row in (spy, storage)}
                 self.assertEqual(len(sizes), 1, "and the sizes end at one edge")
                 panel.parentWidget().parentWidget().hide()
 
-    def test_more_folds_the_rest_of_a_reason_open(self):
+    def test_a_row_opens_to_the_whole_of_a_long_reason(self):
         def reasons(doc):
             doc["pack"]["optional"][0]["reason"] = LONG
         panel = self.started(reasons)
         self.shown(panel, 1180)
-        reason = self.picks(panel)[SPYGLASS].reason
-        self.assertEqual(reason.more.text(), "More")
-        self.assertEqual(reason.more.focusPolicy(), Qt.FocusPolicy.NoFocus)
-        self.assertTrue(reason.rest.isHidden())
-        reason.more.click()
-        self.assertTrue(reason.rest.isVisibleTo(panel))
-        mods_builder.Reveal.of(reason.rest).finish()
-        self.assertEqual(reason.more.text(), "Less")
-        whole = reason.lead.text().rstrip("…") + " " + reason.rest.text().lstrip("…")
-        self.assertEqual(whole.split(), LONG.split(), "the lead and the rest are the whole reason, nothing twice")
-        reason.more.click()
-        mods_builder.Reveal.of(reason.rest).finish()
-        self.assertTrue(reason.rest.isHidden())
-        self.assertEqual(reason.more.text(), "More")
+        row = self.picks(panel)[SPYGLASS]
+        self.assertEqual(row.header.focusPolicy(), Qt.FocusPolicy.NoFocus)
+        self.assertTrue(row.body.isHidden())
+        row.header.clicked.emit()
+        self.assertTrue(row.whole.isVisibleTo(panel))
+        self.assertTrue(row.reason.isHidden(), "said once: the cut line goes while the whole of it is there")
+        row.motion.finish()
+        self.assertEqual(row.whole.text().split(), LONG.split(), "all of it")
+        row.header.clicked.emit()
+        row.motion.finish()
+        self.assertTrue(row.body.isHidden())
+        self.assertTrue(row.reason.isVisibleTo(panel))
 
 
 class Cards(Case):
@@ -502,7 +522,7 @@ class Cards(Case):
         self.assertEqual(amber, [], "no run of yellow paragraphs")
         self.assertEqual(mods_builder.WARNING_LOOK["other"][2], False)
 
-    def test_a_cards_text_is_one_line_with_more_for_the_rest(self):
+    def test_a_cards_long_text_is_folded_with_more_under_it(self):
         def long(doc):
             doc["warningItems"][0]["text"] = LONG[:240]
         for width in (1024, 2560):
@@ -510,21 +530,9 @@ class Cards(Case):
                 panel = self.started(long)
                 self.shown(panel, width)
                 card, short = panel.warning_cards[0], panel.warning_cards[2]
-                line = card.text.lead
-                self.assertLessEqual(line.heightForWidth(line.width()), line.fontMetrics().lineSpacing() + 4,
-                                     "one line")
-                self.assertFalse(card.text.more.isHidden())
-                self.assertEqual(card.text.more.text(), "More")
                 self.assertTrue(short.text.more.isHidden(), "a text that fits has no More")
-                self.assertEqual(short.text.lead.text(), "The world must restart once.")
-                before = card.height()
-                card.text.more.click()
-                mods_builder.Reveal.of(card.text.rest).finish()
-                self.settle()
-                self.assertTrue(card.text.rest.isVisibleTo(panel))
-                self.assertGreater(card.height(), before)
-                whole = line.text().rstrip("…") + " " + card.text.rest.text().lstrip("…")
-                self.assertEqual(whole.split(), LONG[:240].split())
+                self.assertEqual(short.text.words.text(), "The world must restart once.")
+                self.check_fold(panel, card.text, LONG[:240], folded=width == 1024)
                 panel.parentWidget().parentWidget().hide()
 
     def test_a_chip_names_only_a_mod_of_the_pack_and_many_end_in_a_count(self):
@@ -545,7 +553,7 @@ class Cards(Case):
 
 
 class Brevity(Case):
-    def test_the_summary_is_two_lines_and_a_point_one_with_more_for_the_rest(self):
+    def test_a_long_summary_and_point_are_two_lines_with_more_under_them(self):
         def wordy(doc):
             doc["summary"] = LONG[:300]
             doc["points"] = [LONG[:240], "Both optional mods are light."]
@@ -555,38 +563,25 @@ class Brevity(Case):
                 self.shown(panel, width)
                 bubble = self.answer(panel)
                 summary, long_point, short_point = bubble.summary, *bubble.points
-                spacing = summary.lead.fontMetrics().lineSpacing()
-                self.assertLessEqual(summary.lead.heightForWidth(summary.lead.width()), 2 * spacing + 4,
-                                     "at most two lines")
-                self.assertFalse(summary.more.isHidden())
-                self.assertTrue(summary.lead.text().endswith("…"))
-                line = long_point.lead
-                self.assertLessEqual(line.heightForWidth(line.width()), line.fontMetrics().lineSpacing() + 4,
-                                     "one line")
-                self.assertTrue(line.text().endswith("…"))
-                self.assertFalse(long_point.more.isHidden())
                 self.assertTrue(short_point.more.isHidden())
-                self.assertEqual(short_point.lead.text(), "Both optional mods are light.")
-                summary.more.click()
-                mods_builder.Reveal.of(summary.rest).finish()
-                self.assertTrue(summary.rest.isVisibleTo(panel))
-                self.assertEqual((summary.lead.text().rstrip("…") + " " + summary.rest.text().lstrip("…")).split(),
-                                 LONG[:300].split(), "nothing is lost, nothing is said twice")
+                self.assertEqual(short_point.words.text(), "Both optional mods are light.")
+                self.check_fold(panel, summary, LONG[:300], folded=width == 1024)
+                self.check_fold(panel, long_point, LONG[:240], folded=width == 1024)
                 panel.parentWidget().parentWidget().hide()
 
     def test_what_fits_follows_the_width(self):
         def wordy(doc):
-            doc["points"] = ["Building is easier with Structures Plus, which adds snapping, pipes and machines."]
+            doc["points"] = [LONG[:240]]
         panel = self.started(wordy)
         holder = self.shown(panel, 1024)
         point = self.answer(panel).points[0]
-        narrow = len(point.lead.text())
+        narrow = len(point.words.text())
         self.assertFalse(point.more.isHidden())
         holder.resize(2560, 900)
         self.settle()
         self.assertTrue(point.more.isHidden(), "with room for all of it there is nothing to open")
-        self.assertGreater(len(point.lead.text()), narrow)
-        self.assertEqual(point.lead.text(), point.text())
+        self.assertGreater(len(point.words.text()), narrow)
+        self.assertEqual(point.words.text(), point.text())
 
 
 class LoadOrder(Case):
@@ -664,7 +659,8 @@ class LoadOrder(Case):
         self.picks(panel)[STORAGE].switch.setChecked(True)
         panel.input.setText("Fewer mods")
         panel.send_button.click()
-        self.assertEqual([mod["id"] for mod in self.builds()[-1]["currentPack"]], [STORAGE, S_PLUS])
+        self.assertEqual([(mod["id"], mod["enabled"]) for mod in self.builds()[-1]["currentPack"]],
+                         [(STORAGE, True), (S_PLUS, True), (SPYGLASS, False)], "the one that is off too")
 
     def drag(self, panel, mod_id, to_row, below=False):
         box = panel.order_box
@@ -827,20 +823,22 @@ class Fit(Case):
                 holder = self.shown(panel, width, 900)
                 self.assertEqual(layout_fit.problems(panel), [], f"closed, at {width}")
                 self.assertLessEqual(panel.width(), holder.viewport().width())
-                side_by_side = panel.columns.direction() == mods_builder.QBoxLayout.Direction.LeftToRight
+                side_by_side = not panel.tabbed
                 self.assertTrue(side_by_side)
                 for card in panel.warning_cards:
                     right = card.mapTo(panel.pack_card, card.rect().topRight()).x()
                     self.assertLessEqual(right, panel.pack_card.width())
                 bubble = self.answer(panel)
-                folds = [bubble.summary, *bubble.points, panel.warning_cards[0].text,
-                         self.picks(panel)[SPYGLASS].reason]
-                self.assertFalse(bubble.summary.more.isHidden())
+                folds = [bubble.summary, *bubble.points, panel.warning_cards[0].text]
+                self.assertEqual(not bubble.summary.more.isHidden(), width == 1024)
                 for fold in folds:
                     if fold.cut:
                         fold.more.click()
-                        mods_builder.Reveal.of(fold.rest).finish()
-                        self.assertTrue(fold.rest.isVisibleTo(panel))
+                        fold.motion.finish()
+                        self.assertEqual(fold.words.text(), fold.whole)
+                for row in self.picks(panel).values():
+                    row.set_expanded(True, animate=False)
+                self.assertTrue(self.picks(panel)[SPYGLASS].expanded)
                 self.settle()
                 self.assertEqual(layout_fit.problems(panel), [], f"everything open, at {width}")
                 self.assertEqual(panel.pack_card.findChildren(QScrollArea), [], "one scroll: the page's")
@@ -891,19 +889,19 @@ class Beta(Case):
         self.assertEqual(panel.beta.text(), "Beta")
         self.assertEqual(panel.beta.property("role"), "tag", "the calm tag, never red")
         self.assertEqual(panel.beta.textFormat(), Qt.TextFormat.PlainText)
-        head = panel.layout().itemAt(0).layout()
+        head = panel.layout().itemAt(0).layout().itemAt(0)   # the title and its tags, then the uses line
         self.assertGreater(head.indexOf(panel.beta), head.indexOf(panel.heading))
         self.assertIsNot(panel.beta.property("tone"), "error")
 
-    def test_mod_doctor_says_beta_by_its_title_and_on_its_two_ai_buttons(self):
+    def test_mod_doctor_says_beta_once_by_its_title(self):
         subject = mods_builder.DraftSubject("The pack", (mods_api.ModEntry(S_PLUS, "Structures Plus (S+)"),), None)
         panel = mods_doctor.DoctorPanel(subject, self.api, None)
         self.addCleanup(panel.deleteLater)
         self.assertEqual(panel.heading.text(), "Mod Doctor")
         self.assertEqual((panel.beta.text(), panel.beta.property("role")), ("Beta", "tag"))
-        self.assertEqual(panel.ai_button.text(), "Check with AI · Beta")
-        self.assertEqual(panel.deep_button.text(), "Deep check · Beta")
-        self.assertEqual(panel.log_button.text(), "Add server log", "no AI of its own: no Beta")
+        self.assertEqual(panel.ai_button.text(), "Check with AI")
+        self.assertEqual(panel.deep_button.text(), "Deep check")
+        self.assertEqual(panel.log_button.text(), "Add server log")
         panel.resize(820, 700)
         panel.show()
         self.settle()

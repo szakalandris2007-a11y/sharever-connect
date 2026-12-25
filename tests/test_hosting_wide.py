@@ -1,56 +1,93 @@
-"""Hosting (redesign phase 4): the running world as one sentence, and the live numbers beside the server's state
-in a wide window."""
+"""The Live tab (0.5.6): how the running world does at a glance, and what can be done in it, side by side where both
+fit."""
+
 import time
 from dataclasses import replace
 
-from sharever_connect.pages import WIDE_PAGE
+from PySide6.QtCore import QPoint
+
+from sharever_connect.ark_local_protocol import AdminAction
 from sharever_connect.views.common import HOSTING
-from tests import test_ui
+from sharever_connect.views.hosting import PAIR
+from tests import layout_fit, test_ui
 
 
-class HostingPageTests(test_ui.ScreenTests):
+class LiveTabTests(test_ui.ScreenTests):
     locals().update({name: None for name in dir(test_ui.ScreenTests) if name.startswith("test_")})
 
-    def page(self, evidence, width, height):
+    def page(self, evidence, width, height, players=()):
         window = self.make(evidence)
+        self.hosting.submit = lambda *a, **k: True
+        self.hosting.engine.worlds = {world.key: world for world in test_ui.WORLD_LIST}
+        self.asked = []
+
+        def admin(command, done):
+            self.asked.append(command.action)
+            if command.action is AdminAction.PLAYERS:
+                done(list(players), "")
+            return True
+
+        self.hosting.admin = admin
         window.resize(width, height)
         window.open_view(HOSTING)
-        for _ in range(6):
-            self.app.processEvents()
+        self.hosting.changed.emit()
+        self.pump()
         return window, window.views[HOSTING]
 
-    def test_the_subtitle_reads_as_one_sentence(self):
+    def pump(self, seconds=0.4):
+        end = time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            self.app.processEvents()
+
+    @staticmethod
+    def at(widget, page):
+        return widget.mapTo(page, QPoint(0, 0))
+
+    def test_the_tiles_say_who_plays_when_it_was_saved_and_what_it_takes(self):
         # its own save time: the shared LIVE's ages while a long run goes on
         window, page = self.page(replace(test_ui.LIVE, saved_at=time.time() - 240), 1280, 820)
-        self.assertEqual(page.subtitle.text(), "The Island · Running on this PC · 3 players · saved 4 min ago")
-        self.assertEqual(page.last_save.text(), "")   # said once, in the subtitle
+        self.assertIn("3", page.glance.players.value.text())
+        self.assertIn("playing", page.glance.players.value.text())
+        self.assertIn("4 min ago", page.glance.saved.value.text().replace("\u00a0", " "))
+        self.assertIn("memory", page.glance.pc.value.text().lower())
 
-    def test_live_numbers_sit_beside_the_state_in_a_wide_window(self):
+    def test_nobody_playing_is_one_tile_and_no_card(self):
+        window, page = self.page(replace(test_ui.LIVE, players=0), 1280, 820)
+        self.assertEqual(page.glance.players.value.text(), "Nobody playing")
+        self.assertFalse(page.roster.isVisible())
+        self.assertNotIn(AdminAction.PLAYERS, self.asked, "nobody to ask about")
+
+    def test_who_plays_comes_by_itself(self):
+        players = [{"steamId": f"7656119000000000{n}", "name": name} for n, name in enumerate(("Anna", "Bea", "Csaba"))]
+        window, page = self.page(test_ui.LIVE, 1280, 820, players)
+        self.assertTrue(page.roster.isVisible())
+        self.assertEqual([p["name"] for p in page.roster.players], ["Anna", "Bea", "Csaba"])
+
+    def test_wild_creatures_and_time_of_day_stand_side_by_side_where_both_fit(self):
         window, page = self.page(test_ui.LIVE, 1280, 820)
-        self.assertLess(page.width(), WIDE_PAGE)
-        self.assertFalse(page.right.isVisible())
-        self.assertTrue(page.live.isVisible())
-        self.assertIs(page.players_card.parentWidget(), page.live)
-        window.resize(1920, 1080)
-        for _ in range(6):
-            self.app.processEvents()
-        self.assertTrue(page.wide)
-        self.assertTrue(page.right.isVisible())
-        self.assertFalse(page.live.isVisible())
-        self.assertIs(page.players_card.parentWidget(), page.right)
-        self.assertIs(page.resources.parentWidget(), page.right)
-        self.assertGreater(page.right.x(), page.state_card.width())
-        self.assertEqual(page.players_card.mapTo(page, page.players_card.rect().topLeft()).y(),
-                         page.state_card.mapTo(page, page.state_card.rect().topLeft()).y())
-        self.assertEqual(page.players.text(), "3")
+        self.assertGreaterEqual(page.width(), PAIR)
+        wild, sky = page.respawn, page.commands.time
+        self.assertTrue(wild.isVisible() and sky.isVisible())
+        self.assertEqual(self.at(wild, page).y(), self.at(sky, page).y())
+        self.assertGreater(self.at(sky, page).x(), self.at(wild, page).x() + wild.width())
+        window.resize(764, 640)
+        self.pump(0.2)
+        self.assertLess(page.width(), PAIR)
+        self.assertEqual(self.at(wild, page).x(), self.at(sky, page).x())
+        self.assertGreater(self.at(sky, page).y(), self.at(wild, page).y())
         window.resize(1280, 820)
-        for _ in range(6):
-            self.app.processEvents()
-        self.assertFalse(page.right.isVisible())
-        self.assertIs(page.resources.parentWidget(), page.live)
-        self.assertTrue(page.live.isVisible())
+        self.pump(0.2)
+        self.assertEqual(self.at(wild, page).y(), self.at(sky, page).y())
 
-    def test_nothing_beside_an_idle_page(self):
+    def test_nothing_is_cut_at_any_width(self):
+        window, page = self.page(test_ui.LIVE, 1920, 1080, [{"steamId": "76561190000000001", "name": "Anna"}])
+        for width in (1920, 1360, 1000, 900, 764):
+            window.resize(width, 700)
+            self.pump(0.15)
+            self.assertEqual([p for p in layout_fit.problems(page) if p[0] != "spill"], [], width)
+
+    def test_nothing_is_running(self):
         window, page = self.page(test_ui.IDLE, 1920, 1080)
-        self.assertTrue(page.wide)
-        self.assertFalse(page.right.isVisible())   # the idle card keeps the full width
+        self.assertTrue(page.idle.isVisible())
+        self.assertFalse(page.glance.isVisible())
+        self.assertFalse(page.roster.isVisible())

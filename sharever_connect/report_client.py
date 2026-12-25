@@ -11,12 +11,13 @@ storage upload URL for the report pictures is accepted. Nothing here logs what a
 
 import json
 import logging
-import platform
 import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime
 from urllib.parse import urlsplit
+
+from .windows_version import windows_version
 
 log = logging.getLogger("sharever_connect.report_client")
 
@@ -84,10 +85,7 @@ def text_of(value, limit):
 
 def os_words():
     try:
-        release, version = platform.release(), platform.version()
-        build = int(version.split(".")[-1]) if version else 0
-        name = "Windows 11" if release == "10" and build >= 22000 else f"Windows {release}"
-        return f"{name} ({version})"[:64]
+        return "Windows {0} ({1})".format(*windows_version())[:64]
     except Exception:
         return "Windows"
 

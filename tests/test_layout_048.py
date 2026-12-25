@@ -80,7 +80,7 @@ class Scenes(test_social.QtCase):
             if edge > right + 1:
                 found.append(f"{name}: “{text[:40]}” is cut off ({edge} > {right})")
             if (isinstance(widget, QLabel) and not widget.wordWrap() and text and widget.pixmap().isNull()
-                    and "<" not in text and widget.textFormat() != 1):
+                    and "<" not in text and widget.textFormat() != 1 and not widget.property("elides")):
                 need = widget.fontMetrics().horizontalAdvance(text.split("\n")[0])
                 if need > widget.contentsRect().width() + 2:
                     found.append(f"{name}: “{text[:40]}” is clipped ({need} > {widget.contentsRect().width()})")
@@ -214,22 +214,22 @@ class RowRoomTests(Scenes):
                 return [p for p in row.findChildren(Pill) if p.isVisible()][0], titles[0]
         raise AssertionError(name)
 
-    def test_the_words_keep_room_and_a_long_status_moves_under_them(self):
+    def test_the_state_stands_on_the_picture_and_the_name_has_its_line(self):
         window, view = self.worlds_window()
         for width, height in SIZES:
             self.at(window, width, height, WORLDS)
             view.signature = None
             view.refresh()
             self.pump()
-            # World cards (Mossort step 4): the name is never cut, and the state tag sits beside it only
-            # while both fit; otherwise it moves under the name.
-            pill, title = self.pill_and_title(view, "Ragnarok Weekend")
-            self.assertGreaterEqual(title.width(), min(title.sizeHint().width(), 220),
-                                    f"the words are squeezed at {width}px")
-            under = abs(pill.mapTo(window, QPoint(0, 0)).x() - title.mapTo(window, QPoint(0, 0)).x()) < 5
-            if not under:
-                self.assertLessEqual(title.mapTo(window, QPoint(title.width(), 0)).x(),
-                                     pill.mapTo(window, QPoint(0, 0)).x(), f"the tag covers the name at {width}px")
+            # 0.5.6: the state tag sits on the picture, above the name; a name with too little room ends in "…" and
+            # is whole in its tooltip.
+            for name in ("Ragnarok Weekend", "Valguero Long Name Server For The Whole Crew"):
+                pill, title = self.pill_and_title(view, name)
+                self.assertGreaterEqual(title.width(), 72, f"the name has no room at {width}px")
+                self.assertLess(pill.mapTo(window, QPoint(0, pill.height())).y(), title.mapTo(window, QPoint(0, 0)).y(),
+                                f"the tag covers the name at {width}px")
+                cut = title.shown_text() != name
+                self.assertEqual(title.toolTip(), name if cut else "")
 
 
 class DialogLayoutTests(Scenes):
@@ -298,15 +298,25 @@ class StartCardWordsTests(test_social.QtCase):
         self.assertEqual(steps.bar.value(), 200)
 
     def test_step_names_stay_on_one_line(self):
-        from sharever_connect.views.ready_host import STEPS as READY
+        from PySide6.QtGui import QFont, QFontMetrics
+        from sharever_connect.views.ready_host import PLACES, STEPS as READY
         from sharever_connect.views.start_steps import StartSteps
-        for steps in (StartSteps(), StartSteps(steps=READY)):
-            steps.widget.resize(420, 600)
+        for steps in (StartSteps(), StartSteps(steps=READY, places=PLACES)):
+            self.assertEqual(len(steps.states), len(steps.steps_def))
+            steps.widget.resize(620, 600)   # the narrowest page: a 900 px window
             steps.widget.show()
             self.app.processEvents()
-            for name in steps.names:
-                one_line = name.metrics().horizontalAdvance(name.text()) + name.room()
-                self.assertGreaterEqual(name.width(), one_line, f"“{name.text()}” wraps")
+            font = QFont(steps.track.font())
+            font.setPixelSize(12)
+            font.setWeight(QFont.Weight.DemiBold)
+            for place in steps.states:
+                self.assertLess(QFontMetrics(font).horizontalAdvance(place.name),
+                                steps.track.width() / len(steps.states) - 6, f"“{place.name}” touches the next one")
+            for index, (name, _tip) in enumerate(steps.steps_def):
+                steps.set("Starting", (index, "", None, None))
+                self.app.processEvents()
+                one_line = steps.now_name.metrics().horizontalAdvance(name) + steps.now_name.room()
+                self.assertGreaterEqual(steps.now_name.width(), one_line, f"“{name}” wraps")
             steps.widget.hide()
 
     def test_hinted_words_at_their_own_width_are_one_line(self):
@@ -332,9 +342,10 @@ class AboutDialogTests(Scenes):
         world = World("6f1c3f8e000040008000000000000001", "TheIsland", "Crew Island", "x", True, studio=True)
         hosting = SimpleNamespace(world_access=lambda w: Access(password="secret1", max_players=10),
                                   world_facts=lambda w: {"saved": time.time() - 600, "size": 1_250_000_000,
-                                                         "backups": 6})
+                                                         "backups": 6},
+                                  world_mods=lambda w: [("731604991", "Structures Plus (S+)"), ("889745138", None)])
         ctx = SimpleNamespace(hosting=hosting, crew=None)
-        dialog = DetailsDialog(window, ctx, world, [("731604991", "Structures Plus (S+)"), ("889745138", None)], None)
+        dialog = DetailsDialog(window, ctx, world)
         dialog.show()
         self.pump()
         shown = [w.text() for w in dialog.findChildren(QLabel) if w.isVisible()]

@@ -12,9 +12,10 @@ from sharever_connect.handover_log import HandoverLog, Live, eta_words, live_tex
 from tests.test_handover import WORLD_ID
 
 try:
-    from tests.test_handover_e2e import TwoPcHandoverTest, run_now
+    from tests import test_handover_e2e   # by its module: a test class imported by name runs again here
+    from tests.test_handover_e2e import run_now
 except Exception:   # noqa: BLE001
-    TwoPcHandoverTest = None
+    test_handover_e2e = None
 
 
 def steps(log, world_id=WORLD_ID):
@@ -75,8 +76,8 @@ class LogTests(unittest.TestCase):
         self.assertEqual(eta_words(600), "about 10 min left")
 
 
-@unittest.skipUnless(os.name == "nt" and TwoPcHandoverTest is not None, "the hosting engine is Windows-only")
-class HandoverStepsTest(TwoPcHandoverTest if TwoPcHandoverTest is not None else unittest.TestCase):
+@unittest.skipUnless(os.name == "nt" and test_handover_e2e is not None, "the hosting engine is Windows-only")
+class HandoverStepsTest(test_handover_e2e.TwoPcHandoverTest if test_handover_e2e is not None else unittest.TestCase):
     """The two simulated PCs of test_handover_e2e, each with its own handover log."""
 
     def setUp(self):
@@ -195,7 +196,7 @@ class DiagnosticsTests(unittest.TestCase):
         log.note(WORLD_ID, "failed", "Sharever Network couldn’t offer it.")
         self.assertEqual(handover_check(ctx), ("Save copies", "Crew Island: Sharever Network couldn’t offer it.",
                                                "warning"))
-        reports.problem = "sharever.app couldn’t be reached. Connect tries again."
+        reports.problem = "Sharever couldn’t be reached. Connect tries again."
         self.assertEqual(handover_check(ctx)[1], reports.problem)
         self.assertIsNone(handover_check(SimpleNamespace(crew=None)))
 
@@ -252,7 +253,7 @@ class NoticeTests(unittest.TestCase):
         log.note(WORLD_ID, "ready", "")
         look()
         self.assertEqual([note.kind for note in notes], ["handover_failed", "handover_received"])
-        self.assertEqual(notes[1].title, "The latest save of Crew Island is on this PC")
+        self.assertEqual((notes[1].title, notes[1].body), ("The newest save is here", "On this PC you can now start Crew Island."))
 
 
 if __name__ == "__main__":

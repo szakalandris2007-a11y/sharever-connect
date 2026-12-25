@@ -3,10 +3,10 @@ render() no longer breaks the settings slide that takes its picture."""
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from sharever_connect import components
-from sharever_connect.client_mods_qt import Job
 from sharever_connect.server_preparation import Progress
 from sharever_connect.views.common import SETTINGS
 from tests import test_get_all_ready, test_ui
@@ -42,9 +42,21 @@ class Installing(test_get_all_ready.Case):
 
     def test_the_words_say_installing_not_a_download_percent(self):
         from sharever_connect.views import mods, mods_get_all, mods_ready
-        self.assertIn("installing", Job.__dataclass_fields__)
-        source = "".join(open(module.__file__, encoding="utf-8").read() for module in (mods, mods_get_all, mods_ready))
-        self.assertIn("job.installing", source)
+        # build27: the phases took the place of the flag; what the player sees is what is held here
+        screen, bar = self.open()
+        bar.start_button.click()
+        self.settle(lambda: self.model.job is not None and self.model.job.installing)
+        self.model.changed.emit()
+        job = self.model.job
+        self.assertEqual(self.status(screen, PRIMAL), "Installing")
+        self.assertTrue(bar.line.text().startswith("Installing · 1 of 2"), bar.line.text())
+        states = SimpleNamespace(job=job, error="")
+        self.assertEqual(mods.mod_state_text(SimpleNamespace(id=PRIMAL.id, state="missing", size=1), states),
+                         "Installing")
+        ready = SimpleNamespace(kind=mods_ready.GETTING, job=job, steps=())
+        self.assertTrue(mods_ready.card_words(ready)[2].startswith("Installing · 1 of 2"))
+        self.assertIsInstance(bar, mods_get_all.GetAll)
+        self.engine.gates[PRIMAL.id].set()
 
 
 class SlideWithAShadowingView(test_ui.ScreenTests):

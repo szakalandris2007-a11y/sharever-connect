@@ -25,12 +25,19 @@ else:
 from sharever_connect import ark_hosting as _ark_hosting  # noqa: E402
 
 _memory_precheck = _ark_hosting.memory_precheck
-_ark_hosting.memory_precheck = lambda memory=None: _memory_precheck(memory) if memory is not None else None
+_ark_hosting.memory_precheck = lambda memory=None, world=None: (
+    _memory_precheck(memory, world) if memory is not None else None)
 
 # Tests never read this PC's real ARK install for the map check: no client found means "Can't check".
 from sharever_connect import map_access as _map_access  # noqa: E402
 
 _map_access.find_client = lambda: (None, None)
+
+# ...nor this PC's Steam Workshop folder, whose mods a hosting PC copies for its server. A test gives its own.
+from sharever_connect import mod_copies as _mod_copies  # noqa: E402
+
+_mod_copies.find_workshop = lambda: None
+_mod_copies.ask_steam = lambda number: None
 
 # New world lists the profiles saved on this PC (build26). Tests never read the real ones under %LOCALAPPDATA%:
 # without a state folder of the test's own (ctx.paths.state, or a test's own ``library``) there is no library.
@@ -47,50 +54,7 @@ import sharever_connect.platform as _platform  # noqa: E402
 
 _platform.system_reduces_motion = lambda: False
 
-# No test reaches the internet: a connection or name lookup for anything but this PC fails as if offline (the
-# app handles that), so a forgotten fake can't slow a frame test with real TLS work or depend on Steam being up.
-import ipaddress as _ipaddress  # noqa: E402
-import socket as _socket  # noqa: E402
+# No test reaches the internet or this PC's own Steam, ARK and Sharever folders, and each test's windows go with it.
+from tests import isolation as _isolation  # noqa: E402
 
-_LOCAL_NAMES = {"localhost", "localhost.localdomain", ""}
-
-
-def _local_host(host):
-    if isinstance(host, bytes):
-        host = host.decode("ascii", "replace")
-    if host is None or str(host).lower() in _LOCAL_NAMES:
-        return True
-    try:
-        return _ipaddress.ip_address(str(host).split("%")[0]).is_loopback
-    except ValueError:
-        return False
-
-
-def _guard(address):
-    host = address[0] if isinstance(address, tuple) and address else None
-    if isinstance(address, tuple) and not _local_host(host):
-        raise OSError(f"tests don't reach the network ({host})")
-
-
-_real_connect, _real_connect_ex = _socket.socket.connect, _socket.socket.connect_ex
-_real_getaddrinfo = _socket.getaddrinfo
-
-
-def _connect(self, address):
-    _guard(address)
-    return _real_connect(self, address)
-
-
-def _connect_ex(self, address):
-    _guard(address)
-    return _real_connect_ex(self, address)
-
-
-def _getaddrinfo(host, *args, **kwargs):
-    if not _local_host(host):
-        raise _socket.gaierror(f"tests don't reach the network ({host})")
-    return _real_getaddrinfo(host, *args, **kwargs)
-
-
-_socket.socket.connect, _socket.socket.connect_ex = _connect, _connect_ex
-_socket.getaddrinfo = _getaddrinfo
+_isolation.install()

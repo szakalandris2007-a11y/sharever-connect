@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QScrollArea, QVBox
 from .. import workshop_search as ws
 from ..background import read_later
 from ..components import plain_tip
-from ..components import Dialog, IconTile, OneLine, Pill, button, card, confirm, icon, label, set_shown
+from ..components import MEDIUM, Dialog, IconTile, OneLine, Pill, button, card, confirm, icon, label, set_shown
 from ..mods_api import MAX_MODS, ModEntry, normalize_code
 from ..mods_moderation import link_problem, plain_text
 from .mods_parts import KIND_ICONS, VISIBILITY, ChoiceRow, CodeField, NoteLine, list_line, plural
@@ -20,7 +20,7 @@ CODE_LINE = "Follow shows you new versions. A copy is yours to change. Neither c
 CODE_NOTE = "Typed in Connect. It is not a web link."
 CODE_WORDS = {
     "not_found": ("No list has this code. Check it and type it again.", "error"),
-    "network": ("Connect couldn’t reach sharever.app. Check the connection and try again.", "warning"),
+    "network": ("Connect couldn’t reach Sharever. Check the connection and try again.", "warning"),
     "unauthorized": ("Sign in to your Sharever account to use a code.", "warning"),
 }
 SHARE_CHOICES = (("private", "Private", "Only you."),
@@ -40,7 +40,7 @@ NO_WORLDS = ("You don’t have a world to use it in yet. Make one under Worlds, 
 SYNC_CHOICES = (("follow", "Follow new versions",
                  "A new version goes in at the world’s next start. If it removes mods, you’re asked first."),
                 ("pinned", "Keep this version", "This version stays, whatever changes later."))
-ROW_TEXT = 320       # the most room a list's name takes in a choice row; a longer one ends in "…"
+ROW_TEXT = 300       # the most room a list's name takes in a choice row; a longer one ends in "…"
 ROWS_HEIGHT = 300    # the most height the rows take; more lists scroll
 
 
@@ -57,7 +57,7 @@ def tries_words(error):
 
 def copy_code(code, toast):
     QGuiApplication.clipboard().setText(code)
-    toast("Code copied", f"{code[:5]} {code[5:]}: a friend types it under Mods, Enter a code.")
+    toast("Code copied", f"{code[:5]} {code[5:]}: a friend enters it under Mods, Import.")
 
 
 def elide_choice(control, text, room=ROW_TEXT):
@@ -83,6 +83,8 @@ def choice_rows(controls, most=ROWS_HEIGHT):
     for control in controls:
         rows.addWidget(control)
     rows.addStretch()
+    if holder.sizeHint().height() > most:   # it scrolls: the rows keep clear of the bar
+        rows.setContentsMargins(0, 0, Dialog.SCROLL_ROOM, 0)
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -224,7 +226,7 @@ class ShareDialog(Dialog):
     def __init__(self, parent, model, full, toast, saved=None):
         super().__init__(parent, f"Share {full.name}", confirm="Done", cancel=None, header_icon="share")
         self.model, self.full, self.toast, self.saved = model, full, toast, saved
-        self.setMinimumWidth(500)   # room for the code's ten boxes in their card
+        self.setMinimumWidth(MEDIUM)   # room for the code's ten boxes in their card
         self.code = full.share_code
         self.rows = {}
         for key, title, detail in SHARE_CHOICES:
@@ -343,6 +345,10 @@ class ShareDialog(Dialog):
         def failed(error):
             from .mods_community import publish_error
             self.busy = False
+            if error.code == "not_found":   # deleted elsewhere: nothing is left to share, and it isn't in Community
+                self.toast("List deleted already", f"{self.full.name} isn’t on Sharever any more.")
+                self.reject()
+                return
             names = {entry.id: entry.label for entry in self.full.mods if entry.label}
             self.status.set("Alert", publish_error(error, names), "warning")
             self.show_state()
@@ -447,7 +453,7 @@ class CodeDialog(Dialog):
     def __init__(self, parent, model, toast, use_in_world=None):
         super().__init__(parent, "Enter a code", confirm="Close", cancel=None, header_icon="Link", close_x=True)
         self.model, self.toast, self.use_in_world = model, toast, use_in_world
-        self.setMinimumWidth(500)   # room for the ten boxes and the three buttons
+        self.setMinimumWidth(MEDIUM)   # room for the ten boxes and the three buttons
         self.found = None
         self.field = CodeField()
         self.field.textChanged.connect(self.typed)
@@ -555,6 +561,12 @@ class CodeDialog(Dialog):
         self.accept()
 
 
+def use_words(world):
+    """The button's words for a chosen (id, name): the world by name, unless that's too long for a button beside
+    Cancel (its row, just above, says it whole)."""
+    return f"Use in {world[1]}" if len(world[1]) <= 32 else "Use in this world"
+
+
 class UseInWorld(Dialog):
     """Use a list in one of your worlds (boards M04, M09): which world, whether it follows the list's new
     versions or keeps this one, and what changes and when, before anything is done. Then the world's mods
@@ -604,15 +616,18 @@ class UseInWorld(Dialog):
         # unless the player chooses Follow new versions himself.
         default = "follow" if getattr(full, "mine", True) is not False else "pinned"
         self.pick_sync(sync if sync in self.sync_rows else default)
-        self.what, box = card(spacing=6, margins=(16, 12, 16, 12))
-        box.addWidget(label("What changes", "row-title"))
+        # What changes stands just above the buttons, outside what scrolls: always in view before the red button
+        self.what = QWidget()
+        box = QVBoxLayout(self.what)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
         self.what_line = NoteLine("Puzzle", "")
         self.when_line = NoteLine("Clock", "")
         box.addWidget(self.what_line)
         box.addWidget(self.when_line)
-        self.body.addWidget(self.what)
         self.status = NoteLine("Alert", "")
-        self.body.addWidget(self.status)
+        box.addWidget(self.status)
+        self.layout().insertWidget(self.layout().indexOf(self.actions) - 1, self.what)
         if wanted_world in self.world_rows:
             self.world_rows[wanted_world].setChecked(True)
         elif len(worlds) == 1 and self.new_row is None:
@@ -650,13 +665,12 @@ class UseInWorld(Dialog):
             row.setEnabled(True)
         set_shown(self.what, True)
         chosen = self.chosen()
-        on = sum(1 for entry in self.full.mods if entry.enabled)
         name = chosen[1] if chosen else "The world"
-        self.what_line.set("Puzzle", f"{name}’s mods become this list’s {plural(len(self.full.mods), 'mod')}, in "
-                                     f"its order ({on} on).")
-        self.when_line.set("Clock", "When: at the world’s next start. Friends download new mods when they join.")
+        self.what_line.set("Puzzle", f"{name} gets this list’s {plural(len(self.full.mods), 'mod')} in place of its "
+                                     "own.")
+        self.when_line.set("Clock", "From the world’s next start. Friends download new mods when they join.")
         self.confirm_button.setEnabled(chosen is not None)
-        self.confirm_button.setText(f"Use in {chosen[1]}" if chosen else "Use in a world")
+        self.confirm_button.setText(use_words(chosen) if chosen else "Use in a world")
         if self.isVisible():
             self.fit()
 
@@ -685,7 +699,17 @@ class UseInWorld(Dialog):
             if self.isVisible():
                 self.fit()
 
-        self.model.use_in_world(world_id, self.full, self.sync, finished, failed)
+        agreed = set()   # the mods he said may go: a world read once more asks only about another one
+
+        def ask(goes):
+            from .builder_changes import ask_world_removal
+            if not agreed.issuperset(goes):
+                if ask_world_removal(self, name, goes) != "remove":
+                    return False
+                agreed.update(goes)
+            return True
+
+        self.model.use_in_world(world_id, self.full, self.sync, finished, failed, ask=ask)
 
 
 # Import (board M03) ---------------------------------------------------------------------------------------------
@@ -696,7 +720,7 @@ IMPORT_CHOICES = (("ids", "Workshop IDs or links", "Paste one or more. Each beco
 IMPORT_WORDS = {
     "no_ids": "No Workshop IDs or links in that. Paste a link like steamcommunity.com/sharedfiles/filedetails/?id=…",
     "no_collection": "Connect couldn’t read that collection. Check that it is public, then try again.",
-    "no_collections": "Steam Collections open once sharever.app’s Workshop search is on. Paste the mods’ links "
+    "no_collections": "Steam Collections open once Sharever’s Workshop search is on. Paste the mods’ links "
                       "instead.",
     "empty_collection": "That collection has no ARK mods in it.",
     "no_file": "Choose a file first.",

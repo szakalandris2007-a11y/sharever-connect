@@ -1,5 +1,5 @@
-"""The app shell (redesign phase 2): the only shortcut is Ctrl+K (build13, the owner: none beyond typing, Enter, Esc,
-Ctrl+K and the clipboard), and a page keeps its scroll position
+"""The app shell (redesign phase 2): the shortcuts are Ctrl+K and, since build27 (the owner's wish), F11, F5 and Ctrl+F;
+none for the pages. And a page keeps its scroll position
 and its focused control while another page is open."""
 from unittest.mock import patch
 
@@ -21,14 +21,12 @@ class ShellTests(test_layout_048.Scenes):
         self.at(window, 1280, 820, WORLDS)
         return window, view
 
-    def test_ctrl_k_is_the_only_shortcut(self):
+    def test_the_shortcuts_are_the_seven_and_none_for_the_pages(self):
         from PySide6.QtGui import QShortcut
         window, view = self.shell()
         keys = {shortcut.key().toString() for shortcut in window.findChildren(QShortcut)}
-        self.assertEqual(keys & {"Ctrl+R", "F5", "Ctrl+B"} | {k for k in keys if k[:5] == "Ctrl+" and k[5:].isdigit()},
-                         set(), keys)
-        self.assertIn("Ctrl+K", keys)
-        self.assertNotIn("Ctrl+", view.reload.toolTip())
+        self.assertEqual(keys, {"Ctrl+K", "Ctrl+F", "F5", "F8", "F11", "Alt+Left", "Alt+Right"})
+        self.assertEqual(window.refresh_button.toolTip(), "Refresh (F5)")
         self.assertFalse([b.toolTip() for b in window.nav.values() if "Ctrl+" in b.toolTip()])
 
     def test_a_page_keeps_its_scroll_position(self):

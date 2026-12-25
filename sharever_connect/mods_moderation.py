@@ -54,8 +54,7 @@ _LINK = re.compile(LINK_RULE, re.IGNORECASE)
 _HIDDEN_CHARS = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))   # dropped by plain_text
 LINK_WORDS = {"name": "Take the link out of the name. Community lists are plain text, without links.",
               "description": "Take the link out of the description. Community lists are plain text, without links.",
-              "both": "Take the links out of the name and the description. Community lists are plain text, "
-                      "without links."}
+              "both": "Take the links out of the name and the description."}
 
 
 def has_link(text):

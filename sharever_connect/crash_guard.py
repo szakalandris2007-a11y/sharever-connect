@@ -31,7 +31,7 @@ NOTICE_GAP = 30.0        # seconds between two notes about errors
 QT_REPEAT = 3            # the same Qt warning is logged this many times at most
 QT_KINDS = 200           # and at most this many different ones in a session
 NOTICE_TITLE = "Something went wrong"
-NOTICE_BODY = "Connect kept running. If something looks wrong, report it so it can be fixed."
+NOTICE_BODY = "Connect kept running. A report helps to fix it."
 
 
 class _Relay(QObject):

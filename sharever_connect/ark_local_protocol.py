@@ -153,12 +153,21 @@ def _send(sock, request_id, packet_kind, body):
 SAVE_REPLY_SECONDS = 120   # ARK answers SaveWorld only once it has written the save: seconds for a big world
 
 
+ANSWER_SECONDS = 8         # how long ARK gets to answer an admin command: it stands still while it saves
+UNANSWERED = "Sent, but ARK didn’t answer. It may have worked, so look before you repeat it."
+
+
 class NoReply(TimeoutError):
     """The command went out and ARK didn't answer in time: it may still be carrying it out."""
 
 
-def _control(port, password, body, *, reply=True, reply_seconds=0):
-    """Authenticate on the loopback control port, send one fixed command body, return the reply."""
+class Unanswered(NoReply):
+    """A kick, ban, unban or message went out and no answer came back: it may have worked. Its text is UNANSWERED."""
+
+
+def _control(port, password, body, *, reply=True, reply_seconds=0, sending=lambda: None):
+    """Authenticate on the loopback control port, send one fixed command body, return the reply. ``sending`` is
+    called right before the command itself goes out: an error after it leaves open whether ARK ran it."""
     deadline = time.monotonic() + 3
     auth_id = secrets.randbelow(2**30) + 1
     command_id = auth_id + 1
@@ -168,12 +177,13 @@ def _control(port, password, body, *, reply=True, reply_seconds=0):
             request_id, kind, _ = _receive(sock, deadline)
             if kind == 2:
                 if request_id != auth_id:
-                    raise ObservationError("The ARK server didn’t accept Connect’s admin password. Save and stop "
-                                           "the world, then start it again.")
+                    raise ObservationError("The ARK server didn’t accept Connect’s password. Save and stop the "
+                                           "world, then start it again.")
                 break
         else:
-            raise ObservationError("The ARK server didn’t accept Connect’s admin password. Save and stop the world, "
-                                   "then start it again.")
+            raise ObservationError("The ARK server didn’t accept Connect’s password. Save and stop the world, then "
+                                   "start it again.")
+        sending()
         _send(sock, command_id, 2, body)
         if not reply:
             return None
@@ -302,10 +312,18 @@ def _player(row):
 
 
 def execute_admin(port, password, command):
-    """Run ``command``. PLAYERS returns [{steamId, name}] (at most PLAYER_LIMIT); others return None."""
+    """Run ``command``. PLAYERS returns [{steamId, name}] (at most PLAYER_LIMIT); others return None, or raise
+    Unanswered when they went out and no answer came back."""
     if not isinstance(command, AdminCommand):
         raise ValueError("Unsupported admin command.")
-    payload = _control(port, password, command.body)
+    sent = []
+    try:
+        payload = _control(port, password, command.body, reply_seconds=ANSWER_SECONDS,
+                           sending=lambda: sent.append(True))
+    except (OSError, ObservationError) as error:
+        if sent and command.action is not AdminAction.PLAYERS:
+            raise Unanswered(UNANSWERED) from error
+        raise
     if command.action is AdminAction.PLAYERS:
         players = [player for row in _roster(payload) if (player := _player(row)) is not None]
         return players[:PLAYER_LIMIT]

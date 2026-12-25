@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,7 +23,7 @@ def probe(size, scale, crops=None):
     from PySide6.QtWidgets import QWidget
     from sharever_connect import theme
     from sharever_connect import map_art
-    from sharever_connect.components import Emblem
+    from sharever_connect.components import Emblem, repaint_now
     from sharever_connect.views.common import WORLDS
     from tests import test_ui
     from tests.test_map_art_frames import TWELVE
@@ -64,7 +65,7 @@ def probe(size, scale, crops=None):
                 window.stack.currentWidget().ensureWidgetVisible(band, 0, 0)
                 self.app.processEvents()
                 with patch.object(theme, "snap", spy):
-                    band.repaint()
+                    repaint_now(band)
                 grab = band.grab().toImage()
                 own = QImage(grab.size(), QImage.Format.Format_ARGB32_Premultiplied)
                 own.setDevicePixelRatio(ratio)
@@ -105,11 +106,15 @@ def run_probe(size, scale, crops=None):
 class PictureQualityTests(unittest.TestCase):
     def test_card_pictures_at_every_scale_and_size(self):
         crops = os.environ.get("SHAREVER_PICTURE_CROPS")
+        # Three of the six windows' processes at a time: nothing in them is timed.
+        with ThreadPoolExecutor(3) as pool:
+            runs = {(scale, size): pool.submit(
+                run_probe, (round(size[0] / scale), round(size[1] / scale)) if scale != 1 else size, scale, crops)
+                for scale in (1, 1.5, 2) for size in ((1360, 900), (2560, 1380))}
         for scale in (1, 1.5, 2):
             for size in ((1360, 900), (2560, 1380)):
-                logical = (round(size[0] / scale), round(size[1] / scale)) if scale != 1 else size
                 with self.subTest(scale=scale, size=size):
-                    rows = run_probe(logical if scale != 1 else size, scale, crops)
+                    rows = runs[scale, size].result()
                     self.assertEqual(len(rows), 12)
                     for row in rows:
                         ratio = row["ratio"]

@@ -16,8 +16,10 @@ from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QMessageBox, QProgressBa
 from .components import Toggle, button, dialog, label
 from .game_discovery import discover
 from .pages import surface
-from .preparation_io import PrepareError
-from .server_preparation import GIB, MIN_FREE, Progress, prepare_server, seed_source, windows_supported
+from .preparation_io import PrepareError, check_cancel
+from .storage_move import Note
+from .server_preparation import (GIB, MIN_FREE, Progress, lock_policy, prepare_server, seed_source,
+                                 windows_supported)
 
 
 log = logging.getLogger("sharever_connect.preparation")
@@ -28,18 +30,21 @@ class PreparationJobs(QObject):
     discovered = Signal(int, object)
     updated = Signal(object)
     finished = Signal(object, str)
+    stored = Signal(bool, str)   # the server folder was moved, or its server files deleted: (done, words)
     availability_changed = Signal()
 
     def __init__(self, paths, parent=None):
         super().__init__(parent)
         self.settings_path = paths.state / "game-folders.json"
-        self.root = paths.root / "hosting"
+        self.move_note = Note(paths.state / "storage-move.json")
+        self.root = self.default_root = paths.root / "hosting"
         self.manual = []
         # On by default: many players borrow ARK through Steam Family Sharing, and without it
         # ARK refuses them with "Shared accounts can not play on this server". Can be turned off.
         self.allow_steam_family_sharing = True
         self.inventory = None
         self.busy = False
+        self.checking = False  # the job is Check server files, not a first download
         self.dropped = False   # the last download stopped because Steam's connection dropped: resume after a wake
         self.can_prepare = lambda: True
         self.closed = False
@@ -98,39 +103,55 @@ class PreparationJobs(QObject):
         """The PC woke up: a download that stopped because Steam's connection dropped goes on by itself."""
         if self.dropped and not self.busy:
             self.dropped = False
-            self.start()
+            if getattr(self, "checking", False):
+                self.start(check=True)
+            else:
+                self.start()
             return self.busy
         return False
 
-    def start(self):
+    def start(self, check=False):
+        """Download the server files, or with ``check`` have Steam check and update the ones that are here:
+        that never touches a world, a save or ARK's settings."""
         if self.closed or self.busy or self.inventory is None or not self.can_prepare():
             return
-        self.busy = True
+        self.busy, self.checking = True, check
         self.availability_changed.emit()
         self.cancel.clear()
-        root, inventory = self.root, self.inventory
-        allow_steam_family_sharing = self.allow_steam_family_sharing
-        owned = {root / "server", root / "steamcmd"}
-        protected = (*inventory.steam_roots, *inventory.libraries,
-                     *(item.root for item in inventory.installations
-                       if item.root not in owned or item.kind not in ("Sharever-managed server", "tool")))
+        root, inventory, protected = self.root, self.inventory, self.protected()
+        allow_steam_family_sharing = None if check else self.allow_steam_family_sharing
 
         def run():
             try:
-                result = prepare_server(root, protected=protected, allow_steam_family_sharing=allow_steam_family_sharing,
-                                        cancel=self.cancel, report=self.updated.emit, seed=seed_source(inventory))
+                # A mod download that uses the folder is waited for (and said), not a failure.
+                # Said on the page, with Cancel beside it: it may take as long as that download does.
+                with lock_policy("the check of the server files" if check else "the server files’ download", wait=True,
+                                 timeout=float("inf"),
+                                 cancel=lambda: check_cancel(self.cancel),
+                                 report=lambda words: self.updated.emit(Progress(words))):
+                    result = prepare_server(root, protected=protected,
+                                            allow_steam_family_sharing=allow_steam_family_sharing, cancel=self.cancel,
+                                            report=self.updated.emit, seed=seed_source(inventory))
             except PrepareError as error:
                 self.dropped = getattr(error, "kind", None) in ("network", "steam")
                 self.finished.emit(None, str(error))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                self.finished.emit(None, "The server files couldn’t be downloaded. Check your free space, or pick "
-                                         "another drive in Settings → Files on this PC → Server storage → Change…, "
-                                         "then try again.")
+                self.finished.emit(None, "Connect couldn’t check the server files. Check free space, then try "
+                                         "again." if check else
+                                         "The server files didn’t download. Check free space, then try again, or "
+                                         "press Change… to pick another drive.")
             else:
                 self.dropped = False
                 self.finished.emit(result, "")
 
         self.running = self.worker.submit(run)
+
+    def protected(self):
+        """Folders Connect never puts server files into: Steam's, and every game and server that isn't its own."""
+        owned = {self.root / "server", self.root / "steamcmd"}
+        return (*self.inventory.steam_roots, *self.inventory.libraries,
+                *(item.root for item in self.inventory.installations
+                  if item.root not in owned or item.kind not in ("Sharever-managed server", "tool")))
 
     def close(self):
         self.closed = True
@@ -150,7 +171,6 @@ def preparation_panel(jobs, parent):
     layout.addWidget(label("On this PC", "section"))
     inventory_text = label("Checking Steam and your game folders…", "muted", wrap=True)
     layout.addWidget(inventory_text)
-    layout.addWidget(label("Server files are only needed if you want to host.", "small", wrap=True))
     result_text = label("", "row-title", wrap=True)
     result_text.hide()
     layout.addWidget(result_text)
@@ -215,8 +235,8 @@ def preparation_panel(jobs, parent):
             jobs.save_paths()
         except OSError:
             dialog(parent, "Couldn’t save your changes",
-                   "Connect uses them until it closes, but they won’t be kept. Check that Connect can write to your "
-                   "Windows user folder.",
+                   "They work until Connect closes. To keep them, check that Connect can write to your Windows user "
+                   "folder.",
                    warning=True)
 
     def change_sharing(enabled):
@@ -247,7 +267,7 @@ def preparation_panel(jobs, parent):
             free = shutil.disk_usage(root if root.is_dir() else root.parent).free
             available = f"{free / GIB:.0f} GiB free on this drive."
         except OSError:
-            available = "Available space on this drive could not be checked."
+            available = "Connect couldn’t check the free space on this drive."
         sharing_status = "on" if jobs.allow_steam_family_sharing else "off"
         message = (
             f"Connect will prepare the Steam public build of the ARK: Survival Evolved dedicated server. "
@@ -278,7 +298,7 @@ def preparation_panel(jobs, parent):
 
     def cancel():
         stop.setEnabled(False)
-        result_text.setText("Cancelling after the current step, usually within a few seconds…")
+        result_text.setText("Cancelling, usually within a few seconds…")
         jobs.cancel.set()
 
     def update(current):

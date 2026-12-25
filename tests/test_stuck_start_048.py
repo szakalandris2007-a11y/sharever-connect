@@ -237,10 +237,29 @@ class StartRefusals(unittest.TestCase):
         self.assertEqual([label for label, _, _ in blocked["actions"]], ["Try again"])   # no links out to sharever.app (build12, the owner)
         self.assertNotEqual(web.worlds[0]["status"], "starting")   # never shown as starting when it isn't
 
+    def test_two_presses_at_once_never_call_the_other_start_stuck(self):
+        """From 2.13 sharever.app itself says when a start never finished: "busy" is a PC that was just first."""
+        world = {"worldId": "w1", "name": "TEST2", "status": "ready", "role": "owner", "hostDeviceId": None,
+                 "hostName": "Laptop"}
+        web = self.make(world, "starting_elsewhere")
+        web.site_minor = lambda: 14
+        web.start(web.worlds[0])
+        self.answer(web)
+        self.assertEqual(web.blocked["title"], "Laptop is starting TEST2")
+        self.assertIn("You can join as soon as it’s running", web.blocked["text"])
+
+    def test_a_world_gone_while_start_was_pressed_says_so(self):
+        world = {"worldId": "w1", "name": "TEST2", "status": "ready", "role": "owner", "hostDeviceId": None}
+        web = self.make(world, "not_found", "Not found.")
+        web.start(web.worlds[0])
+        self.answer(web)
+        self.assertIsNone(web.start_failure)
+        self.assertEqual([toast[0] for toast in self.toasts], ["TEST2 isn’t on Sharever any more"])
+
     def test_a_fenced_world_gets_the_same_card(self):
         world = {"worldId": "w1", "name": "TEST2", "status": "ready", "role": "owner", "hostDeviceId": None,
                  "hostName": "Laptop"}
-        web = self.make(world, "fenced", "sharever.app is holding this world for another PC.")
+        web = self.make(world, "fenced", "Sharever is holding this world for another PC.")
         web.start(web.worlds[0])
         self.answer(web)
         self.assertEqual(web.blocked["title"], "TEST2 is stuck on an unfinished start")
@@ -288,13 +307,13 @@ class StartRefusals(unittest.TestCase):
         # and "Getting ready" together.
         world = {"worldId": "w1", "name": "TEST2", "status": "ready", "role": "owner", "hostDeviceId": "dev-me",
                  "hostIsThisDevice": True, "hostName": "Laptop"}
-        web = self.make(world, "fenced", "sharever.app is holding this world.")
+        web = self.make(world, "fenced", "Sharever is holding this world.")
         web.start(web.worlds[0])
         self.assertIsNone(web.started_here)
         self.answer(web)
         self.assertIsNone(web.started_here)
         self.assertEqual(self.toasts, [])
-        self.assertIn("A start on this PC didn’t finish", web.blocked["text"])
+        self.assertIn("The last start on this PC didn’t finish", web.blocked["text"])
 
     def test_an_old_site_starting_the_world_elsewhere_is_not_shown_as_this_pc(self):
         # A site without startingOn: hostIsThisDevice names the last host. The row said "Starting on this
@@ -321,7 +340,7 @@ class HostedStart(unittest.TestCase):
             ctx=SimpleNamespace(social=SimpleNamespace(request_world=lambda w, a, done: answers.append(done) or True),
                                 hosting=SimpleNamespace(evidence=SimpleNamespace(phase=SimpleNamespace(name="STOPPED"))),
                                 toast=lambda *args: toasts.append(args)),
-            requested=set(), web=SimpleNamespace(started_here=None), refresh=lambda: None)
+            requested=set(), web=SimpleNamespace(started_here=None, by_id=dict), refresh=lambda: None)
         world = SimpleNamespace(key="k1", title="Crew Island")
         start = worlds_view.WorldsView.request_start if hasattr(worlds_view, "WorldsView") else None
         if start is None:
@@ -368,8 +387,8 @@ class StuckList(unittest.TestCase):
         self.assertEqual(self.toasts, [])
         self.assertIsNone(web.started_here)
         blocked = web.blocked
-        self.assertIn("newest save from Laptop may be missing", blocked["text"])
-        self.assertIn("continues from the save on this PC", blocked["text"])
+        self.assertIn("last save from Laptop never reached Sharever", blocked["text"])
+        self.assertIn("goes on from the save on this PC", blocked["text"])
         label, action, _ = blocked["actions"][0]
         self.assertEqual(label, "Clear and start here…")
         with patch("sharever_connect.views.web_worlds.confirm", return_value=True) as asked:

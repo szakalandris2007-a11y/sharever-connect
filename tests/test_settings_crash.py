@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
 from sharever_connect.components import FoldCard, OneLine, SettingRow
 from sharever_connect.pages import CONTENT_COLUMN, page
 from sharever_connect.views.common import SETTINGS
-from tests import test_shell_motion, test_ui
+from tests import isolation, test_shell_motion, test_ui
 
 
 class Base(unittest.TestCase):
@@ -21,8 +21,7 @@ class Base(unittest.TestCase):
 
     setUpClass = classmethod(test_ui.ScreenTests.setUpClass.__func__)
     def tearDown(self):
-        import gc
-        gc.collect()
+        isolation.collect_after()
     make = test_ui.ScreenTests.make
     dispose = test_ui.ScreenTests.dispose
     retire = test_ui.ScreenTests.retire

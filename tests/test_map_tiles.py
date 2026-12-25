@@ -38,6 +38,20 @@ class MapTileTests(unittest.TestCase):
         self.assertNotEqual(image.pixelColor(98, 30), QColor(map_art.PLACEHOLDER), "the picture, not the placeholder")
         tile.hide()
 
+    def test_a_picture_on_screen_stays_when_another_size_of_it_arrives(self):
+        """New world's preview went empty and faded in again whenever a card's bigger picture of its map was made."""
+        tile = GameTile()
+        self.addCleanup(tile.deleteLater)
+        shown = self.settle(tile)
+        self.assertEqual(tile.picture.level, 1.0)
+        for size in ((391, 247), (tile.width(), tile.height())):   # another size, then its own once more
+            map_art.store().images.pop(("game", "ark", *size, round(tile.devicePixelRatioF(), 3)), None)
+            self.assertIsNone(map_art.store().get("game", "ark", *size, tile.devicePixelRatioF()))
+            map_art.store().wait()
+            self.assertEqual(tile.picture.level, 1.0, size)
+            self.assertEqual(tile.grab().toImage(), shown, size)
+        tile.hide()
+
     def test_a_gone_tile_is_neither_kept_nor_woken_by_new_pictures(self):
         # A tile's picture used to connect to the store's ``ready``: every tile ever made stayed alive and woke
         # for every picture, which grew into 60-90 ms stalls (21 Dec).

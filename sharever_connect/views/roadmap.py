@@ -11,18 +11,19 @@ import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QBoxLayout, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QBoxLayout, QGridLayout, QHBoxLayout, QLabel, QSizePolicy,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from ..components import (COLORS, TILE_MAX, FoldCard, IconTile, OneLine, Pill, divider, icon_pixmap, label,
                           link_line, plain_tip)
+from ..plain_buttons import QPushButton
 from ..roadmap_data import PARTS, STATUSES, load, load_footers, load_headings
 from ..theme import TabStrip, Tween, font, mix
 from ..painting import ends_painters
 
 TITLES = {"games": "Games", "features": "Features", "community": "Community"}
 TONES = {"available": "success", "done": "success", "next": "warning", "planned": "neutral", "candidate": "neutral"}
-GROUPS = ("available", "next", "planned")     # a tab's groups, in this order ("done" goes with available)
+GROUPS = ("next", "planned", "available")     # a tab's groups, what is coming first ("done" goes with available)
 EMPTY = "Nothing here yet."
 TITLE = "What's coming"
 # Votes (21 Dec, roadmap/list and roadmap/vote): the server's game ids and the tiles they belong to.
@@ -297,7 +298,10 @@ class VoteTile(QWidget):
             painter.fillRect(QRectF(rect.left(), rect.bottom() - height, rect.width(), height), fill)
             line = QColor(COLORS["accent"])
             line.setAlphaF(0.32)
-            painter.fillRect(QRectF(rect.left(), rect.bottom() - height, rect.width(), 1.5), line)
+            top, name, left = rect.bottom() - height, self.title_label.geometry(), rect.left()
+            if name.top() <= top <= name.bottom():   # the level's edge never runs through the game's name
+                left = name.left() + self.title_label.fontMetrics().horizontalAdvance(self.title_label.text()) + 6
+            painter.fillRect(QRectF(left, top, max(0.0, rect.right() - left), 1.5), line)
             painter.restore()
         glow = self.glow.value
         edge = mix(QColor(255, 255, 255, 22), QColor(COLORS["accentHighlight"]), glow)
@@ -350,15 +354,16 @@ class TabPage(QWidget):
 
 
 class ItemTile(QWidget):
-    """One item: its icon and a few words, the website's whole title as its tooltip."""
+    """One item: its icon and a few words, the website's whole title as its tooltip. ``big``: on a soft ground of its
+    own, for what is still to come."""
 
-    def __init__(self, item):
+    def __init__(self, item, big=False):
         super().__init__()
-        self.item = item
+        self.item, self.big = item, big
         row = QHBoxLayout(self)
-        row.setContentsMargins(0, 2, 0, 2)
+        row.setContentsMargins(*((10, 9, 10, 9) if big else (0, 2, 0, 2)))
         row.setSpacing(10)
-        self.icon = IconTile(item.icon or "spark", 26)
+        self.icon = IconTile(item.icon or "spark", 34 if big else 26)
         row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
         self.words = OneLine(item.label, "row-title")
         row.addWidget(self.words, 1, Qt.AlignmentFlag.AlignVCenter)
@@ -367,6 +372,16 @@ class ItemTile(QWidget):
             tip = f"{tip}\n{item.line}" if tip else item.line
         self.setToolTip(plain_tip(tip))
         self.setAccessibleName(f"{item.title}: {STATUSES[item.status]}")
+
+    @ends_painters
+    def paintEvent(self, event):   # noqa: N802
+        super().paintEvent(event)
+        if self.big:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor(255, 255, 255, 22), 1))
+            painter.setBrush(QColor(255, 255, 255, 8))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
 
 
 class RoadmapCard(QWidget):
@@ -421,7 +436,7 @@ class RoadmapCard(QWidget):
             page = TabPage()
             rows = QVBoxLayout(page)
             rows.setContentsMargins(0, 0, 0, 0)
-            rows.setSpacing(4 if part == "games" else 6)
+            rows.setSpacing(12 if part == "games" else 6)
             items = self.data.get(part, ())
             if not items:
                 rows.addWidget(label(EMPTY, "small"))
@@ -501,9 +516,10 @@ class RoadmapCard(QWidget):
         head.addStretch(1)
         column.addLayout(head)
         grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(0)
-        tiles = [ItemTile(item) for item in items]
+        big = status != "available"
+        grid.setHorizontalSpacing(8 if big else 16)
+        grid.setVerticalSpacing(8 if big else 0)
+        tiles = [ItemTile(item, big) for item in items]
         self.grids.append((grid, tiles, 2))
         self.place(grid, tiles, 2)
         column.addLayout(grid)

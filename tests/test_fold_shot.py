@@ -11,6 +11,7 @@ from PySide6.QtGui import QImage, QPainter
 from sharever_connect import components
 from sharever_connect.components import FoldCard, FoldShot
 from sharever_connect.views.common import SETTINGS
+from sharever_connect.views.setting_rows import OpenCard
 from tests import test_shell_motion
 
 FRAME_BUDGET_S = test_shell_motion.FRAME_BUDGET_S
@@ -19,9 +20,10 @@ FRAME_BUDGET_S = test_shell_motion.FRAME_BUDGET_S
 class FoldShotTests(test_shell_motion.ShellMotionTests):
     locals().update({n: None for n in dir(test_shell_motion.ShellMotionTests) if n.startswith("test_")})
 
-    def settings(self, size=(1360, 900)):
+    def settings(self, size=(1360, 900), whole=True):
+        """More settings, its groups that fold closed and in sight: the tiles above them take the first 700 px."""
         window = self.window()
-        window.resize(*size)
+        window.resize(size[0], size[1] + 500 if whole else size[1])
         self.pump(4)
         window.open_view(SETTINGS)
         window.page_enter.tween.finish()
@@ -30,7 +32,7 @@ class FoldShotTests(test_shell_motion.ShellMotionTests):
         for group in page.groups.values():
             group.set_expanded(False, animate=False)
         self.pump(6)
-        groups = [g for g in page.findChildren(FoldCard) if g.isVisible()]
+        groups = [g for g in page.findChildren(FoldCard) if g.isVisible() and not isinstance(g, OpenCard)]
         self.assertTrue(groups, "Settings has folding groups")
         return window, groups
 
@@ -154,10 +156,11 @@ class FoldShotTests(test_shell_motion.ShellMotionTests):
     def test_a_change_under_the_pictures_spoils_them(self):
         window, groups = self.settings((1360, 900))
         group = groups[0]
+        group.set_expanded(True, animate=False)
+        self.pump(6)
         self.assertTrue(FoldShot.prepare(group))
         self.pump(3)
-        below = next(g for g in groups[1:] if g.isVisible())
-        below.header.update()   # something below the header repaints (a row's state changed)
+        group.rows[0].update()   # something below the header repaints (a row's state changed)
         self.pump(3)
         self.assertFalse(components.PREPARED.has(group))
         group.header.clicked.emit()
@@ -166,7 +169,7 @@ class FoldShotTests(test_shell_motion.ShellMotionTests):
 
     def test_the_pointer_on_a_header_prepares_its_pictures(self):
         window, groups = self.settings((1360, 900))
-        group = groups[1]
+        group = groups[-1]
         components.PREPARED.forget(group)
         from PySide6.QtCore import QEvent
         from PySide6.QtWidgets import QApplication

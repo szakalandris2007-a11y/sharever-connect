@@ -84,7 +84,7 @@ class SilentSaveTests(test_world_saves.SafeStopTests):
         self.on_save = lambda: None
         inner = self.command
         self.command = lambda run, world, operation, **rest: self.silent(inner, run, world, operation)
-        with self.assertRaisesRegex(PrepareError, "didn’t confirm a full save"):
+        with self.assertRaisesRegex(PrepareError, "didn’t confirm the save"):
             self.stop()
         self.assertEqual(self.commands, [LocalOperation.SAVE], "never told to exit")
         self.assert_not_saved_and_stopped()

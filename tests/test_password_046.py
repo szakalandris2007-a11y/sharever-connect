@@ -11,9 +11,9 @@ from tests.test_handover import KEY, WORLD_ID
 from tests.test_world_access import Mirror
 
 try:
-    from tests.test_handover_e2e import TwoPcHandoverTest
+    from tests import test_handover_e2e   # by its module: a test class imported by name runs again here
 except Exception:   # noqa: BLE001
-    TwoPcHandoverTest = None
+    test_handover_e2e = None
 
 
 class CarriedTests(unittest.TestCase):
@@ -77,8 +77,8 @@ class DialogTests(unittest.TestCase):
         self.assertTrue(crew.password.isEnabled())
 
 
-@unittest.skipUnless(os.name == "nt" and TwoPcHandoverTest is not None, "the hosting engine is Windows-only")
-class TravelTest(TwoPcHandoverTest if TwoPcHandoverTest is not None else unittest.TestCase):
+@unittest.skipUnless(os.name == "nt" and test_handover_e2e is not None, "the hosting engine is Windows-only")
+class TravelTest(test_handover_e2e.TwoPcHandoverTest if test_handover_e2e is not None else unittest.TestCase):
     def test_the_password_goes_to_the_crew_pc_with_the_save(self):
         self.host_engine.access.set(KEY, Access("Raptor-42", password_set_at=100.0))
         latest = self.stop_with_final_save()

@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import mod_saves, travel, world_access, world_config, world_saves
+from . import admin_sources, mod_saves, travel, world_access, world_config, world_saves
 from .ark_local_protocol import STEAM_ID
 from .ark_worlds import MAPS, current_map_file, save_stamp, valid_session_name
 from .preparation_io import PrepareError
@@ -84,7 +84,10 @@ class Package:
     mods: tuple | None = None    # ((Workshop id, version), ...) the host ran the world with (0.4.8), or None
     ini_lines: dict | None = None  # travel.carried_lines of the host's applied INIs: a cross-check, or None
     mod_saves: tuple | None = None  # ((name, bytes), ...) mods' own settings saves (mod_saves), or None
+    own_ini: tuple | None = None # (GameUserSettings, Game) text of the world's own INI lines (world_config), or None
     kind: str | None = None      # "checkpoint": a crew checkpoint taken during play (2.14), never a final save
+    admins_from_site: bool | None = None   # the admins are sharever.app's list (True), the host's own, or unknown
+    own_since: int | None = None # own_ini holds every host's lines since this host epoch (world_config)
 
     @property
     def key(self):
@@ -151,10 +154,15 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
         **({"kind": "checkpoint"} if _kind(kind) else {}),
         # Bans and in-game admins move with the world. Older Connect versions ignore this key.
         "access": world_config.access_lists(world),
-        **({"play": {k: v for k, v in play.items() if k != "crashProtection"}} if play is not None else {}),
+        # Whether those admins are sharever.app's list or this PC's own. Older Connect versions ignore this key.
+        "adminsFromSite": admin_sources.from_server(world),
+        **({"play": {k: v for k, v in play.items() if k not in ("crashProtection", "wildRespawn")}}
+           if play is not None else {}),
         # Crash protection goes beside "play": older Connect versions refuse a "play" with keys they don't know.
         **({"crashProtection": play["crashProtection"]}
            if isinstance(play, dict) and type(play.get("crashProtection")) is bool else {}),
+        # The planned respawn of wild creatures (wild_wipe_host), beside "play" for the same reason.
+        **({"wildRespawn": play["wildRespawn"]} if isinstance(play, dict) and "wildRespawn" in play else {}),
         # The server password goes to the crew with the world (0.4.6). Older Connect versions ignore it.
         **({"serverPassword": secret} if world_access.valid_secret(secret) else {}),
         # The mods' Workshop versions the host ran it with (0.4.8): the next host compares. Older versions ignore it.
@@ -164,6 +172,9 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
         **({"iniLines": travel.clean_ini_lines(ini_lines)} if travel.clean_ini_lines(ini_lines) else {}),
         # Mods' own settings saves (Awesome SpyGlass!), world state kept outside the world's folder by ARK.
         **({"modSaves": mod_saves.for_package(world)} if mod_saves.for_package(world) else {}),
+        # The world's own INI lines (what mods and players wrote; sharever.app has the rest). Older versions ignore
+        # them.
+        **({"ownIni": own} if (own := world_config.own_settings(world)) else {}),
         "files": [{"name": name, "size": size, "sha256": digest, "mtimeNs": mtime}
                   for name, size, digest, mtime in snapshot.files],
     }
@@ -173,6 +184,10 @@ def export_package(world, snapshot, folder, *, world_id, host_epoch, play=None, 
         # save goes without them, never the other way round (0.5.0: such a world’s last save never left its PC).
         logging.getLogger("sharever_connect.world_handoff").warning(
             "The world’s INI lines are too long to compare on the next PC: its save goes without them")
+        packed = json.dumps(metadata, ensure_ascii=True, separators=(",", ":"))
+    if len(packed) > MAX_METADATA and metadata.pop("ownIni", None) is not None:
+        logging.getLogger("sharever_connect.world_handoff").warning(
+            "The world’s own INI lines are too long to move with its save: they stay on this PC")
         packed = json.dumps(metadata, ensure_ascii=True, separators=(",", ":"))
     staged.unlink(missing_ok=True)
     try:
@@ -318,7 +333,10 @@ def read_package(path, *, sha256=None, size=None):
                    files, metadata.get("access"), _play(metadata),
                    metadata.get("serverPassword") if world_access.valid_secret(metadata.get("serverPassword")) else None,
                    _mods(metadata.get("mods")), travel.clean_ini_lines(metadata.get("iniLines")),
-                   mod_saves.clean(metadata.get("modSaves")), _kind(metadata.get("kind")))
+                   mod_saves.clean(metadata.get("modSaves")), world_config.clean_own(metadata.get("ownIni")),
+                   _kind(metadata.get("kind")),
+                   metadata["adminsFromSite"] if type(metadata.get("adminsFromSite")) is bool else None,
+                   world_config.own_since(metadata.get("ownIni"), metadata["hostEpoch"]))
 
 
 def _kind(value):
@@ -327,11 +345,13 @@ def _kind(value):
 
 
 def _play(metadata):
-    """The package's "play" with Crash protection folded back in (absent: on, as before it existed)."""
+    """The package's "play" with Crash protection (absent: on, as before it existed) and the planned respawn of wild
+    creatures folded back in."""
     play = metadata.get("play")
     if play is None:
         return None
-    return {**play, "crashProtection": metadata.get("crashProtection") is not False}
+    return {**play, "crashProtection": metadata.get("crashProtection") is not False,
+            **({"wildRespawn": metadata["wildRespawn"]} if "wildRespawn" in metadata else {})}
 
 
 def _package_mods(world, package):

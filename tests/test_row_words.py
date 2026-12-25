@@ -25,7 +25,7 @@ class WhyTests(test_layout_048.Scenes):
         page = window.views[HOSTING]
         for key, row in list(view.rows_by_key().items()):
             action = getattr(row, "action", None)
-            if action is None or action.isEnabled() or not action.text().endswith(("Start", "Start here", "Join")):
+            if action is None or action.isEnabled() or not action.text().endswith(("Start", "Join", "Starting…", "Stopping…")):
                 continue
             dead += 1
             reason = action.property("why") or action.toolTip()
@@ -42,10 +42,9 @@ class WhyTests(test_layout_048.Scenes):
 
 
 class QuietRowsTests(test_layout_048.Scenes):
-    """the owner's choice (redesign phase 3, option B): the rows' Start / Join are quiet, so Worlds shows one
-    crimson button at most."""
+    """0.5.6 (the owner's yes to the new design): every card has its one crimson button, and nothing else is red."""
 
-    def test_at_most_one_crimson_button_on_worlds(self):
+    def test_one_crimson_button_on_each_card(self):
         window, view = self.worlds_window()
         window.guide.close_guide()
         for width, height in ((1280, 820), (1920, 1080)):
@@ -53,13 +52,11 @@ class QuietRowsTests(test_layout_048.Scenes):
             view.signature = None
             view.refresh()
             self.pump()
-            crimson = [b.text() for b in view.findChildren(QAbstractButton)
+            crimson = [b for b in view.findChildren(QAbstractButton)
                        if b.isVisibleTo(view) and b.property("kind") == "primary"]
-            # build13 feedback: New world is the one red button; the cards carry no Start or Join at all.
-            self.assertEqual(crimson, ["New world"], f"{crimson} at {width}px")
-            starts = [b for b in view.findChildren(QAbstractButton)
-                      if b.isVisibleTo(view) and b.text() in ("Start", "Start here", "Join")]
-            self.assertEqual(starts, [])
+            cards = [holder.go for holder in view.rows_by_key().values() if holder.go is not None]
+            self.assertCountEqual(crimson, cards, f"{[b.text() for b in crimson]} at {width}px")
+            self.assertTrue(cards)
 
 
 class SentenceTests(unittest.TestCase):

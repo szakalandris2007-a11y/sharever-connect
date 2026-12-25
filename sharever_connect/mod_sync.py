@@ -28,9 +28,10 @@ from pathlib import Path
 from PySide6.QtCore import QObject
 
 from .background import read_later
-from .client_mods import ARK_OPEN, BUILT_IN, BY_CONNECT, BY_GAME, BY_STEAM, MISSING, READY as STATE_READY, UPDATE as \
-    STATE_UPDATE, ModState
+from .client_mods import (ARK_OPEN, BUILT_IN, BY_CONNECT, BY_GAME, BY_STEAM, MISSING, READY as STATE_READY, REPAIR,
+                          UPDATE as STATE_UPDATE, SteamItem)
 from .game_discovery import ASE_CLIENT
+from .mod_room import ARK_ROOM, TOOLS_ROOM, UNPACKED, Short
 from .mod_store import GIB, LIMIT, MOST, size_of
 from .server_preparation import _check_path, _drive
 from .steam_vdf import read_vdf
@@ -46,11 +47,9 @@ MISSING_CARD, GETTING, WAITING, STOPPED, SPACE, RESTARTS, HELD_CARD, READY_CARD,
 STEAM_CARD = "steam"      # 0.5.0: mods the player's own Steam still has to get, or ARK still has to install
 RUNNING = ("running", "starting")
 HOST_REFRESH = 30.0       # seconds between reading a world's host report again
+JUST_NOW = 30.0           # Join goes by a host report read at most this long ago
 HOST_STALE = 600.0        # a host report older than this (no answer since) isn't trusted any more
 LIST_REFRESH = 900.0      # seconds between checking that a followed list still exists
-TOOLS_ROOM = GIB          # Steam's download tool wants this much free next to its cache (ark_workshop.acquire)
-ARK_ROOM = 512 * 1024**2  # and the staging folder this much beyond the mod itself (ark_workshop._cook)
-UNPACKED = 2.5            # a mod takes about this many times its download size once unpacked
 RECORD = "get-ready.json"     # in Connect's mods folder: a Get mods ready under way when Connect closed
 LOCATION = "location.json"    # in Connect's mods folder: the folder the player chose for downloads
 DOWNLOADS = "Sharever mod downloads"
@@ -81,6 +80,8 @@ class Scan:
     record: str | None = None   # world id of a Get mods ready that Connect was closed in the middle of
     at: float = 0.0
     protected: frozenset = frozenset()   # (mod id, version) a world last ran well with: always kept
+    items: dict = field(default_factory=dict)   # through Steam: {mod id: SteamItem}, Steam's own record
+    ark_open: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,7 @@ class Step:
     host: str | None = None     # the version the host runs
     steam: str | None = None    # Steam's newest version
     source: str | None = None
+    why: str = ""               # client_mods.DOWNLOAD, INSTALL or REPAIR
 
 
 @dataclass(frozen=True)
@@ -102,18 +104,6 @@ class Stop:
 
     reason: str
     detail: str = ""
-
-
-@dataclass(frozen=True)
-class Short:
-    """Not enough free space: ``need`` bytes on ``drive``, which has ``free``. ``downloads``: the drive of the
-    download folder is the short one (another folder can fix it); otherwise ARK's own drive is."""
-
-    need: int
-    free: int
-    drive: str
-    downloads: bool
-    about: bool = False         # the need is an estimate (unpacked size)
 
 
 @dataclass(frozen=True)
@@ -145,8 +135,11 @@ class Readiness:
     checked: float | None = None
     total: int = 0
     place: tuple | None = None  # steam_get.SteamGet.place(): the mod whose Steam page is open
+    collection: bool = False    # the world names a Steam collection: one page there has all its mods
     in_steam: int = 0           # of todo: Steam has them (or is getting them), ARK hasn't installed them yet
+    broken: tuple = ()          # of todo: ARK's own copy is damaged (client_mods.REPAIR)
     problem: str = ""           # why Steam's pages couldn't be opened
+    steam_ids: frozenset = frozenset()   # the mods in_steam counts
 
 
 def steam_versions(game_root):
@@ -210,6 +203,42 @@ def plan_mods(states, host=None, local=None, details=None, kept=()):
     return tuple(steps)
 
 
+def loaded_only_there(host, numbers):
+    """The mods the host's server has loaded that aren't in the world's list ``numbers``: taken out of the list
+    after the world started, or the list this PC read is old. ARK still asks every player for them."""
+    if host is None or not host.current:
+        return ()
+    return tuple(mod.id for mod in host.mods if mod.state == "active" and mod.id not in numbers)
+
+
+def plan_steam(states, host=None, details=None, items=None, ark_open=False):
+    """plan_mods for the app, where the mods come through the player's own Steam. Steam only ever has the newest
+    version, so there is nothing to switch back to: a host on an older one has to restart.
+
+    ``items``: {id: client_mods.SteamItem}, Steam's own record. ``ark_open``: Steam updates mods before it opens ARK
+    and not while it is open, so a player who is in ARK already can still join on the version both have."""
+    running = running_versions(host)
+    told = {mod.id for mod in host.mods} if running else ()
+    details, items = details or {}, items or {}
+    steps = []
+    for item in states:
+        info, own = details.get(item.id), items.get(item.id) or SteamItem()
+        mine, wanted, newest = own.version, running.get(item.id), own.newest(info)
+        need = GET if item.state == MISSING else UPDATE if item.state == STATE_UPDATE else READY
+        if item.source == BY_GAME or item.id in BUILT_IN:
+            action = READY
+        elif running and item.id not in told:
+            action = READY       # added to the list since the world started: only its next start uses it
+        elif wanted is None or newest is None or wanted == newest:
+            action = need
+        elif mine == wanted and ark_open and item.state != MISSING:
+            action = HELD
+        else:
+            action = RESTART
+        steps.append(Step(item.id, item.title, item.size, action, mine, wanted, newest, item.source, item.why))
+    return tuple(steps)
+
+
 def adjusted(states, steps):
     """``states`` as the rest of Connect should see them once the host is taken into account: a mod held on
     the host's version, or one only a restart can fix, needs nothing; a switch counts as an update."""
@@ -226,7 +255,7 @@ def adjusted(states, steps):
             state = MISSING
         elif action == UPDATE:
             state = STATE_UPDATE
-        result.append(item if state == item.state else ModState(item.id, item.title, item.size, state, item.source))
+        result.append(item if state == item.state else replace(item, state=state))
     return tuple(result)
 
 
@@ -329,8 +358,8 @@ def check_folder(chosen, need=0):
     drive, free = free_space(target)
     if free is not None and need and free < need:
         from .client_mods_qt import size_text
-        raise ValueError(f"{drive} has {size_text(free)} free, and the downloads need {size_text(need)}. "
-                         "Choose a folder on another drive.")
+        raise ValueError(f"{drive} has {size_text(free)} free, and the downloads need {size_text(need)}. Choose "
+                         "another drive.")
     return target
 
 
@@ -346,6 +375,7 @@ class ListOnPc:
     newer: tuple                # (mod id, title, updated unix time or None): Steam has a newer version
     fetched: dict               # names and sizes Steam answered now (ModInfo by id), for the model's cache
     states: dict = field(default_factory=dict)   # mod id -> READY, UPDATE or MISSING on this PC (with ARK here)
+    disk: dict = field(default_factory=dict)     # mod id -> {version: bytes on disk}, as measured on this PC
 
 
 def list_on_pc(engine, ids, details, fetch=None):
@@ -380,7 +410,8 @@ def list_on_pc(engine, ids, details, fetch=None):
                 if state.state == STATE_UPDATE:
                     info = details.get(state.id) or ModInfo(state.id)
                     newer.append((state.id, state.title or info.title, info.updated))
-    return ListOnPc(len(numbers), ready, sizes, tuple(newer), fetched, on_pc)
+    from .client_mods_qt import _disk_sizes
+    return ListOnPc(len(numbers), ready, sizes, tuple(newer), fetched, on_pc, _disk_sizes(engine, numbers))
 
 
 class SmartSync(QObject):
@@ -397,11 +428,13 @@ class SmartSync(QObject):
         self.hosts = {}          # world id -> HostMods, the last answer
         self.host_at = {}        # world id -> when that answer came
         self.host_asked = {}     # world id -> when worlds/host-mods was last asked
+        self.host_calls = {}     # world id -> [call when the next host report is in] (Join)
         self.gone = {}           # world id -> True: its followed list no longer exists
         self.list_asked = {}     # world id -> when its followed list was last checked
         self.scan = None
         self.stopped = {}        # world id -> Stop
         self.failed_space = {}   # world id -> the drive a download ran out of space on
+        self.failed_short = {}   # world id -> Short: what the run needed when it didn't start (client_mods_qt.Job)
         self.keep = {}           # world id -> False: update without keeping old files (board 20)
         self.record_seen = False
         self.sizes = {}          # (mod id, version, sha) -> size on disk (worker thread only)
@@ -448,7 +481,21 @@ class SmartSync(QObject):
         read_later(self, f"host {world_id} {self.token}", work, self._host_read)
         return True
 
+    def ask_host(self, world_id, done):
+        """Join was pressed: what the host runs now, whatever was read before. ``done()`` once it answered (or
+        couldn't). False when sharever.app can't be asked."""
+        self.host_calls.setdefault(world_id, []).append(done)
+        if self.listed(world_id, force=True):
+            return True
+        self.host_calls.pop(world_id, None)
+        return False
+
     def _host_read(self, answer):
+        self._take_host(answer)
+        for done in self.host_calls.pop(answer[0], ()):
+            done()
+
+    def _take_host(self, answer):
         world_id, host, error = answer
         if host is None:
             log.info("No host report for a world (code M40): %s", error)
@@ -456,8 +503,11 @@ class SmartSync(QObject):
                 self.hosts.pop(world_id, None)
             self.model.changed.emit()
             return
+        before = self.extras(world_id)
         self.hosts[world_id] = host
         self.host_at[world_id] = self.now()
+        if self.extras(world_id) != before:
+            self.model.check()   # the server has mods loaded that this PC hasn't looked at yet
         link = host.link
         if link.sync == "follow" and link.modlist_id:
             self._check_list(world_id, link.modlist_id)
@@ -529,7 +579,8 @@ class SmartSync(QObject):
             except Exception:   # noqa: BLE001 - no note, nothing to say
                 record = None
         return Scan(local, kept, store.limit, ark_drive, ark_free, tools_drive, tools_free,
-                    record if isinstance(record, str) else None, time.time(), protected)
+                    record if isinstance(record, str) else None, time.time(), protected,
+                    dict(getattr(engine, "items", None) or {}), bool(engine.ark_open()))
 
     def scanned(self, scan):
         if scan is None:
@@ -545,11 +596,25 @@ class SmartSync(QObject):
         at = self.host_at.get(world_id)
         return self.hosts.get(world_id) if at is not None and self.now() - at < HOST_STALE else None
 
+    def host_is_fresh(self, world_id):
+        """The host's own report, read just now, from a server that starts or runs."""
+        host, at = self.hosts.get(world_id), self.host_at.get(world_id)
+        return host is not None and host.current and at is not None and self.now() - at < JUST_NOW
+
+    def extras(self, world_id):
+        """The mods the world's server has loaded beyond the world's list (through Steam)."""
+        read = self.model.lists.get(world_id)
+        if read is None or not self.model.through_steam:
+            return ()
+        return loaded_only_there(self.host(world_id), read[0])
+
     def steps(self, world_id):
         states = self.model.states.get(world_id) or ()
         scan = self.scan
-        # Through Steam a version Connect kept is no use to ARK: nothing to switch to.
-        kept = scan.kept.keys() if scan and not self.model.through_steam else ()
+        if self.model.through_steam:   # a version Connect kept is no use to ARK: nothing to switch to
+            return plan_steam(states, self.host(world_id), self.model.details, scan.items if scan else None,
+                              scan.ark_open if scan else False)
+        kept = scan.kept.keys() if scan else ()
         return plan_mods(states, self.host(world_id), scan.local if scan else None, self.model.details, kept)
 
     def adjust(self, world_id, states):
@@ -604,18 +669,22 @@ class SmartSync(QObject):
             else None
         base = dict(steps=steps, todo=todo, running=running, reported=reported, gone=self.gone.get(world_id, False),
                     checked=model.checked_wall.get(world_id), total=len(steps))
+        if model.through_steam and running and any(step.action == RESTART for step in steps):
+            return Readiness(RESTARTS, **base)   # nothing this PC gets helps before that
         if model.through_steam and todo:
             known = {item.id: item.source for item in states}
             steam = model.steam
+            there = frozenset(step.id for step in todo if known.get(step.id) == BY_STEAM)
             return Readiness(STEAM_CARD, place=steam.place(world_id), problem=steam.problem,
-                             in_steam=sum(1 for step in todo if known.get(step.id) == BY_STEAM), **base)
+                             collection=bool(self.model.collections.get(world_id)), in_steam=len(there),
+                             steam_ids=there, broken=tuple(step.id for step in todo if step.why == REPAIR), **base)
         if job is not None:
             return Readiness(GETTING, job=job, **base)
         if model.queued(world_id):
             return Readiness(WAITING, **base)
         if todo:
             stop = self.stopped.get(world_id)
-            short = shortage(todo, self.scan, self.failed_space.get(world_id))
+            short = self.failed_short.get(world_id) or shortage(todo, self.scan, self.failed_space.get(world_id))
             if short is not None:
                 return Readiness(SPACE, short=short, stop=stop, **base)
             if stop is not None:
@@ -635,6 +704,7 @@ class SmartSync(QObject):
         self.keep[world_id] = bool(keep)
         self.stopped.pop(world_id, None)
         self.failed_space.pop(world_id, None)
+        self.failed_short.pop(world_id, None)
         self.listed(world_id, force=True)
         started = self.model.download(world_id)
         self.model.changed.emit()
@@ -662,6 +732,7 @@ class SmartSync(QObject):
     def check_again(self, world_id):
         """Check again (after freeing space): forget the full drive and look at the PC again."""
         self.failed_space.pop(world_id, None)
+        self.failed_short.pop(world_id, None)
         self.model.check()
 
     def move_downloads(self, chosen, need, done):
@@ -674,20 +745,29 @@ class SmartSync(QObject):
                 target = check_folder(chosen, need)
             except ValueError as error:
                 return None, str(error)
+            before.append(downloads_folder(home))
+            remember(target)
+            return target, ""
+
+        before = []   # the folder until now, for a move that is refused
+
+        def remember(folder):
             from .ark_worlds import write_record
             try:
                 home.mkdir(parents=True, exist_ok=True)
-                write_record(home / LOCATION, {"folder": str(target)})
+                write_record(home / LOCATION, {"folder": str(folder)})
             except Exception:   # noqa: BLE001 - it still works for this session
                 log.warning("The download folder choice couldn't be saved (code M42)", exc_info=True)
-            return target, ""
 
         def finished(answer):
             target, error = answer
             if target is not None and not self.model.set_tools(target):
                 error = "Wait until the download finishes, then choose the folder again."
+                # it isn't used now, so it isn't after a restart either
+                read_later(self, f"location {self.token}", lambda: remember(before[0]), lambda _: None)
             if not error:
                 self.failed_space.clear()
+                self.failed_short.clear()
                 log.info("Mod downloads moved to another folder (code M43)")
                 self.model.check()
             done(error)
@@ -721,12 +801,20 @@ class SmartSync(QObject):
         if not problem:
             self.stopped.pop(world, None)
             self.failed_space.pop(world, None)
+            self.failed_short.pop(world, None)
             self.keep.pop(world, None)
             return problem
         if problem == "cancelled":
             self.stopped[world] = Stop("cancelled")
         elif problem == ARK_OPEN:
             self.stopped[world] = Stop("ark")
+        elif getattr(job, "short", None) is not None:   # it didn't start: the numbers say what is missing
+            self.failed_short[world] = job.short
+            self.stopped[world] = Stop("error", problem)
+        elif space_problem(problem) and "Free up" in problem:   # it ran out on the way, with its numbers
+            self.failed_space[world] = problem_drive(problem) or "?"
+            self.stopped[world] = Stop("error", problem)
+            log.info("Get mods ready ran out of space (code M44)")
         elif space_problem(problem):
             drive = problem_drive(problem) or (self.scan.ark_drive if self.scan else "")
             self.failed_space[world] = drive or "?"

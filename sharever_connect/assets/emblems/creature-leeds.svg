@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Creature emblem">
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M44 128 4 74 22 128z"/>
+<path fill="#560910" stroke="#560910" stroke-width="0.7" stroke-linejoin="round" d="M32.2 147.4 4 184 52 146z"/>
+<path fill="#F03A44" stroke="#F03A44" stroke-width="0.7" stroke-linejoin="round" d="M32.2 147.4 22 128 4 184z"/>
+<path fill="#8E101A" stroke="#8E101A" stroke-width="0.7" stroke-linejoin="round" d="M32.2 147.4 52 146 44 128z"/>
+<path fill="#F03A44" stroke="#F03A44" stroke-width="0.7" stroke-linejoin="round" d="M32.2 147.4 44 128 22 128zM130 28 118 66 158 66z"/>
+<path fill="#A8141F" stroke="#A8141F" stroke-width="0.7" stroke-linejoin="round" d="M138.8 153.4 175.8 115.2 124.7 121.5z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M124.7 121.5 128 64 70 90zM82.1 120.9 124.7 121.5 70 90z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M150 188 138.8 153.4 80 176z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M204.2 125 226 104 188 72zM175.8 115.2 204.2 125 188 72z"/>
+<path fill="#A8141F" stroke="#A8141F" stroke-width="0.7" stroke-linejoin="round" d="M204.2 125 236 138 226 104z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M124.7 121.5 146.4 81.7 128 64zM175.8 115.2 146.4 81.7 124.7 121.5z"/>
+<path fill="#F03A44" stroke="#F03A44" stroke-width="0.7" stroke-linejoin="round" d="M146.4 81.7 188 72 128 64zM146.4 81.7 175.8 115.2 188 72z"/>
+<path fill="#8E101A" stroke="#8E101A" stroke-width="0.7" stroke-linejoin="round" d="M61.6 140.2 34 136 80 176z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M61.6 140.2 70 90 34 136zM61.6 140.2 82.1 120.9 70 90z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M82.1 120.9 110 143 124.7 121.5zM82.1 120.9 61.6 140.2 110 143z"/>
+<path fill="#8E101A" stroke="#8E101A" stroke-width="0.7" stroke-linejoin="round" d="M110 143 61.6 140.2 80 176z"/>
+<path fill="#C81723" stroke="#C81723" stroke-width="0.7" stroke-linejoin="round" d="M138.8 153.4 124.7 121.5 110 143z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M138.8 153.4 110 143 80 176zM177.9 153 138.8 153.4 150 188z"/>
+<path fill="#C81723" stroke="#C81723" stroke-width="0.7" stroke-linejoin="round" d="M138.8 153.4 177.9 153 175.8 115.2z"/>
+<path fill="#A8141F" stroke="#A8141F" stroke-width="0.7" stroke-linejoin="round" d="M175.8 115.2 177.9 153 204.2 125z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M204.2 125 206 170 236 138zM204.2 125 177.9 153 206 170zM177.9 153 150 188 206 170z"/>
+<path fill="#2A070D" stroke="#2A070D" stroke-width="0.7" stroke-linejoin="round" d="M196 128 212 164 246 150 244 116z"/>
+<path fill="#C81723" stroke="#C81723" stroke-width="0.7" stroke-linejoin="round" d="M134 168 116 218 168 176z"/>
+<path fill="#560910" stroke="#560910" stroke-width="0.7" stroke-linejoin="round" d="M199 102 195.6 109 188 110.8 181.9 105.9 181.9 98.1 188 93.2 195.6 95z"/>
+<path fill="#FFE3E4" stroke="#FFE3E4" stroke-width="0.7" stroke-linejoin="round" d="M194.8 102 192.4 106.2 187.6 106.2 185.2 102 187.6 97.8 192.4 97.8z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M141.7 130 144.8 145 148.9 156.7 151.3 155.9 148.4 144.2 146.3 130 148.7 115.9 151.9 104.3 148.3 103.2 144.5 114.9zM153.7 130 156.8 145 160.9 156.7 163.3 155.9 160.4 144.2 158.3 130 160.7 115.9 163.9 104.3 160.3 103.2 156.5 114.9zM165.7 130 168.8 145 172.9 156.7 175.3 155.9 172.4 144.2 170.3 130 172.7 115.9 175.9 104.3 172.3 103.2 168.5 114.9z"/>
+</svg>

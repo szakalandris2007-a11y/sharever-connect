@@ -58,7 +58,7 @@ class JoinWaitTests(unittest.TestCase):
         with patch.object(views.time, "monotonic", return_value=1000.0):
             card.refresh()
         self.assertEqual(card.pill.text.text(), "Needs attention")
-        self.assertIn("member of it", card.problem.text())
+        self.assertIn("still invited", card.problem.text())
 
     def test_the_first_minute_is_a_calm_connecting(self):
         card, ctx = self.card(field_status("world_not_running"))
@@ -68,7 +68,7 @@ class JoinWaitTests(unittest.TestCase):
         self.assertFalse(card.problem.isVisibleTo(card))
         self.assertIn("usually under 30 seconds", card.meta.text())
         self.assertIn("10–30 seconds", card.meta.toolTip())
-        self.assertTrue(card.grace.isActive())          # it looks again when the minute is up
+        self.assertTrue(card.now.grace.isActive())          # it looks again when the minute is up
         ctx.diagnostics.record.assert_called_once_with(Event.NETWORK_BACKEND, code="world_not_running", role="guest")
 
     def test_after_a_minute_it_says_what_is_wrong_and_what_to_do(self):

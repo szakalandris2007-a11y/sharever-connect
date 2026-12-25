@@ -57,22 +57,23 @@ def app_guard(app):
 
 
 class BackGuard:
-    """The mouse's back button anywhere in a Connect window goes back one page (build13 feedback). A press is
-    delivered again to each parent that ignores it: it counts once."""
+    """The mouse's side buttons anywhere in a Connect window go one page back or forward (build13 feedback, 0.5.6).
+    A press is delivered again to each parent that ignores it: it counts once."""
 
     def __init__(self):
         self.last = None
 
     def eventFilter(self, watched, event):   # noqa: N802
         from PySide6.QtCore import Qt
-        if event.button() != Qt.MouseButton.BackButton or not hasattr(watched, "window"):
+        go = {Qt.MouseButton.BackButton: "go_back_page",
+              Qt.MouseButton.ForwardButton: "go_forward_page"}.get(event.button())
+        if go is None or not hasattr(watched, "window"):
             return False
         stamp = (event.timestamp(), event.globalPosition().toPoint().x(), event.globalPosition().toPoint().y())
         if stamp == self.last:
             return False
         self.last = stamp
-        window = watched.window()
-        go_back = getattr(window, "go_back_page", None)
-        if callable(go_back):
-            go_back()
+        run = getattr(watched.window(), go, None)
+        if callable(run):
+            run()
         return False

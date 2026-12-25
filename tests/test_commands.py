@@ -156,7 +156,7 @@ class Commands(unittest.TestCase):
         self.worker.tick()
         rejected = self.reply("result", {"ok": True, "late": False})
         self.assertEqual(rejected["state"], "rejected")
-        self.assertIn("doesn’t know yet", rejected["detail"])
+        self.assertIn("version of Connect doesn’t know", rejected["detail"])
         self.assertFalse(self.started)
 
     def test_engram_lines_the_host_cant_apply_are_named_plainly_to_the_owner(self):
@@ -452,8 +452,9 @@ class FailureDetail(unittest.TestCase):
         from sharever_connect.command_execution import Execution, failure_detail
         from sharever_connect.preparation_io import PrepareCancelled, PrepareError
 
-        self.assertEqual(failure_detail(PrepareError("This world’s mods aren’t ready yet. Start the world again so Connect can download them.")),
-                         "This world’s mods aren’t ready yet. Start the world again so Connect can download them.")
+        self.assertEqual(failure_detail(PrepareError(("This world’s mods aren’t ready yet. Start the world again to "
+                                                      "download them."))),
+                         "This world’s mods aren’t ready yet. Start the world again to download them.")
         scrubbed = failure_detail(PrepareError(r"GameUserSettings.ini changed in C:\Users\Kestrel\x while 10.0.0.7 watched"))
         self.assertNotIn("Kestrel", scrubbed)
         self.assertNotIn("10.0.0.7", scrubbed)

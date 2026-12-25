@@ -29,19 +29,19 @@ class SaveLineTests(unittest.TestCase):
     def crew(self, text=NO_COPY):
         return SimpleNamespace(available=True, status=lambda world_id: text)
 
-    def test_the_line_is_plain_words_that_open_nothing(self):
-        """the owner (build12): the card's save line only says where the save is. No link look, no chevron, no
-        hand; a click on it is a click on the card. The saves themselves are on the world page."""
-        from sharever_connect.components import HintedText, LinkLine
-        from sharever_connect.views.worlds import crew_line
-        line, = widgets(crew_line(SimpleNamespace(crew=self.crew()), "W"))
-        self.assertNotIsInstance(line, (LinkLine, HintedText))
-        self.assertEqual(line.text(), NO_COPY)
-        self.assertNotIn("›", line.text())
-        self.assertNotEqual(line.cursor().shape(), Qt.CursorShape.PointingHandCursor)
-        self.assertFalse(line.font().underline())
-        self.assertTrue(line.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents), "the card takes the click")
-        self.assertEqual(line.textInteractionFlags(), Qt.TextInteractionFlag.NoTextInteraction)
+    def test_the_save_on_a_card_is_plain_words_that_open_nothing(self):
+        """The card only says where the newest save is (the owner, build12), on its picture since 0.5.6. A click on it
+        is a click on the card. The saves themselves are on the world page."""
+        from PySide6.QtWidgets import QAbstractButton, QWidget
+        from sharever_connect.views.card_facts import BandFacts
+        from sharever_connect.views.worlds import crew_words
+        card = QWidget()
+        band = QWidget(card)
+        ctx = SimpleNamespace(crew=self.crew())
+        facts = BandFacts(card, band, lambda: (crew_words(ctx, "W"), "neutral"), lambda: ("", "neutral"))
+        self.assertEqual(facts.said(), (NO_COPY,))
+        self.assertTrue(facts.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents), "the card takes the click")
+        self.assertFalse(facts.findChildren(QAbstractButton))
 
     def test_hover_underlines_the_words(self):
         from sharever_connect.components import LinkLine
@@ -51,12 +51,6 @@ class SaveLineTests(unittest.TestCase):
         self.assertTrue(line.font().underline())
         line.set_hovered(False)
         self.assertFalse(line.font().underline())
-
-    def test_no_separate_handover_button(self):
-        from PySide6.QtWidgets import QAbstractButton
-        from sharever_connect.views.worlds import crew_line
-        layout = crew_line(SimpleNamespace(crew=self.crew()), "W")
-        self.assertFalse([w for w in widgets(layout) if isinstance(w, QAbstractButton)])
 
     def test_the_whole_line_shows_when_there_is_room(self):
         from sharever_connect.components import LinkLine
@@ -116,7 +110,7 @@ class NamingTests(unittest.TestCase):
     def test_no_handover_words_left_on_screen(self):
         import sharever_connect.views.handover_panel as panel
         self.assertNotIn("andover", panel.HOW_IT_WORKS)
-        self.assertTrue(panel.HOW_IT_WORKS.startswith("How save copies work"))
+        self.assertTrue(panel.HOW_IT_WORKS.startswith("After Save and stop"))
 
     def test_the_failure_notice_names_the_world(self):
         from sharever_connect.views.notify import Notifier
@@ -128,14 +122,15 @@ class NamingTests(unittest.TestCase):
                                    handover_failed={}, emit=notes.append)
         log.note(WORLD_ID, "failed", "The copy from Anna’s PC stopped at 45%.", title="Crew Island")
         Notifier.check_handover(notifier)
-        self.assertEqual([note.title for note in notes], ["Copying the save of Crew Island stopped"])
+        self.assertEqual([(note.title, note.body) for note in notes],
+                         [("Copying the save stopped", "Crew Island: The copy from Anna’s PC stopped at 45%.")])
 
 
 class MenuTests(unittest.TestCase):
     def test_more_offers_save_copies_on_crew_worlds(self):
         source = Path(__file__).resolve().parents[1] / "sharever_connect" / "views" / "worlds.py"
         self.assertEqual(source.read_text(encoding="utf-8").count('menu.addAction("Save copies…")'), 2,
-                         "on sharever.app crew worlds and on crew worlds kept on this PC")
+                         "on Sharever crew worlds and on crew worlds kept on this PC")
 
 
 class PanelLayoutTests(unittest.TestCase):
@@ -174,14 +169,17 @@ class PanelLayoutTests(unittest.TestCase):
     def check(self, dialog, rows):
         from PySide6.QtWidgets import QAbstractButton
         self.assertLessEqual(dialog.height(), 460, f"{dialog.height()} px tall with {rows} steps")
-        self.assertEqual(dialog.width(), 500)
-        self.assertEqual(dialog.height(), dialog.layout().totalHeightForWidth(500), "no empty band")
+        self.assertEqual(dialog.width(), 560)
+        self.assertEqual(dialog.height(), dialog.layout().totalHeightForWidth(560), "no empty band")
         words = self.texts(dialog)
         self.assertEqual(len(words), len(set(words)), f"said twice: {words}")
         buttons = [b for b in dialog.findChildren(QAbstractButton) if b.isVisible() and b.text()
-                   and b is not dialog.learn]
+                   and b not in (dialog.learn, dialog.close_x)]
+        if not dialog.confirm_button.isVisible():   # nothing else to press: the × is the only way out
+            self.assertEqual(buttons, [])
+            return
         self.assertEqual(len({b.y() for b in buttons}), 1, "the buttons share one row")
-        self.assertEqual(max(b.geometry().right() for b in buttons), dialog.confirm_button.geometry().right())
+        self.assertEqual(max(b.geometry().right() for b in buttons), dialog.width() - 23, "the last one at the edge")
         self.assertGreater(min(b.y() for b in buttons), max([r.geometry().bottom() for r in dialog.step_rows
                                                               if r.isVisible()] or [0]))
         self.assertTrue(dialog.learn.isVisible())
@@ -201,7 +199,7 @@ class PanelLayoutTests(unittest.TestCase):
         self.assertEqual(sum(t.check.isVisible() for t in dialog.tiles), 3)
         tip = dialog.toggle_more()
         self.assertTrue(tip.isVisible())
-        self.assertTrue(tip.words.text().startswith("How save copies work"))
+        self.assertTrue(tip.words.text().startswith("After Save and stop"))
         tip.close()
         self.check(dialog, 5)
 

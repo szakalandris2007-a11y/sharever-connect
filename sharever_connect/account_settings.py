@@ -1,36 +1,34 @@
-"""Settings > Account and PCs (sign-in plan step 7), apart from the screen: the display name and username, the
-PCs on the account with Remove and its guards, signing this PC out with the SV-AUTH-050/051 cases, changing the
-password and the e-mail, and the new-PC toast.
+"""Settings > Account and PCs, apart from the screen: the one name, the backup e-mail, the PCs on the account (letting
+one in, removing one), signing this PC out, deleting the account, and the new-PC notice.
 
-The name, username and PCs go through sharever.app with this PC's key. Changing the password or the e-mail needs a
-fresh sign-in: the session it gives lives in memory only, for that one change, and is signed out right after. In
-round 1 Connect doesn't know the account's e-mail (the key doesn't give it out), so both changes ask for it.
+Everything goes through sharever.app with this PC's key; there is no password. This PC may be the only thing that
+opens the account: then signing out or removing Connect says so first (``only_key``).
 
 Signing out tells sharever.app first (devices/revoke for this PC), then forgets only the key: saves, server files
 and settings stay on this PC."""
 
 import re
 
-from . import RESET_REDIRECT
-from .account_auth import AuthError, operation_id
+from . import ACCOUNT_PATH, SITE_ORIGIN
+from .account_service import operation_id
 from .signin_errors import WORDS, SignInError, error_for
-from .signin_flow import EMAIL, HANDLE, MIN_PASSWORD, NAME_MAX, PROFILE_ERRORS, tell_name
+from .signin_flow import ADDRESS, NAME, tell_name, tidy_name
 from .social import SocialError
 
 PC_LIMIT = 10
-SAME_NAME = re.compile(r"\s+")
-
-PASSWORD_CHANGED = "Password changed. Your PCs stay signed in."
-PASSWORD_TIP = "Think someone else got in? Remove the PCs you don't recognise below."
-RESET_SENT = "If that e-mail has an account, a reset link is on its way."
+PC_CODE = re.compile(r"[A-HJ-NP-Z2-9]{8}\Z")   # the pairing codes' letters: no 0, 1, I or O
 NEW_PC = "New PC linked: {name}, {time}. Not you? Remove it"
 
 # Sign out: what Connect finds on this PC first.
-RUNNING, MOVING, SAVES, PLAIN = "running", "moving", "saves", "plain"
+RUNNING, MOVING, LAST, UNKNOWN, PLAIN, GOOGLE = "running", "moving", "last", "unknown", "plain", "google"
 SIGN_OUT_WORDS = {
-    PLAIN: ("Sign out of Sharever on this PC?", "You can sign in again any time.", "Sign out"),
-    SAVES: ("Sign out of Sharever on this PC?", "Your worlds' saves stay on this PC. Sign in again to keep playing "
-                                                "them.", "Sign out"),
+    PLAIN: ("Sign out on this PC?", "Your saves stay here. To come back, use another PC or your backup e-mail.",
+            "Sign out"),
+    GOOGLE: ("Sign out on this PC?", "Your saves stay here. To come back, sign in with Google.", "Sign out"),
+    LAST: ("Sign out and lose this account?", "Only this PC opens it. If you sign out, nobody can open it again, "
+                                              "not even you. A backup e-mail keeps it safe.", "Lose the account"),
+    UNKNOWN: ("Sign out on this PC?", "Connect can’t check right now what else opens this account. If only this PC "
+                                      "does, the account is lost for good.", "Sign out anyway"),
     MOVING: ("A save is still moving", "Wait for it or cancel it first, then sign out.", "Go to the world"),
 }
 # Server answers that mean "couldn't reach Sharever": the 051 choice. Anything else that isn't a success is an
@@ -44,17 +42,15 @@ def local(field, text):
 
 
 def account_error(error, operation):
-    """An AuthError or SocialError from a call, as the line the dialog shows."""
-    if isinstance(error, AuthError):
-        return error_for(error.kind, operation, getattr(error, "op", None) or operation_id())
-    if isinstance(error, SocialError):
-        kind = getattr(error, "code", "") or "bad_answer"
-        code = PROFILE_ERRORS.get(kind)
-        if code in ("SV-AUTH-040", "SV-AUTH-041"):   # the server refused the name: its message, with its code
-            text, action, field = WORDS[code]
-            return SignInError(code, text, action, "", field)
-        return error_for(kind, operation, operation_id())
-    return error_for("bad_answer", operation, operation_id())
+    """A failed call, as the line the dialog shows."""
+    kind = error.code if isinstance(error, SocialError) else "bad_answer"
+    return error_for(kind, operation, operation_id())
+
+
+def pc_code(words):
+    """The code another PC shows, as sharever.app keeps it ("k7qm 3xwp" -> "K7QM-3XWP"), or ""."""
+    plain = re.sub(r"[^A-Z0-9]", "", (words or "").upper())
+    return f"{plain[:4]}-{plain[4:]}" if PC_CODE.match(plain) else ""
 
 
 class AccountSettings:
@@ -64,10 +60,10 @@ class AccountSettings:
     ``has_saves()`` True when worlds' saves are on this PC, ``running_on(device_id)`` the name of a world
     running on that PC (or None)."""
 
-    def __init__(self, auth, account, device, run, *, running_here=lambda: None, moving=lambda: False,
+    def __init__(self, service, account, device, run, *, running_here=lambda: None, moving=lambda: False,
                  has_saves=lambda: False, running_on=lambda device_id: None, known_pcs=None, remember_pcs=None,
                  toast=None, open_url=lambda url: True):
-        self.auth, self.account, self.device, self.run = auth, account, device, run
+        self.service, self.account, self.device, self.run = service, account, device, run
         self.running_here, self.moving, self.has_saves, self.running_on = running_here, moving, has_saves, running_on
         self.known_pcs = known_pcs            # () -> set of device ids seen before, or None the first time
         self.remember_pcs = remember_pcs      # (set) -> None
@@ -79,8 +75,10 @@ class AccountSettings:
         self.pcs = None                       # [AccountPC] once read
         self.pcs_error = None
         self.loading = False
-        self.busy = set()                     # what is being sent now: "name", "username", "password", ...
-        self.email = ""                       # the address typed in a dialog this run (memory only)
+        self.busy = set()                     # what is being sent now: "name", "username", "backup", ...
+        self.backup = None                    # {"kind", "hint", "pcs"} once read: what opens the account beside its PCs
+        self.names = None                     # False: sharever.app can't do backup e-mails or let PCs in by code yet
+        self.offer_backup = None              # called once when the account has worlds but no backup e-mail
         self._toasted = set()
         from datetime import datetime
         self.clock = datetime.now             # the new-PC notice's time when the site gives none
@@ -91,10 +89,10 @@ class AccountSettings:
         if self.loading or self.account is None or not getattr(self.device, "has_key", True):
             return False   # signing in: there is no account to read yet
         self.loading = True
-        account = self.account
+        account, service = self.account, self.service
 
         def work():
-            profile, profile_error, pcs, pcs_error = None, None, None, None
+            profile, profile_error, pcs, pcs_error, backup, names = None, None, None, None, None, True
             try:
                 profile = account.profile()
             except SocialError as error:
@@ -103,14 +101,21 @@ class AccountSettings:
                 pcs = account.pcs()
             except SocialError as error:
                 pcs_error = error
+            try:
+                backup = service.backup()
+            except SocialError:   # not known now, or a sharever.app from before accounts by name
+                try:
+                    names = service.reach()
+                except SocialError:
+                    names = None
             fresh = self._seen_pcs(pcs) if pcs is not None else []   # the store is read and written here
-            return profile, profile_error, pcs, pcs_error, fresh
+            return profile, profile_error, pcs, pcs_error, backup, names, fresh
 
         def done(result, error):
             self.loading = False
             if error is not None:
-                result = (None, error, None, error, [])
-            profile, profile_error, pcs, pcs_error, fresh = result
+                result = (None, error, None, error, None, None, [])
+            profile, profile_error, pcs, pcs_error, backup, names, fresh = result
             if profile is not None:
                 self.profile, self.profile_error = profile, None
             elif profile_error is not None:
@@ -120,13 +125,20 @@ class AccountSettings:
                 self._new_pcs(fresh)
             elif pcs_error is not None:
                 self.pcs_error = account_error(pcs_error, "devices")
+            if names is not None:
+                self.names = names
+            if backup is not None:
+                self.backup = backup
+                if backup["kind"] == "none" and self.has_saves() and self.offer_backup is not None:
+                    self.offer_backup()
             self.on_change()
 
         self.run(work, done)
         return True
 
     def display_name(self):
-        return (self.profile or {}).get("displayName") or ""
+        """The account's one name. An older account may still show another name than the one friends type."""
+        return (self.profile or {}).get("displayName") or self.handle()
 
     def handle(self):
         return (self.profile or {}).get("handle") or ""
@@ -144,7 +156,7 @@ class AccountSettings:
             parts.append(f"Signed in as {self.display_name()}")
         if self.pcs is not None:
             parts.append(self.pcs_line())
-        return " · ".join(parts) or "Your name, username, e-mail, password and PCs"
+        return " · ".join(parts) or "Your name, backup and PCs"
 
     def pcs_line(self):
         others = [pc.name for pc in self.others()]
@@ -159,157 +171,122 @@ class AccountSettings:
         return (f"{count} of {PC_LIMIT} PCs used. A removed PC is signed out the next time it’s online. Its files "
                 "stay on it.")
 
-    # Name and username ------------------------------------------------------------------------------
-    def check_name(self, name):
-        name = SAME_NAME.sub(" ", (name or "").strip())
-        if not name:
-            return None, local("name", "Type a display name.")
-        if len(name) > NAME_MAX:
-            return None, local("name", f"Use {NAME_MAX} characters or fewer.")
-        return name, None
+    def only_key(self):
+        """True when this PC alone opens the account: no other PC, no backup e-mail, no Google. None: not known now."""
+        if self.backup is None:
+            return None
+        return self.backup["kind"] == "none" and self.backup["pcs"] <= 1
 
-    def check_handle(self, handle):
-        handle = (handle or "").strip().lower()
-        if not HANDLE.match(handle):
-            text, action, field = WORDS["SV-AUTH-041"]
-            return None, SignInError("", text, action, "", field)   # Connect's own check: no code
-        return handle, None
-
-    def save_display_name(self, name, done):
-        """``done(error)``: None when saved."""
-        name, error = self.check_name(name)
-        if error is not None:
-            done(error)
+    # Name -------------------------------------------------------------------------------------------
+    def save_name(self, name, finished):
+        """One name for everything: what friends see and what they type. ``finished(error)``: None when saved."""
+        name = tidy_name(name)
+        if not NAME.match(name):
+            finished(local("name", WORDS["SV-AUTH-041"][0]))
             return False
-        return self._set("name", {"display_name": name}, done)
-
-    def save_username(self, handle, done):
-        handle, error = self.check_handle(handle)
-        if error is not None:
-            done(error)
+        if name == self.display_name() and name.lower() == self.handle():
+            finished(None)
             return False
-        if handle == self.handle():
-            done(None)
-            return False
-        return self._set("username", {"handle": handle}, done)
+        account = self.account
 
-    def _set(self, what, fields, finished):
+        def saved():
+            self.profile = dict(self.profile or {}, handle=name.lower(), displayName=name)
+            tell_name(self.device, name)
+
+        return self._send("name", lambda: account.set_profile(handle=name.lower(), display_name=name), "profile",
+                          finished, saved)
+
+    def _send(self, what, work, operation, finished, then=None):
+        """One change at a time: ``work`` off the UI thread, ``then()`` when it went well, ``finished(error)``."""
         if what in self.busy or self.account is None:
             return False
         self.busy.add(what)
         self.on_change()
-        account = self.account
 
         def done(_, error):
             self.busy.discard(what)
-            if error is None:
-                profile = dict(self.profile or {})
-                if "handle" in fields:
-                    profile["handle"] = fields["handle"]
-                if "display_name" in fields:
-                    profile["displayName"] = fields["display_name"]
-                self.profile = profile
-                if "display_name" in fields:
-                    tell_name(self.device, fields["display_name"])
-                finished(None)
-            else:
-                finished(account_error(error, "profile"))
-            self.on_change()
-
-        self.run(lambda: account.set_profile(**fields), done)
-        return True
-
-    # Password and e-mail (a fresh sign-in each time) ------------------------------------------------
-    def change_password(self, email, current, new, done):
-        """``done(error, words)``: words is the success line."""
-        email = (email or "").strip()
-        if not EMAIL.match(email):
-            done(local("email", WORDS["SV-AUTH-007"][0]), "")
-            return False
-        if not current:
-            done(local("current_password", "Type your current password."), "")
-            return False
-        if len(new or "") < MIN_PASSWORD:
-            done(local("new_password", f"Use at least {MIN_PASSWORD} characters."), "")
-            return False
-        if new == current:
-            text, action, field = WORDS["SV-AUTH-043"]
-            done(SignInError("", text, action, "", field), "")   # Connect can tell this itself: no code
-            return False
-        self.email = email
-        auth = self.auth
-
-        def work():
-            session = auth.sign_in(email, current)   # a wrong current password: SV-AUTH-042
-            try:
-                auth.change_password(session, current, new)
-            finally:
-                auth.sign_out(session)
-
-        return self._send("password", work, "change_password", PASSWORD_CHANGED, done)
-
-    def change_email(self, email, password, new_email, done):
-        email, new_email = (email or "").strip(), (new_email or "").strip()
-        if not EMAIL.match(email):
-            done(local("email", WORDS["SV-AUTH-007"][0]), "")
-            return False
-        if not password:
-            done(local("password", "Type your password."), "")
-            return False
-        if not EMAIL.match(new_email):
-            done(local("new_email", WORDS["SV-AUTH-007"][0]), "")
-            return False
-        if new_email.lower() == email.lower():
-            done(local("new_email", "That's the e-mail you use now."), "")
-            return False
-        self.email = email
-        auth = self.auth
-
-        def work():
-            session = auth.sign_in(email, password)
-            try:
-                auth.change_email(session, new_email)
-            finally:
-                auth.sign_out(session)
-
-        words = f"Check {new_email} for a link. Your e-mail changes when you open it."
-        return self._send("email", work, "change_email", words, done)
-
-    def send_reset(self, email, done):
-        """Forgot password? in the password dialog: the same link as Reset your password."""
-        email = (email or "").strip()
-        if not EMAIL.match(email):
-            done(local("email", "Type the e-mail of your account first."), "")
-            return False
-        auth = self.auth
-        return self._send("reset", lambda: auth.request_reset(email, redirect_to=RESET_REDIRECT), "reset", RESET_SENT, done)
-
-    def _send(self, what, work, operation, words, finished):
-        if what in self.busy:
-            return False
-        self.busy.add(what)
-        self.on_change()
-
-        def done(_, error):
-            self.busy.discard(what)
-            if error is None:
-                finished(None, words)
-            else:
-                finished(account_error(error, operation), "")
+            if error is None and then is not None:
+                then()
+            finished(account_error(error, operation) if error is not None else None)
             self.on_change()
 
         self.run(work, done)
         return True
 
+    # Backup e-mail ----------------------------------------------------------------------------------
+    def send_code(self, purpose, finished):
+        """A code to the address the account has now (account_service.CHANGE before it changes,
+        DELETE before the account goes)."""
+        service = self.service
+        return self._send("code", lambda: service.send_code(purpose), "send_code", finished)
+
+    def backup_start(self, email, old_code, finished):
+        """A code to the new address. ``old_code``: from the address it replaces, or None when there is none."""
+        email = (email or "").strip()
+        if not ADDRESS.match(email):
+            finished(local("email", WORDS["SV-AUTH-007"][0]))
+            return False
+        service = self.service
+        return self._send("backup", lambda: service.backup_start(email, old_code), "send_code", finished)
+
+    def backup_confirm(self, code, finished):
+        service = self.service
+
+        def saved():
+            self.backup = dict(self.backup or {"pcs": 1}, kind="email", hint="")
+            self.load()   # the address as sharever.app shows it
+
+        return self._send("backup", lambda: service.backup_confirm(code), "enter", finished, saved)
+
+    # Delete -----------------------------------------------------------------------------------------
+    def delete_on_site(self):
+        """Until the app can delete an account itself, sharever.app's own page does."""
+        return self.open_url(SITE_ORIGIN + ACCOUNT_PATH)
+
+    def needs_code(self):
+        """Deleting asks for a code from the account's e-mail when it has one."""
+        return self.backup is None or self.backup["kind"] != "none"
+
+    def delete_account(self, name, code, finished):
+        """The account and everything in it, for good; the key of this PC goes with it."""
+        if tidy_name(name).lower() != self.handle():
+            finished(local("name", "Type your name exactly."))
+            return False
+        if self.running_here():
+            finished(error_for("world_running", "delete"))
+            return False
+        service, handle = self.service, self.handle()
+
+        def gone():
+            self.profile = self.pcs = self.backup = None
+            self.device.sign_out()
+
+        return self._send("delete", lambda: service.delete(handle, code or None), "delete", finished, gone)
+
     # PCs ------------------------------------------------------------------------------------------
+    def find_pc(self, code, finished):
+        """The PC that shows ``code`` now: ``finished(name, error)``."""
+        code = pc_code(code)
+        if not code:
+            finished("", local("code", "Type the 8 characters the other PC shows."))
+            return False
+        service, found = self.service, []
+        return self._send("add_pc", lambda: found.append(service.preview_pc(code)), "add_pc",
+                          lambda error: finished(found[0] if error is None else "", error))
+
+    def add_pc(self, code, finished):
+        """Let that PC in: it opens the whole account from then on."""
+        service, code = self.service, pc_code(code)
+        return self._send("add_pc", lambda: service.approve_pc(code), "add_pc", finished, self.load)
+
     def remove_question(self, pc):
         """(title, words, warning, button) for removing another PC."""
         title = f"Remove {pc.name} from your account?"
         world = self.running_on(pc.device_id)
         if world:
             return (title, "It will be signed out the next time it’s online.",
-                    f"{world} is running on that PC. Removing the PC stops Sharever from controlling it. Stop the "
-                    "world first if you can.", "Remove anyway")
+                    f"{world} is running on that PC. Stop it first if you can: once the PC is removed, Sharever "
+                    "can’t control the world.", "Remove anyway")
         return title, "It will be signed out the next time it’s online. Its files and saves stay on it.", "", "Remove"
 
     def remove_pc(self, pc, finished):
@@ -324,6 +301,8 @@ class AccountSettings:
             self.busy.discard("remove")
             if error is None:
                 self.pcs = [item for item in self.pcs or () if item.device_id != pc.device_id]
+                if self.backup is not None:   # one key fewer: this PC may be the only one now
+                    self.backup = dict(self.backup, pcs=max(1, self.backup["pcs"] - 1))
                 finished(None)
             else:
                 finished(account_error(error, "devices"))
@@ -377,16 +356,19 @@ class AccountSettings:
 
     # Sign out -------------------------------------------------------------------------------------
     def sign_out_case(self):
-        """What signing out meets on this PC now: (RUNNING, world), (MOVING, None), (SAVES, None), (PLAIN, None).
+        """What signing out meets on this PC now: (RUNNING, world), (MOVING, None), (LAST, None), (UNKNOWN, None),
+        (GOOGLE, None), (PLAIN, None).
         A running world refuses (SV-AUTH-050)."""
         world = self.running_here()
         if world:
             return RUNNING, world
         if self.moving():
             return MOVING, None
-        if self.has_saves():
-            return SAVES, None
-        return PLAIN, None
+        if self.only_key():
+            return LAST, None
+        if self.names is False:
+            return GOOGLE, None
+        return (UNKNOWN if self.only_key() is None else PLAIN), None
 
     def running_error(self):
         return error_for("running_world", "sign_out", "")
@@ -434,6 +416,6 @@ class AccountSettings:
         case, _ = self.sign_out_case()
         if case == RUNNING:
             return False
-        self.profile = self.pcs = None
+        self.profile = self.pcs = self.backup = None
         self.device.sign_out()
         return True

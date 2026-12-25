@@ -10,11 +10,12 @@ from sharever_connect.ark_studio import StudioEngine
 from sharever_connect.ark_studio_config import decode_ini
 from sharever_connect.ark_worlds import World
 from sharever_connect.preparation_io import PrepareError
-from sharever_connect.world_config import BACKUPS_KEPT, SHARED, STUDIO, WorldConfigs, local_owner
-from tests.test_ark_studio import PREPARED, configuration, request
+from sharever_connect.world_config import BACKUPS_KEPT, SHARED, STUDIO, WorldConfigs, local_owner, web_owner
+from tests.test_ark_studio import PREPARED, WORLD, configuration, request
 
 LEGACY = b"[ServerSettings]\r\nXPMultiplier=2\r\n; the owner's own settings\r\n"
 LOCAL_A, LOCAL_B = "a" * 32, "b" * 32
+WEB = web_owner(WORLD)
 
 
 class SharedInstallTests(unittest.TestCase):
@@ -46,7 +47,7 @@ class SharedInstallTests(unittest.TestCase):
         # The Studio world is configured on its own files, not merged onto the owner's settings.
         self.assertNotIn("the owner's own settings", self.text())
         self.assertIn("XPMultiplier=3", self.text())
-        self.assertEqual(self.configs.owner(), STUDIO)
+        self.assertEqual(self.configs.owner(), WEB)
         studio_files = (self.settings.read_bytes(), self.game.read_bytes())
 
         self.assertTrue(self.configs.activate(local_owner(LOCAL_A)))
@@ -54,7 +55,7 @@ class SharedInstallTests(unittest.TestCase):
         self.assertFalse(self.game.exists())
         self.settings.write_bytes(LEGACY + b"; changed while world A ran\r\n")
 
-        self.assertTrue(self.configs.activate(STUDIO))
+        self.assertTrue(self.configs.activate(WEB))
         self.assertEqual((self.settings.read_bytes(), self.game.read_bytes()), studio_files)
         self.assertEqual(self.engine.require_start(request(studio)), ())
 
@@ -86,7 +87,7 @@ class SharedInstallTests(unittest.TestCase):
     def test_studio_start_without_its_copy_is_refused_and_changes_nothing(self):
         self.configs.activate(local_owner(LOCAL_A))
         with self.assertRaisesRegex(PrepareError, "aren’t on this PC yet"):
-            self.configs.activate(STUDIO)
+            self.configs.activate(WEB)
         self.assertEqual(self.settings.read_bytes(), LEGACY)
         self.assertEqual(self.configs.owner(), local_owner(LOCAL_A))
 
@@ -96,10 +97,10 @@ class SharedInstallTests(unittest.TestCase):
         self.configs.activate(local_owner(LOCAL_A))
         with patch.object(WorldConfigs, "_finish", side_effect=OSError("power cut")):
             with self.assertRaises(OSError):
-                self.configs.activate(STUDIO)
+                self.configs.activate(WEB)
         self.assertTrue(self.configs.switch_path.exists())
         self.assertEqual(self.configs.owner(), local_owner(LOCAL_A))
-        self.assertFalse(self.configs.activate(STUDIO))
+        self.assertFalse(self.configs.activate(WEB))
         self.assertEqual(self.settings.read_bytes(), studio)
         self.assertFalse(self.configs.switch_path.exists())
 
@@ -114,7 +115,7 @@ class SharedInstallTests(unittest.TestCase):
         self.assertEqual(self.configs.owner(), SHARED)
         self.apply_studio(configuration(settings={"XPMultiplier": 3}))
         self.configs.active_path.unlink()
-        self.assertEqual(self.configs.owner(), STUDIO)
+        self.assertEqual(self.configs.owner(), WEB)
         self.settings.write_bytes(self.settings.read_bytes() + b"; edited\r\n")
         self.assertEqual(self.configs.owner(), SHARED)
 
@@ -123,12 +124,12 @@ class SharedInstallTests(unittest.TestCase):
         self.configs.activate(local_owner(LOCAL_B))
         (self.configs.root / local_owner(LOCAL_A) / "GameUserSettings.ini").write_bytes(b"tampered")
         before = self.settings.read_bytes()
-        with self.assertRaisesRegex(PrepareError, "did not verify"):
+        with self.assertRaisesRegex(PrepareError, "is damaged"):
             self.configs.activate(local_owner(LOCAL_A))
         self.assertEqual(self.settings.read_bytes(), before)
 
     def test_owner_names_are_strict(self):
-        for bad in ("../x", "local-ABC", SHARED, "local-" + "a" * 31):
+        for bad in ("../x", "local-ABC", SHARED, STUDIO, "web-" + "a" * 31, "local-" + "a" * 31):
             with self.assertRaises(PrepareError):
                 self.configs.activate(bad)
 

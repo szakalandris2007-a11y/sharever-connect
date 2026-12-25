@@ -31,7 +31,7 @@ SMALL = 72          # px: nothing larger on either side is a "small" button
 TOLERANCE = 1.0     # px, times the scale
 # Kinds that must be found, so the walk can't pass by seeing nothing: (what, how it is recognised)
 EXPECTED = ("toast close", "dialog close", "top bar bell", "top bar menu", "title bar close", "more menu",
-            "folded sidebar item", "password eye", "setup guide close", "picture remove", "setting reset")
+            "folded sidebar item", "setup guide close", "picture remove")
 
 
 # The check ---------------------------------------------------------------------------------------------------
@@ -281,14 +281,10 @@ def kinds_seen(seen):
             met.add("more menu")
         if key.startswith("NavButton"):
             met.add("folded sidebar item")
-        if "password" in key.lower():
-            met.add("password eye")
         if "'Close setup guide'" in key:
             met.add("setup guide close")
         if "'Remove this picture'" in key:
             met.add("picture remove")
-        if "resetSetting" in key or "'Reset " in key:
-            met.add("setting reset")
     return met
 
 
@@ -323,7 +319,7 @@ def close_placement(box, close, tile, title, top_too=True):
 # One scale, in this process ------------------------------------------------------------------------------------
 def extras(app, sweep, problems):
     """What the screens' walk doesn't put on screen: toasts, a dialog with its close, the title bar's buttons,
-    the password field's eye, the guide and the welcome's close."""
+    the guide and the welcome's close."""
     from PySide6.QtWidgets import QVBoxLayout, QWidget
 
     from sharever_connect import components
@@ -371,20 +367,21 @@ def extras(app, sweep, problems):
     if not all(toast.close_button.isVisibleTo(host) for toast in toasts.toasts):
         problems.append("toasts: a toast's close button was not shown")
 
-    dialog = components.Dialog(host, "Add a friend", "Type a friend's name.", close_x=True)
-    QWidget.show(dialog)
-    dialog.arrival.finish()
-    settle()
-    check("dialog with a close", dialog)
-    # the dialog's close is 32 px by its 36 px tile: level with it (and the title), so 2 px further from the top
-    problems.extend(f"icon button: dialog with a close: {problem}" for problem in close_placement(
-        dialog, dialog.close_x, dialog.tile, dialog.heading, top_too=False))
-    tile_at, close_at = dialog.tile.mapTo(dialog, dialog.tile.rect().center()), dialog.close_x.mapTo(
-        dialog, dialog.close_x.rect().center())
-    if abs(tile_at.y() - close_at.y()) > TOLERANCE:
-        problems.append(f"icon button: dialog with a close: the close's middle is at {close_at.y()} px, the "
-                        f"icon tile's at {tile_at.y()} px")
-    dialog.hide()
+    # The dialog's close is level with the title; a title alone is level with the icon tile, and so is the close then.
+    for name, line in (("dialog with a close", "Type a friend's name."), ("dialog of one line", "")):
+        dialog = components.Dialog(host, "Add a friend", line, close_x=True)
+        QWidget.show(dialog)
+        dialog.arrival.finish()
+        settle()
+        check(name, dialog)
+        problems.extend(f"icon button: {name}: {problem}" for problem in close_placement(
+            dialog, dialog.close_x, dialog.tile, dialog.heading, top_too=False))
+        tile_at, close_at = dialog.tile.mapTo(dialog, dialog.tile.rect().center()), dialog.close_x.mapTo(
+            dialog, dialog.close_x.rect().center())
+        if not line and abs(tile_at.y() - close_at.y()) > TOLERANCE:
+            problems.append(f"icon button: {name}: the close's middle is at {close_at.y()} px, the "
+                            f"icon tile's at {tile_at.y()} px")
+        dialog.hide()
 
     bar = QWidget()
     bar.setObjectName("titleBarHost")
@@ -395,23 +392,6 @@ def extras(app, sweep, problems):
     settle()
     check("title bar", bar)
 
-    try:
-        from sharever_connect.views import signin
-        fields = QWidget()
-        fields.setObjectName("signinHost")
-        column = QVBoxLayout(fields)
-        field = signin.PasswordField() if hasattr(signin, "PasswordField") else None
-        if field is None:
-            problems.append("icon button: no password field to check")
-        else:
-            column.addWidget(field)
-            fields.resize(360, 80)
-            fields.show()
-            settle()
-            check("password field", fields)
-    except Exception as error:   # noqa: BLE001 - reported, not hidden
-        import traceback
-        problems.append(f"icon button: the password field could not be built ({error!r})\n{traceback.format_exc()}")
     keep = [host, bar]
     # The shared makers, as the screens use them: an icon alone from button(), each size of square_icon, and
     # the places that the walk above leaves closed or empty.
@@ -494,11 +474,11 @@ def extras(app, sweep, problems):
             create.start()
             window.open_view(NEW_WORLD)
             window.page_enter.end()
-            create.show_step(1)
+            create.show_part("play")
             create.adjust.set_expanded(True, animate=False)
             create.editor.open_category("Taming")
             settle()
-            for reset in create.findChildren(QWidget, "resetSetting")[:3]:
+            for reset in [row.reset for row in create.editor.rows.values()][:3]:
                 reset.setVisible(True)
             settle()
             check("New world's settings", create)

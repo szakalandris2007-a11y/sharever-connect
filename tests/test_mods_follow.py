@@ -143,7 +143,7 @@ class ServerRules(unittest.TestCase):
         self.server.user = "friend"
         ModsApi(self.server.post).delete(made.id)
         self.server.user = "me"
-        self.assertIn(("me", made.id), self.server.follows, "the follow stays, as on sharever.app")
+        self.assertIn(("me", made.id), self.server.follows, "the follow stays, as on Sharever")
         for call in (lambda: api.get(made.id), lambda: api.seen(made.id, 1),
                      lambda: api.link_world(WORLD, made.id, revision=1)):
             with self.assertRaises(ModsError) as caught:
@@ -223,7 +223,7 @@ class ProfilesOnTheModsPage(Base):
         with mock.patch.object(mods_dialogs.NewListDialog, "ask", return_value=("Boosted rates", "settings")):
             self.view.start_list()
         screen = self.view.screen
-        self.assertEqual(screen.kind_line.words.text(), "Settings profile")
+        self.assertIn("Settings", screen.count.text())
         self.assertIsNotNone(screen.settings_card)
         self.assertTrue(screen.add.isHidden(), "a settings profile holds no mods")
         self.assertFalse(screen.save.isEnabled())
@@ -235,7 +235,7 @@ class ProfilesOnTheModsPage(Base):
         self.view.close_list()
         self.view.show_tab("mine")
         card, = self.cards("mine")
-        self.assertRegex(card.line.text(), r"^Settings profile · saved (today \d\d:\d\d|\d+\u00a0Dec)$")
+        self.assertRegex(card.line.text(), r"^Settings only · saved (today \d\d:\d\d|\d+\u00a0Dec)$")
         self.assertIn("Use in a world", card.buttons)
 
     def test_the_new_list_dialog_offers_three_kinds(self):
@@ -264,7 +264,7 @@ class ProfilesOnTheModsPage(Base):
         self.view.show_tab("mine")
         self.view.open_list(self.cards("mine")[0].item)
         screen = self.view.screen
-        self.assertEqual(screen.kind_line.words.text(), "World profile")
+        self.assertIn("World profile", screen.count.text())
         self.assertFalse(screen.add.isHidden())
         self.assertEqual(screen.settings_card.map.text(), "TheIsland")
         screen.add_mod(SimpleNamespace(id=PRIMAL.id, title=PRIMAL.label))
@@ -293,12 +293,13 @@ class ProfilesOnTheModsPage(Base):
 
 
 class ProfileSite:
-    """worlds/get and worlds/update as social.call answers them, with the world's map and INI lines."""
+    """worlds/get and worlds/update as social.call answers them, with the world's map, settings and INI lines. A
+    setting it gets replaces that one, null takes it away, the others stay."""
 
     def __init__(self):
         self.world = {"worldId": WORLD, "revision": 4, "role": "owner", "canEdit": True, "mapId": "TheIsland",
                       "mods": [S_PLUS.to_json()], "iniOverrides": "[ServerSettings]\nXPMultiplier=1.0\n",
-                      "gameIniOverrides": ""}
+                      "gameIniOverrides": "", "settings": {}}
         self.calls, self.stale = [], 0
 
     def call(self, path, body, callback, _words=""):
@@ -312,7 +313,9 @@ class ProfileSite:
         elif body["expectedRevision"] != self.world["revision"]:
             callback(None, "The world changed.", "stale_revision")
         else:
+            settings = {**self.world["settings"], **body.get("settings", {})}
             self.world.update({key: value for key, value in body.items() if key not in ("worldId", "expectedRevision")})
+            self.world["settings"] = {key: value for key, value in settings.items() if value is not None}
             self.world["revision"] += 1
             callback({"revision": self.world["revision"]}, None, None)
         return True
@@ -330,14 +333,14 @@ class ProfilesInAWorld(Base):
         dialog = self.last(mods_kinds.UseProfileInWorld)
         self.assertEqual([path for path, _ in self.site.calls], ["worlds/get"], "a preview, nothing changed yet")
         lines = [line.text.text() for line in dialog.findChildren(mods_parts.NoteLine) if line.text.text()]
-        self.assertIn("GameUserSettings.ini: 2 changes. The profile’s lines replace the world’s own.", lines)
-        self.assertIn("Changed: XPMultiplier: 1.0 → 2.0", lines)
-        self.assertIn("Added: HarvestAmountMultiplier = 3.0", lines)
-        self.assertIn("Game.ini: 1 change. The profile’s lines replace the world’s own.", lines)
+        self.assertIn("Settings: 3 changes.", lines)
+        self.assertIn("Experience: 1 → 2\nHarvest amount: 1 → 3\nBaby growth speed: 1 → 10", lines)
         self.assertFalse(dialog.sync_rows, "a settings profile links nothing")
         dialog.confirm_button.click()
-        self.assertEqual(self.site.calls[-1], ("worlds/update", {"worldId": WORLD, "expectedRevision": 4,
-                                                                 "iniOverrides": INI, "gameIniOverrides": GAME_INI}))
+        self.assertEqual(self.site.calls[-1], ("worlds/update", {
+            "worldId": WORLD, "expectedRevision": 4, "iniOverrides": "", "settings": {
+                "XPMultiplier": 2.0, "HarvestAmountMultiplier": 3.0, "BabyMatureSpeedMultiplier": 10.0}}),
+            "typed settings (0.5.5), and the world's old line of one of them goes")
         self.assertEqual(self.server.worlds[WORLD], {}, "no worlds/modlist for a settings profile")
         self.assertEqual(self.toasts[-1][0], "Settings set")
 
@@ -347,13 +350,17 @@ class ProfilesInAWorld(Base):
         self.view.use_in_world(self.api.get(made.id))
         dialog = self.last(mods_kinds.UseProfileInWorld)
         lines = [line.text.text() for line in dialog.findChildren(mods_parts.NoteLine) if line.text.text()]
-        self.assertIn("Mods: 1 mod now, 2 mods after, in the profile’s order.", lines)
+        self.assertIn("Mods: 2 mods instead of 1.", lines)
         self.assertIn("Map: TheIsland → Ragnarok. The world plays this map from its next start.", lines)
+        self.assertIn("1 mod would go: Structures Plus", " ".join(lines))
         dialog.sync_rows["pinned"].click()
-        dialog.confirm_button.click()
+        with mock.patch.object(mods_kinds, "ask_world_removal", return_value="remove") as asked:
+            dialog.confirm_button.click()
+        self.assertEqual(asked.call_args.args[2], {S_PLUS.id: S_PLUS.label})
         path, body = self.site.calls[-1]
-        self.assertEqual((path, body["mapId"], [m["id"] for m in body["mods"]], body["iniOverrides"]),
-                         ("worlds/update", "Ragnarok", [PRIMAL.id, ETERNAL.id], INI))
+        self.assertEqual((path, body["mapId"], [m["id"] for m in body["mods"]], body["settings"]),
+                         ("worlds/update", "Ragnarok", [PRIMAL.id, ETERNAL.id],
+                          {"XPMultiplier": 2.0, "HarvestAmountMultiplier": 3.0}))
         self.assertEqual(self.server.worlds[WORLD], {"modlistId": made.id, "modlistRevision": 1,
                                                      "modlistSync": "pinned"})
 
@@ -415,7 +422,7 @@ class SharingFromTheLibrary(Base):
         self.features.live = False
         self.assertFalse(mods_kinds.share_profile(None, self.ctx, self.profile(INI), self.ctx.toast,
                                                   model=self.view.model))
-        self.assertEqual(self.toasts[-1], ("Not on sharever.app yet", mods_kinds.NOT_LIVE))
+        self.assertEqual(self.toasts[-1], ("Not on Sharever yet", mods_kinds.NOT_LIVE))
 
     def test_the_library_has_share_only_when_it_can(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -452,8 +459,8 @@ class NoLongerShared(Base):
         card, = self.cards("following")
         self.assertEqual(card.badge.text.text(), "No longer shared")
         self.assertIn("it isn’t shared with you any more", card.line.text())
-        self.assertEqual(list(card.buttons), ["Save a copy", "Remove"])
-        self.assertIsNone(card.open_, "nothing to open on sharever.app")
+        self.assertEqual(list(card.buttons), ["Save a copy", "Remove", "More"])
+        self.assertIsNone(card.open_, "nothing to open on Sharever")
         card.buttons["Save a copy"].click()
         copy, = self.server.lists.values()
         self.assertEqual((copy["name"], [m["id"] for m in copy["mods"]], copy["forkedFrom"]),
@@ -468,7 +475,7 @@ class NoLongerShared(Base):
         self.delete_as_owner(made.id)
         self.view.model.load("following")
         card, = self.cards("following")
-        self.assertEqual(list(card.buttons), ["Remove"])
+        self.assertEqual(list(card.buttons), ["Remove", "More"])
 
     def test_a_list_made_private_offers_save_a_copy_and_remove(self):
         made = self.followed()
@@ -477,7 +484,7 @@ class NoLongerShared(Base):
         self.view.model.load("following")
         card, = self.cards("following")
         self.assertEqual(card.badge.text.text(), "No longer shared")
-        self.assertEqual(list(card.buttons), ["Save a copy", "Remove", "Check", "More"])
+        self.assertEqual(list(card.buttons), ["Save a copy", "Remove", "More"])
 
     def test_a_network_failure_never_marks_a_list_gone(self):
         made = self.followed()
@@ -538,8 +545,8 @@ class WorldFollowCard(Base):
         card = self.card()
         self.assertFalse(card.isHidden())
         self.assertEqual((card.pill.text.text(), card.title.text()), ("New version", "Bence’s Primal pack: a newer version is available"))
-        self.assertIn("This world uses an older version of this list.", card.line.text())
-        self.assertNotRegex(card.title.text() + card.line.text(), r"(?i)revision|\d")
+        self.assertIn("This world uses an older version of this list.", card.line.tip_text)
+        self.assertNotRegex(card.title.text() + card.line.tip_text, r"(?i)revision|\d")
         card.look.click()
         dialog = self.last(mods_list.WhatChanged)
         self.assertEqual((dialog.old, dialog.new), (1, 2))
@@ -563,7 +570,7 @@ class WorldFollowCard(Base):
         self.server.user = "me"
         card = self.card()
         self.assertEqual(card.pill.text.text(), "No longer shared")
-        self.assertEqual(card.line.text(), "This world keeps its own mods.")
+        self.assertEqual(card.line.tip_text, "This world keeps its own mods.")
 
     def test_no_link_shows_nothing(self):
         self.assertTrue(self.card().isHidden())
@@ -595,7 +602,7 @@ class StartSite:
             callback({"worldId": WORLD, "revision": self.revision, "role": "owner", "canEdit": True,
                       "mods": list(self.mods)}, None, None)
         elif self.fail_update:
-            callback(None, "sharever.app is busy.", self.fail_update)
+            callback(None, "Sharever is busy.", self.fail_update)
         elif self.stale:
             self.stale -= 1
             self.revision += 1

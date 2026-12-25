@@ -74,17 +74,22 @@ def system_reduces_motion():
 BUSY_STATES = (2, 3, 4)
 
 
-def game_in_front():
-    """True while a full-screen game (or a presentation) is in front: no Windows notice pops up over it."""
+def full_screen_in_front():
+    """Whether a full-screen program (or a presentation) is in front, None when Windows doesn't say."""
     if os.name != "nt":
-        return False
+        return None
     state = ctypes.c_int(0)
     try:
         if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
-            return False
+            return None
     except (AttributeError, OSError):
-        return False
+        return None
     return state.value in BUSY_STATES
+
+
+def game_in_front():
+    """True while a full-screen game (or a presentation) is in front: no Windows notice pops up over it."""
+    return full_screen_in_front() is True
 
 
 def set_dark_caption(window):

@@ -1,5 +1,5 @@
 """Round 3 hero art: one switch for Home and Support, anchored right and bottom, scaled only up and never
-stretched, clipped to the card, hidden on narrow cards. The default (version 4) is painted PNGs with their glow
+stretched, clipped to the card, hidden on narrow cards. The default is painted PNGs with their glow
 and left fade in the file; the earlier SVG arts stay as options."""
 
 import unittest
@@ -21,7 +21,7 @@ class HeroArtTests(Base):
         hero_art._pictures.clear()
 
     def test_every_art_draws_for_both_pages(self):
-        for art in ("ark", "dusk", "dusk1", "bighead"):
+        for art in ("ark", "dusk1", "bighead"):
             for page in ("home", "support"):
                 with self.subTest(art=art, page=page):
                     self.assertIsNotNone(hero_art.picture(art, page, 1180, 232, 1.0))
@@ -36,11 +36,11 @@ class HeroArtTests(Base):
                     self.assertTrue(path.is_file(), path.name)
 
     def test_the_file_is_picked_at_or_above_the_size_needed(self):
-        self.assertTrue(hero_art.png_path("dusk", "home", 1.0).name.endswith("@1x.png"))
-        self.assertTrue(hero_art.png_path("dusk", "home", 1.25).name.endswith("@1.5x.png"))
-        self.assertTrue(hero_art.png_path("dusk", "home", 1.5).name.endswith("@1.5x.png"))
-        self.assertTrue(hero_art.png_path("dusk", "home", 2.2).name.endswith("@3x.png"))
-        self.assertTrue(hero_art.png_path("dusk", "home", 4.0).name.endswith("@3x.png"), "the largest")
+        self.assertTrue(hero_art.png_path("ark", "home", 1.0).name.endswith("@1x.png"))
+        self.assertTrue(hero_art.png_path("ark", "home", 1.25).name.endswith("@1.5x.png"))
+        self.assertTrue(hero_art.png_path("ark", "home", 1.5).name.endswith("@1.5x.png"))
+        self.assertTrue(hero_art.png_path("ark", "home", 2.2).name.endswith("@3x.png"))
+        self.assertTrue(hero_art.png_path("ark", "home", 4.0).name.endswith("@3x.png"), "the largest")
         self.assertIsNone(hero_art.png_path("dusk1", "home", 1.0), "the SVG arts have no files")
 
     def test_a_file_is_used_one_to_one_or_scaled_down_never_up(self):
@@ -52,19 +52,19 @@ class HeroArtTests(Base):
             return real(art, page, width, height)
 
         with patch.object(hero_art, "painted_image", spy):
-            hero_art.picture("dusk", "home", 1180, 232, 1.5)
-            hero_art.picture("dusk", "home", 1180, 300, 1.5)
-        self.assertEqual(loaded[0], ("art-home-dusk@1.5x.png", 1050, 348))
+            hero_art.picture("ark", "home", 1180, 232, 1.5)
+            hero_art.picture("ark", "home", 1180, 300, 1.5)
+        self.assertEqual(loaded[0], ("art-home-ark@1.5x.png", 1050, 348))
         name, width, height = loaded[1]
-        self.assertEqual(name, "art-home-dusk@2x.png")
+        self.assertEqual(name, "art-home-ark@2x.png")
         self.assertLessEqual(height, 464)
 
     def test_narrow_cards_and_the_current_art_draw_nothing_here(self):
-        self.assertIsNone(hero_art.picture("dusk", "home", 819, 232, 1.0))
+        self.assertIsNone(hero_art.picture("ark", "home", 819, 232, 1.0))
         self.assertIsNone(hero_art.picture("current", "home", 1180, 232, 1.0))
 
     def test_the_left_of_the_art_fades_into_the_card_and_its_right_shows_the_art(self):
-        for art in ("ark", "dusk", "dusk1"):
+        for art in ("ark", "dusk1"):
             with self.subTest(art):
                 image = hero_art.picture(art, "support", 1180, 232, 1.0).toImage()
                 art_left = 1180 - 700
@@ -78,8 +78,8 @@ class HeroArtTests(Base):
         self.assertFalse(plain_card(tall.pixelColor(1600 - 40, 345)))
 
     def test_drawn_once_per_size(self):
-        first = hero_art.picture("dusk", "home", 1180, 232, 1.0)
-        self.assertIs(hero_art.picture("dusk", "home", 1180, 232, 1.0), first)
+        first = hero_art.picture("ark", "home", 1180, 232, 1.0)
+        self.assertIs(hero_art.picture("ark", "home", 1180, 232, 1.0), first)
 
     def test_the_painted_art_fills_a_shorter_card_whole(self):
         # Support's card is 196 px: the picture shrinks to it, so its top (the heart) is never cut off.
@@ -97,7 +97,7 @@ class HeroArtTests(Base):
     def test_the_switch_defaults_to_the_ark_art(self):
         self.assertIn(hero_art.ART, hero_art.ARTS)
         self.assertEqual(hero_art.ART, "ark")
-        self.assertEqual(hero_art.PAINTED, ("ark", "dusk"))
+        self.assertEqual(hero_art.PAINTED, ("ark",))
 
 
 if __name__ == "__main__":

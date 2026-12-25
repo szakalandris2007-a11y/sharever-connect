@@ -25,7 +25,7 @@ LINE = "It is saved to My lists, under Mods. Then you choose who sees it."
 CHOICES = (("mods", "Mods only", "A mod list: this world’s mods, in load order."),
            ("settings", "Settings only", "A settings profile: this world’s game settings, no mods."),
            ("world", "Mods + settings + map", "A world profile: everything for a world like this one."))
-NOT_LIVE = "Shared lists aren’t on sharever.app yet."
+NOT_LIVE = "Shared lists aren’t on Sharever yet."
 NOT_READ = "Connect couldn’t read this world’s setup."
 NO_MODS = "This world has no mods to share."
 
@@ -34,7 +34,7 @@ class SetupDialog(Dialog):
     """Which part of the world to share: three choices, each with one plain line."""
 
     def __init__(self, parent, name):
-        super().__init__(parent, TITLE, LINE, confirm="Save and share", cancel="Cancel", header_icon="share")
+        super().__init__(parent, TITLE, confirm="Save and share", cancel="Cancel", header_icon="share", why=LINE)
         what = label(str(name), "small")
         what.setTextFormat(Qt.TextFormat.PlainText)
         self.body.addWidget(what)
@@ -71,6 +71,9 @@ def save_setup(parent, model, toast, reply, kind, name, share=None):
     from ..ark_profiles import ImportProblem
     from .mods_kinds import share_parts, share_problem
     title = str(name or kind_words(kind))[:80]
+    if kind != "settings" and not isinstance(reply.get("mods"), list):
+        toast("The setup wasn’t shared", NOT_READ, "error")
+        return False
     try:
         profile = world_profile(reply, kind, title)
     except ImportProblem:
@@ -103,7 +106,7 @@ def share_setup(parent, ctx, call, toast, world_id, name, model=None, share=None
     from .mods_page import ModsModel
     model = model or ModsModel(ctx)
     if not model.live or model.api is None:
-        toast("Not on sharever.app yet", NOT_LIVE)
+        toast("Not on Sharever yet", NOT_LIVE)
         return False
     dialog = SetupDialog(parent, name)
     if dialog.exec() != Dialog.DialogCode.Accepted:

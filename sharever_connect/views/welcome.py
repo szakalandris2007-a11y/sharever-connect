@@ -4,16 +4,17 @@ Closing the welcome hides it until the next app update. Report a problem never s
 the note to the clipboard or saves it with the diagnostics on this PC.
 """
 
-import platform
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
 
 from ..components import Dialog, Emblem, IconButton, button, card, label, show_if
 from ..device_protocol import AGENT_VERSION
 from ..painting import ends_painters
+from ..plain_buttons import QCheckBox
+from ..windows_version import windows_version
 
 DISCORD = "uborka.a"     # where testers reach the maker; "" hides the name and its Copy button
 WELCOME = ("Hey, welcome to Sharever! 🦖 This is an early test version, built by one person and tested by a few "
@@ -51,8 +52,8 @@ class WelcomeCard(QWidget):
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         line.addWidget(self.text, 1)
         # Mossort review: an × on the right, no Copy (the words stay selectable, the Discord name with them).
-        self.close = IconButton("Close", "Close the welcome message", self.dismiss)
-        line.addWidget(self.close, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.close_button = IconButton("Close", "Close the welcome message", self.dismiss)
+        line.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
         self.refresh()
 
@@ -94,20 +95,6 @@ HERO_LINE = "Play with your friends on your own PCs. No rented servers, no worri
 # the owner's voice, shorter (21 Dec: "more visuals, less text"); the Report a problem button sits under it.
 HERO_NOTE = "Early test, made by me alone. If something breaks, tell me and I'll try to fix it."
 
-
-def hero_line(ctx):
-    """Under the welcome: what Sharever is, or for a returning player the world running here or the last one."""
-    if not returning(ctx):
-        return HERO_LINE
-    view = getattr(ctx, "view", None)
-    running = view is not None and getattr(view, "running", False)
-    title = view.world_title() if running and hasattr(view, "world_title") else None
-    if title:
-        return f"{' '.join(title.split())[:60]} is running on this PC."
-    last = getattr(ctx.ui, "last_world", None)
-    if last:
-        return f"Your last world: {last}. Pick up where you left off."
-    return HERO_LINE
 
 # art-hero-scene (560 x 232, "Hills at sunset"): a sun and three ranges of hills, drawn from these paths.
 SCENE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 232" width="560" height="232">
@@ -235,7 +222,7 @@ class WelcomeHero(QWidget):
         font.setFamilies([*font.families(), "Segoe UI Emoji"])   # the dinosaur in colour, not a box
         self.title.setFont(font)
         words.addWidget(self.title)
-        self.line = label(hero_line(ctx), "page-subtitle", wrap=True)
+        self.line = label(HERO_LINE, "page-subtitle", wrap=True)
         words.addWidget(self.line)
         self.note = label(HERO_NOTE, "muted", wrap=True)
         self.note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -260,10 +247,10 @@ class WelcomeHero(QWidget):
         if view is not None and ui is not None and getattr(view, "running", False) and hasattr(view, "world_title"):
             name = " ".join(str(view.world_title() or "").split())[:80]
             if name and name != getattr(ui, "last_world", None):
-                ui.set(last_world=name)   # Welcome back names it next time
-        for widget, text in ((self.title, hero_title(self.ctx)), (self.line, hero_line(self.ctx))):
-            if widget.text() != text:
-                widget.setText(text)
+                ui.set(last_world=name)   # Home's Continue offers it next time
+        title = hero_title(self.ctx)
+        if self.title.text() != title:
+            self.title.setText(title)
 
     def art_visible(self):
         return self.card.art_shown
@@ -286,7 +273,7 @@ def report_text(note, summary=None):
     """What Copy puts on the clipboard: the player's words and the app and Windows versions, and with
     ``summary`` the Diagnostics checks, redacted (no names, paths, addresses, keys or e-mails)."""
     text = (f"{note.strip() or '(no description)'}\n\n— Sharever Connect {AGENT_VERSION} · "
-            f"Windows {platform.release()} ({platform.version()})")
+            "Windows {0} ({1})".format(*windows_version()))
     if summary:
         from ..reports import MAX_DIAGNOSTICS, redact
         text += "\n\nDiagnostics:\n" + redact(summary)[:MAX_DIAGNOSTICS]
@@ -298,10 +285,10 @@ class ReportDialog(Dialog):
 
     def __init__(self, parent, save_diagnostics=None, discord=DISCORD, diagnostics_text=None):
         super().__init__(parent, "Report a problem",
-                         "Write what happened and what you expected. Copy puts it on your clipboard to paste "
-                         + (f"to {discord} on Discord" if discord else "wherever you report it")
-                         + ". Save diagnostics adds Connect's logs as a file you can attach. Nothing is sent "
-                           "anywhere by Connect.", confirm="Copy", cancel="Close")
+                         f"Copy it and paste it to {discord} on Discord." if discord else "Copy it and paste it where you "
+                         "report it.", confirm="Copy", cancel="Close",
+                         why="Write what happened and what you expected. Save diagnostics adds Connect’s logs as a "
+                             "file. Nothing is sent by itself.")
         self.note = QPlainTextEdit()
         self.note.setPlaceholderText("For example: I pressed Join on my friend’s world and ARK opened, but the world wasn’t "
                                      "in the list.")
@@ -312,7 +299,7 @@ class ReportDialog(Dialog):
         self.diagnostics_text = diagnostics_text
         self.attach = None
         if diagnostics_text is not None:
-            self.attach = QCheckBox("Add a diagnostics summary (no names, paths or addresses)")
+            self.attach = QCheckBox("Add diagnostics (no names, paths or addresses)")
             self.attach.setChecked(True)
             self.body.addWidget(self.attach)
         self.saver = save_diagnostics

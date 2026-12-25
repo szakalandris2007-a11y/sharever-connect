@@ -4,7 +4,8 @@ never run at once (sharever.app serialises them per device anyway).
 
 Reads: social/friends every 10 s while the Friends page is on screen and every 30 s otherwise; social/crews
 every 45 s and after a crew action; social/blocked only when its tab opens and after a block or unblock. After
-any action of the player's own, friends are read once more. When sharever.app says "too many", the interval
+any action of the player's own, friends are read once more. While the live line is proven (live.py) a change is read
+within a second and these looks only catch what time alone changes, so they come less often. When sharever.app says "too many", the interval
 doubles up to a minute and the last good list stays, with its age.
 
 Nothing here logs a name, a username or an id: logs say what kind of call failed, nothing more."""
@@ -13,17 +14,24 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .social import Crew, Friends, Person, SocialError, plain
+from . import matching
+from .background import NewestRead
+from .social import READS, Crew, Friends, Person, Presence, SocialError, plain
+from .who_plays import stale
 
 log = logging.getLogger("sharever.friends")
 
 FRIENDS_VISIBLE_EVERY = 10   # seconds between friends reads while the Friends page is on screen
 FRIENDS_EVERY = 30           # ...and while it isn't
 CREWS_EVERY = 45
+LIVE_VISIBLE_EVERY = 25      # the same three while sharever.app tells Connect of every change (live.py)
+LIVE_EVERY = 45
+LIVE_CREWS_EVERY = 180
 BACKOFF_MAX = 60             # rate_limited doubles the interval up to this
 HOST_SWITCH_HOLD = 6         # seconds the Can host switch rests after a change (presence: 10 calls a minute)
 TICK_MS = 1000
@@ -33,23 +41,25 @@ CAN_REPORT = False           # Report a problem takes no prefilled subject: Repo
 SEARCH = re.compile(r"[a-z0-9_]{3,20}")
 INVITE_CODE = re.compile(r"[0-9a-f]{32}")
 SEARCH_MAX = 8
+WORLD_RUNS = "world_runs"    # delete_crew's own refusal: a world of the crew runs
 SAVE_HERE = "save_here"      # leave_crew's own refusal: this PC has, or may have, a world's newest save
 MEMBERS_FOR = 60             # seconds a read of the worlds' member lists is used for "You share ..."
 MEMBERS_MAX_WORLDS = 20      # more worlds than this: not read at all (the hint just doesn't show)
 
 GENERIC = "Couldn’t do that right now. Try again in a moment."
 TOO_MANY = "Too many tries. Try again in a minute."
-UNLINKED = "This PC is no longer linked."
-NOBODY = ("Nobody has the username “{typed}”. Check the spelling, or ask your friend to copy it from their "
-          "Friends page.")
+UNLINKED = "This PC is signed out."
+NOBODY = ("Nobody has the name “{typed}”. Check the spelling.")
 ERRORS = {
-    "send": {"forbidden": "Choose your own username first.", "conflict": "Your friends list is full (300).",
+    "send": {"forbidden": "Choose your own name first.", "conflict": "Your friends list is full (300).",
              "already_friends": "You’re already friends.", "rate_limited": TOO_MANY[:-1] + ", or tomorrow."},
     "respond": {"not_found": "That request is no longer there."},
     "join_crew": {"not_found": "That code doesn’t match a crew.",
                   "conflict": "The crew is full, or you’re already in 30 crews.",
                   "expired": "That invite code has expired. Ask the crew’s owner for a new one."},
     "leave_crew": {"forbidden": "The owner can’t leave; delete the crew instead."},
+    "delete_crew": {"forbidden": "Only the crew’s owner can delete it.", "not_found": "This crew is gone already.",
+                    WORLD_RUNS: "A world of this crew is running. It has to stop first."},
 }
 
 
@@ -67,9 +77,11 @@ def error_text(code, action=""):
     return GENERIC
 
 
-NO_MATCH = "No username starts with “{typed}”"
-NO_MATCH_HINT = "Check the spelling, or ask your friend to copy theirs from the Friends page."
-SEARCH_HINT = "Start typing. Names show up from the third letter."
+NO_MATCH = "No name starts with “{typed}”"
+NO_MATCH_HINT = "Check the spelling, or ask your friend."
+SEARCH_HINT = "Type at least 3 letters."
+SEARCHING = "Searching…"
+CANT_BE = "Names have 3 to 20 characters: a to z, 0 to 9 and _"
 
 
 def nobody_text(typed):
@@ -107,15 +119,23 @@ def group_of(person):
 GROUPS = (("game", "In a game"), ("online", "Online"), ("offline", "Offline"))
 
 
+def person_matches(person, query):
+    """True when ``query`` finds ``person`` by name or username (matching), or is empty. "@name" is a username."""
+    return matching.matches((query or "").strip().removeprefix("@"), person.name, (person.handle,))
+
+
+def crew_matches(crew, query):
+    """A crew is found by its name or by anyone in it."""
+    return matching.matches(query, crew.name) or any(person_matches(member, query) for member in crew.members)
+
+
 def grouped(people, query=""):
     """{group: [people]} in the page's order (in a game, online, offline; then by name), filtered by ``query``
     on the name or username. sharever.app sends the list sorted by id, so the order is made here."""
-    wanted = (query or "").strip().casefold()
     result = {key: [] for key, _ in GROUPS}
     for person in people:
-        if wanted and wanted not in person.name.casefold() and wanted not in person.handle.casefold():
-            continue
-        result[group_of(person)].append(person)
+        if person_matches(person, query):
+            result[group_of(person)].append(person)
     for members in result.values():
         members.sort(key=lambda p: (p.label.casefold(), p.user_id))
     return result
@@ -139,11 +159,14 @@ class FriendsFeed(QObject):
         self.social, self.now = social, now
         self.seen_path = Path(seen_path) if seen_path is not None else None
         self.visible = False
+        self.live = lambda: False     # live.attach: whether the live line is proven
         self.friends_due = 0.0
         self.crews_due = 0.0
         self.interval = None          # set while backing off (rate_limited)
         self.friends_at = None        # monotonic time of the last good friends read
+        self.was_unsure = False       # whether the page was last told that nobody's presence is known (look)
         self.reading = False
+        self.refresh_wanted = None    # the Refresh button's callback, waiting for the read on its way
         self.loaded = False
         self.error = ""
         self.blocked = ()
@@ -157,6 +180,7 @@ class FriendsFeed(QObject):
         self.members_reading = False
         self.baseline = None          # request ids known at the first read: no toast for those
         self.toasted = set()
+        self.searching = NewestRead(self, "friend search")
         self.seen = self._read_seen()
         self.timer = QTimer(self)
         self.timer.setInterval(TICK_MS)
@@ -166,7 +190,25 @@ class FriendsFeed(QObject):
     # State ------------------------------------------------------------------------------------------
     @property
     def friends(self):
-        return self.social.friends
+        """The friends as sharever.app last sent them; who is online and what they do only while that still counts."""
+        lists = self.social.friends
+        if not self.unsure():
+            return lists
+        if self._unsure_of is None or self._unsure_of[0] is not lists:
+            self._unsure_of = lists, replace(lists, friends=tuple(
+                replace(person, presence=Presence(known=False)) for person in lists.friends))
+        return self._unsure_of[1]
+
+    _unsure_of = None
+
+    def unsure(self):
+        return stale(None if self.friends_at is None else self.now() - self.friends_at)
+
+    def look(self):
+        """Every few seconds (who_plays.Follow): the pages hear when the last answer got too old."""
+        if self.unsure() != self.was_unsure:
+            self.was_unsure = not self.was_unsure
+            self.changed.emit()
 
     @property
     def crews(self):
@@ -181,7 +223,8 @@ class FriendsFeed(QObject):
         return bool(getattr(self.social, "parity", False))
 
     def gate(self):
-        return self.social.gate()
+        """Why the page can't show anybody; a list read before stays while only the connection is down."""
+        return "" if self.loaded and getattr(self.social, "lost", False) is True else self.social.gate()
 
     def my_handle(self):
         handle = (self.profile or {}).get("handle")
@@ -245,17 +288,37 @@ class FriendsFeed(QObject):
             self.tick()
 
     def friends_every(self):
-        return self.interval or (FRIENDS_VISIBLE_EVERY if self.visible else FRIENDS_EVERY)
+        if self.interval:
+            return self.interval
+        if self.live():
+            return LIVE_VISIBLE_EVERY if self.visible else LIVE_EVERY
+        return FRIENDS_VISIBLE_EVERY if self.visible else FRIENDS_EVERY
+
+    def friends_changed(self):
+        """sharever.app says something about friends changed: read them now (after a read under way, once more)."""
+        if not self.interval:   # "too many" still holds: the next look comes when it said
+            self.friends_due = 0.0
+            self.tick()
+
+    def crews_changed(self):
+        self.crews_due = 0.0
+        self.tick()
 
     def tick(self):
-        if self.reading or self.social.busy or not self.available:
+        if self.reading or not self.available:
             return False
         now = self.now()
+        if min(self.friends_due, self.crews_due) <= now and not self._room():
+            return False   # the next tick asks again; the calls left are the player's own
         if now >= self.friends_due:
             return self.read_friends()
         if now >= self.crews_due:
             return self.read_crews()
         return False
+
+    def _room(self):
+        room = getattr(self.social, "room", None)
+        return room() if callable(room) else True
 
     def read_friends(self, then=None):
         client = self.social.client
@@ -272,25 +335,63 @@ class FriendsFeed(QObject):
                 then(error)
             self._next()
 
-        return self._run(client.friends, done)
+        return self._run(client.friends, done, read=True)
 
-    def read_crews(self):
+    def backing_off(self):
+        """Seconds left of the pause sharever.app asked for ("too many requests"), or 0."""
+        return max(0, self.friends_due - self.now()) if self.interval else 0
+
+    def refresh(self, then):
+        """Read friends with their requests, then the crews, now and once (the Refresh button). ``then(error)`` when
+        both are in, or with the first error. A read on its way is waited for. False: not available, or in the
+        pause sharever.app asked for (nothing is sent then)."""
+        if not self.available or self.backing_off():
+            return False
+        if self.reading:
+            self.refresh_wanted = then
+            return True
+
+        def friends_read(error):
+            if error is None:
+                self.read_crews(then)
+            else:
+                then(error)
+
+        self.read_friends(friends_read)
+        return True
+
+    def read_crews(self, then=None):
         client = self.social.client
         self.reading = True
-        self.crews_due = self.now() + CREWS_EVERY
+        self.crews_due = self.now() + (LIVE_CREWS_EVERY if self.live() else CREWS_EVERY)
+        account = getattr(self.social, "account", None)
+        account = account() if callable(account) else None
 
         def done(result, error):
             self.reading = False
             if error is None:
-                self.social.crews = tuple(result)
+                took = getattr(self.social, "took_crews", None)
+                if callable(took):
+                    took(result, account)
+                else:
+                    self.social.crews = tuple(result)
             elif error.code == "rate_limited":
                 self.crews_due = self.now() + BACKOFF_MAX
+            if then is not None:
+                then(error)
             self._next()
 
-        return self._run(client.crews, done)
+        return self._run(client.crews, done, read=True)
 
     def _next(self):
         """Another read that is due goes next, one at a time, without waiting for the next tick."""
+        wanted, self.refresh_wanted = self.refresh_wanted, None
+        if wanted is not None:   # Refresh was pressed while a read was on its way
+            if self.reading:
+                self.refresh_wanted = wanted
+            elif not self.refresh(wanted):
+                wanted(SocialError("rate_limited" if self.available else "network"))
+            return
         now = self.now()
         if now >= self.friends_due or now >= self.crews_due:
             QTimer.singleShot(0, self, self.tick)
@@ -313,6 +414,9 @@ class FriendsFeed(QObject):
         def work():
             found = {}
             for world_id, _name in worlds:
+                if not self._room():
+                    found[world_id] = None   # unknown for now: read again in a minute
+                    continue
                 try:
                     found[world_id] = frozenset(p.user_id for p in client.members(world_id).members)
                 except Exception:   # noqa: BLE001 - a list that can't be read is unknown, never "not shared"
@@ -329,7 +433,7 @@ class FriendsFeed(QObject):
                 if then is not None:
                     then()
 
-        return self._run(work, done)
+        return self._run(work, done, read=True)
 
     def shared_worlds(self, person, worlds):
         """Worlds of ``worlds`` (ids) ``person`` is in, and whether every list was read: (names, complete), or
@@ -357,7 +461,7 @@ class FriendsFeed(QObject):
 
         return self._call("social/blocked", {}, done)
 
-    def load_profile(self):
+    def load_profile(self, then=None):
         def done(result, error):
             if error is None and isinstance(result, dict):
                 self.profile = dict(result)
@@ -365,6 +469,8 @@ class FriendsFeed(QObject):
                     self.changed.emit()   # the sidebar footer shows the username from it
                 except RuntimeError:   # the feed went with its window before the answer came
                     pass
+            if then is not None:
+                then(error)
 
         return self._call("account/profile", {}, done)
 
@@ -402,7 +508,7 @@ class FriendsFeed(QObject):
         QTimer.singleShot(0, self, self.tick)
 
     # Calls ------------------------------------------------------------------------------------------
-    def _run(self, work, done):
+    def _run(self, work, done, read=False):
         """``work`` on the social worker; ``done(result, SocialError or None)`` on the UI thread. Never raises.
         Afterwards a read that came due meanwhile goes next."""
         def finished(result, error):
@@ -412,7 +518,7 @@ class FriendsFeed(QObject):
                 self._next()
 
         try:
-            submitted = self.social._submit(work, finished)
+            submitted = self.social._submit(work, finished, **({"read": True} if read else {}))
         except Exception:   # noqa: BLE001 - a call that can't start is a calm error, never a crash
             log.exception("A friends call couldn't start")
             submitted = False
@@ -423,7 +529,7 @@ class FriendsFeed(QObject):
 
     def _call(self, path, body, done):
         client = self.social.client
-        return self._run(lambda: client.parity(path, body), done)
+        return self._run(lambda: client.parity(path, body), done, read=path in READS)
 
     def _action(self, work, callback, action, crews=False, after=True):
         """Run an action; ``callback(result, error text or None, code or None)``; then read again."""
@@ -506,7 +612,10 @@ class FriendsFeed(QObject):
 
     def search(self, text, callback):
         """callback(players, error): players are dicts (Person, isFriend, pending), at most SEARCH_MAX.
-        Nothing is called when ``text`` can't be a username: returns False."""
+        Nothing is called when ``text`` can't be a username: returns False.
+
+        A search has its own thread, not the social worker: there a new one waited for every older one and for
+        whatever else was being read. Only the newest search calls back."""
         query = search_query(text)
         if query is None:
             return False
@@ -524,7 +633,35 @@ class FriendsFeed(QObject):
                     continue
             callback(players, None)
 
-        return self._call("social/search", {"query": query}, done)
+        social, client = self.social, self.social.client
+        if not self.available:
+            self.searching.drop()
+            QTimer.singleShot(0, self, lambda: done(None, SocialError("network")))
+            return False
+
+        def work():
+            try:
+                return client.parity("social/search", {"query": query}), None
+            except SocialError as error:
+                return None, error
+            except Exception:   # noqa: BLE001 - never let a worker error vanish: show a generic failure
+                log.exception("A friend search failed")
+                return None, SocialError("server_error")
+
+        def answered(answer):
+            result, error = answer
+            if error is not None:
+                log.info("social/search failed: %s", error.code)
+                if error.code == "unauthorized":
+                    social.unauthorized()
+            done(result, error)
+
+        def ended():
+            social.busy = max(0, social.busy - 1)
+
+        social.busy += 1   # counted like every other call: the reads on a timer wait for it
+        self.searching.ask(work, answered, ended=ended)
+        return True
 
     def invite_to_world(self, world_id, person, callback):
         return self._action(lambda: self.social.client.invite(world_id, person.user_id), callback, "invite")
@@ -549,10 +686,14 @@ class FriendsFeed(QObject):
         code = invite_code(text)
         if code is None:
             return False
-        return self._action(lambda: self.social.client.join_crew(code), callback, "join_crew", crews=True)
+        def join():
+            joined = self.social.client.join_crew(code)
+            self.social.worlds_listed = None   # its worlds aren't in the last list: none of them counts as gone by it
+            return joined
+        return self._action(join, callback, "join_crew", crews=True)
 
     def leave_crew(self, crew, callback, held_back=None):
-        """``held_back((world id, name) pairs)``: the worlds that keep this PC in the crew (leave_guard). It is asked
+        """``held_back((world id, name) pairs)``: the worlds that keep this PC in the crew (save_first). It is asked
         right before leaving, on the worker, with the crew's worlds as sharever.app lists them at that moment."""
         client = self.social.client
 
@@ -564,6 +705,18 @@ class FriendsFeed(QObject):
             return client.parity("crews/leave", {"crewId": crew.crew_id})
 
         return self._action(work, callback, "leave_crew", crews=True)
+
+    def delete_crew(self, crew, callback, runs=None):
+        """The owner's own crew, for all its members. ``runs(client)``: True while a world of it runs, asked right
+        before deleting, on the worker."""
+        client = self.social.client
+
+        def work():
+            if runs is not None and runs(client):
+                raise SocialError(WORLD_RUNS)
+            return client.parity("crews/delete", {"crewId": crew.crew_id})
+
+        return self._action(work, callback, "delete_crew", crews=True)
 
     def kick(self, crew, person, callback):
         return self._action(lambda: self.social.client.parity("crews/kick", {"crewId": crew.crew_id,
@@ -612,4 +765,4 @@ class FriendsFeed(QObject):
 
 
 __all__ = ("FriendsFeed", "Friends", "Crew", "grouped", "group_of", "online_count", "error_text", "nobody_text",
-           "search_query", "invite_code", "no_match_text", "GROUPS", "CAN_CANCEL_REQUEST", "CAN_REPORT")
+           "person_matches", "crew_matches", "search_query", "invite_code", "no_match_text", "GROUPS", "CAN_CANCEL_REQUEST", "CAN_REPORT")

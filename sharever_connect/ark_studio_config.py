@@ -48,9 +48,9 @@ ENGRAM_REFUSED = "Engram points per level: use up to 200 lines of whole numbers 
 
 
 # Repeated rows can't be told apart from the player's own once they were edited: Connect stops instead of guessing.
-CHANGED_ROWS = ("The {key} lines in {file} on this PC aren’t the ones Connect wrote, so it didn’t start the world and "
-                "changed nothing. To keep your changes, copy those lines somewhere first. Then delete every {key} line "
-                "from the file and press Start: Connect writes the world’s own again.")
+CHANGED_ROWS = ("The {key} lines in {file} on this PC were changed outside Connect, so the world didn’t start. To "
+                "keep your changes, copy those lines somewhere. Then delete every {key} line from the file and "
+                "press Start.")
 
 
 def _reject(message):
@@ -197,6 +197,16 @@ class Line:
         return (self.section.casefold(), self.key.casefold()) if self.key else None
 
 
+def typed_names(value):
+    """The class names in a value that was typed as one: up to 0.5.4 PreventDinoTameClassNames had one field for
+    what ARK takes as a line per creature. What isn't a class name did nothing in the game and is passed over."""
+    names = {}
+    for name in re.split(r'[\s,;"]+', str(value or "")):
+        if re.fullmatch(r"[A-Za-z0-9_.\-]{1,200}", name):
+            names.setdefault(name.casefold(), name)
+    return list(names.values())
+
+
 class Ini:
     def __init__(self, value):
         self.bom = value.startswith("\ufeff")
@@ -239,7 +249,7 @@ class Ini:
             self.lines[i] = Line(old.raw.partition("=")[0] + "=" + value, old.eol, old.section, old.key, value)
             return
         if raw is None and indices:
-            _reject(f"Resolve repeated {key} entries before starting this world.")
+            _reject(f"{key} is there twice in this world’s settings lines. Remove one, then start again.")
         index = 0
         if section:
             header = next((i for i, line in enumerate(self.lines) if line.header and line.section.casefold() == identity[0]), None)
@@ -269,11 +279,11 @@ def _validate_raw(doc, *, settings_file):
                     or line.identity == _VERSION):
                 _reject("The Studio configuration contains a host-owned setting.")
             if re.search(r"https?://", line.value, re.IGNORECASE):
-                _reject("The Studio configuration contains a web address.")   # as sharever.app refuses (2.10)
+                _reject("This world’s settings lines contain a web address. Take it out, then start again.")   # as sharever.app refuses (2.10)
             if line.value.lstrip().startswith("("):
                 _structured(line.value)
         elif not line.header and line.raw.strip() and not line.raw.lstrip().startswith((";", "#")):
-            _reject("The Studio INI contains a malformed line.")
+            _reject("One of this world’s settings lines isn’t complete. Fix it, then start again.")
 
 
 def _structured(value):
@@ -292,9 +302,9 @@ def _structured(value):
                 break
             depth += (symbol == "(") - (symbol == ")")
             if not 0 <= depth <= 64:
-                _reject("A structured Studio INI value has unmatched parentheses.")
+                _reject("A bracket is missing in one of this world’s settings lines. Fix it, then start again.")
     if depth or quoted:
-        _reject("A structured Studio INI value is incomplete.")
+        _reject("One of this world’s settings lines isn’t complete. Fix it, then start again.")
 
 
 def engram_refused(doc, *, settings_file):
@@ -328,12 +338,23 @@ def render(gus, game, settings, active):
         for (_, key), count in counts.items():
             definition = SETTINGS.get(key)
             if count > 1 and (key == "activemods" or definition and not definition["repeatable"]):
-                _reject(f"Resolve repeated {key} entries before starting this world.")
+                _reject(f"{key} is there twice in this world’s settings lines. Remove one, then start again.")
         if engram_refused(doc, settings_file=file == FILES[0]):
             raise SettingsRefused(ENGRAM_REFUSED)   # never written: a bad line here breaks every level's points
     for folded, definition in SETTINGS.items():
-        if selected.get(folded) is not None:
-            docs[definition["file"]].put(definition["section"], definition["key"], selected[folded])
+        if selected.get(folded) is None:
+            continue
+        doc = docs[definition["file"]]
+        if definition["repeatable"]:
+            # A list of lines (PreventDinoTameClassNames), typed as one value before 0.5.5: one more line per
+            # name, unless the world's Game.ini lines have it already.
+            said = {value.strip().strip('"').casefold()
+                    for value in doc.values((definition["section"].casefold(), folded))}
+            for name in typed_names(selected[folded]):
+                if name.casefold() not in said:
+                    doc.put(definition["section"], definition["key"], f'"{name}"', raw=f'{definition["key"]}="{name}"')
+            continue
+        doc.put(definition["section"], definition["key"], selected[folded])
     if active:
         docs[FILES[0]].put("ServerSettings", "ActiveMods", ",".join(active))
     else:
@@ -381,6 +402,19 @@ def row_class(value):
     return (found[1].casefold(), found[2].strip().casefold()) if found and found[2].strip() else None
 
 
+_FIRST = re.compile(r'^\s*\(\s*(\w+)\s*=\s*"?([^",)]*)')
+
+
+def _two_rows(key, one, other):
+    """True when two values of ``key`` are rows of a list about different things (another class; for ARK's own lists
+    also another name or number in front), not one value that was changed."""
+    kinds = row_class(one), row_class(other)
+    if None in kinds and SETTINGS.get(key, {}).get("repeatable"):
+        kinds = [(found[1].casefold(), found[2].strip().casefold()) if (found := _FIRST.match(value)) else None
+                 for value in (one, other)]
+    return None not in kinds and kinds[0][0] == kinds[1][0] and kinds[0] != kinds[1]
+
+
 def unowned(key, before, added):
     """The rows this PC had ``before`` that sharever.app's ``added`` ones don't include: what comes back when the
     world drops them. A row it sent as well ("Keep with the world") belongs to the world from then on, or it would
@@ -398,7 +432,7 @@ def overlay(original, rendered, prior, *, settings_file):
     doc, incoming = Ini(local), Ini(rendered)
     if settings_file and any(line.key and line.key.lstrip("+-.!").strip().casefold() == "activemods"
                              and line.identity != _MODS for line in doc.lines):
-        _reject("Review the nonstandard ActiveMods entry before starting this world.")
+        _reject("This world’s ActiveMods line isn’t one ARK can use. Fix it, then start again.")
     if not original and incoming.bom:
         bom = codecs.BOM_UTF8
     groups = {}
@@ -440,15 +474,18 @@ def overlay(original, rendered, prior, *, settings_file):
             identity = (section, key)
             before = [doc.lines[index].raw + doc.lines[index].eol for index in doc.find(identity)]
             ordinary = SETTINGS.get(key, {}).get("repeatable") is False
+            # The player's one row and sharever.app's one are both used from the first start on: on the next host,
+            # where nothing says yet that this key is a list, the player's row was replaced.
+            apart = len(before) == len(added) == 1 and _two_rows(key, doc.values(identity)[0], added[0].value)
             if key in _ORDERED:
                 if [row.value.strip() for row in added] != [value.strip() for value in doc.values(identity)]:
                     doc.remove(identity)
                     for row in added:
                         doc.put(row.section, row.key, row.value, raw=row.raw, eol=row.eol)
             elif identity == _MODS or ordinary or (len(added) == 1 and len(before) <= 1 and identity not in lists
-                                                   and key[0] not in "+-.!"):
+                                                   and key[0] not in "+-.!" and not apart):
                 if len(before) > 1:
-                    _reject(f"Resolve repeated {key} entries before starting this world.")
+                    _reject(f"{key} is there twice in this world’s settings lines. Remove one, then start again.")
                 if added:
                     row = added[0]
                     doc.put(row.section, row.key, row.value, raw=row.raw if not before else None, eol=row.eol)

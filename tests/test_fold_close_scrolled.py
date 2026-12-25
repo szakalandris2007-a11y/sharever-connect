@@ -13,7 +13,7 @@ class CloseScrolledTests(test_fold_shot.FoldShotTests):
 
     def test_a_group_closing_at_the_bottom_still_moves(self):
         # build13 plan: a Settings page holds two or three groups, so a shorter window makes it scroll.
-        window, groups = self.settings((1360, 640))
+        window, groups = self.settings((1360, 640), whole=False)
         area = window.stack.currentWidget()
         bar = area.verticalScrollBar()
         for group in groups:

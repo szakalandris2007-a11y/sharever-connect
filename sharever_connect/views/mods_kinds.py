@@ -4,7 +4,8 @@
   settings only. Settings are two INI texts (GameUserSettings.ini and Game.ini) and, for a world profile, a map.
 * SettingsCard shows a profile's settings on its own screen, editable for its owner.
 * UseProfileInWorld shows what changes in a world before anything is changed (a preview read with worlds/get),
-  then writes the world's INI lines with worlds/update at that revision. A world profile also sets the world's
+  then writes the world's settings and INI lines with one worlds/update at that revision (profile_in_world says which
+  is which: ARK's ordinary settings are the world's own, as on its Settings tab). A world profile also sets the world's
   mods and links the world to it (worlds/modlist); a settings profile links nothing.
 * share_profile turns a profile from this PC's library (profiles_view) into one on sharever.app, after Connect's
   own check: passwords, RCON settings and web addresses never leave the PC.
@@ -16,12 +17,22 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QPlainTextEdit, QVBoxLayout, 
 
 from ..components import MONO_FAMILY, Dialog, IconTile, button, card, label, set_shown
 from ..mods_api import INI_MAX, ModEntry, ModsError, Settings, settings_problem
-from .mods_dialogs import NO_WORLDS, SYNC_CHOICES
-from .mods_parts import ChoiceRow, KIND_ICONS, NoteLine, change_words, ini_changes, kind_words, plural, refusal_words
+from ..pack_keeper import world_loses
+from ..plain_buttons import QCheckBox
+from .builder_changes import CAN_GO, ask_world_removal, goes_words
+from .mods_dialogs import NO_WORLDS, SYNC_CHOICES, use_words
+from .wild_respawn import NEXT_START_BOX, STAY, once_for
+from .mods_parts import (ChoiceRow, KIND_ICONS, NoteLine, change_count, change_words, ini_changes, kind_words, plural,
+                         refusal_words)
 
 FILES = (("ini", "GameUserSettings.ini"), ("gameIni", "Game.ini"))
-NOT_YET = "Worlds can’t take settings lines from sharever.app yet. Mod lists work now."
-NOT_LIVE = "Shared lists aren’t on sharever.app yet. Profiles stay on this PC until they are."
+NOT_YET = "Worlds can’t take settings lines from Sharever yet. Mod lists work now."
+NOT_LIVE = "Shared lists aren’t on Sharever yet. Profiles stay on this PC until they are."
+BODY_NAMES = {"ini": "iniOverrides", "gameIni": "gameIniOverrides"}   # FILES' names, and a world's
+KEEP_NOTE = "If you keep them, only the profile’s settings go into the world."
+MODS_STAY = "Mods stay as they are."
+CHANGED_MEANWHILE = "The world changed meanwhile, so nothing was set yet. Look at what changes now, then press"
+SAME_SETTINGS = "Settings: no change. The world has these values already."
 SHOWN_CHANGES = 8   # lines of one file's changes a preview lists; the rest is a count
 
 
@@ -183,6 +194,18 @@ def read_settings(ini, game_ini):
     return values, others
 
 
+def content_lines(text):
+    """The lines of INI ``text`` that say something, in order: no blank lines, and no section without lines."""
+    lines = []
+    for line in filter(None, map(str.strip, str(text or "").splitlines())):
+        if lines and all(item.startswith("[") and item.endswith("]") for item in (line, lines[-1])):
+            lines.pop()   # the section before this one held nothing
+        lines.append(line)
+    if lines and lines[-1].startswith("[") and lines[-1].endswith("]"):
+        lines.pop()
+    return lines
+
+
 class SettingsCard(QFrame):
     """A profile's settings: its map (a world profile) and what it sets. Its owner changes them in the settings
     editor New world has (groups, sliders, the game's default); anyone else reads what it sets. "View as INI"
@@ -217,11 +240,20 @@ class SettingsCard(QFrame):
         # What it sets: the editor (its owner) or the lines by name (anyone else)
         self.editor = None
         self.known = {}          # {key: typed value} the INI texts hold, as the editor shows them
+        self.loaded = {}         # {"ini", "gameIni": the text the profile held when it was loaded}
         self.saved = {}          # {key: typed value} the profile held when it was loaded: where a reset goes back
         self.form = QWidget()
         self.form_layout = QVBoxLayout(self.form)
         self.form_layout.setContentsMargins(0, 4, 0, 0)
         self.form_layout.setSpacing(4)
+        # build27: PvE and Steam Family Sharing are no rows of the editor: their switches write the same lines.
+        self.switches = None
+        if editable:
+            from .settings_editor import SwitchRows
+            self.switches = SwitchRows("this profile", can_leave_out=True)
+            self.switches.edited.connect(self.switch_edited)
+            self.switches.named.connect(lambda key: self.write_switch(key, self.switch_value(key, {}), False))
+            self.form_layout.addWidget(self.switches)
         self.summary = label("", "small", wrap=True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.form_layout.addWidget(self.summary)
@@ -275,7 +307,8 @@ class SettingsCard(QFrame):
         values, others = read_settings(self.texts["ini"].toPlainText(), self.texts["gameIni"].toPlainText())
         if self.editable:
             from ..ark_catalog import engram_in_text
-            from .settings_editor import REMOVED, SettingsEditor
+            from .settings_board import SettingsEditor
+            from .settings_editor import REMOVED
             # The editor starts from what the profile held when it was loaded (a row's reset goes back to the
             # saved value, it never takes the saved line away); what the texts hold now are its edits.
             edits = {key: value for key, value in values.items()
@@ -284,6 +317,7 @@ class SettingsCard(QFrame):
             engram = engram_in_text(self.texts["gameIni"].toPlainText())
             map_id = self.map.text() or None
             self.known = dict(values)
+            self.show_switches(values)
             if self.editor is None:
                 self.editor = SettingsEditor(map_id, self.saved, edits, engram=engram, removal="send")
                 self.editor.changed.connect(self.edited)
@@ -309,6 +343,80 @@ class SettingsCard(QFrame):
         self.summary.setText(words)
         set_shown(self.summary, bool(words))
 
+    def highlight_settings(self, keys):
+        """Mod Doctor's Open setting: this card comes into view with the settings ``keys`` name lit for a moment:
+        PvE and Steam Family Sharing at their switches, any other in the editor (settings_editor.SettingsEditor
+        .highlight_settings, which says so when it doesn't have one). Nothing changes. A profile that is someone
+        else's has no editor: the card shows what it sets, unlit. Returns the keys it lit."""
+        from PySide6.QtCore import QTimer
+        from .settings_editor import HIGHLIGHT_MS, reveal
+        if self.ini_shown():
+            self.show_ini(False)
+        if self.editor is None or self.switches is None:
+            QTimer.singleShot(0, self, lambda: reveal(self, 24))
+            return ()
+        rows, rest = self.switches.highlight(keys)
+        lit = tuple(row.key for row in rows)
+        if rest or not rows:
+            lit += tuple(self.editor.highlight_settings(rest))
+        if rows:   # after the editor's own scroll
+            QTimer.singleShot(0, self, lambda: reveal(rows[0]))
+            QTimer.singleShot(HIGHLIGHT_MS, self, self.switches.dim)
+        return lit
+
+    @staticmethod
+    def switch_value(key, values):
+        """A switch as the INI texts have it: the line's value, else what a new world gets (not the
+        game's own default: PvE looked off in a profile that said nothing, and its new world had it on)."""
+        from .settings_editor import new_world_value
+        return bool(values[key]) if key in values else new_world_value(key)
+
+    def show_switches(self, values):
+        self.switches.show_values({key: self.switch_value(key, values) for key in self.switches.toggles})
+        self.switches.show_left_out([key for key in self.switches.toggles if key not in values])
+
+    def switch_edited(self, key, on):
+        """A switch was pressed: its line is written into the INI text it belongs to, as the editor writes a
+        row's. Back at what a new world gets, a line the loaded profile didn't hold is taken out again."""
+        self.write_switch(key, on, key not in self.saved and bool(on) == self.switch_value(key, {}))
+
+    def write_switch(self, key, on, unset):
+        """The switch's line with ``on`` written into its INI text, or taken out (``unset``)."""
+        from ..ark_profiles import GAME, with_section, without_key
+        from .settings_editor import REMOVED, switch_settings
+        setting = switch_settings().get(key)
+        if setting is None or not self.editable:
+            return
+        field = self.texts["gameIni" if setting.file == GAME else "ini"]
+        text = field.toPlainText()
+        new = without_key(text, setting.section, key) if unset else \
+            with_section(text, setting.section, {key: value_text(bool(on))})
+        if new == text:
+            return
+        field.blockSignals(True)
+        field.setPlainText(self.as_loaded(field, new))
+        field.blockSignals(False)
+        # The editor holds every edit, also of settings it has no row for: it is told, so its next change
+        # doesn't take this line for one that was removed.
+        if unset:
+            self.known.pop(key, None)
+        else:
+            self.known[key] = bool(on)
+        self.show_switches(self.known)
+        if self.editor is not None:
+            if unset or self.saved.get(key, REMOVED) == bool(on):
+                self.editor.edits.pop(key, None)
+            else:
+                self.editor.edits[key] = bool(on)
+        self.show_sizes()
+        self.changed.emit()
+
+    def as_loaded(self, field, text):
+        """``text``, or the text the profile was loaded with when both hold the same lines: a setting changed and
+        put back leaves no empty section and no new last line behind, so nothing is left to save."""
+        loaded = self.loaded.get("ini" if field is self.texts["ini"] else "gameIni", "")
+        return loaded if content_lines(text) == content_lines(loaded) else text
+
     def edited(self, edits):
         """The editor moved a setting: its line is written into (or taken out of) the INI text it belongs to."""
         from ..ark_catalog import catalog
@@ -330,7 +438,7 @@ class SettingsCard(QFrame):
                 without_key(text, setting.section, key)
             if new != text:
                 field.blockSignals(True)
-                field.setPlainText(new)
+                field.setPlainText(self.as_loaded(field, new))
                 field.blockSignals(False)
                 changed = True
         self.known = dict(edits)
@@ -358,8 +466,7 @@ class SettingsCard(QFrame):
 
     def map_picked(self):
         if self.editor is not None:   # settings only one map has come and go, edits stay
-            self.editor.map_id = self.map.text() or None
-            self.editor.show_list()
+            self.editor.set_map(self.map.text() or None)
         self.changed.emit()
 
     def set_settings(self, settings, loaded=True):
@@ -373,6 +480,7 @@ class SettingsCard(QFrame):
         for widget in self.texts.values():
             widget.blockSignals(False)
         if loaded:
+            self.loaded = {key: widget.toPlainText() for key, widget in self.texts.items()}
             self.saved = read_settings(self.texts["ini"].toPlainText(), self.texts["gameIni"].toPlainText())[0]
         self.show_sizes()
         if not self.ini_shown():
@@ -397,8 +505,8 @@ class SettingsCard(QFrame):
 def when_words(kind):
     """When a profile's change applies. Only one that sets the world's mods says friends download them."""
     if kind == "world":
-        return "When: at the world’s next start. Friends download new mods when they join."
-    return "When: at the world’s next start."
+        return "From the world’s next start. Friends download new mods when they join."
+    return "From the world’s next start."
 
 
 def same_settings(first, second):
@@ -406,6 +514,14 @@ def same_settings(first, second):
         settings = settings or Settings()
         return settings.ini or "", settings.game_ini or "", settings.map_id or ""
     return norm(first) == norm(second)
+
+
+def clear_layout(layout):
+    while layout.count():
+        widget = layout.takeAt(0).widget()
+        if widget is not None:
+            widget.hide()
+            widget.deleteLater()
 
 
 class UseProfileInWorld(Dialog):
@@ -427,6 +543,12 @@ class UseProfileInWorld(Dialog):
         self.new_world, self.new_row = new_world, None
         self.world_rows, self.sync_rows = {}, {}
         self.reply = None           # the chosen world as read for the preview
+        self.reading = 0            # which read may answer: a double press on a world reads it twice
+        self.off_rows = {}          # {"gameIniOverrides": its "Remove the world’s 131 lines" row}
+        self.read_for, self.wanted = None, set()   # the world read last, and the rows ticked for it: a new read of
+        self.answered = None                       # the same world keeps them, and the answer about the same mods
+        self.changed_meanwhile = False
+        self.planned = None         # (the reply, the texts to clear, the plan): a long profile is read once
         self.map_change = False
         self.sync = "follow"
         self.busy = False
@@ -450,7 +572,8 @@ class UseProfileInWorld(Dialog):
             row.picked.connect(self.read_preview)
             self.world_rows[shown_id] = row
             self.body.addWidget(row)
-        if full.kind == "world":
+        self.sets_mods = full.kind == "world" and bool(full.mods)   # without mods it never touches the world's
+        if self.sets_mods:
             self.body.addSpacing(4)
             self.body.addWidget(label("NEW VERSIONS", "eyebrow"))
             for key, title, detail in SYNC_CHOICES:
@@ -467,12 +590,23 @@ class UseProfileInWorld(Dialog):
         self.lines = QVBoxLayout()
         self.lines.setSpacing(4)
         box.addLayout(self.lines)
-        self.when_line = NoteLine("Clock", when_words(full.kind))
+        self.when_line = NoteLine("Clock", when_words("world" if self.sets_mods else "settings"))
         box.addWidget(self.when_line)
         self.body.addWidget(self.what)
         self.what.hide()
-        self.status = NoteLine("Alert", "")
-        self.body.addWidget(self.status)
+        self.offers = QVBoxLayout()
+        self.offers.setSpacing(6)
+        self.body.addLayout(self.offers)
+        # The same tick as on the world's Creatures: shown when the profile changes which wild creatures come. It is
+        # on by default, so it stands with the buttons: a long file's changes scroll above it.
+        self.stay_line = NoteLine("Paw", "")
+        self.respawn = None         # respawn(on) for the chosen world, None when this PC isn't its host
+        self.respawn_box = QCheckBox(NEXT_START_BOX)
+        self.respawn_box.setToolTip("Tamed creatures are never touched.")
+        self.respawn_box.setChecked(True)
+        self.respawn_box.hide()
+        self.status = NoteLine("Alert", "")   # why it was refused: seen where Use is pressed, whatever scrolls
+        self.above_buttons(self.stay_line, self.respawn_box, self.status)
         features = getattr(getattr(getattr(model, "ctx", None), "social", None), "features", None)
         self.blocked = getattr(features, "overrides", True) is False
         if self.blocked:
@@ -484,6 +618,18 @@ class UseProfileInWorld(Dialog):
         elif len(worlds) == 1 and self.new_row is None:
             next(iter(self.world_rows.values())).setChecked(True)
             self.read_preview()
+
+    def above_buttons(self, *widgets):
+        """Keep ``widgets`` just above the buttons, never in the part that scrolls."""
+        outer = self.layout()
+        outer.takeAt(outer.count() - 1)   # the buttons' row, back below as the last line of the foot
+        foot = QVBoxLayout()
+        foot.setSpacing(10)
+        for widget in widgets:
+            foot.addWidget(widget)
+        foot.addLayout(self.actions)
+        outer.addLayout(foot)
+        self.footer = foot
 
     def pick_sync(self, key):
         for name, row in self.sync_rows.items():
@@ -498,6 +644,10 @@ class UseProfileInWorld(Dialog):
         self.reply = None
         if getattr(self, "what", None) is not None:
             self.what.hide()
+            clear_layout(self.offers)
+            self.off_rows = {}
+            self.stay_line.hide()
+            self.respawn_box.hide()
             self.status.set("Info", "")
         from .mods_dialogs import NEW_WORLD_ROW
         self.confirm_button.setText(NEW_WORLD_ROW)
@@ -512,15 +662,28 @@ class UseProfileInWorld(Dialog):
 
     def read_preview(self):
         chosen = self.chosen()
+        if self.off_rows:
+            self.wanted = {name for name, row in self.off_rows.items() if row.isChecked()}
+        self.stay_line.hide()
+        self.respawn_box.hide()
+        if chosen is None or chosen[0] != self.read_for:
+            self.wanted, self.answered, self.changed_meanwhile = set(), None, False
+            self.respawn_box.setChecked(True)
+        self.read_for = chosen[0] if chosen is not None else None
         self.reply = None
+        clear_layout(self.offers)
+        self.off_rows = {}
         self.confirm_button.setEnabled(False)
         if chosen is None or self.blocked:
             return
-        self.confirm_button.setText(f"Use in {chosen[1]}")
+        self.confirm_button.setText(use_words(chosen))
         self.status.set("Info", "Reading the world…", "secondary")
         world_id = chosen[0]
-        self.model.read_world(world_id, lambda reply, w=world_id: self.show_preview(w, reply),
-                              lambda words, w=world_id: self.refused(w, words))
+        self.reading += 1
+        mine = self.reading
+        self.model.read_world(
+            world_id, lambda reply: self.show_preview(world_id, reply) if mine == self.reading else None,
+            lambda words: self.refused(world_id, words) if mine == self.reading else None)
 
     def refused(self, world_id, words):
         if self.chosen() is None or self.chosen()[0] != world_id:
@@ -533,58 +696,139 @@ class UseProfileInWorld(Dialog):
         refuse (``problem``, ini_safety.profile_problem's, and any password, key or web address line) is marked
         Refused, by its key only: never listed as a change, and its value never shown."""
         from ..ini_safety import is_secret, plain_key
+        from ..profile_in_world import words
         full, settings = self.full, self.full.settings or Settings()
         bad_file, bad_key = (problem[0], plain_key(problem[2]).casefold()) if problem else ("", "")
         found = []
-        if full.kind == "world":
+        if self.sets_mods:
             now = reply.get("mods") if isinstance(reply.get("mods"), list) else []
-            found.append(("Puzzle", f"Mods: {plural(len(now), 'mod')} now, {plural(len(full.mods), 'mod')} after, "
-                                    "in the profile’s order."))
+            after = plural(len(full.mods), "mod")
+            found.append(("Puzzle", f"Mods: the same {after}." if [str(mod.get("id")) for mod in now if isinstance(
+                mod, dict)] == [str(mod.id) for mod in full.mods] else f"Mods: {after} instead of {len(now)}."))
+            goes = world_loses(now, full.mods)
+            if goes:
+                found.append(("Alert", f"{plural(len(goes), 'mod')} would go: {goes_words(goes)}. {CAN_GO}"))
+        else:
+            found.append(("Puzzle", MODS_STAY))
+        if full.kind == "world":
             self.map_change = bool(settings.map_id and reply.get("mapId") != settings.map_id)
             if self.map_change:
                 found.append(("Globe", f"Map: {reply.get('mapId') or 'none'} → {settings.map_id}. The world plays "
                                        "this map from its next start."))
+        plan = self.plan(reply)
+        if plan.changes:
+            found.append(("Settings", f"Settings: {plural(len(plan.changes), 'change')}."))
+            found.append(("swap", "\n".join(f"{name}: {words(now)} → {words(value)}"
+                                            for name, now, value in plan.changes)))
+        elif plan.settings:
+            found.append(("Check", SAME_SETTINGS))
+        found += [("Alert", f"{name} stays at {words(now)}: the profile’s value isn’t one it takes.")
+                  for name, now in plan.kept]
+        own_stay = False
         for key, file_name in FILES:
-            old = reply.get("iniOverrides" if key == "ini" else "gameIniOverrides") or ""
-            new = (settings.ini if key == "ini" else settings.game_ini) or ""
+            old, new = plan.old[BODY_NAMES[key]], plan.new[BODY_NAMES[key]]
             changes = ini_changes(old, new)
-            if not changes:
-                found.append(("Check", f"{file_name}: no change."))
+            if not new.strip():   # no lines for a file: the world's own stay, unless the player takes them out here
+                if not self.takes_out(key):
+                    own_stay = own_stay or bool(changes)
+                    continue
+                found.append(("Alert", f"{file_name}: {plural(change_count(changes), 'line')} would go."))
+            elif not changes:
                 continue
-            found.append(("Settings", f"{file_name}: {plural(len(changes), 'change')}. The profile’s lines replace "
-                                      "the world’s own."))
+            else:
+                found.append(("Settings", f"{file_name}: {plural(change_count(changes), 'change')}. The profile’s "
+                                          "lines replace the world’s own."))
             for line_key, before, after in changes[:SHOWN_CHANGES]:
-                if is_secret(line_key) or file_name == bad_file and plain_key(line_key).casefold() == bad_key:
+                if after is None and is_secret(line_key, before):   # it goes: by its name only
+                    found.append(("swap", f"Removed: {line_key}"))
+                    continue
+                if is_secret(line_key, after) or is_secret(line_key, before) \
+                        or file_name == bad_file and plain_key(line_key).casefold() == bad_key:
                     found.append(("Alert", f"Refused: {line_key}"))
                     continue
-                words, what = change_words(line_key, before, after)
-                found.append(("swap", f"{what}: {words}"))
+                said, what = change_words(line_key, before, after)
+                found.append(("swap", f"{what}: {said}"))
             if len(changes) > SHOWN_CHANGES:
-                found.append(("swap", f"and {len(changes) - SHOWN_CHANGES} more"))
+                found.append(("swap", f"and {change_count(changes[SHOWN_CHANGES:])} more"))
+        self.changes_nothing = not self.sets_mods and not plan.changes and not getattr(self, "map_change", False) \
+            and not any(ini_changes(plan.old[name], plan.new[name]) and (plan.new[name].strip() or self.takes_out(key))
+                        for key, name in BODY_NAMES.items())
+        if own_stay:
+            found.append(("Check", "The world’s other settings stay."))
+        if self.changes_nothing and not plan.settings:   # else SAME_SETTINGS said it
+            found.append(("Info", "This profile has nothing to change here."))
         return found
+
+    def plan(self, reply):
+        """What the profile changes in the world ``reply`` describes, with what is chosen now: the same as is sent."""
+        from ..profile_in_world import plan
+        from .mods_page import world_after
+        names = [name for name, row in self.off_rows.items() if row.isChecked()]
+        if self.planned is None or self.planned[0] is not reply or self.planned[1] != names:
+            settings = self.full.settings or Settings()
+            self.planned = reply, names, plan(settings.ini, settings.game_ini, world_after(reply, self.full), names)
+        return self.planned[2]
+
+    def takes_out(self, key):
+        """The player chose to remove the world's own lines of a file the profile has none for."""
+        row = self.off_rows.get(BODY_NAMES[key])
+        return row is not None and row.isChecked()
+
+    def offer_removal(self, reply):
+        """One row for each file the world has lines in and the profile has none: how a set of lines used before
+        (a spawn filter) is switched off again. Never chosen by itself."""
+        clear_layout(self.offers)
+        self.off_rows = {}
+        plan = self.plan(reply)
+        for key, file_name in FILES:
+            count = change_count(ini_changes(plan.old[BODY_NAMES[key]], ""))
+            if not count or plan.new[BODY_NAMES[key]].strip():
+                continue
+            row = ChoiceRow(f"Remove the world’s {plural(count, 'line')} from {file_name}",
+                            "All of the world’s own lines in this file go, not only a profile’s. It applies at the "
+                            "next start.", fact=True)
+            row.setAutoExclusive(False)
+            row.setChecked(BODY_NAMES[key] in self.wanted)
+            row.picked.connect(self.show_lines)
+            self.off_rows[BODY_NAMES[key]] = row
+            self.offers.addWidget(row)
+            row.show()   # as in show_lines
 
     def show_preview(self, world_id, reply):
         if self.chosen() is None or self.chosen()[0] != world_id:
             return
+        if self.sets_mods and not isinstance(reply.get("mods"), list):   # what it would lose isn't known
+            return self.refused(world_id, "Connect couldn’t read the world’s mods. Try again.")
         self.reply = reply
-        while self.lines.count():
-            item = self.lines.takeAt(0)
-            if item.widget() is not None:
-                item.widget().hide()
-                item.widget().deleteLater()
+        self.offer_removal(reply)
+        self.show_lines()
+
+    def show_lines(self):
+        """What changes, with what is chosen now."""
+        reply = self.reply
+        if reply is None:
+            return
+        clear_layout(self.lines)
         from ..ini_safety import profile_problem
         settings = self.full.settings
         problem = profile_problem(settings.ini or "", settings.game_ini or "") if settings is not None else None
         for glyph, words in self.preview_lines(reply, problem):
-            self.lines.addWidget(NoteLine(glyph, words, "warning" if words.startswith("Refused:") else "secondary"))
+            line = NoteLine(glyph, words, "warning" if glyph == "Alert" else "secondary")
+            self.lines.addWidget(line)
+            line.show()   # now, not at Qt's next turn: ``fit`` below counts only what shows
         self.what.show()
-        self.status.set("Info", "")
+        creatures = self.plan(reply).creatures
+        self.stay_line.set("Paw", STAY if creatures else "")
+        self.respawn = once_for(self.model.ctx, self.chosen()[0], self.toast) if creatures else None
+        self.respawn_box.setVisible(self.respawn is not None)
+        self.status.set("Alert", f"{CHANGED_MEANWHILE} {self.confirm_button.text()} again."
+                        if self.changed_meanwhile else "", "warning")
         # (Not ``self.refused``: that is the method a world's read refusal calls.)
         self.refusing = problem is not None   # the host would refuse it: it never goes into the world
         if problem is not None:
             from .mods_parts import world_refusal
             self.status.set("Alert", world_refusal(problem, preview=True), "warning")
-        self.confirm_button.setEnabled(not self.busy and not self.refusing)
+        self.confirm_button.setEnabled(not self.busy and not self.refusing and not self.changes_nothing)
         self.fit_later()
 
     def fit_later(self):
@@ -601,14 +845,42 @@ class UseProfileInWorld(Dialog):
             return super().accept()
         if chosen is None or self.reply is None or self.busy or self.blocked or getattr(self, "refusing", False):
             return
+        world_id, name = chosen
+        # As shown now: nothing that arrives while the question is open changes what the answer is about.
+        reply, map_change = self.reply, self.map_change
+        take_out = [key for key, row in self.off_rows.items() if row.isChecked()]
+        goes = world_loses(reply.get("mods"), self.full.mods) if self.sets_mods else {}
+        settings = self.full.settings or Settings()
+        note = KEEP_NOTE if (settings.ini or "").strip() or (settings.game_ini or "").strip() else ""
+        if goes and self.answered is not None and self.answered[0] == goes:
+            answer = self.answered[1]   # the world changed meanwhile, but not the mods this was about
+        else:
+            answer = ask_world_removal(self, name, goes, note) if goes else "all"
+        if not answer:
+            return
+        self.answered, self.changed_meanwhile = (goes, answer) if goes else None, False
+        keep = answer == "keep"
         self.busy = True
         self.confirm_button.setEnabled(False)
-        world_id, name = chosen
+        respawn = self.respawn if self.respawn_box.isChecked() else None
+        wild = "" if not self.plan(reply).creatures else f" {STAY}" if respawn is None else \
+            " Wild creatures respawn then."
+
+        def applied():
+            if respawn is not None:
+                respawn(True)
 
         def finished(_answer):
             self.busy = False
-            self.toast("Settings set" if self.full.kind == "settings" else "Profile set",
-                       f"{name} uses {self.full.name}. It applies at the world’s next start.")
+            if keep:
+                follows = self.sync == "follow" and reply.get("modlistId") == self.full.id
+                self.toast("Settings set", f"{name} uses the settings of {self.full.name} and keeps its mods. "
+                                           f"They apply at the next start.{wild}"
+                           + (" The world still follows this profile, so its next start asks about the mods again."
+                              if follows else ""))
+            else:
+                self.toast("Profile set" if self.sets_mods else "Settings set", f"{name} uses {self.full.name}. "
+                           + ("It applies" if self.sets_mods else "They apply") + f" at the next start.{wild}")
             Dialog.accept(self)
             if self.after:
                 self.after(world_id)
@@ -618,13 +890,15 @@ class UseProfileInWorld(Dialog):
             self.status.set("Alert", words, "warning")
             from .mods_page import WORLD_CHANGED
             if words == WORLD_CHANGED:
+                self.changed_meanwhile = True
                 self.read_preview()   # a new preview first: never written over what changed meanwhile
             else:
                 self.confirm_button.setEnabled(True)
             self.fit_later()
 
-        self.model.use_profile_in_world(world_id, self.full, self.reply["revision"], finished, failed,
-                                        sync=self.sync, map_change=self.map_change)
+        self.model.use_profile_in_world(world_id, self.full, reply["revision"], finished, failed, sync=self.sync,
+                                        map_change=map_change, keep_mods=keep, take_out=take_out, world=reply,
+                                        applied=applied)
 
 
 # Sharing a profile from this PC's library ------------------------------------------------------------------------
@@ -656,7 +930,7 @@ def share_profile(parent, ctx, profile, toast, name="", model=None):
     model = model or ModsModel(ctx)
     title = (name or profile.name or kind_words(profile.kind))[:80]
     if not model.live or model.api is None:
-        toast("Not on sharever.app yet", NOT_LIVE)
+        toast("Not on Sharever yet", NOT_LIVE)
         return False
     words = share_problem(profile)
     if words:

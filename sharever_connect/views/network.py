@@ -8,33 +8,36 @@ Crew worlds come from HostingJobs.crew_worlds and handovers from evidence.handov
 """
 
 import time
+from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..ark_join import JoinStage, show_ark
 from ..components import plain_tip
-from ..components import (OneLine, Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
+from ..components import (FoldCard, OneLine, Activity, show_if, Collapsible, Dialog, Dot, Meter, Pill, button, card, confirm, divider, icon, label,
                           set_shown)
 from ..local import Event
 from .common import map_badge
 from .state import (OFFLINE_JOIN, appearing_offline, RELAY_COPY_NOTE, TRANSFER_TITLES, TRANSFER_WORDS, map_name, replica_text, seconds_left_text,
                     transfer_detail, transfer_tip)
+from ..layouts import widget_at
+from .start_steps import EDGES, told
+from .step_track import Ring
+from .way_in import PressLine, WayIn, presses
+from .world_dialog import about_world, map_by_id, world_picture
 
-RELAY_TIP = ("Connected through the Sharever Relay, a backup route through Sharever’s servers. It works fine, with "
-             "a slightly higher ping (delay).")
+RELAY_TIP = ("Connected through the Sharever Relay, with a slightly higher ping.")
 DIRECT_TIP = "A direct connection between your PCs."
 
 FIREWALL_TITLE = "Sharever Network needs one-time Windows permission"
-FIREWALL_BODY = "It only lets Sharever’s network program through the firewall. It doesn’t open your PC to the internet."
-FIREWALL_DECLINED = ("Without it, friends can still connect, but only through the Sharever Relay, a backup route "
-                     "with a slightly higher ping.")
+FIREWALL_BODY = "It only lets Sharever Network through the firewall. It doesn’t open your PC to the internet."
+FIREWALL_DECLINED = ("Without it, friends can still join, with a slightly higher ping.")
 FIREWALL_WAITING = "Waiting for you to answer the Windows prompt…"
 FIREWALL_DONE = "Network permission set. Direct connections are on."
 FIREWALL_UNASKED = "Windows didn’t ask this time. Try again in a moment."
 FIREWALL_ROW = "Allow Sharever Network through Windows Firewall so your friends can connect directly."
-FIREWALL_ROW_DECLINED = ("Windows Firewall permission is off, so your friends connect through the Sharever Relay, a "
-                         "backup route with a slightly higher ping.")
+FIREWALL_ROW_DECLINED = ("Windows Firewall permission is off, so friends connect with a slightly higher ping.")
 
 EMPTY_CREW = "No one’s here yet. When friends join, they show up here."
 
@@ -103,10 +106,9 @@ def host_of(visit):
 # "forbidden" isn't one of them since 2.10: it means this player isn't allowed in, and says so at once.
 SETTLING_CODES = ("not_running", "world_not_running", "not_announced")
 JOIN_GRACE_S = 60
-SETTLING_TEXT = "Getting connection details from sharever.app… usually under 30 seconds"
-SETTLING_TIP = ("Connect asks sharever.app for the host PC’s address, then connects to it directly or through "
-                "the Sharever Relay. This usually takes 10–30 seconds after the world shows as Running.")
-STUCK_HINT = " If it stays like this, ask {host} to check the world is running in their Connect, then leave and join again."
+SETTLING_TEXT = "Getting connection details from Sharever… usually under 30 seconds"
+SETTLING_TIP = ("This usually takes 10–30 seconds after the world shows as Running.")
+STUCK_HINT = " If it stays like this, ask {host} whether the world is running, then leave and join again."
 
 
 def visit_state(visit, settling=False):
@@ -140,8 +142,7 @@ def visit_link(visit):
     return path, (max(pings) if pings else None)
 
 
-PORTS_TIP = ("Sharever Network gives your friend’s world its own ports (network numbers) on this PC, so it "
-             "never clashes with a world you host yourself.")
+PORTS_TIP = ("Your friend’s world gets its own ports on this PC, so it never clashes with a world you host.")
 
 
 def port_lines(visit, target=None):
@@ -174,7 +175,9 @@ def leave_world(ctx, parent):
     network = network_of(ctx)
     name = visit_name(ctx)
     also_hosting = (network is not None and network.host is not None) or (ctx.view is not None and ctx.view.running)
-    if also_hosting and not confirm(parent, f"Leave {name}?", "Your own world keeps running.", "Leave world"):
+    if also_hosting and not confirm(parent, f"Leave {name}?", "Your own world keeps running.", "Leave world",
+                                         picture=world_picture(map_by_id(ctx, getattr(getattr(network, "guest", None),
+                                                                                      "world", "")))):
         return False
     hosting.leave_friend()
     return True
@@ -189,10 +192,10 @@ class FirewallDialog(Dialog):
         self.allow = allow
         self.setModal(False)
         self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.waiting = label(FIREWALL_WAITING, "row-title")
+        self.ring = Ring("Shield")
+        self.show_picture(self.ring)
+        self.waiting = label(FIREWALL_WAITING, "row-title", wrap=True)
         self.body.addWidget(self.waiting)
-        self.activity = Activity("Waiting for Windows")
-        self.body.addWidget(self.activity)
         self.declined, declined_layout = card(kind="notice", spacing=8, margins=(14, 10, 14, 10))
         self.declined_text = label(FIREWALL_DECLINED, "body", wrap=True)
         declined_layout.addWidget(self.declined_text)
@@ -220,7 +223,7 @@ class FirewallDialog(Dialog):
         asking = state == "asking"
         declined = state == "declined"
         show_if(self.waiting, asking)
-        show_if(self.activity, asking)
+        self.ring.say("Alert" if declined else "Shield", "warning" if asking else "error" if declined else "neutral")
         show_if(self.declined, declined)
         show_if(self.confirm_button, not declined)
         self.confirm_button.setEnabled(not asking)
@@ -396,38 +399,45 @@ class MemberRow(QWidget):
             self.ping.text(), self.loss.text(), detail) if part))
 
 
+def crew_words(members, connected):
+    """The Connections fold's line: who is still on the way; "" while nobody waits."""
+    waits = len(members) - connected
+    if connected:
+        return f"{connected} connected · {waits} on the way" if waits > 0 else ""
+    on_the_way = [member for member in members if member.state in ("searching", "reconnecting")]
+    if len(on_the_way) == 1:
+        return f"Finding a way to {on_the_way[0].name}…"
+    return f"Finding a way to {len(on_the_way)} friends…" if on_the_way else ""
+
+
 class CrewCard(QWidget):
-    """"Your crew": who's connected to the world this PC hosts, and how."""
+    """Who's connected to the world this PC hosts, and how: a fold that opens by itself when something is wrong."""
 
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
-        frame, layout = card(spacing=0, margins=(0, 8, 0, 8))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(frame)
-        top = QHBoxLayout()
-        top.setContentsMargins(18, 8, 18, 8)
-        top.addWidget(label("Your crew", "section"))
-        top.addStretch()
-        self.summary = label("", "small")
-        top.addWidget(self.summary)
-        layout.addLayout(top)
+        inside = QWidget()
+        layout = QVBoxLayout(inside)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(0)
+        self.fold = FoldCard("link", "Connections", rows=[inside])
+        self.summary = self.fold.summary
+        outer.addWidget(self.fold)
         self.problem_box, problem_layout = card(kind="notice", spacing=0, margins=(14, 10, 14, 10))
         self.problem = label("", "body", wrap=True)
         problem_layout.addWidget(self.problem)
-        holder = QHBoxLayout()
-        holder.setContentsMargins(18, 4, 18, 8)
-        holder.addWidget(self.problem_box)
-        layout.addLayout(holder)
+        layout.addWidget(self.problem_box)
         self.empty = label(EMPTY_CREW, "muted", wrap=True)
-        self.empty.setContentsMargins(18, 4, 18, 10)
+        self.empty.setContentsMargins(0, 6, 0, 6)
         layout.addWidget(self.empty)
         self.rows = QVBoxLayout()
         self.rows.setSpacing(0)
         layout.addLayout(self.rows)
         self.members = []
         self.shown = None
+        self.told = ""      # the problem it opened itself for
 
     def refresh(self):
         network = network_of(self.ctx)
@@ -435,11 +445,13 @@ class CrewCard(QWidget):
         set_shown(self, world is not None)
         if world is None:
             return
-        connected = world.members_connected
-        self.summary.setText(f"{connected} connected")
         problem = world.problem or network.problem
+        self.fold.set_summary(crew_words(world.members, world.members_connected))
         self.problem.setText(problem)
         show_if(self.problem_box, bool(problem))
+        if problem and not self.told:
+            self.fold.set_expanded(True, animate=self.isVisible())
+        self.told = problem
         show_if(self.empty, not world.members)
         if world.members == self.shown:
             return
@@ -458,71 +470,56 @@ class CrewCard(QWidget):
                 item.widget().deleteLater()
         self.members = []
         for member in world.members:
-            self.rows.addWidget(divider())
+            if self.members:
+                self.rows.addWidget(divider())
             line = MemberRow(member)
+            line.layout().setContentsMargins(0, 10, 0, 10)   # the fold's own inset holds it
             self.members.append(line)
             self.rows.addWidget(line)
 
 
 # Visiting ------------------------------------------------------------------------------------
-class VisitCard(QWidget):
-    """A compact card for the friend's world this PC is in. Used on Home and Hosting."""
+def in_world(ctx, world_id=None):
+    """The id of the friend's world this PC joins now, or is in with ARK open ("" when none; with ``world_id``: whether
+    it is that one). Leave is the button for it. A try that failed, or ARK closed, brings Join back (11 Dec: Join
+    always works again, also when Sharever Network still holds the world)."""
+    hosting = getattr(ctx, "hosting", None)
+    guest = getattr(getattr(hosting, "network", None), "guest_world", None)
+    target, stage = getattr(hosting, "join_target", None), getattr(hosting, "join_stage", None)
+    joining = getattr(hosting, "joining", False) is True
+    playing = (getattr(hosting, "ark_client_open", False) is True
+               and stage in (JoinStage.CONNECTED, JoinStage.IN_OPEN_ARK))
+    now = guest if isinstance(guest, str) and guest and (joining or playing) else \
+        getattr(target, "world", None) if joining and getattr(target, "remote", False) is True else ""
+    now = str(now or "").lower()
+    return now if world_id is None else bool(now) and now == str(world_id).lower()
 
-    def __init__(self, ctx):
-        super().__init__()
+
+def leave_or_cancel(ctx, parent):
+    """Leave the friend's world, or end the join that hasn't reached it yet."""
+    hosting, network = ctx.hosting, network_of(ctx)
+    target = getattr(hosting, "join_target", None)
+    if (getattr(hosting, "joining", False) and getattr(target, "remote", False)
+            and (network is None or network.guest is None)):
+        hosting.cancel_join()
+        return True
+    return leave_world(ctx, parent)
+
+
+class VisitNow(QObject):
+    """The friend's world this PC is in or joins, as every card says it (0.5.6: the world's own page, the Live tab, and
+    one line on Home). ``changed``: a normal short wait is over, read again."""
+
+    changed = Signal()
+
+    def __init__(self, ctx, parent):
+        super().__init__(parent)
         self.ctx = ctx
-        frame, layout = card(spacing=8, margins=(18, 14, 18, 14))
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(frame)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        self.pill = Pill("Connecting…", "warning")
-        top.addWidget(self.pill)
-        top.addWidget(label("a friend’s PC", "caption"))
-        top.addStretch()
-        self.path = Pill("", "neutral")
-        top.addWidget(self.path)
-        self.ping = label("", "mono")
-        self.ping.setAccessibleName("Ping")
-        top.addWidget(self.ping)
-        layout.addLayout(top)
-        line = QHBoxLayout()
-        line.setSpacing(12)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        self.title = label("", "section", wrap=True)
-        self.meta = label("", "small", wrap=True)
-        words.addWidget(self.title)
-        words.addWidget(self.meta)
-        line.addLayout(words, 1)
-        self.leave = button("Leave world", self.leave_or_cancel, "secondary")
-        line.addWidget(self.leave, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addLayout(line)
-        self.steps = label("", "", wrap=True)   # ARK was open at Join: how to find the world there
-        self.steps.setTextFormat(Qt.TextFormat.PlainText)
-        self.steps.setAccessibleName("How to join in ARK")
-        layout.addWidget(self.steps)
-        self.steps.hide()
-        self.problem = label("", "error", wrap=True)
-        layout.addWidget(self.problem)
-        ports = QWidget()
-        ports_layout = QVBoxLayout(ports)
-        ports_layout.setSpacing(4)
-        ports_layout.addWidget(label("Ports on this PC", "caption"))
-        self.ports = label("", "mono", wrap=True)
-        self.ports.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.ports.setAccessibleName("Ports on this PC")
-        self.ports.setToolTip(PORTS_TIP)
-        ports_layout.addWidget(self.ports)
-        self.technical = Collapsible("Technical details", ports)
-        self.technical.setObjectName("")  # sits inside this card, not a card of its own
-        layout.addWidget(self.technical)
         self.since = {}        # world id -> when this PC started visiting it (monotonic seconds)
         self.reported = {}     # world id -> the backend code last written to Diagnostics
         self.grace = QTimer(self)
         self.grace.setSingleShot(True)
-        self.grace.timeout.connect(self.refresh)
+        self.grace.timeout.connect(self.changed)
 
     def settling(self, visit):
         """True while sharever.app's "not yet" is a normal short wait, not a problem worth red text."""
@@ -542,13 +539,8 @@ class VisitCard(QWidget):
             if diagnostics is not None:
                 diagnostics.record(Event.NETWORK_BACKEND, code=code, role="guest")
 
-    def leave_or_cancel(self):
-        network = network_of(self.ctx)
-        if self.joining() is not None and (network is None or network.guest is None):
-            self.ctx.hosting.cancel_join()
-        else:
-            leave_world(self.ctx, self.window())
-        self.refresh()
+    def leave(self, window):
+        leave_or_cancel(self.ctx, window)
 
     def joining(self):
         """The remote join this PC is making, before the friend's world shows up on the network."""
@@ -558,69 +550,146 @@ class VisitCard(QWidget):
             return target
         return None
 
-    def open_steps(self, visit):
-        """What to do in an ARK that was already open at Join, "" once the player is in the world."""
+    def world(self):
+        """The id of the friend's world this PC is in or joining now (lower case), or ""."""
+        there = getattr(network_of(self.ctx), "guest", None) or self.joining()
+        return str(getattr(there, "world", None) or "").lower()
+
+    def open_stage(self, visit):
+        """(stage, target) while the player still has to get in, (None, None) once they are in the world."""
         hosting = self.ctx.hosting
         target, stage = getattr(hosting, "join_target", None), getattr(hosting, "join_stage", None)
-        if (stage not in (JoinStage.OPEN_CONNECTING, JoinStage.IN_OPEN_ARK) or target is None
-                or target.world != visit.world):
-            return ""
-        return stage.text(target)
+        if (stage not in (JoinStage.IN_GAME, JoinStage.STILL_LOADING, JoinStage.OPEN_CONNECTING,
+                          JoinStage.IN_OPEN_ARK) or target is None or target.world != visit.world):
+            return None, None
+        return stage, target
 
-    def refresh(self):
+    def read(self):
+        """What to say now, or None: this PC visits nobody."""
         network = network_of(self.ctx)
         visit = network.guest if network is not None else None
-        pending = self.joining() if visit is None else None
-        set_shown(self, visit is not None or pending is not None)
-        if pending is not None:
-            self.title.setText(f"Joining {pending.session}")
-            self.pill.set("Joining…", "warning")
-            stage = self.ctx.hosting.join_stage
-            self.meta.setText(stage.text(pending) if stage is not None else "Connecting to your friend’s PC…")
-            show_if(self.path, False)
-            show_if(self.ping, False)
-            show_if(self.problem, False)
-            show_if(self.steps, False)
-            self.leave.setText("Cancel")
-            self.leave.setEnabled(True)
-            self.leave.setToolTip("Stop joining this world")
-            show_if(self.technical, False)
-            return
         if visit is None:
-            return
-        self.leave.setText("Leave world")
-        name = visit_name(self.ctx, visit)
-        self.title.setText(f"Visiting {name}")
+            pending = self.joining()
+            return self.on_the_way(pending) if pending is not None else None
         self.report(visit)
         settling = self.settling(visit)
         word, tone = visit_state(visit, settling)
-        steps = self.open_steps(visit)
-        self.steps.setText(steps)
-        show_if(self.steps, bool(steps))
-        if steps and word == "Playing":
+        stage, target = self.open_stage(visit)
+        if stage is not None and word == "Playing":
             word = "Connected"   # a Refresh of ARK's list looks like a player here
-        self.pill.set(word, tone)
-        host = host_of(visit)
-        count = visit.members_connected
+        host, count = host_of(visit), visit.members_connected
         crew = (SETTLING_TEXT if settling else
-                f"{count} {'player' if count == 1 else 'players'} connected" if count else "Nobody connected yet")
-        self.meta.setText(f"Hosted by {host} · {crew}" if host else crew)
-        self.meta.setToolTip(SETTLING_TIP if settling else "")
+                f"{count} {'PC' if count == 1 else 'PCs'} connected" if count else "Nobody connected yet")
         path, ping = visit_link(visit)
-        set_path(self.path, path)
-        self.ping.setText(ping_text(ping))
-        show_if(self.ping, bool(self.ping.text()))
         problem = "" if settling else visit.problem
         if problem and visit.backend_error in SETTLING_CODES:
             problem += STUCK_HINT.format(host=host or "the host")
-        self.problem.setText(problem)
-        show_if(self.problem, bool(problem))
         leavable = can_leave(self.ctx.hosting)
-        self.leave.setEnabled(leavable)
-        self.leave.setToolTip("Leave this world. Your own world keeps running." if leavable else "Coming soon")
-        lines = port_lines(visit, getattr(self.ctx.hosting, "join_target", None))
-        self.ports.setText("\n".join(lines))
-        show_if(self.technical, bool(lines))
+        return SimpleNamespace(
+            joining=False, name=visit_name(self.ctx, visit), word=word, tone=tone, stage=stage, target=target,
+            line=f"Hosted by {host} · {crew}" if host else crew, tip=SETTLING_TIP if settling else "", path=path,
+            ping=ping, problem=problem or "", leave="Leave world", leavable=leavable,
+            leave_tip="Leave this world. Your own world keeps running." if leavable else "Coming soon",
+            ports=port_lines(visit, getattr(self.ctx.hosting, "join_target", None)))
+
+    def on_the_way(self, target):
+        stage = self.ctx.hosting.join_stage
+        told = bool(presses(stage, target))   # the steps say what to do now
+        return SimpleNamespace(
+            joining=True, name=target.session, word="Joining…", tone="warning", stage=stage, target=target,
+            line="" if told else stage.text(target) if stage is not None else "Connecting to your friend’s PC…",
+            tip="", path=None, ping=None, problem="", leave="Cancel", leavable=True,
+            leave_tip="Stop joining this world", ports=())
+
+
+PICK_IT = "Pick your world in ARK"
+
+
+class VisitCard(QWidget):
+    """A compact card for the friend's world this PC is in, on that world's own page and on Live."""
+
+    def __init__(self, ctx, named=True):
+        """``named`` False: on the world's own page, which says its name above."""
+        super().__init__()
+        self.ctx, self.named = ctx, named
+        frame, layout = card(spacing=16, margins=EDGES)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(frame)
+        self.ring = Ring("link")
+        self.title = label("", "section", wrap=True)
+        self.heading = label("", "section", wrap=True)   # what happens now, where the page says the name
+        show_if(self.title, named)
+        show_if(self.heading, not named)
+        self.meta = label("", "muted", wrap=True)
+        self.pill = Pill("Connecting…", "warning")
+        show_if(self.pill, named)
+        self.path = Pill("", "neutral")
+        self.ping = label("", "small")
+        self.ping.setAccessibleName("Ping")
+        self.leave = button("Leave world", self.leave_or_cancel, "secondary")
+        for part in (self.title, self.heading):
+            part.setParent(frame)
+        layout.addLayout(told(self.ring, self.title if named else self.heading, self.meta,
+                              end=(self.pill, self.path, self.ping, self.leave)))
+        self.steps = WayIn()   # until the player is in: where the join is and what to press in ARK
+        layout.addWidget(self.steps)
+        self.steps.hide()
+        self.problem = label("", "error", wrap=True)
+        layout.addWidget(self.problem)
+        ports = QWidget()
+        ports_layout = QVBoxLayout(ports)
+        ports_layout.setSpacing(4)
+        ports_layout.addWidget(label("Ports on this PC", "caption"))
+        self.ports = label("", "mono", wrap=True)
+        self.ports.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.ports.setAccessibleName("Ports on this PC")
+        self.ports.setToolTip(PORTS_TIP)
+        ports_layout.addWidget(self.ports)
+        self.technical = Collapsible("Technical details", ports)
+        self.technical.setObjectName("")  # sits inside this card, not a card of its own
+        layout.addWidget(self.technical)
+        self.now = VisitNow(ctx, self)
+        self.now.changed.connect(self.refresh)
+
+    def leave_or_cancel(self):
+        self.now.leave(self.window())
+        self.refresh()
+
+    def world(self):
+        """The id of the friend's world this PC is in or joining now (lower case), or ""."""
+        return self.now.world()
+
+    def refresh(self):
+        said = self.now.read()
+        set_shown(self, said is not None)
+        if said is None:
+            return
+        self.title.setText(f"{'Joining' if said.joining else 'Visiting'} {said.name}")
+        self.pill.set(said.word, said.tone)
+        steps = said.joining or said.stage is not None
+        failed = said.tone == "error"
+        if steps:
+            self.steps.show_stage(said.stage, said.target, failed=failed)
+        told_to_press = steps and bool(self.steps.presses.shown)
+        self.heading.setText(PICK_IT if told_to_press else said.word)
+        # The wait in ARK says more than who is connected; that line is back once the player is in.
+        self.meta.setText(self.steps.wait_words if told_to_press else said.line)
+        self.meta.setToolTip(plain_tip(said.tip))
+        show_if(self.meta, bool(self.meta.text()))
+        self.ring.say("Alert" if failed else "pointer" if told_to_press else "game" if said.tone == "success" else "link",
+                      "warning" if told_to_press and not failed else said.tone)
+        show_if(self.steps, steps)
+        set_path(self.path, said.path)
+        self.ping.setText(ping_text(said.ping))
+        show_if(self.ping, bool(self.ping.text()))
+        self.problem.setText(said.problem)
+        show_if(self.problem, bool(said.problem))
+        self.leave.setText(said.leave)
+        self.leave.setEnabled(said.leavable)
+        self.leave.setToolTip(plain_tip(said.leave_tip))
+        self.ports.setText("\n".join(said.ports))
+        show_if(self.technical, bool(said.ports))
 
 
 # Crew worlds ---------------------------------------------------------------------------------
@@ -656,11 +725,15 @@ class OpenArkDialog(Dialog):
 
     def __init__(self, ctx, target, parent):
         super().__init__(parent, f"Joining {target.session}", JoinStage.OPEN_CONNECTING.message,
-                         confirm="Go to ARK", cancel="Close")
+                         confirm="Go to ARK", cancel="Close", header_icon="game")
         self.setModal(False)
         self.ctx, self.join = ctx, target
         self.heading.setTextFormat(Qt.TextFormat.PlainText)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        about_world(self, ctx=ctx, world_id=target.world)
+        self.presses = PressLine()
+        self.presses.hide()
+        self.body.addWidget(self.presses)
         self.confirm_button.clicked.disconnect()
         self.confirm_button.clicked.connect(self.go)
         self.confirm_button.setEnabled(False)
@@ -685,7 +758,8 @@ class OpenArkDialog(Dialog):
             self.heading.setText(f"{self.join.session} is ready in ARK")
         elif stage not in (JoinStage.CHECKING, JoinStage.OPEN_CONNECTING):
             self.heading.setText(f"Couldn’t join {self.join.session}")
-        self.detail.setText(stage.text(self.join))
+        self.detail.setText("Press these in ARK, in this order:" if ready else stage.text(self.join))
+        self.presses.show_presses(presses(stage, self.join) if ready else ())
         self.confirm_button.setEnabled(ready)
         self.fit()
 
@@ -693,7 +767,7 @@ class OpenArkDialog(Dialog):
         if show_ark():
             self.accept()
         else:
-            self.detail.setText(f"{self.stage.text(self.join)} Switch to ARK yourself, for example with Alt+Tab.")
+            self.detail.setText("Switch to ARK yourself, for example with Alt+Tab. There, press these in this order:")
             self.fit()
 
     def done(self, result):
@@ -714,8 +788,35 @@ def guide_open_ark(ctx, target):
     return dialog
 
 
+def show_visit(ctx, world_id):
+    """The page of the friend's world this PC joins: what to pick in ARK, and Leave world. One that isn't on Worlds has
+    its card on Live."""
+    from .common import HOSTING, WORLDS
+    views = getattr(getattr(ctx, "window", None), "views", None)
+    if not views:
+        return
+    from .worlds import key_of
+    worlds = views[WORLDS]
+    shown = key_of(worlds.rows_by_key(), ("web", str(world_id)))
+    if shown is None:
+        ctx.open_view(HOSTING)
+    elif views[HOSTING].key != shown or not views[HOSTING].isVisible():
+        worlds.select(shown)
+
+
+def map_of(ctx, world):
+    """The map of the world to join. The network's own list may not name it: then the world's entry on Worlds does."""
+    if world.map:
+        return world.map
+    from .common import WORLDS
+    views = getattr(getattr(ctx, "window", None), "views", None)
+    listed = getattr(getattr(views[WORLDS], "web", None), "worlds", None) if views else None
+    return next((str(entry.get("mapId") or "") for entry in listed or ()
+                 if str(entry.get("worldId")).lower() == str(world.world_id).lower()), "")
+
+
 def join_friend(ctx, world):
-    """Join a friend's world through Sharever Network; the visit card takes over from here."""
+    """Join a friend's world through Sharever Network, wherever Join was pressed: its page opens and takes over."""
     from .state import appearing_offline
     hosting = ctx.hosting
     target = world.target()
@@ -730,16 +831,17 @@ def join_friend(ctx, world):
     if not check_before_join(ctx, world.world_id, world.name, ctx.window):
         return False
     from ..map_access import MISSING, check_map
-    state, words = check_map(world.map, world.name)
+    state, words = check_map(map_of(ctx, world), world.name)
     if state == MISSING:
-        from ..components import Dialog
-        box = Dialog(ctx.window, "This PC’s ARK doesn’t have this map", words, confirm="Join anyway",
-                     cancel="Close")
-        if box.exec() != Dialog.DialogCode.Accepted:
+        from .join_gate import JoinQuestion
+        box = JoinQuestion(ctx.window, "This PC’s ARK doesn’t have this map", words, "OK", None, unsure=True)
+        box.exec()
+        if not box.joins:
             return False
     started = bool(join(target))
     if started and hasattr(hosting, "changed"):
         hosting.changed.emit()
+        show_visit(ctx, world.world_id)
         if getattr(hosting, "ark_client_open", False) is True:
             guide_open_ark(ctx, target)
     return started
@@ -858,6 +960,9 @@ class CrewWorldsCard(QWidget):
             from .web_worlds import OTHER_VISIT
             join.setEnabled(False)
             join.setToolTip(OTHER_VISIT)
+        elif ctx is not None and in_world(ctx, world.world_id):
+            join.setEnabled(False)
+            join.setToolTip("You’re in this world.")
         else:
             join.setEnabled(not joining)
             join.setToolTip("Finish joining the other world first" if joining else
@@ -1045,7 +1150,7 @@ class HandoffCard(QWidget):
             shown = index < len(handoffs)
             show_if(row, shown)
             if index > 0:
-                line = self.list.itemAt(2 * index - 1).widget()
+                line = widget_at(self.list, 2 * index - 1)
                 if line is not None:
                     show_if(line, shown)
             if shown:

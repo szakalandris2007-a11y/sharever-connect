@@ -359,7 +359,9 @@ class HostUpdates(QObject):
         if (not isinstance(failure, dict) or facts is None
                 or str(failure.get("worldId") or "").lower() != str(world_id).lower()):
             return None
-        from .views.start_steps import SETTINGS
+        from .views.start_steps import SETTINGS, cancelled_words
+        if cancelled_words(failure.get("reason")):
+            return None   # the player cancelled it: no mod is to blame
         at, step = failure.get("at"), failure.get("step")
         if (not isinstance(at, (int, float)) or (world_id, at) in self.dismissed
                 or not isinstance(step, int) or step < SETTINGS):
@@ -467,7 +469,8 @@ class HostUpdates(QObject):
             sizes = {item.id: item.size for item in todo}
         known = [sizes.get(number) for number in numbers]
         job = HostJob(world_id, numbers, total=None if rollback or any(size is None for size in known)
-                      else sum(known), kind="server", auto=auto, rollback=rollback)
+                      else sum(known), kind="server", auto=auto, rollback=rollback,
+                      sizes={number: size for number, size in sizes.items() if size})
         self.job = job
         self.errors.pop(world_id, None)
         self.changed.emit()
@@ -479,14 +482,18 @@ class HostUpdates(QObject):
             number = getattr(item, "id", item)
             if index:
                 job.complete(job.size)
-            job.next_mod(index, self.title(number))
-            job.size = sizes.get(number)
+            job.next_mod(index, self.title(number), sizes.get(number))
             job.base = _downloaded(workshop)
             self._done.emit(lambda _: self.changed.emit(), None)
 
         def activity():   # about every 2 seconds while Steam downloads
-            job.advance(max(0, _downloaded(workshop) - job.base), job.size)
+            grew = job.advance(max(0, _downloaded(workshop) - job.base), job.size)
             self._done.emit(lambda _: self.changed.emit(), None)
+            return grew   # a sign of life for the watchdog (ark_workshop.STALL_AFTER)
+
+        def hear(progress):   # Checking files, Unpacking, Installing, Trying again: as in a player's download
+            if job.hear(progress):
+                self._done.emit(lambda _: self.changed.emit(), None)
 
         def work():
             problem = None
@@ -495,7 +502,8 @@ class HostUpdates(QObject):
                 if rollback:
                     roll_back(workshop, todo, job.cancel, step, guard=guard, changed=changed)
                 else:
-                    update(workshop, todo, job.cancel, step, guard=guard, changed=changed, keep_old=keep)
+                    update(workshop, todo, job.cancel, step, guard=guard, changed=changed, keep_old=keep,
+                           report=hear)
             except PrepareCancelled:
                 problem = "cancelled"
             except (PrepareError, OSError, ValueError) as error:
@@ -546,7 +554,7 @@ class HostUpdates(QObject):
         reason = " ".join(str(error).split()) or "Connect couldn’t finish it."
         if job.rollback:
             if CHANGED.split("{")[0] in reason:
-                reason = "Its kept files changed on this PC, so Connect removed them. Nothing else changed."
+                reason = "The files kept for it changed on this PC, so Connect removed them. Nothing else changed."
             return Problem(f"{title} couldn’t go back", f"{reason} (code M56)", rollback=True)
         facts = self.facts.get(job.world_id)
         number = job.numbers[job.index] if job.index < len(job.numbers) else None

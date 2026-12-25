@@ -30,9 +30,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import mod_copies
 from .ark_studio_config import MOD_ID
-from .ark_workshop import Workshop
+from .ark_workshop import Workshop, plain_errors
 from .ark_worlds import read_record, write_record
+from .mod_room import DiskSizes, SteamCache
 from .mod_store import GIB, MOST, ModStore, publish, restore, size_of
 from .preparation_io import PrepareCancelled, PrepareError, check_cancel
 from .server_preparation import _check_path, _drive, install_lock, lock_policy, start_waiting
@@ -254,6 +256,10 @@ class HostWorkshop(Workshop):
         self.history = History(self.state)
         self.guard = lambda: None   # raises when the files must not move now (an ARK server runs, a start began)
         self.keep_old = True
+        self.copies = mod_copies.shared   # the player's own Steam on this PC: a mod it has is copied, not downloaded
+        self.sizes = DiskSizes(self.state)
+        self.measured = self.sizes.note
+        self.cache = SteamCache(self.downloads)
 
     def _publish(self, number, version, source, cancel):
         before = receipt_of(self, number)
@@ -434,7 +440,7 @@ def _job(workshop, cancel, guard, work):
     workshop.guard = guard
     try:
         # A start that needs the folder sets ``cancel`` (yields): the job stops before the next file moves.
-        with lock_policy("the mod update", yields=cancel), install_lock(root):
+        with lock_policy("the mod update", yields=cancel), install_lock(root), plain_errors(workshop.state):
             _check_path(workshop.state)
             workshop.state.mkdir(exist_ok=True)
             workshop.tidy()

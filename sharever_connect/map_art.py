@@ -26,7 +26,7 @@ from .painting import ends_painters
 
 ROOT = Path(__file__).resolve().parent / "assets" / "maps"
 SCALES = (1, 1.5, 2, 3)
-SIZES = {"card": (400, 223), "banner": (700, 232), "game": (196, 124)}
+SIZES = {"card": (400, 223), "banner": (700, 232), "game": (196, 124), "scene": (480, 178)}
 CARD_ASPECT = 2143 / 3840   # a card picture's height for its width: the illustration's own shape
 FOLDERS = {"card": ("cards", "map-"), "banner": ("banners", "banner-"), "game": ("game", "game-")}
 PLACEHOLDER = "#190A0B"
@@ -68,9 +68,17 @@ def banner_key(map_name):
     return entry(map_name).get("banner") or "ark"
 
 
+def scene(key, instead):
+    """(kind, key) of the picture drawn for a place, or of the map card ``instead`` while there is none."""
+    return ("scene", key) if path("scene", key, 1) is not None else ("card", instead)
+
+
 def path(kind, key, need):
     """The file of ``kind``/``key`` at the smallest scale that covers ``need`` (device px / logical px), else
     the largest; None when there is none."""
+    if kind == "scene":   # a page's own picture (assets/scenes): one file, drawn large
+        file = ROOT.parent / "scenes" / f"{key}.jpg"
+        return file if file.is_file() else None
     folder, prefix = FOLDERS[kind]
     found = [(scale, ROOT / folder / f"{prefix}{key}@{scale:g}x.jpg") for scale in SCALES]
     found = [(scale, file) for scale, file in found if file.is_file()]
@@ -276,6 +284,24 @@ class Store(QObject):
         """Tell ``picture`` (with ``kind``, ``key`` and ``arrived(request_key)``) when one of its pictures is
         made, for as long as something else keeps it."""
         self.watchers.setdefault((picture.kind, picture.key), weakref.WeakSet()).add(picture)
+
+
+class Held:
+    """The picture a widget shows, kept with the widget. The store drops its oldest pictures (every width a window is
+    dragged through makes new ones), also one that is on screen: its next repaint was an empty band, then a fade."""
+
+    def __init__(self):
+        self.request_key = self.image = None
+
+    def get(self, kind, key, width, height, ratio):
+        """Store.get, asked only while this very picture isn't held yet."""
+        request_key = (kind, key, int(width), int(height), round(float(ratio), 3))
+        if request_key != self.request_key:
+            image = store().get(*request_key)
+            if image is None:
+                return None
+            self.request_key, self.image = request_key, image
+        return self.image
 
 
 _store = None

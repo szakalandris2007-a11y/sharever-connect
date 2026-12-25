@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Callable, Sequence
 
-from .backend import Backend, BackendError
+from .backend import OWNED_BY_YOU, Backend, BackendError
 from .client import DEFAULT_API, NetdClient, NetdError, network_home, read_token
 
 STATUS_FRESH = 0.5   # seconds the UI thread reuses netd's last /v1/status answer
@@ -42,6 +42,7 @@ RATE_LIMITED_INTERVAL = 60.0
 ERROR_INTERVAL = 15.0
 GUEST_WAIT_INTERVAL = 5.0  # a guest the site doesn't let in yet asks again soon: the host is usually seconds away
 GUEST_WAIT_CODES = ("forbidden", "not_running", "world_not_running", "not_announced")
+LOOK_GAP = 3.0                # look_now at most this often per world: 60 calls a minute are allowed
 REANNOUNCE_INTERVAL = 1.0  # sharever.app missed this PC's announce: announce again almost at once
 # Right after a world starts, sharever.app may not have its worlds/report yet and answers not_running: the host
 # asks again every few seconds for a minute, so a friend who joins at once isn't kept waiting 15 s.
@@ -184,6 +185,8 @@ class NetworkSupervisor:
         self._desired: dict[str, dict] = {}       # world id -> session wish, oldest first
         self._peers_seen: dict[str, tuple] = {}   # world id -> (monotonic time, [{deviceId, mayHost}]) last listed
         self._active: set[str] = set()            # worlds netd currently carries
+        self._look: set[str] = set()              # worlds to look at again right after their cycle under way
+        self._looked: dict[str, float] = {}       # world id -> when look_now last brought a cycle forward
         self._next: dict[str, float] = {}         # world id -> next cycle time
         self._backend_errors: dict[str, str] = {}
         self._tickets: dict[str, str] = {}        # world id -> latest relay ticket
@@ -218,9 +221,11 @@ class NetworkSupervisor:
 
     # ---------------------------------------------------------------- public API
 
-    def start(self, world_id: str, role: str, ports: Sequence[int] = (), port_map: str | None = None) -> None:
+    def start(self, world_id: str, role: str, ports: Sequence[int] = (), port_map: str | None = None,
+              purpose: str | None = None) -> None:
         """Join (or update) one world's network. Other worlds keep running, so a PC can host
         its own world and visit a friend's at once (the visit then needs port_map).
+        ``purpose``: a guest's "play" or "sync" (only to copy a save), told to sharever.app.
         Returns at once; progress shows in status()."""
         clean = _validate(world_id, role, ports, port_map)
         with self._lock:
@@ -229,12 +234,27 @@ class NetworkSupervisor:
             if world_id not in self._desired and len(self._desired) >= 4:
                 raise ValueError("at most 4 worlds at once")
             self._desired.pop(world_id, None)  # re-insert: most recent last
-            self._desired[world_id] = {"worldId": world_id, "role": role, "ports": clean, "portMap": port_map}
+            self._desired[world_id] = {"worldId": world_id, "role": role, "ports": clean, "portMap": port_map,
+                                       "purpose": purpose if role == "guest" else None}
             self._next[world_id] = 0.0
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._run, name="sharever-network", daemon=True)
                 self._thread.start()
         self._wake.set()
+
+    def look_now(self, world_id: str) -> bool:
+        """sharever.app says somebody joined, left or moved in this world: ask who is there now instead of at
+        the next round. At most every LOOK_GAP seconds, so two PCs can never keep each other busy."""
+        now = time.monotonic()
+        with self._lock:
+            if world_id not in self._desired:
+                return False
+            at = max(now, self._looked.get(world_id, -LOOK_GAP) + LOOK_GAP)
+            self._looked[world_id] = at
+            self._next[world_id] = min(self._next.get(world_id, at), at)
+            self._look.add(world_id)
+        self._wake.set()
+        return True
 
     def stop(self, world_id: str | None = None, wait: bool = True, timeout: float = 8.0) -> bool:
         """Leave one world, or all of them (netd stops when none is left).
@@ -346,7 +366,8 @@ class NetworkSupervisor:
 
     def peers_seen(self, world_id: str, within: float = 180.0) -> list[dict] | None:
         """The world's other PCs as sharever.app last listed them (announced, so online), or None when not
-        listed within ``within`` seconds. Each: {deviceId, mayHost (True/False/None)}."""
+        listed within ``within`` seconds. Each: {deviceId, mayHost (True/False/None)}, and "yours" (True/False: it
+        belongs to this PC's account) once sharever.app says so."""
         with self._lock:
             seen = self._peers_seen.get(world_id)
         if seen is None or time.monotonic() - seen[0] > within:
@@ -466,10 +487,14 @@ class NetworkSupervisor:
 
             for w, d in desired.items():
                 if time.monotonic() >= self._next.get(w, 0.0):
+                    with self._lock:
+                        self._look.discard(w)
                     delay = self._cycle(d)
                     with self._lock:
                         if w in self._desired:
                             self._next[w] = time.monotonic() + delay
+                            if w in self._look:   # somebody came while this cycle ran: it may have missed them
+                                self._next[w] = min(self._next[w], max(time.monotonic(), self._looked.get(w, 0.0)))
             with self._lock:
                 soonest = min((self._next.get(w, 0.0) for w in self._desired), default=time.monotonic() + 1.0)
             self._sleep(min(1.0, max(0.05, soonest - time.monotonic())))
@@ -495,8 +520,10 @@ class NetworkSupervisor:
         world, role = d["worldId"], d["role"]
         if role == "host":
             self._host_since.setdefault(world, time.monotonic())
+        said = {"purpose": d["purpose"]} if d.get("purpose") else {}
         try:
-            answer = self.backend.announce(world, role, ident["publicKey"], ident.get("endpoints") or [], d["ports"])
+            answer = self.backend.announce(world, role, ident["publicKey"], ident.get("endpoints") or [], d["ports"],
+                                           **said)
             ticket = answer.get("relayTicket") if isinstance(answer, dict) else None
             if isinstance(ticket, str) and ticket.startswith("SHT1.") and len(ticket) <= 400:
                 with self._lock:
@@ -507,7 +534,7 @@ class NetworkSupervisor:
                 if e.code != "not_announced":
                     raise
                 # sharever.app doesn't have this PC's announce (yet): announce again and ask once more.
-                self.backend.announce(world, role, ident["publicKey"], ident.get("endpoints") or [], d["ports"])
+                self.backend.announce(world, role, ident["publicKey"], ident.get("endpoints") or [], d["ports"], **said)
                 peers = self.backend.peers(world)
         except BackendError as e:
             self._note_backend(world, role, e)
@@ -635,7 +662,9 @@ class NetworkSupervisor:
             session["strictHosts"] = True
         with self._lock:
             self._peers_seen[d["worldId"]] = (time.monotonic(), [
-                {"deviceId": str(p.get("deviceId", ""))[:64], "mayHost": p.get("mayHost")}
+                {"deviceId": str(p.get("deviceId", ""))[:64], "mayHost": p.get("mayHost"),
+                 **({"yours": p[OWNED_BY_YOU]} if isinstance(p.get(OWNED_BY_YOU), bool) else {}),
+                 **({"purpose": p["purpose"]} if p.get("purpose") in ("play", "sync") else {})}
                 for p in peers if isinstance(p, dict)][:16])
         try:
             st = client.put_session(session)

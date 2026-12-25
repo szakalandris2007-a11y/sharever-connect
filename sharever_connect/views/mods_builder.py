@@ -16,21 +16,28 @@ Build a pack button in the head, and the two screens shown in the page's place w
 
 import logging
 import time
+from dataclasses import replace
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
-from PySide6.QtGui import QTextLayout, QTextOption
-from PySide6.QtWidgets import (QBoxLayout, QDialog, QFrame, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy,
+import shiboken6
+from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QPainter, QTextLayout, QTextOption
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
-from .. import mods_ai, mods_api
+from .. import mods_ai, mods_api, pack_keeper
 from ..background import read_later
-from ..components import COLORS, Activity, Dialog, OneLine, Reveal, Toggle, label, set_shown
+from ..components import (COLORS, MOTION, UNLIMITED, AccordionRow, Activity, Dialog, FadeCover, OneLine, Reveal, SpillRow,
+                          Toggle, breakable, label, reduces_motion, set_shown, stable_gutter, surface_colour)
 from ..mods_ai import ALLOWANCE, STYLE_WORDS
 from ..mods_api import MAX_MODS, MAX_TURNS, Conversation, ModEntry, ModsError, PackWarning
-from ..theme import Select
-from .mods_doctor import (Chip, FlowLayout, Sources, ai_chip, beta_chip, error_words, label_chip, quiet,
-                          rows_widget, tool)
-from .mods_parts import ModTile, fill_pictures
+from ..painting import ends_painters
+from ..theme import Select, SmoothScroll, TabStrip, Tween
+from .mods_doctor import (Chip, FlowLayout, InfoLine, Sources, ai_chip, beta_chip, error_words, label_chip, quiet,
+                          rows_widget, shown_sources, tool)
+from .mods_parts import NO_LONGER_ON_STEAM, ModTile, fill_pictures, mod_name, set_tab_words
+from ..layouts import layout_at, widget_at
+from .builder_changes import ChangeLine, ReadDialog, ask_removal, without_words
+from .builder_waits import CALLS_MOST, WAIT_MOST, WAITS_ITS_TURN, Lookups, Resend, seconds_of, too_fast
 
 log = logging.getLogger("sharever.mods_builder")
 
@@ -39,13 +46,12 @@ INTRO = "Describe the world. You get a draft mod list to change and save."
 WRONG = "It can be wrong. Every mod lists where the facts come from."
 CANT_KNOW = ("It can’t see this PC, your saves or changes on Steam after it looked. Sizes are Steam’s. "
              "Only the last 6 exchanges go with each message, and a pack ends after 12 messages.")
-NOT_LIVE = "The Modpack Builder isn’t on sharever.app yet. It turns on by itself when sharever.app has it."
+NOT_LIVE = "The Modpack Builder isn’t on Sharever yet. It turns on by itself when Sharever has it."
 NO_PACK = "The pack shows here after the first answer."
 NO_ANSWER = "The Builder couldn’t answer. Try again."
-# These refusals say their own reason (not live yet, signed out, slow down, AI off); any other failed answer
-# (a server error, an empty or unreadable reply) is NO_ANSWER with Try again.
-SAID_BY_ITS_OWN_WORDS = ("not_found", "unauthorized", "rate_limited", "ai_unavailable", "invalid_request",
-                         "forbidden")
+# These refusals say their own reason (not live yet, signed out, AI off); any other failed answer (a server error,
+# an empty or unreadable reply) is NO_ANSWER with Try again. "Not so fast" waits calmly (builder_waits).
+SAID_BY_ITS_OWN_WORDS = ("not_found", "unauthorized", "ai_unavailable", "invalid_request", "forbidden")
 NOT_RESEARCHED = "Not researched"
 DRAFT = "A draft until you save it. Nothing downloads and no world changes."
 SAVED = "Saved as {name} under My lists."
@@ -59,27 +65,31 @@ RESEARCH_COST = "Slower · looks up each picked mod · 1 source lookup per mod"
 # research26: an answer may list picks nobody has researched yet (research.notResearched, ids). With Look up
 # sources on they are then looked up one by one, at most RESEARCH_AT_ONCE at a time, each on its own row.
 RESEARCH_AT_ONCE = 2
-SLOW_AFTER = 15   # seconds of waiting before "Still working…" (the slow routes may take up to 90 s)
-STILL_WORKING = "Still working…"
+SLOW_AFTER, STILL_WORKING = mods_ai.SLOW_AFTER, mods_ai.STILL_WORKING   # the Doctor waits the same way
 LOOKING_UP = "Looking up sources…"
 LOOKUP_FAILED = "Couldn’t look it up"
 NO_LOOKUPS = "No lookups left today"
 PLAYERS = tuple(range(1, 11))     # 10 stands for 10 or more
 SIZES = (10, 15, 20, 30)
+TOO_MANY = "A list or a world holds {most} mods. Take {over} out of the pack first."
 NONE_ON_STEAM = "Steam doesn’t know any of these picks as an ARK mod, so nothing was saved."
+# Starter ideas of an empty chat; after an answer only that answer's own, or the pack's (mods_ai.pack_suggestions)
 SUGGESTIONS = ("Smaller download", "Fewer mods", "Easier for new players")
 RESEARCH_DOES = "Looks for facts about this mod on its Workshop page, wikis and discussions, each with its source."
 STYLE_DETAIL = {"relaxed": "Fast taming and breeding, few dangers", "balanced": "Close to official, a bit easier",
                 "hardcore": "Harder creatures, slower progress"}
-WIDE = 960   # side by side from here, else the pack under the chat (board M24)
+WIDE = 960   # the chat and the pack side by side from here, else one at a time, with tabs (24 Dec, the owner)
+CHAT_LEAST, INPUT_LEAST = 420, 240   # the chat and its message box are never narrower
 SCROLL_ROOM = 14   # room left of a scroll bar, so no line of text touches it
-CHAT_TALL, CHAT_STACKED = 460, 320   # the chat's messages scroll past this height (beside the pack, above it)
+CHAT_TALL, CHAT_LOW = 460, 190   # the chat's messages scroll past this height; with the tabs in a low window sooner,
+AROUND_CHAT = 372    # so the message box stays in sight: what stands above and under the messages takes this much
+PLACE_MS = 120       # a place scrolled to is held this long while a new width or side is laid out
 TOO_LONG = "That message and the chat so far are too long to send. Your message is back in the box: " \
            "shorten it, or start a new pack."
 CREATE_NOT_CHECKED = "Steam couldn’t be checked just now, so no world was started. Try again in a moment."
-# The answer and the pack in short parts (build26; 23 Dec, the owner: too much text): how many lines show before a
-# press on More. The summary is two lines, a point one, a warning's text one, a pick's reason one.
-SUMMARY_LINES, POINT_LINES, TEXT_LINES, WARNING_LINES, REASON_LINES = 2, 1, 3, 1, 1
+# The answer in short parts (build26; 23 Dec, the owner: too much text). A text that needs FOLD_FROM lines or more shows
+# its first SHOWN_LINES and More; a shorter one shows whole (24 Dec: More for a few words was only in the way).
+SHOWN_LINES, FOLD_FROM = 2, 4
 LINE_CHARS = 60      # a line's characters before a text has a width to be measured at
 ORDER_SHOWN = 3      # the answer's load order shows this many; More opens the rest (the pack has it all)
 CHIPS_SHOWN = 6      # a warning's mods as chips, then "+2 more"
@@ -142,14 +152,14 @@ class BriefCard(QFrame):
         column.addLayout(ask)
         from ..theme import TabStrip
         self.style_strip = TabStrip()
-        self.style = "balanced"
+        self.play_style = "balanced"
         for key, words in STYLE_WORDS.items():
             self.style_strip.add(key, words, lambda k=key: self.pick_style(k))
         for tab in self.style_strip.tabs.values():
             quiet(tab)
-        self.style_strip.select(self.style, animate=False)
+        self.style_strip.select(self.play_style, animate=False)
         column.addWidget(self.style_strip, 0, Qt.AlignmentFlag.AlignLeft)
-        self.style_line = label(STYLE_DETAIL[self.style], "small")
+        self.style_line = label(STYLE_DETAIL[self.play_style], "small")
         column.addWidget(self.style_line)
 
         line = QHBoxLayout()
@@ -209,123 +219,155 @@ class BriefCard(QFrame):
         return control
 
     def pick_style(self, key):
-        self.style = key
+        self.play_style = key
         self.style_strip.select(key)
         self.style_line.setText(STYLE_DETAIL[key])
 
     def value(self):
-        return mods_ai.brief(style=self.style, map_id=self.map.currentData(), players=self.players.currentData(),
+        return mods_ai.brief(style=self.play_style, map_id=self.map.currentData(), players=self.players.currentData(),
                              wants=self.wants.text(), avoid=self.avoid.text(), max_mods=self.most.currentData())
 
 
 # The chat ----------------------------------------------------------------------------------------------------------
 class Brief(QWidget):
-    """A text kept to ``lines`` lines: what fits, ending in "…", and More to fold the rest open under it (the
-    shared Reveal). A text that fits has no More. What fits is measured at the width it has (before it has one:
-    about LINE_CHARS characters a line). Plain text, always."""
+    """A long text folded in place (24 Dec, the owner: the opened lines slid into each other, and the text went on in
+    a second block). Closed, its first SHOWN_LINES lines, cut at a word with one "…", and More under them. Open,
+    the same label holds the whole text, wrapped as one, and Less stands under it. The label itself grows and
+    shrinks (the shared Reveal, down to the closed height), so what is below moves in the same motion and nothing
+    is ever drawn over anything. A text that needs fewer than FOLD_FROM lines at its width is never folded. Plain
+    text, always."""
 
-    def __init__(self, text, lines=1, role="body", bullet=False):
+    def __init__(self, text, role="body", bullet=False):
         super().__init__()
-        column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(2)
-        self.whole = " ".join(text.split())
-        self.lines = lines
-        self.measured = None   # the width its lead was last cut for
-        self.row = row = QHBoxLayout()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
+        self.whole = " ".join(text.split())
+        self.measured = None    # the width it was last cut for
+        self.opened = False     # what the player chose; kept while it is too wide to need folding
         self.dot = None
         if bullet:
             self.dot = label("•", role)
             row.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignTop)
-        self.lead = label("", role, wrap=True)
-        row.addWidget(self.lead, 1)
+        column = QVBoxLayout()
+        column.setSpacing(0)
+        self.words = label("", role, wrap=True)
+        self.words.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        column.addWidget(self.words)
         self.more = tool("More", self.toggle, "link", "Expand")
         self.more.setAccessibleName(f"More of: {self.whole[:60]}")
-        row.addWidget(self.more, 0, Qt.AlignmentFlag.AlignTop)
-        column.addLayout(row)
-        self.rest = label("", "body" if role == "row-title" else role, wrap=True)
-        if bullet:
-            self.rest.setContentsMargins(self.dot.sizeHint().width() + 8, 0, 0, 0)
-        self.rest.hide()
-        column.addWidget(self.rest)
-        self.cut = False
-        self.split(*mods_ai.lead_of(self.whole, lines * LINE_CHARS))
+        column.addWidget(self.more, 0, Qt.AlignmentFlag.AlignLeft)
+        row.addLayout(column, 1)
+        self.motion = Reveal.of(self.words, floor=0)
+        self.motion.closed.connect(self.show_words)
+        self.motion.opened.connect(self.show_words)
+        # before it has a width: about LINE_CHARS characters a line
+        self.lead = self.whole
+        if len(self.whole) > (FOLD_FROM - 1) * LINE_CHARS:
+            self.lead = mods_ai.lead_of(self.whole, SHOWN_LINES * LINE_CHARS)[0]
+        self.show_words()
 
     def text(self):
         return self.whole
 
     def wordWrap(self):   # noqa: N802 - as a label: its words wrap, never cut at the edge
-        return self.lead.wordWrap()
+        return self.words.wordWrap()
+
+    @property
+    def cut(self):
+        """Its text is long enough at this width to be folded."""
+        return self.lead != self.whole
 
     @property
     def open(self):
-        return self.cut and not self.rest.isHidden() and Reveal.of(self.rest).target
+        return self.cut and self.opened
 
-    def split(self, lead, rest):
-        self.cut = bool(rest)
-        if self.lead.text() != lead:
-            self.lead.setText(lead)
-        if self.rest.text() != rest:
-            self.rest.setText(rest)
+    def show_words(self):
+        """At rest: the whole text or its lead, as tall as its words are."""
+        words = self.lead if self.cut and not self.opened else self.whole
+        if self.words.text() != words:
+            self.words.setText(words)
+        self.words.setMaximumHeight(UNLIMITED)
         set_shown(self.more, self.cut)
-        if not self.cut and not self.rest.isHidden():
-            Reveal.of(self.rest).set_open(False, animate=False)
-            self.more.setText("More")
 
     def resizeEvent(self, event):   # noqa: N802
         super().resizeEvent(event)
         self.measure()
 
     def measure(self):
-        """Cut the lead for the width it has. More's room is always counted, so whether More shows never
-        changes what fits (no back and forth)."""
+        """Cut the lead for the width it has now."""
         width = self.width()
+        if self.dot is not None:
+            width -= self.dot.sizeHint().width() + self.layout().spacing()
         if width <= 1 or width == self.measured:
             return
         self.measured = width
-        if self.dot is not None:
-            width -= self.dot.sizeHint().width() + self.row.spacing()
-        self.lead.ensurePolished()
-        font = self.lead.font()
-        if fitting(self.whole, font, max(40, width), self.lines) >= len(self.whole):
-            self.split(self.whole, "")   # all of it fits where More would stand
+        self.words.ensurePolished()
+        self.lead = lead_at(self.whole, self.words.font(), width)
+        if self.motion.running:
+            # it goes on, between the heights of the new width: the label holds the whole text until it lands
+            self.motion.floor = self.closed_height(width) if self.cut else self.words.heightForWidth(width)
+            set_shown(self.more, self.cut)
             return
-        fits = fitting(self.whole, font, max(40, width - self.more.sizeHint().width() - self.row.spacing()),
-                       self.lines)
-        cut = self.whole.rfind(" ", 0, max(1, fits - 1))
-        if cut < fits // 2:
-            cut = max(1, fits - 2)   # one long word
-        self.split(self.whole[:cut].rstrip(" ,;:") + "…", "…" + self.whole[cut:].strip())
+        self.show_words()
+
+    def closed_height(self, width):
+        """What the lead takes at ``width``, asked of the label itself."""
+        words = self.words.text()
+        self.words.setText(self.lead)
+        height = self.words.heightForWidth(width)
+        self.words.setText(words)
+        return height
 
     def toggle(self):
         if not self.cut:
             return False
-        motion = Reveal.of(self.rest)   # the shared fold: what is below glides, both ways
-        shown = self.rest.isHidden() or not motion.target
-        motion.set_open(shown)
-        self.more.setText("Less" if shown else "More")
-        return shown
+        self.opened = not self.opened
+        if not self.motion.running:
+            # the whole text from the first frame on, still as tall as the closed one (or as it stands open)
+            self.motion.floor = self.words.height() if self.opened else self.closed_height(self.words.width())
+            self.words.setMaximumHeight(self.words.height())
+            self.words.setText(self.whole)
+        self.motion.set_open(self.opened)
+        self.more.setText("Less" if self.opened else "More")
+        return self.opened
 
 
-def fitting(text, font, width, lines):
-    """How many characters of ``text`` fit in ``lines`` lines of ``width`` px in ``font``."""
-    layout = QTextLayout(text, font)
+def line_ends(text, font, width, lines):
+    """(how many lines ``text`` needs at ``width`` px in ``font``, counted up to ``lines`` + 1; the character its
+    line ``lines`` ends at). Wrapped as the app's labels wrap it, long words too."""
+    shown = breakable(text)
+    layout = QTextLayout(shown, font)
     option = QTextOption()
-    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    option.setWrapMode(QTextOption.WrapMode.WordWrap)
     layout.setTextOption(option)
     layout.beginLayout()
-    count = end = 0
+    count, end = 0, len(shown)
     while count <= lines:
         line = layout.createLine()
         if not line.isValid():
             break
         line.setLineWidth(width)
         count += 1
-        if count <= lines:
+        if count == lines:
             end = line.textStart() + line.textLength()
     layout.endLayout()
-    return len(text) if count <= lines else end
+    return count, len(shown[:end].replace("\u200b", ""))
+
+
+def lead_at(text, font, width):
+    """What a folded ``text`` shows at ``width`` px: all of it when it needs fewer than FOLD_FROM lines, else its
+    first SHOWN_LINES lines, ending at a word with "…"."""
+    if line_ends(text, font, width, FOLD_FROM - 1)[0] < FOLD_FROM:
+        return text
+    end = line_ends(text, font, width, SHOWN_LINES)[1]
+    while end > 1:
+        cut = text.rfind(" ", 0, end)
+        end = cut if cut > end // 2 else end - 1   # one long word: inside it
+        lead = text[:end].rstrip(" ,;:.") + "…"
+        if line_ends(lead, font, width, SHOWN_LINES)[0] <= SHOWN_LINES:
+            return lead
+    return text
 
 
 class Bubble(QFrame):
@@ -376,29 +418,26 @@ class AnswerBubble(Bubble):
         self.order_more = self.order_rest = None
         blocks = list(answer.blocks)
         if answer.summary:
-            self.summary = Brief(answer.summary, SUMMARY_LINES, "row-title")
+            self.summary = Brief(answer.summary, "row-title")
             column.addWidget(self.summary)
-            self.words = self.summary.lead
+            self.words = self.summary.words
         else:
             first = blocks.pop(0)[1] if blocks and blocks[0][0] == "text" else "" if blocks else fallback
-            head = Brief(first, TEXT_LINES) if first else None
+            head = Brief(first) if first else None
             if head is not None:
                 self.texts.append(head)
                 column.addWidget(head)
-            self.words = head.lead if head is not None else label("", "body")
+            self.words = head.words if head is not None else label("", "body")
         self.words.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         for kind, words in blocks:
-            part = Brief(words, POINT_LINES if kind == "point" else TEXT_LINES, "body", bullet=kind == "point")
+            part = Brief(words, bullet=kind == "point")
             (self.points if kind == "point" else self.texts).append(part)
             column.addWidget(part)
         order = [(mod_id, names[mod_id]) for mod_id in answer.load_order if mod_id in names]
         if order:
-            head = QHBoxLayout()
-            head.setContentsMargins(0, 6, 0, 0)
             self.order_title = label(f"{LOAD_ORDER.upper()} · {len(order)}", "caps")
-            head.addWidget(self.order_title)
-            head.addStretch(1)
-            column.addLayout(head)
+            self.order_title.setContentsMargins(0, 6, 0, 0)
+            column.addWidget(self.order_title)
             folded = None
             shown = len(order) if len(order) <= ORDER_SHOWN + 1 else ORDER_SHOWN
             for number, (mod_id, name) in enumerate(order, 1):
@@ -416,14 +455,19 @@ class AnswerBubble(Bubble):
             if self.order_rest is not None:
                 self.order_more = tool("More", self.toggle_order, "link", "Expand")
                 self.order_more.setAccessibleName("More of the load order")
-                head.addWidget(self.order_more)
                 self.order_rest.hide()
                 column.addWidget(self.order_rest)
+                column.addWidget(self.order_more, 0, Qt.AlignmentFlag.AlignLeft)   # under the rows, as a text's
         for words in questions:
             line = label(words, "body", wrap=True)
             line.setContentsMargins(0, 6 if not self.questions else 0, 0, 0)
             self.questions.append(line)
             column.addWidget(line)
+
+    def motions(self):
+        """The folds in it."""
+        folds = [part.motion for part in (self.summary, *self.texts, *self.points) if part is not None]
+        return folds + ([Reveal.of(self.order_rest)] if self.order_rest is not None else [])
 
     def toggle_order(self):
         motion = Reveal.of(self.order_rest)
@@ -462,7 +506,7 @@ class SectionHead(QWidget):
 
 class WarningCard(QFrame):
     """One thing to know about the pack, as a compact card: its kind (an icon with its word), a short bold
-    title, one line of text with More for the rest, and the mods it is about as small chips. Amber only for a
+    title, its text (a long one folded, Brief), and the mods it is about as small chips. Amber only for a
     real risk; a tip is neutral."""
 
     def __init__(self, warning, names=None):
@@ -489,7 +533,7 @@ class WarningCard(QFrame):
             column.addWidget(self.title)
         self.text = None
         if warning.text:
-            self.text = Brief(warning.text, WARNING_LINES, "muted")
+            self.text = Brief(warning.text, "muted")
             column.addWidget(self.text)
         self.chips = []
         mods = [mod_id for mod_id in warning.mods if mod_id in names]
@@ -510,8 +554,54 @@ class WarningCard(QFrame):
         self.setAccessibleName(f"{words}: {warning.title or warning.text}"[:200])
 
     def wordWrap(self):   # noqa: N802 - as the label it replaced: its words wrap, never cut at the edge
-        part = self.text.lead if self.text is not None else self.title
+        part = self.text.words if self.text is not None else self.title
         return part is not None and part.wordWrap()
+
+
+class DragHandle(QWidget):
+    """The six dots a row is dragged by (board M04). The mouse only: Up and Down stay for the rest."""
+
+    def __init__(self, row):
+        super().__init__()
+        self.row = row
+        self.setFixedSize(16, 28)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setAccessibleName(f"Drag to move {mod_name(row.entry)}")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    @ends_painters
+    def paintEvent(self, _event):   # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(COLORS.get("muted", "#8C8286")))
+        for column in (5.0, 11.0):
+            for line in (8.0, 14.0, 20.0):
+                painter.drawEllipse(QPointF(column, line), 1.6, 1.6)
+        painter.end()
+
+    def mousePressEvent(self, event):   # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.row.on_drag is not None:
+            event.accept()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.row.on_drag("start", self.row, event.globalPosition())
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):   # noqa: N802
+        if event.buttons() & Qt.MouseButton.LeftButton and self.row.on_drag is not None:
+            event.accept()
+            self.row.on_drag("move", self.row, event.globalPosition())
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):   # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.row.on_drag is not None:
+            event.accept()
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.row.on_drag("drop", self.row, event.globalPosition())
+            return
+        super().mouseReleaseEvent(event)
 
 
 class OrderRow(QFrame):
@@ -519,7 +609,6 @@ class OrderRow(QFrame):
 
     def __init__(self, entry):
         super().__init__()
-        from .mods_list import DragHandle   # the list screen's own drag handle
         self.entry = entry
         self.on_drag = None   # (what, row, global position): the order box's drag
         self.setObjectName("orderRow")
@@ -640,11 +729,62 @@ class ChatScroll(QScrollArea):
         super().__init__()
         self.cap = cap
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        # The bar's room is always kept: a bar that came and went changed the width, the width the wrapped lines, and
+        # those the bar again, round and round until Qt ran out of stack (24 Dec).
+        stable_gutter(self)
+        self.held = None         # (the message at the top, how far into it), or (None, 1.0) at the end
+        self.settled = QTimer(self)
+        self.settled.setSingleShot(True)
+        self.settled.setInterval(PLACE_MS)
+        self.settled.timeout.connect(self.let_go)
+        self.verticalScrollBar().rangeChanged.connect(self.keep_place)
+        self.verticalScrollBar().sliderPressed.connect(self.let_go)
 
     def set_cap(self, cap):
         if cap != self.cap:
+            self.hold_place()
             self.cap = cap
             self.updateGeometry()
+
+    # Its place while the width changes: the message at the top stays at the top, and the end stays the end.
+    def hold_place(self):
+        if self.held is None and self.widget() is not None:
+            bar = self.verticalScrollBar()
+            top = next((part for part in self.messages() if part.geometry().bottom() > bar.value()), None)
+            if bar.value() >= bar.maximum():
+                self.held = (None, 1.0)
+            elif top is not None:
+                self.held = (top, (bar.value() - top.y()) / max(1, top.height()))
+        self.settled.start()
+
+    def messages(self):
+        """Its messages in their order, as they stand."""
+        layout = self.widget().layout()
+        lines = [layout_at(layout, index) for index in range(layout.count())]
+        found = [widget_at(line, index) for line in lines if line is not None for index in range(line.count())]
+        return [part for part in found if part is not None]
+
+    def keep_place(self, *_range):
+        if self.held is None:
+            return
+        part, share = self.held
+        bar = self.verticalScrollBar()
+        if part is None:
+            bar.setValue(bar.maximum())
+        elif shiboken6.isValid(part):
+            bar.setValue(round(part.y() + share * part.height()))
+
+    def let_go(self, *_args):
+        self.held = None
+
+    def wheelEvent(self, event):   # noqa: N802
+        self.let_go()   # the player scrolls: his place from here
+        super().wheelEvent(event)
+
+    def to_end(self):
+        self.let_go()
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
     def content_height(self):
         holder = self.widget()
@@ -661,6 +801,14 @@ class ChatScroll(QScrollArea):
     def minimumSizeHint(self):   # noqa: N802
         return QSize(super().minimumSizeHint().width(), self.sizeHint().height())
 
+    def settle(self, _value=None):
+        """A text inside folds open or shut: the chat's own height, and all that stands below it on the page, move in
+        that same frame. Left to Qt they came one pass later, drawn over what had moved already (24 Dec)."""
+        self.updateGeometry()
+        page = Reveal.of(self)   # only for the page's side of a fold: laid out and painted up to the page's scroll area
+        page._settle()
+        page._repaint_page()
+
     def setWidget(self, widget):   # noqa: N802
         super().setWidget(widget)
         widget.installEventFilter(self)
@@ -673,40 +821,111 @@ class ChatScroll(QScrollArea):
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):   # noqa: N802
+        new_width = event.oldSize().width() != event.size().width()
+        if new_width:
+            self.hold_place()
         super().resizeEvent(event)
-        if event.oldSize().width() != event.size().width():
+        if new_width:
             self.updateGeometry()   # its words wrap anew: its height follows
+            self.keep_place()
 
 
-class PickRow(QFrame):
-    """One mod of the pack: its tile, name, why it is there, its size, its sources (shown on a press) and, for
-    an optional one, its switch."""
+class ReasonLine(OneLine):
+    """A pick's reason on one line, ending in "…" where it doesn't fit; the whole of it is inside the row then.
+    ``on_cut`` is called when that changes with the width."""
 
-    def __init__(self, pick, optional, on, toggled, researched, look_up, details=None, retry=None):
+    def __init__(self, text):
+        super().__init__(" ".join(text.split()), "small")
+        self.setProperty("elides", True)
+        self.cut, self.on_cut = False, None   # not cut until it has a width to be cut at
+
+    def resizeEvent(self, event):   # noqa: N802
+        super().resizeEvent(event)
+        cut = self.shown_text() != self.text()
+        if cut != self.cut:
+            self.cut = cut
+            if self.on_cut is not None:
+                self.on_cut()
+
+
+class WarningNote(QWidget):
+    """A warning of the pack inside the row of a mod it is about: its kind, its title and its whole text."""
+
+    def __init__(self, warning):
         super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        words, icon_name, self.risk = WARNING_LOOK.get(warning.kind, WARNING_LOOK["other"])
+        self.chip = Chip(words, icon_name, "warning" if self.risk else "neutral")
+        column.addWidget(self.chip)
+        for text, name in ((warning.title, "noteTitle"), (warning.text, "")):
+            if text:
+                line = label(text, "body", wrap=True)
+                line.setObjectName(name)
+                column.addWidget(line)
+
+
+class PickRow(AccordionRow):
+    """One mod of the pack, a row that opens (24 Dec, the owner: the details as windows that open). Closed: its
+    picture, name, size, the reason on one line, how many notes are inside, its own buttons (Details, Look up
+    sources, an optional one's switch), and what must be seen without opening it: a real warning and a mod Steam
+    doesn't have, each an icon with its words. Inside, made when it is first opened: the whole reason when its
+    line is cut, the pack's warnings about it, what a lookup found, and its sources."""
+
+    pictured = False   # the chat stands beside the pack: only the pack's own rows may move
+
+    def __init__(self, pick, optional, on, toggled, researched, look_up, details=None, retry=None, warnings=(),
+                 gone=False):
         self.pick = pick
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 10, 0, 10)
+        self.name = pick.title or f"Workshop mod {pick.id}"
+        head = QWidget()
+        super().__init__("", self.name, head=head, head_margins=(8, 10, 8, 10), body_margins=(56, 0, 8, 12))
+        self.header.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.research = None
+        self.warnings, self.gone = (), False
+        self.filled = False      # its inside has been made
+        self.sources = None      # its sources' links and quotes, once made
+        row = QHBoxLayout(head)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         self.tile = ModTile(pick.id, 36)   # its Workshop picture once there
         row.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignTop)
         words = QVBoxLayout()
         words.setSpacing(2)
-        self.title = label(pick.title or f"Workshop mod {pick.id}", "row-title", wrap=True)
-        words.addWidget(self.title)
+        row.addLayout(words, 1)
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        self.title = label(self.name, "row-title", wrap=True)
+        top.addWidget(self.title, 1, Qt.AlignmentFlag.AlignTop)
+        size = self.size_label = label(mods_ai.size_words(pick.size_bytes) or "Size not known", "small")
+        size.setMinimumWidth(SIZE_COLUMN)   # one edge for every size: the switches stand in one column
+        size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        top.addWidget(size, 0, Qt.AlignmentFlag.AlignTop)
+        self.switch = None
+        if optional:
+            self.switch = Toggle(f"Use {self.name}")
+            self.switch.setChecked(on)
+            self.switch.toggled.connect(lambda value: toggled(pick.id, value))
+            top.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignTop)
+        words.addLayout(top)
         self.reason = None
-        if pick.reason:   # one line; More opens the rest
-            self.reason = Brief(pick.reason, REASON_LINES, "small")
+        if pick.reason:
+            self.reason = ReasonLine(pick.reason)
+            self.reason.on_cut = self.show_reason
             words.addWidget(self.reason)
-        links = QHBoxLayout()
-        links.setSpacing(14)
-        self.sources_button = None
-        self.sources = None
-        if pick.sources:
-            self.sources_button = tool(plural(len(pick.sources), "source"), self.toggle_sources, "link", "Expand")
-            links.addWidget(self.sources_button)
-            self.sources = Sources(pick.sources)
-            self.sources.hide()
+        self.alerts = QWidget()   # what must be seen on the closed row
+        self.alert_flow = FlowLayout(6)
+        self.alerts.setLayout(self.alert_flow)
+        self.alerts.setContentsMargins(0, 4, 0, 2)
+        self.alerts.hide()
+        self.alert_chips = []
+        words.addWidget(self.alerts)
+        links = FlowLayout(14)   # they wrap in a narrow pack, never cut
+        words.addLayout(links)
+        self.count_label = label("", "small")
+        self.count_label.hide()
+        links.addWidget(self.count_label)
         self.details = None
         if callable(details):   # the mod's details sheet (views/mod_sheet.py)
             self.details = tool("Details", lambda checked=False: details(pick), "link", "Info")
@@ -715,8 +934,12 @@ class PickRow(QFrame):
         if not researched:
             self.look_up = tool("Look up sources…", lambda checked=False: look_up(pick), "link", "Search")
             links.addWidget(self.look_up)
-        links.addStretch()
-        words.addLayout(links)
+        self.remove = None
+        self.links = links
+        for link in (self.details, self.look_up):
+            if link is not None:   # the count stands on the same line as the row's buttons
+                link.ensurePolished()
+                self.count_label.setMinimumHeight(max(self.count_label.minimumHeight(), link.sizeHint().height()))
         # research26: this pick's lookup while it runs ("Looking up sources…", then "Still working…"), or that
         # it failed, with Try again for this pick alone.
         self.status_row = QWidget()
@@ -731,41 +954,148 @@ class PickRow(QFrame):
         status.addStretch(1)
         self.status_row.hide()
         words.addWidget(self.status_row)
-        self.researched = False
-        if self.sources is not None:
-            words.addWidget(self.sources)
+        self.inside = QVBoxLayout(self.body)
+        self.inside.setContentsMargins(0, 0, 0, 0)
+        self.inside.setSpacing(8)
+        self.whole = None        # the whole reason, inside
+        self.warning_notes = []
         self.claims = QVBoxLayout()
         self.claims.setSpacing(6)
-        words.addLayout(self.claims)
-        row.addLayout(words, 1)
-        size = self.size = label(mods_ai.size_words(pick.size_bytes) or "Size not known", "small")
-        size.setMinimumWidth(SIZE_COLUMN)   # one edge for every size: the switches stand in one column
-        size.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        row.addWidget(size, 0, Qt.AlignmentFlag.AlignTop)
-        self.switch = None
-        if optional:
-            self.switch = Toggle(f"Use {pick.title or pick.id}")
-            self.switch.setChecked(on)
-            self.switch.toggled.connect(lambda value: toggled(pick.id, value))
-            row.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignTop)
+        self.set_facts(warnings, gone)
 
-    def toggle_sources(self):
-        motion = Reveal.of(self.sources)   # the shared fold: the picks below glide, both ways
-        shown = self.sources.isHidden() or not motion.target
-        motion.set_open(shown)
-        self.sources_button.setText(("Hide sources" if shown else plural(len(self.pick.sources), "source")))
+    def offer_remove(self, remove):
+        """Remove: the player takes this mod out of the pack himself."""
+        self.remove = tool("Remove", lambda checked=False: remove(self.pick.id), "link", "Close")
+        self.remove.setAccessibleName(f"Remove {self.name} from the pack")
+        self.links.addWidget(self.remove)
+        self.remove.ensurePolished()
+        self.count_label.setMinimumHeight(max(self.count_label.minimumHeight(), self.remove.sizeHint().height()))
 
-    def show_research(self, research):
-        while self.claims.count():
-            item = self.claims.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-        if research.no_sources or not research.claims:
+    @property
+    def researched(self):
+        return self.research is not None
+
+    @property
+    def notes(self):
+        """How many notes are inside: warnings about it, what a lookup found (or that it found nothing), sources."""
+        found = 0 if self.research is None else max(1, len(self.found_claims()))
+        return len(self.warnings) + found + len(shown_sources(self.pick.sources))
+
+    def found_claims(self):
+        if self.research is None or self.research.no_sources:
+            return ()
+        return self.research.claims[:6]
+
+    def set_facts(self, warnings=None, gone=None):
+        """The pack's ``warnings`` (the ones about this mod are kept) and whether Steam doesn't have it. None:
+        as it was."""
+        mine = self.warnings if warnings is None else tuple(item for item in warnings if self.pick.id in item.mods)
+        gone = self.gone if gone is None else bool(gone)
+        changed = mine != self.warnings
+        self.warnings, self.gone = mine, gone
+        self.show_closed()
+        if changed:
+            self.fill_again()
+
+    def show_closed(self):
+        """What the closed row says about its inside: the count, the alerts, and the arrow when there is any."""
+        count = self.notes
+        words = plural(count, "note") if count else ""
+        self.count_label.setText(words)
+        set_shown(self.count_label, bool(count))
+        alerts = [NO_LONGER_ON_STEAM] if self.gone else []
+        for warning in self.warnings:
+            look = WARNING_LOOK.get(warning.kind, WARNING_LOOK["other"])
+            if look[2] and look[:2] not in alerts:
+                alerts.append(look[:2])
+        if alerts != [chip.look for chip in self.alert_chips]:
+            for chip in self.alert_chips:
+                self.alert_flow.removeWidget(chip)
+                chip.hide()
+                chip.deleteLater()
+            self.alert_chips = []
+            for look in alerts:
+                chip = Chip(*look, "warning")
+                chip.look = look
+                self.alert_chips.append(chip)
+                self.alert_flow.addWidget(chip)
+            set_shown(self.alerts, bool(alerts))
+        self.header.setAccessibleName(". ".join([self.name, *(look[0] for look in alerts), *([words] if words else [])]))
+        self.set_openable(bool(count) or self.reason_cut)
+        self.show_whole()
+
+    @property
+    def reason_cut(self):
+        return self.reason is not None and self.reason.cut
+
+    def show_reason(self):
+        """The reason's line was cut, or fits again, with the width: only the arrow and the whole reason follow. A
+        row open for nothing else stays open: a resize never folds anything."""
+        self.set_openable(bool(self.notes) or self.reason_cut or self.expanded)
+        self.show_whole()
+
+    def show_whole(self):
+        """The reason stands in the row once: on its line, or whole inside the open row, and then the line goes."""
+        if self.whole is not None:
+            inside = self.reason_cut or not self.notes
+            set_shown(self.whole, inside)
+            set_shown(self.reason, not (inside and self.expanded))
+
+    def set_expanded(self, expanded, animate=True):
+        if expanded and not self.header.live:
+            return   # nothing to open
+        if expanded and not self.filled:
+            self.fill()
+        super().set_expanded(expanded, animate)
+        self.show_whole()
+
+    def fill(self):
+        """Make the inside: at the first opening, so a pack of 40 mods makes 40 light rows."""
+        self.filled = True
+        if self.reason is not None:
+            self.whole = label(self.reason.text(), "body", wrap=True)
+            self.inside.addWidget(self.whole)
+            self.show_whole()
+        self.warning_notes = [WarningNote(warning) for warning in self.warnings]
+        if len(self.warning_notes) == 1 and self.warning_notes[0].risk:
+            self.warning_notes[0].chip.hide()   # the row's head, right above, wears it already
+        for note in self.warning_notes:
+            self.inside.addWidget(note)
+        self.claims = QVBoxLayout()
+        self.claims.setSpacing(6)
+        self.inside.addLayout(self.claims)
+        claims = self.found_claims()
+        if self.researched and not claims:
             self.claims.addWidget(label("No sources found. Too little is known to say anything.", "small", wrap=True))
-        for claim in research.claims[:6]:
+        for claim in claims:
             self.claims.addWidget(ClaimLine(claim))
             self.claims.addWidget(Sources(claim.sources))
-        self.researched = True
+        if shown_sources(self.pick.sources):
+            self.sources = Sources(self.pick.sources)
+            self.inside.addWidget(self.sources)
+        for part in self.body.findChildren(QWidget):
+            part.ensurePolished()   # measured in its own font from the first frame on
+
+    def fill_again(self):
+        """What is inside changed: made anew when it has been opened (it stays open), else at the first opening."""
+        if not self.filled:
+            return
+        while self.claims.count():
+            self.claims.takeAt(0).widget().deleteLater()
+        self.inside.removeItem(self.claims)
+        for part in self.body.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            self.inside.removeWidget(part)
+            part.hide()
+            part.deleteLater()
+        self.whole = self.sources = None
+        self.filled = False
+        if self.expanded:
+            self.fill()
+
+    def show_research(self, research):
+        self.research = research
+        self.fill_again()
+        self.show_closed()
         self.set_status("")
 
     def set_status(self, words, failed=False):
@@ -791,7 +1121,7 @@ class ClaimLine(QWidget):
         if not claim.quoted:
             self.chip = label_chip("possible_issue")
             line.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignTop)
-        self.words = label(claim.text, "body", wrap=True)
+        self.words = label(mods_ai.said(claim.text, claim.source), "body", wrap=True)
         line.addWidget(self.words, 1)
 
 
@@ -804,7 +1134,7 @@ class ResearchDialog(Dialog):
 
 class SaveDialog(Dialog):
     def __init__(self, parent, name, count):
-        super().__init__(parent, "Save as list", f"{plural(count, 'mod')} in this order, as a list of yours.",
+        super().__init__(parent, "Save as list", plural(count, "mod"),
                          confirm="Save", header_icon="Save")
         self.name = QLineEdit(name[:80])
         self.name.setMaxLength(80)
@@ -827,13 +1157,16 @@ class DraftSubject:
         done(self.blocked, "")
 
 
+ASK = "ask"   # a save that would lose mods waits for the player's yes
+
+
 def with_needs(api, entries, steam, asked=()):
     """``entries`` (Steam-confirmed picks) with the mods they need (mods/lookup's requires) that aren't picks,
     each just above the first pick that needs it, once Steam confirms it as an ARK mod: (entries, how many
     added). A pick Steam already refused (in ``asked``) isn't asked about again. Blocking: off the UI thread."""
     own = {entry.id for entry in entries} | set(asked)
-    wanted = list(dict.fromkeys(mod_id for entry in entries for mod_id in steam.requires.get(entry.id, ())
-                                if mod_id not in own))[:50]
+    wanted = list(dict.fromkeys(mod_id for entry in entries if entry.enabled for mod_id in steam.requires.get(entry.id, ())
+                                if mod_id not in own))[:min(50, MAX_MODS - len(entries))]   # a full list loses nothing
     if not wanted:
         return entries, 0
     more = mods_ai.check_on_steam(api, wanted)
@@ -841,15 +1174,16 @@ def with_needs(api, entries, steam, asked=()):
     if not needs:
         return entries, 0
     from .mods_page import needs_first
-    return needs_first(entries, needs, steam.requires)[:MAX_MODS], len(needs)
+    return needs_first(entries, needs, steam.requires), len(needs)
 
 
 class BuilderPanel(QWidget):
     """Build a pack: the brief, then the chat beside the pack."""
 
     def __init__(self, api, toast=None, *, lists=(), fetch_list=None, saved=None, check=None, use=None,
-                 create=None, pictures=None, clock=time.time, allowance=None, details=None):
+                 create=None, pictures=None, clock=time.time, allowance=None, details=None, account=None):
         super().__init__()
+        self.account_fn = account      # account(): who is signed in; nothing waits on into another account
         self.setStyleSheet(STYLE_SHEET)
         self.details_fn = details      # details(WorkshopItem): a pick's details sheet
         self.api, self.toast_fn, self.clock = api, toast, clock
@@ -862,7 +1196,11 @@ class BuilderPanel(QWidget):
         self.maps = map_names()
         self.conversation = Conversation()
         self.brief_doc = {}
-        self.start_pack = ()
+        self.start_pack = ()         # the mods of the list the player started from, as they were in it
+        self.start_name = ""
+        self.aside = frozenset()     # a pack over pack_keeper.SEND_MOST: the mods the player kept from the Builder
+        self.last_change = None      # (the pack before it, the pack_keeper.Change): Undo
+        self.held_off = frozenset()  # the mods the player has off
         self.pack = None
         self.optional_on = set()
         # The load order: every pick's place, the optional ones too (mods_ai.load_order). The Builder sets it
@@ -875,6 +1213,8 @@ class BuilderPanel(QWidget):
         self.requires_asked = False
         self.sections = {}
         self.warning_cards = []
+        self.pack_warnings = ()      # the newest answer's warnings: also on the rows of the mods they name
+        self.gone = set()            # the mods Steam doesn't have (any more) as an ARK mod
         self.researched = set()
         self.research_results = {}
         # research26: the lookups that follow an answer by themselves. research_ids: this answer's picks to look
@@ -887,6 +1227,9 @@ class BuilderPanel(QWidget):
         self.research_running = {}
         self.research_failed = set()
         self.research_stopped = False
+        self.lookups = Lookups(self, clock, self.check_account, self.pump_research)
+        self.research_account = None
+        self.sent_bubble, self.sent_account, self.sent_by_itself = None, None, False   # the newest message's
         self.closed = False
         self.waits = {}          # what is being waited for -> since when (self.clock)
         self.slow_timer = QTimer(self)
@@ -899,17 +1242,20 @@ class BuilderPanel(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(16)
 
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, SCROLL_ROOM, 0)   # the uses line keeps clear of the page's scroll bar
-        head.setSpacing(12)
+        named = QHBoxLayout()
+        named.setSpacing(12)
         self.heading = label(TITLE, "title")
-        head.addWidget(self.heading, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(ai_chip(), 0, Qt.AlignmentFlag.AlignVCenter)
+        named.addWidget(self.heading, 0, Qt.AlignmentFlag.AlignVCenter)
+        named.addWidget(ai_chip(), 0, Qt.AlignmentFlag.AlignVCenter)
         self.beta = beta_chip()
-        head.addWidget(self.beta, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch()
+        named.addWidget(self.beta, 0, Qt.AlignmentFlag.AlignVCenter)
+        named.addStretch()
+        # The uses line drops under the title when both don't fit; it was cut in a small window (24 Dec).
+        head = SpillRow(spacing=12, room=lambda: named.sizeHint().width())
+        head.setContentsMargins(0, 0, SCROLL_ROOM, 0)   # the uses line keeps clear of the page's scroll bar
+        head.set_words(named)
         self.count = label("", "small")
-        head.addWidget(self.count, 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(self.count)
         column.addLayout(head)
         self.intro = label(INTRO, "page-subtitle", wrap=True)
         column.addWidget(self.intro)
@@ -919,8 +1265,6 @@ class BuilderPanel(QWidget):
         start = self.brief.start_layout
         self.start_button = tool("Start building", self.start, "primary", "Sparkle")
         start.addWidget(self.start_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.start_packs = label("", "small")
-        start.addWidget(self.start_packs, 0, Qt.AlignmentFlag.AlignVCenter)
         self.start_cost = label("", "small", wrap=True)
         start.addWidget(self.start_cost, 1, Qt.AlignmentFlag.AlignVCenter)
         self.start_row = self.brief.start_row
@@ -928,7 +1272,7 @@ class BuilderPanel(QWidget):
         self.problem.hide()
         column.addWidget(self.problem)
 
-        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.columns = QHBoxLayout()
         self.columns.setContentsMargins(0, 0, 0, 0)   # the page's own edges, as the brief (22 Dec: 9 px in)
         self.columns.setSpacing(16)
         self.chat = self.make_chat()
@@ -938,22 +1282,41 @@ class BuilderPanel(QWidget):
         self.columns.addWidget(self.chat, 11, Qt.AlignmentFlag.AlignTop)
         self.columns.addWidget(self.pack_card, 10, Qt.AlignmentFlag.AlignTop)
         self.work = QWidget()
-        self.work.setLayout(self.columns)
+        work = QVBoxLayout(self.work)
+        work.setContentsMargins(0, 0, 0, 0)
+        work.setSpacing(12)
+        # In a window too narrow for both: one at a time. Only a press on a tab switches; a pack that came or
+        # changed meanwhile puts a dot on Pack.
+        self.tabs = TabStrip()
+        for key, words in (("chat", "Chat"), ("pack", "Pack")):
+            self.tabs.add(key, words, lambda k=key: self.show_side(k)).setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.side, self.pack_unseen = "chat", False
+        self.tabs.select("chat", animate=False)
+        self.tabs.hide()
+        self.page_places = {}    # "both", "chat", "pack" -> where the page was scrolled to
+        self.page_place = None   # the one being put back, until the page is laid out
+        self.place_timer = QTimer(self)
+        self.place_timer.setSingleShot(True)
+        self.place_timer.setInterval(PLACE_MS)
+        self.place_timer.timeout.connect(self.place_kept)
+        work.addWidget(self.tabs, 0, Qt.AlignmentFlag.AlignLeft)
+        work.addLayout(self.columns)
         self.work.hide()
         column.addWidget(self.work)
         column.addStretch(1)
-        self.render()
-        mods_ai.read_limits(self, api, self.allowance, read_later, self.render)   # today's uses, free, when it answers
+        self.redraw()
+        mods_ai.read_limits(self, api, self.allowance, read_later, self.redraw)   # today's uses, free, when it answers
 
     # Parts -----------------------------------------------------------------------------------------------------
     def make_chat(self):
         card_ = QFrame()
         card_.setObjectName("card")
+        card_.setMinimumWidth(CHAT_LEAST)
         column = QVBoxLayout(card_)
         column.setContentsMargins(20, 16, 20, 16)
         column.setSpacing(12)
         top = QHBoxLayout()
-        self.brief_line = label("", "small")
+        self.brief_line = label("", "small", wrap=True)
         top.addWidget(self.brief_line, 1)
         top.addWidget(tool("Start over", self.start_over, "ghost", "Refresh"))
         column.addLayout(top)
@@ -991,11 +1354,23 @@ class BuilderPanel(QWidget):
         self.failed_row.hide()
         self.failed_text = ""
         column.addWidget(self.failed_row)
+        self.resend = Resend(self.clock, self.check_account, self.send_again, self.cancel_resend)
+        column.addWidget(self.resend)
+        # build27: the server's time ran out before the answer was whole. Calm, never an error: what came stays.
+        self.partial_line = InfoLine(mods_ai.PARTIAL)
+        self.partial_line.hide()
+        column.addWidget(self.partial_line)
+        # Things to say next: always the last answer's own (up to 3, new with every answer), else what the pack
+        # itself asks for. They are gone while an answer is written, and one that was said doesn't come back.
         self.suggestions = QWidget()
-        flow = FlowLayout(8)
-        for words in SUGGESTIONS:
-            flow.addWidget(tool(words, lambda checked=False, w=words: self.suggest(w), "secondary"))
-        self.suggestions.setLayout(flow)
+        self.suggestion_flow = FlowLayout(8)
+        self.suggestions.setLayout(self.suggestion_flow)
+        self.suggestion_buttons, self.suggested = [], ()
+        self.said, self.asking = set(), None     # what was sent in this chat (in plain form); the answer awaited
+        self.steam_tags = {}                     # id -> its Steam tags, once Steam was asked about the pack
+        self.writing = False                     # an answer is being written: the buttons are gone, their room stays
+        self.arriving, self.arrival = [], None   # the covers of what fades in, and the tween that clears them
+        self.show_suggestions(SUGGESTIONS)
         self.suggestions.hide()
         column.addWidget(self.suggestions)
         self.input_row = QWidget()
@@ -1006,8 +1381,9 @@ class BuilderPanel(QWidget):
         self.input.setPlaceholderText("Say what to change")
         self.input.setMaxLength(1000)
         self.input.setAccessibleName("Your message")
+        self.input.setMinimumWidth(INPUT_LEAST)
         self.input.returnPressed.connect(self.send_typed)
-        self.input.textChanged.connect(lambda _text: self.render())
+        self.input.textChanged.connect(lambda _text: self.redraw())
         line.addWidget(self.input, 1)
         self.send_button = tool("Send", self.send_typed, "primary", "Upload")
         line.addWidget(self.send_button)
@@ -1019,7 +1395,7 @@ class BuilderPanel(QWidget):
         full.setSpacing(12)
         words = QVBoxLayout()
         words.setSpacing(2)
-        self.full_line = label(FULL, "row-title")
+        self.full_line = label(FULL, "row-title", wrap=True)
         words.addWidget(self.full_line)
         words.addWidget(label(FULL_DETAIL, "small", wrap=True))
         full.addLayout(words, 1)
@@ -1047,7 +1423,7 @@ class BuilderPanel(QWidget):
         self.pack_line = label("", "small")
         top.addWidget(self.pack_line)
         column.addLayout(top)
-        self.pack_name = label("", "small")
+        self.pack_name = label("", "small", wrap=True)
         column.addWidget(self.pack_name)
         self.pack_note = label(NOT_RESEARCHED, "small")   # build26: the pack came without research
         self.pack_note.setAccessibleName("This pack: not researched")
@@ -1057,6 +1433,8 @@ class BuilderPanel(QWidget):
         self.research_line.setAccessibleName("Source lookups")
         self.research_line.hide()
         column.addWidget(self.research_line)
+        self.change_line = ChangeLine(self.undo_change)   # "Added 3 · Removed 0", Undo
+        column.addWidget(self.change_line)
         self.empty_pack = label(NO_PACK, "muted", wrap=True)
         column.addWidget(self.empty_pack)
         holder = QWidget()
@@ -1111,14 +1489,95 @@ class BuilderPanel(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        page = self.page_scroll()
+        if page is not None and page is not self.page:
+            self.page = page
+            page.verticalScrollBar().rangeChanged.connect(self.page_changed)
         self.arrange()
 
+    page = None
+
+    @property
+    def seen(self):
+        """What stands on screen: "both", or the one the tabs show."""
+        return self.side if self.tabbed else "both"
+
+    tabbed = False
+
     def arrange(self):
-        wide = self.width() >= WIDE
-        direction = QBoxLayout.Direction.LeftToRight if wide else QBoxLayout.Direction.TopToBottom
-        if self.columns.direction() != direction:
-            self.columns.setDirection(direction)
-            self.scroll.set_cap(CHAT_TALL if wide else CHAT_STACKED)   # stacked: the pack right under the chat
+        """Side by side, or one at a time with the tabs. Only what is shown changes: nothing is made anew, so what
+        was typed, the open rows and the places scrolled to stay."""
+        tabbed = self.width() < WIDE
+        page = self.page_scroll()
+        room = page.viewport().height() - AROUND_CHAT if tabbed and page is not None else CHAT_TALL
+        if tabbed != self.tabbed:
+            self.leave_place()
+            self.tabbed = tabbed
+            self.show_seen()
+        self.scroll.set_cap(max(CHAT_LOW, min(CHAT_TALL, room)))
+
+    def show_side(self, side):
+        """A press on Chat or Pack."""
+        if side != self.side:
+            self.leave_place()
+            self.side = side
+            self.show_seen()
+        self.tabs.select(side)
+
+    def show_seen(self):
+        seen = self.seen
+        page = self.page_scroll()
+        if page is not None:
+            page.setUpdatesEnabled(False)   # shown once, laid out and in its place
+        set_shown(self.tabs, self.tabbed)
+        parts = [(self.chat, seen != "pack"), (self.pack_card, seen != "chat")]
+        for card_, shown in sorted(parts, key=lambda part: part[1]):   # hidden first: never both in a narrow window
+            set_shown(card_, shown)
+        if seen != "chat":
+            self.pack_unseen = False
+        self.show_tab_words()
+        if page is not None:
+            self.go_to_place(self.page_places.get(seen))
+            page.setUpdatesEnabled(True)
+
+    def show_tab_words(self):
+        count = len(self.entries()) if self.pack is not None else 0
+        words = f"Pack ({count})" if count else "Pack"
+        set_tab_words(self.tabs, "pack", words, dot=self.pack_unseen)
+        self.tabs.tabs["pack"].setAccessibleName(words + (", changed" if self.pack_unseen else ""))
+
+    def page_scroll(self):
+        """The page's scroll area this panel stands in."""
+        parent = self.parentWidget()
+        while parent is not None and not isinstance(parent, QScrollArea):
+            parent = parent.parentWidget()
+        return parent
+
+    def leave_place(self):
+        page = self.page_scroll()
+        if page is not None and self.page_place is None:
+            self.page_places[self.seen] = page.verticalScrollBar().value()
+
+    def go_to_place(self, place):
+        """The page back where it was scrolled to: now, and again as its height follows in the next passes."""
+        bar = self.page_scroll().verticalScrollBar()
+        self.page_place = bar.value() if place is None else place
+        Reveal.of(self.work)._settle()   # as a fold does: laid out up to the page in this frame
+        self.keep_place()
+        self.place_timer.start()
+
+    def keep_place(self):
+        page = self.page_scroll()
+        if self.page_place is not None and page is not None:
+            page.verticalScrollBar().setValue(self.page_place)
+
+    def page_changed(self, *_range):
+        """The page got higher or lower, or what is on it did."""
+        self.keep_place()
+        self.arrange()
+
+    def place_kept(self):
+        self.page_place = None
 
     def toast(self, title, body=""):
         if callable(self.toast_fn):
@@ -1135,14 +1594,19 @@ class BuilderPanel(QWidget):
         first = self.brief.wants.text().strip() or "Build a pack from this brief."
         if list_id and callable(self.fetch_list):
             self.busy = True
-            self.render()
+            self.redraw()
 
             def got(found):
                 self.busy = False
                 if found is None:
                     self.say_problem("That list couldn’t be read. Try again in a moment.")
+                    self.redraw()
                     return
-                self.start_pack = tuple(found.mods)[:60]
+                self.start_with(found.mods, found.name)
+                if not self.choose_read():   # nothing was sent: the brief stays as it is
+                    self.start_with(())
+                    self.redraw()
+                    return
                 self.begin(first)
             self.fetch_list(list_id, got)
             return True
@@ -1150,6 +1614,33 @@ class BuilderPanel(QWidget):
         return True
 
     research_on = False
+
+    def start_with(self, mods, name=""):
+        """The mods the pack starts with (ModEntry, on or off): a list's, a world's or an import's."""
+        self.start_pack, self.start_name = tuple(mods), name or ""
+        self.gone = {entry.id for entry in self.start_pack if entry.unavailable}
+
+    def state(self):
+        """The pack as it is now (pack_keeper.State); before the first answer, what the player started from."""
+        if self.pack is None:
+            return pack_keeper.start_state(self.start_pack, self.start_name)
+        return pack_keeper.State(self.pack, frozenset(self.optional_on), tuple(self.order), tuple(self.server_order),
+                                 self.order_moved, self.held_off)
+
+    def choose_read(self):
+        """A pack with more mods than a message takes: the player says once which of them the Builder reads. False on
+        Cancel: nothing may be sent."""
+        entries = pack_keeper.everything(self.state())
+        aside = self.aside & {entry.id for entry in entries}
+        if len(entries) <= pack_keeper.SEND_MOST:
+            aside = frozenset()
+        elif len(entries) - len(aside) > pack_keeper.SEND_MOST:
+            dialog = ReadDialog(self.window(), entries, aside)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return False
+            aside = dialog.aside
+        self.aside = aside
+        return True
 
     def begin(self, first):
         self.brief.hide()
@@ -1160,9 +1651,85 @@ class BuilderPanel(QWidget):
         self.send(first)
 
     def suggest(self, words):
-        """A suggestion goes into the box, never straight out: sending stays its own press."""
-        self.input.setText(words)
-        self.input.setFocus()
+        """A suggestion is sent at once (build27, decided): it shows in the chat as the player's own message.
+        One that can't go now (an answer is on its way, nothing left today) waits in the box instead."""
+        if not self.send(words):
+            self.input.setText(words)
+            self.input.setFocus()
+
+    def show_suggestions(self, words):
+        """The buttons under the chat: ``words`` (mods_api.read_suggestions cleaned an answer's) but for what was
+        said in this chat already. A click sends it."""
+        words = tuple(said for said in words if self.plain(said) not in self.said)
+        if words == self.suggested:
+            return
+        self.suggested = words
+        while self.suggestion_flow.count():
+            item = self.suggestion_flow.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+        self.suggestion_buttons = []
+        for said in words:
+            control = tool(said, lambda checked=False, w=said: self.suggest(w), "secondary")
+            control.setAccessibleName(said)
+            control.words = said
+            self.suggestion_buttons.append(control)
+            self.suggestion_flow.addWidget(control)
+            control.setVisible(not self.writing)
+        self.suggestions.updateGeometry()
+
+    @staticmethod
+    def plain(words):
+        """Words to compare: without case and extra spaces."""
+        return " ".join(words.split()).casefold()
+
+    def show_writing(self):
+        """While an answer is written the suggestions are gone, but their room stays (less what the waiting line
+        takes): the message box doesn't move. With the answer they are back."""
+        writing = "build" in self.waits
+        if writing != self.writing:
+            self.writing = writing
+            room = 0
+            if writing and self.suggestions.isVisibleTo(self):
+                room = max(0, self.suggestions.height() - self.thinking.height() - self.chat.layout().spacing())
+            self.suggestions.setMinimumHeight(room)
+            for control in self.suggestion_buttons:
+                control.setVisible(not writing)
+        shown = bool(self.suggested) if not writing else self.suggestions.minimumHeight() > 0
+        set_shown(self.suggestions, shown and self.messages > 0 and not self.conversation.full and not self.resend.waiting)
+
+    def fade_in(self, *parts):
+        """An answer and its suggestions come together: what is behind them clears off them, nothing moves."""
+        self.arrived()
+        for part in parts:
+            if part is not self.suggestions:
+                part.show()   # Qt would show a new message only in the next pass
+        self.scroll.widget().layout().activate()
+        self.scroll.settle()   # each has its place before it is covered
+        self.to_bottom()
+        parts = [part for part in parts if part.isVisible()]
+        if not parts or reduces_motion():
+            return
+        self.arriving = [FadeCover(part, surface_colour(self.scroll)) for part in parts]
+        self.arrival = Tween(self, 1.0, MOTION["fade"])
+        self.arrival.changed.connect(self.clear_covers)
+        self.arrival.finished.connect(self.arrived)
+        self.arrival.to(0.0)
+
+    def clear_covers(self, level):
+        for cover in self.arriving:
+            cover.follow()
+            cover.set_level(level)
+
+    def arrived(self):
+        if self.arrival is not None:
+            self.arrival.stop()
+            self.arrival.deleteLater()
+        for cover in self.arriving:
+            cover.hide()
+            cover.deleteLater()
+        self.arriving, self.arrival = [], None
 
     def send_typed(self):
         text = self.input.text().strip()
@@ -1181,19 +1748,83 @@ class BuilderPanel(QWidget):
         self.failed_text = text
         set_shown(self.failed_row, bool(text))
 
-    def send(self, text, again=False):
+    # A message sharever.app put off (builder_waits.Resend) ------------------------------------------------------
+    def account_now(self):
+        return self.account_fn() if callable(self.account_fn) else None
+
+    def check_account(self):
+        """While something waits: signed out, or in to another account, and nothing goes on by itself."""
+        if self.resend.waiting and self.account_now() != self.sent_account:
+            self.cancel_resend()
+        if self.lookups.hold.active and self.account_now() != self.research_account:
+            self.cancel_research(everything=True)
+
+    def put_off(self, text, error):
+        """mods/build said "not so fast": the message goes once more by itself, or back in the box."""
+        if self.closed:
+            return
+        seconds = seconds_of(error)
+        if self.sent_by_itself or seconds > WAIT_MOST or self.account_now() != self.sent_account:
+            self.resend.refused_again(seconds, self.back_in_box(text))
+        else:
+            self.resend.begin(text, seconds)
+        self.redraw()
+
+    def send_again(self):
+        if self.account_now() != self.sent_account:
+            self.cancel_resend()
+        elif self.busy or QApplication.activeModalWidget() is not None:   # a save, or a dialog about this pack
+            self.resend.hold_on()
+        else:
+            text = self.resend.clear()
+            if not self.send(text, again=True, by_itself=True):
+                self.back_in_box(text)
+
+    def cancel_resend(self):
+        text = self.resend.clear()
+        if text:
+            self.back_in_box(text)
+
+    def back_in_box(self, text):
+        """A message that didn't go is out of the chat and in the box again, before anything typed meanwhile."""
+        typed = self.input.text().strip()
+        both = text if typed in ("", text) else f"{text} {typed}"
+        if len(both) > self.input.maxLength():
+            return False   # no room for both: each stays where it is
+        self.input.setText(both)
+        bubble, self.sent_bubble = self.sent_bubble, None
+        for index in range(self.bubbles.count()):
+            line = layout_at(self.bubbles, index)
+            if bubble is not None and line is not None and line.indexOf(bubble) >= 0:
+                self.bubbles.takeAt(index)
+                line.removeWidget(bubble)
+                bubble.hide()
+                bubble.deleteLater()
+                self.scroll.updateGeometry()
+                break
+        return True
+
+    def send(self, text, again=False, by_itself=False):
         if self.busy or self.api is None or not text.strip() or self.allowance.spent("build") \
-                or self.conversation.full:
+                or self.conversation.full or not self.choose_read():
             return False
+        waited = self.resend.clear()   # sent by hand meanwhile: the one that waited never goes by itself
+        if waited and waited != text:
+            self.back_in_box(waited)
+        again = again or waited == text   # the same words sent by hand: they are in the chat already
         self.busy = True
+        self.sent_account, self.sent_by_itself = self.account_now(), by_itself
         self.cancel_research()   # a new message: the lookups of the answer before it stop here
         self.wait("build")
+        self.said.add(self.plain(text))
+        self.show_suggestions(self.suggested)   # the one just said is gone from them for good
         if not again:
-            self.add_bubble(text, mine=True)   # a retry's message is in the chat already
+            self.sent_bubble = self.add_bubble(text, mine=True)   # a retry's message is in the chat already
         self.show_failed("")
         self.say_problem("")
+        self.partial_line.hide()   # it spoke for the answer before this message
         api, conversation, brief = self.api, self.conversation, dict(self.brief_doc)
-        current = self.entries() if self.pack else self.start_pack
+        current = [entry for entry in pack_keeper.everything(self.state()) if entry.id not in self.aside]
         research = self.research_on
 
         def work():
@@ -1205,8 +1836,20 @@ class BuilderPanel(QWidget):
                 log.info("mods/build failed: %s", type(error).__name__)
                 return None, ModsError("server_error")
 
-        read_later(self, "build", work, lambda answer: self.answered(text, *answer))
-        self.render()
+        asking = self.asking = object()
+
+        def done(answer):
+            if asking is self.asking:   # not one that came twice, or after Start over
+                self.asking = None
+                self.answered(text, *answer)
+            elif conversation is not self.conversation:   # started over meanwhile: only the uses left count
+                left = getattr(answer[0] or answer[1], "left", None)
+                if left is not None:
+                    self.allowance.note("build", left)
+                    self.redraw()
+
+        read_later(self, "build", work, done)
+        self.redraw()
         return True
 
     def answered(self, text, reply, error):
@@ -1216,6 +1859,9 @@ class BuilderPanel(QWidget):
             log.info("mods/build failed: %s", error.code)
             if error.left is not None:
                 self.allowance.note("build", error.left)
+            if too_fast(error):
+                self.put_off(text, error)
+                return
             if mods_ai.monthly_limit(error):
                 self.allowance.pause(error.resumes_at)
                 words = self.allowance.paused_line()
@@ -1240,11 +1886,11 @@ class BuilderPanel(QWidget):
                 # the server answered with an error, or dropped the model's answer (empty or invalid): one clear
                 # line and Try again. Nothing in the chat is taken away.
                 self.show_failed(text)
-                self.render()
+                self.redraw()
                 QTimer.singleShot(0, self, self.to_bottom)
                 return
             self.add_bubble(words, mine=False, note=True)
-            self.render()
+            self.redraw()
             return
         self.messages += 1
         if self.conversation.turns == 1:
@@ -1252,13 +1898,24 @@ class BuilderPanel(QWidget):
         self.allowance.note("build", reply.left)
         answer = getattr(reply, "answer", None) or mods_api.read_answer({"warnings": list(reply.warnings)},
                                                                          reply.reply, reply.pack)
-        self.add_answer(answer, reply.questions, self.pick_names(reply.pack or self.pack))
+        before, change = self.state(), None
+        if reply.pack is not None:   # the pack never gets shorter by itself: pack_keeper has the rule
+            change = pack_keeper.merge(before, reply.pack, answer.load_order, text, unseen=self.aside,
+                                       whole=not getattr(reply, "partial", False), requires=self.requires)
+            if answer.load_order:
+                answer = replace(answer, load_order=change.state.order)
+        bubble = self.add_answer(answer, reply.questions, self.pick_names(change.state.pack if change else self.pack))
         self.researched |= set(reply.researched)
-        if reply.pack is not None:
-            self.show_pack(reply.pack, reply.not_researched, getattr(reply, "none_researched", False),
-                           answer.load_order)
+        if change is not None:
+            self.show_state(change.state, reply.not_researched, getattr(reply, "none_researched", False))
+            self.last_change = (before, change) if before.pack is not None else None
+            self.change_line.show_change(change if self.last_change else None)
         self.show_warnings(answer.warnings)
-        self.render()
+        own = getattr(reply, "suggestions", ())   # none from an older server: what the pack itself asks for
+        self.show_suggestions(own or mods_ai.pack_suggestions(self.pack, self.optional_on, self.requires, self.steam_tags))
+        set_shown(self.partial_line, bool(getattr(reply, "partial", False)))
+        self.redraw()
+        self.fade_in(bubble, self.suggestions)
         if self.research_on and reply.pack is not None and reply.not_researched:
             # the answer is on screen; the picks it lists as not researched are looked up now, by themselves
             self.queue_research(reply.not_researched)
@@ -1272,6 +1929,8 @@ class BuilderPanel(QWidget):
     def add_answer(self, answer, questions=(), names=None):
         """The Builder's answer as a message in parts: summary, points, load order, questions."""
         bubble = AnswerBubble(answer, questions, names, "Here is the pack.")
+        for motion in bubble.motions():
+            motion.progress.connect(self.scroll.settle)
         fill_pictures(self, self.pictures, [line.tile for line in bubble.order_lines])
         return self.place_bubble(bubble, mine=False)
 
@@ -1285,27 +1944,68 @@ class BuilderPanel(QWidget):
             line.addStretch(1)
             line.addWidget(bubble, 4)
         else:
-            line.addWidget(bubble, 4)
-            line.addStretch(1)
+            line.addWidget(bubble, 1)   # an answer's words get the chat's full width
         self.bubbles.addLayout(line)
         self.scroll.updateGeometry()   # as tall as its messages, up to its cap
         QTimer.singleShot(0, self, self.to_bottom)
         return bubble
 
     def to_bottom(self):
-        bar = self.scroll.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        self.scroll.to_end()
 
     def say_problem(self, words):
         self.problem.setText(words)
         set_shown(self.problem, bool(words))
 
     # The pack ----------------------------------------------------------------------------------------------------
+    def show_state(self, state, not_researched=(), none_researched=False):
+        self.optional_on, self.held_off = set(state.on), state.held_off
+        self.show_pack(state.pack, not_researched, none_researched, state.server_order)
+        self.order, self.server_order, self.order_moved = state.order, state.server_order, state.moved
+
+    def show_by_hand(self, state):
+        """The pack after Undo or Remove: what the last answer said about sources stays, and a mod that isn't in it any
+        more isn't looked up."""
+        noted = not self.pack_note.isHidden()
+        self.show_state(state)
+        set_shown(self.pack_note, noted)
+        self.research_queue = [mod_id for mod_id in self.research_queue if mod_id in state.picks]
+        self.research_ids = tuple(mod_id for mod_id in self.research_ids if mod_id in state.picks)
+        self.show_research_line()
+        self.change_line.show_change(self.last_change[1] if self.last_change else None)
+        self.redraw()
+
+    def undo_change(self):
+        """Undo: the pack, its order and what was on, exactly as before the last change."""
+        if self.busy or self.last_change is None:
+            return False
+        (before, _change), self.last_change = self.last_change, None
+        self.show_by_hand(before)
+        return True
+
+    def remove_mod(self, mod_id):
+        """Remove on a mod's row."""
+        before = self.state()
+        change = pack_keeper.without(before, mod_id)
+        if self.busy or not change.removed:
+            return False
+        self.last_change = (before, change)
+        self.show_by_hand(change.state)
+        return True
+
     def show_pack(self, pack, not_researched=(), none_researched=False, load_order=()):
-        old_on = self.optional_on
+        old_on, old = self.optional_on, self.pack
         self.pack = pack
+        if self.tabbed and self.side == "chat" and (
+                old is None or [(p.id, p.title) for p in old.core + old.optional] != [
+                    (p.id, p.title) for p in pack.core + pack.optional] or old.name != pack.name):
+            self.pack_unseen = True
         self.optional_on = {pick.id for pick in pack.optional if pick.id in old_on}
         ids = {pick.id for pick in pack.core + pack.optional}
+        # The same pack again, or with mods added: the open rows stay open. Any other pack starts closed.
+        same = old is not None and {pick.id for pick in old.core + old.optional} <= ids
+        opened = {row.pick.id: row for row in self.row_widgets if isinstance(row, PickRow) and row.expanded} \
+            if same else {}
         if load_order or not (self.order_moved and set(self.order) == ids):
             # the Builder sets the order; with none from the server and the same mods, a dragged order stays
             self.server_order = tuple(load_order)
@@ -1330,9 +2030,15 @@ class BuilderPanel(QWidget):
                 checked = pick.id in self.researched or (pick.sources and pick.id not in unclear)
                 row = PickRow(pick, optional, pick.id in self.optional_on, self.switch_optional, checked,
                               self.look_up, self.open_details if callable(self.details_fn) else None,
-                              self.retry_research)
+                              self.retry_research, self.pack_warnings, pick.id in self.gone)
+                row.offer_remove(self.remove_mod)
                 if pick.id in self.research_results:
                     row.show_research(self.research_results[pick.id])
+                if pick.id in opened:
+                    if row.reason is not None:   # it has no width yet: cut as it was, until it has one
+                        row.reason.cut = opened[pick.id].reason_cut
+                        row.show_reason()
+                    row.set_expanded(True, animate=False)
                 self.row_widgets.append(row)
                 self.show_row_state(pick.id)
         for widget in self.row_widgets:
@@ -1356,12 +2062,24 @@ class BuilderPanel(QWidget):
         self.warning_cards = [WarningCard(item, names) for item in found]
         for card_ in self.warning_cards:
             self.warnings.addWidget(card_)
+        self.pack_warnings = tuple(found)
+        for row in self.row_widgets:
+            if isinstance(row, PickRow):
+                row.set_facts(warnings=found)
+
+    def note_steam(self, asked, missing):
+        """Steam answered about the picks ``asked`` and doesn't have ``missing`` as ARK mods: said on their rows."""
+        self.gone = (self.gone - set(asked)) | set(missing)
+        for row in self.row_widgets:
+            if isinstance(row, PickRow):
+                row.set_facts(gone=row.pick.id in self.gone)
 
     def switch_optional(self, mod_id, on):
         (self.optional_on.add if on else self.optional_on.discard)(mod_id)
+        self.held_off = self.held_off - {mod_id} if on else self.held_off | {mod_id}
         if on and mod_id not in self.server_order:
             self.ask_requires()
-        self.render()
+        self.redraw()
 
     def ask_requires(self):
         """What the picks need (mods/lookup: free, no AI), asked once a pack, on the first optional mod switched
@@ -1373,12 +2091,17 @@ class BuilderPanel(QWidget):
         ids = [pick.id for pick in pack.core + pack.optional]
 
         def done(steam):
-            if steam is None or not steam.requires or pack is not self.pack:
+            if steam is None or pack is not self.pack:
+                return
+            if steam.checked:
+                self.note_steam(ids, steam.missing(ids))
+                self.steam_tags = dict(steam.tags)
+            if not steam.requires:
                 return
             self.requires = dict(steam.requires)
             if not self.order_moved:
                 self.order = mods_ai.load_order(pack, self.server_order, self.requires)
-                self.render()
+                self.redraw()
 
         read_later(self, "pack needs", lambda: mods_ai.check_on_steam(api, ids), done)
         return True
@@ -1392,8 +2115,25 @@ class BuilderPanel(QWidget):
             return False
         self.order, self.order_moved = order, True
         self.forget_saved()
-        self.render()
+        self.redraw()
         return True
+
+    def to_save(self, state=None, steam=None):
+        """What a save or a new world gets: the mods that are on, and the player's own that are off."""
+        return pack_keeper.to_save(state or self.state(), {entry.id for entry in self.start_pack}, steam)
+
+    def goes(self, entries, kept):
+        """(why, names) of what a save would lose: of the list the player started from, and of the pack."""
+        there = {entry.id for entry in entries}
+        out = [entry for entry in pack_keeper.lost(self.start_pack, kept) if entry.id not in there]
+        return (("Not in the pack any more", [pack_keeper.name_of(entry) for entry in out]),
+                ("Steam doesn’t have", [pack_keeper.name_of(entry) for entry in pack_keeper.lost(entries, kept)]))
+
+    def may_go(self, what, confirm, parts):
+        """Ask before mods go: True to go on, at once when none do."""
+        count = sum(len(names) for _why, names in parts)
+        note = f"Your list {self.start_name} stays as it is." if self.start_pack and self.start_name else ""
+        return not count or ask_removal(self.window(), f"{what} {without_words(count)}?", confirm, parts, note)
 
     def entries(self):
         return mods_ai.in_order(mods_ai.pack_entries(self.pack, self.optional_on), self.order)
@@ -1417,9 +2157,9 @@ class BuilderPanel(QWidget):
                                 self.allowance.line("research", self.clock()))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
-        if pick.id in self.research_queue:
-            self.research_queue.remove(pick.id)
-        self.run_research(pick.id, queued=False)
+        if pick.id in self.research_results or pick.id in self.research_running:
+            return False   # the queue came to it while the dialog was open
+        self.start_or_wait(pick.id, queued=False)
         return True
 
     # Looking the picks up by themselves (research26) -------------------------------------------------------------
@@ -1438,20 +2178,59 @@ class BuilderPanel(QWidget):
         self.research_ids = tuple(todo)
         self.research_queue = [mod_id for mod_id in todo if mod_id not in self.research_running]
         self.research_failed, self.research_stopped = set(), False
+        self.research_account = self.account_now()
+        self.stop_waiting()   # what a lookup of the player's own left waiting: this queue has its own wait
+        self.lookups.refusals = 0
         self.pack_note.hide()   # the line above the picks says how far the lookups are
         self.pump_research()
         return True
 
     def pump_research(self):
         """Start the next lookups of the queue, while there is room and today has lookups left."""
+        if self.closed:
+            return
         while self.research_queue and not self.research_stopped \
-                and len(self.research_running) < RESEARCH_AT_ONCE:
+                and self.lookups.room(len(self.research_running), RESEARCH_AT_ONCE):
+            if self.account_now() != self.research_account:
+                self.cancel_research(everything=True)
+                return
             if self.allowance.spent("research"):
                 self.research_stopped = True   # none left today, or AI is paused: the rest stays not researched
                 break
-            mod_id = self.research_queue.pop(0)
+            mod_id = self.lookups.next_of(self.research_queue, self.research_ids, self.row_of)
+            if mod_id is None:
+                break   # asked for before a cancel and not answered yet: that answer comes here again
+            self.research_queue.remove(mod_id)
             if mod_id not in self.research_results and mod_id not in self.research_running:
                 self.run_research(mod_id, queued=True)
+        if self.research_stopped:
+            self.stop_waiting()
+        self.show_research_line()
+
+    def stop_waiting(self):
+        for mod_id in self.lookups.clear():
+            self.show_row_state(mod_id)
+
+    def start_or_wait(self, mod_id, queued):
+        """The player pressed Look up or Try again: at once when there is room, else next in the queue."""
+        self.lookups.refusals, self.research_stopped = 0, False
+        if mod_id in self.research_queue:
+            self.research_queue.remove(mod_id)
+        if self.lookups.room(len(self.research_running), CALLS_MOST) and mod_id not in self.lookups.under_way:
+            self.run_research(mod_id, queued)
+            return
+        self.lookups.asked.add(mod_id)
+        self.lookups.put_off.add(mod_id)
+        self.back_in_queue(mod_id)
+
+    def back_in_queue(self, mod_id):
+        if not self.research_queue:
+            self.research_account = self.account_now()
+        if mod_id not in self.research_ids:
+            self.research_ids += (mod_id,)
+        self.research_queue.append(mod_id)
+        self.research_failed.discard(mod_id)
+        self.show_row_state(mod_id)
         self.show_research_line()
 
     def retry_research(self, pick):
@@ -1464,7 +2243,7 @@ class BuilderPanel(QWidget):
             self.show_row_state(pick.id)
             self.show_research_line()
             return False
-        self.run_research(pick.id, queued=pick.id in self.research_ids)
+        self.start_or_wait(pick.id, queued=pick.id in self.research_ids)
         self.show_research_line()
         return True
 
@@ -1473,6 +2252,8 @@ class BuilderPanel(QWidget):
         cancelled meanwhile; the player's own Look up lands as long as the conversation is the same."""
         api, map_id = self.api, self.brief_doc.get("mapId")
         generation, conversation = self.research_gen, self.conversation
+        account = self.account_now()
+        self.lookups.started(mod_id)
         self.research_running[mod_id] = bool(queued)
         self.research_failed.discard(mod_id)
         self.wait(f"research {mod_id}")
@@ -1489,6 +2270,7 @@ class BuilderPanel(QWidget):
 
         def done(answer):
             research, error = answer
+            self.lookups.under_way.discard(mod_id)
             left = error.left if error is not None else research.left
             if left is not None:
                 self.allowance.note("research", left)   # today's lookups are the account's, whatever is shown
@@ -1500,10 +2282,22 @@ class BuilderPanel(QWidget):
                 self.allowance.refused("research", error, self.clock())
             if self.closed or conversation is not self.conversation or (queued and generation != self.research_gen):
                 if not self.closed:   # late: its conversation or its queue is gone, so nothing of it is shown
-                    self.render()
+                    self.pump_research()   # it only made room
+                    self.redraw()
                 return
             self.research_running.pop(mod_id, None)
             self.waited(f"research {mod_id}")
+            if too_fast(error):
+                if account == self.account_now() and self.lookups.refused(mod_id, error):
+                    self.back_in_queue(mod_id)
+                else:   # too often in a row, or signed out: it stops, each row's own Look up sources is back
+                    self.research_queue = []
+                    self.stop_waiting()
+                    self.show_row_state(mod_id)
+                self.pump_research()
+                self.redraw()
+                return
+            self.lookups.refusals = 0
             if error is not None:
                 log.info("mods/research failed: %s", error.code)
                 if queued and (paused or limit):
@@ -1523,7 +2317,7 @@ class BuilderPanel(QWidget):
                     row.show_research(research)
             self.show_row_state(mod_id)
             self.pump_research()
-            self.render()
+            self.redraw()
 
         read_later(self, f"research {mod_id}", work, done)
 
@@ -1537,13 +2331,15 @@ class BuilderPanel(QWidget):
             self.waited(f"research {mod_id}")
         failed, self.research_failed = self.research_failed, set()
         self.research_ids, self.research_queue, self.research_stopped = (), [], False
-        for mod_id in gone + sorted(failed):
+        waited = self.lookups.clear()
+        for mod_id in gone + sorted(failed | waited):
             self.show_row_state(mod_id)
         self.show_research_line()
 
     def close_research(self):
         """The Builder's screen closes: nothing more is looked up, and nothing that answers late is shown."""
         self.closed = True
+        self.resend.clear()
         self.cancel_research(everything=True)
         self.slow_timer.stop()
 
@@ -1561,6 +2357,8 @@ class BuilderPanel(QWidget):
             row.set_status(STILL_WORKING if self.slow(f"research {mod_id}") else LOOKING_UP)
         elif mod_id in self.research_failed:
             row.set_status(LOOKUP_FAILED, failed=True)
+        elif mod_id in self.lookups.put_off:
+            row.set_status(WAITS_ITS_TURN)
         else:
             row.set_status("")
 
@@ -1574,11 +2372,14 @@ class BuilderPanel(QWidget):
             if self.allowance.paused:
                 return f"{len(missing)} not researched. {self.allowance.paused_line()}"
             return f"{NO_LOOKUPS} · {len(missing)} not researched"
+        if self.lookups.hold.active:   # sharever.app asked to wait a little
+            return f"Researched {len(ids) - len(missing)} of {len(ids)}. The rest follows by itself."
         if self.research_queue or any(mod_id in self.research_running for mod_id in ids):
             return f"Researching {len(ids) - len(self.research_queue)} of {len(ids)}…"
         found = sum(1 for mod_id in ids if mod_id in self.research_results
                     and self.research_results[mod_id].claims and not self.research_results[mod_id].no_sources)
-        return f"Sources found for {found} of {plural(len(ids), 'mod')}"
+        left = len([mod_id for mod_id in missing if mod_id not in self.research_failed])
+        return f"Sources found for {found} of {plural(len(ids), 'mod')}" + (f" · {left} not researched" if left else "")
 
     def show_research_line(self):
         words = self.research_words()
@@ -1612,36 +2413,57 @@ class BuilderPanel(QWidget):
     # Leaving the draft ---------------------------------------------------------------------------------------------
     def save(self, then=None):
         """Save as list (its own dialog). ``then`` (the saved list) runs once it is saved: Use in a world."""
-        entries = self.entries()
+        entries = self.to_save() if self.entries() else ()
         if not entries or self.api is None or self.busy:
+            return False
+        if len(entries) > MAX_MODS:
+            self.toast("The pack wasn’t saved", TOO_MANY.format(most=MAX_MODS, over=len(entries) - MAX_MODS))
             return False
         dialog = SaveDialog(self.window(), self.pack.name or "New pack", len(entries))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
         name = dialog.name.text().strip()[:80]
-        api, pack, optional_on = self.api, self.pack, set(self.optional_on)
-        order = tuple(self.order)
+        api, state = self.api, self.state()
         self.busy = True
-        self.render()
+        self.redraw()
 
         def work():
             # The AI's picks go in only once Steam (mods/lookup, free) confirms each as an ARK mod, under its title
             steam = mods_ai.check_on_steam(api, [entry.id for entry in entries])
             if not steam.checked:
                 return None, None, ()
-            confirmed = mods_ai.in_order(mods_ai.pack_entries(pack, optional_on, steam), order)
-            left_out = tuple(entry for entry in entries if not steam.confirmed(entry.id))
+            confirmed = self.to_save(state, steam)
+            left_out = pack_keeper.lost(entries, confirmed)
+            missing.extend(steam.missing(entry.id for entry in entries))
             if not confirmed:
                 return None, None, left_out
             confirmed, needed = with_needs(api, confirmed, steam, [entry.id for entry in entries])
+            if any(names for _why, names in self.goes(entries, confirmed)):
+                return confirmed, ASK, left_out, needed
+            return send(confirmed, left_out, needed)
+
+        missing = []
+
+        def send(mods, left_out, needed):
             try:
-                return api.save(name=name, mods=confirmed), None, left_out, needed
+                return api.save(name=name, mods=mods), None, left_out, needed
             except ModsError as error:
                 return None, error, left_out
 
         def done(answer):
+            if answer[1] is ASK:   # some mods would go: which ones, by name, and nothing is saved before his yes
+                mods, _ask, left_out, needed = answer
+                if self.may_go("Save", "Save", self.goes(entries, mods)):
+                    read_later(self, "save pack", lambda: send(mods, left_out, needed), done)
+                    return
+                self.busy = False
+                self.note_steam([entry.id for entry in entries], missing)
+                self.redraw()
+                return
             self.busy = False
             saved, error, left_out = answer[:3]
+            if missing or saved is not None or error is not None:   # Steam answered
+                self.note_steam([entry.id for entry in entries], missing)
             needed = answer[3] if len(answer) > 3 else 0
             if saved is None and error is None:
                 self.toast("The pack wasn’t saved", NOT_CHECKED if not left_out else NONE_ON_STEAM)
@@ -1665,7 +2487,7 @@ class BuilderPanel(QWidget):
                     self.saved_fn(saved)
                 if callable(then):
                     then(saved)
-            self.render()
+            self.redraw()
 
         read_later(self, "save pack", work, done)
         return True
@@ -1683,31 +2505,35 @@ class BuilderPanel(QWidget):
     def create_world(self):
         """Create a world with this: New world, with the Steam-confirmed picks handed to it as an import (its own
         review page decides). Nothing else of the draft goes along."""
-        entries = self.entries()
+        entries = self.to_save() if self.entries() else ()
         if not entries or self.api is None or self.busy or not callable(self.create_fn):
             return False
-        api, pack, optional_on = self.api, self.pack, set(self.optional_on)
-        order = tuple(self.order)
+        if len(entries) > MAX_MODS:
+            self.toast("No world was started", TOO_MANY.format(most=MAX_MODS, over=len(entries) - MAX_MODS))
+            return False
+        api, state = self.api, self.state()
         name = self.pack.name or "New pack"
         self.busy = True
-        self.render()
+        self.redraw()
 
         def work():
             steam = mods_ai.check_on_steam(api, [entry.id for entry in entries])
             if not steam.checked:
-                return None, ()
-            return mods_ai.in_order(mods_ai.pack_entries(pack, optional_on, steam), order), tuple(
-                entry for entry in entries if not steam.confirmed(entry.id))
+                return None, (), ()
+            confirmed = self.to_save(state, steam)
+            return confirmed, pack_keeper.lost(entries, confirmed), steam.missing(entry.id for entry in entries)
 
         def done(answer):
             self.busy = False
-            confirmed, left_out = answer
-            self.render()
+            confirmed, left_out, missing = answer
+            if confirmed is not None:
+                self.note_steam([entry.id for entry in entries], missing)
+            self.redraw()
             if confirmed is None:
                 self.toast("No world was started", CREATE_NOT_CHECKED)
             elif not confirmed:
                 self.toast("No world was started", NONE_ON_STEAM.replace("nothing was saved", "no world was started"))
-            else:
+            elif self.may_go("Create a world", "Create", self.goes(entries, confirmed)):
                 if left_out:
                     who = mods_ai.joined(f"Workshop mod {entry.id}" for entry in left_out)
                     self.toast("Some picks were left out", f"Steam doesn’t know {who} as an ARK mod.")
@@ -1726,16 +2552,31 @@ class BuilderPanel(QWidget):
             self.check_fn(DraftSubject(self.pack.name or "The pack", entries, self.brief_doc.get("mapId")))
 
     def start_over(self):
-        if self.busy:
+        if self.busy and "build" not in self.waits:   # a save, or a list being read
             return
+        if self.busy:   # the answer on its way belongs to the old conversation: it is dropped when it comes
+            self.busy = False
+            self.waited("build")
+        self.resend.clear()
+        self.sent_bubble = None
         self.cancel_research(everything=True)
         self.conversation = Conversation()
         self.pack, self.optional_on, self.messages = None, set(), 0
-        self.research_results, self.researched, self.start_pack = {}, set(), ()
+        self.research_results, self.researched = {}, set()
+        self.start_with(())
+        self.aside, self.held_off, self.last_change = frozenset(), frozenset(), None
+        self.change_line.show_change(None)
         self.order, self.server_order, self.order_moved = (), (), False
         self.requires, self.requires_asked, self.sections = {}, False, {}
+        self.gone = set()
+        self.pack_unseen, self.page_places = False, {}
+        self.show_side("chat")
         self.order_box.set(())
         self.show_failed("")
+        self.partial_line.hide()
+        self.arrived()
+        self.said, self.asking, self.steam_tags = set(), None, {}
+        self.show_suggestions(SUGGESTIONS)
         self.pack_note.hide()
         while self.bubbles.count() > 1:
             item = self.bubbles.takeAt(1)
@@ -1756,7 +2597,7 @@ class BuilderPanel(QWidget):
         self.start_row.show()
         self.intro.show()
         self.forget_saved()
-        self.render()
+        self.redraw()
 
     # State -----------------------------------------------------------------------------------------------------
     def packs_words(self, now):
@@ -1766,7 +2607,7 @@ class BuilderPanel(QWidget):
             return ""
         return self.allowance.line("packs", now)
 
-    def render(self):
+    def redraw(self):
         now = self.clock()
         line = self.allowance.line("build", now)
         paused = self.allowance.paused
@@ -1780,9 +2621,7 @@ class BuilderPanel(QWidget):
         set_shown(self.count, talking)
         each = "Each message " + line[0].lower() + line[1:] if line.startswith("Uses") else line
         packs = "" if self.api is None else self.packs_words(now)
-        self.start_packs.setText(packs + " ·" if packs else "")
-        set_shown(self.start_packs, bool(packs))
-        self.start_cost.setText(NOT_LIVE if self.api is None else each)
+        self.start_cost.setText(NOT_LIVE if self.api is None else f"{packs} · {each}" if packs else each)
         self.start_button.setEnabled(ready and not self.allowance.spent("packs"))
         self.send_button.setEnabled(ready and not full and bool(self.input.text().strip()))
         self.input.setEnabled(self.api is not None and not full)
@@ -1793,9 +2632,10 @@ class BuilderPanel(QWidget):
         set_shown(self.thinking, self.busy and self.work.isVisibleTo(self))
         has_pack = self.pack is not None
         set_shown(self.empty_pack, not has_pack)
-        set_shown(self.suggestions, has_pack and not full)
+        self.show_writing()
         entries = self.entries() if has_pack else ()
         self.pack_line.setText(mods_ai.pack_line(self.pack, self.optional_on) if has_pack else "")
+        self.show_tab_words()
         set_shown(self.draft, has_pack)
         idle = bool(entries) and not self.busy and self.api is not None
         self.save_button.setEnabled(idle)
@@ -1807,6 +2647,10 @@ class BuilderPanel(QWidget):
         optional = self.sections.get("Optional")
         if optional is not None and has_pack:
             optional.set(len(self.pack.optional), f"{len(self.optional_on)} of {len(self.pack.optional)} on")
+        self.change_line.undo_button.setEnabled(not self.busy)
+        for row in self.row_widgets:
+            if isinstance(row, PickRow):
+                row.remove.setEnabled(not self.busy)
         self.order_box.set(entries)
         set_shown(self.order_box, bool(entries))
         self.check_button.setEnabled(bool(entries) and callable(self.check_fn))
@@ -1840,18 +2684,16 @@ class AiScreens:
     def __init__(self, view, actions):
         self.view = view
         self.screen = None
-        self.build_button = tool("Build a pack · Beta", self.open_builder, "secondary", "Sparkle")
+        self.build_button = tool("Build a pack", self.open_builder, "secondary", "Sparkle")
         actions.insertWidget(0, self.build_button)
-        listed = view.actions_for
+        listed = view.more_for
 
-        def actions_for(scope, item):
+        def more_for(scope, item):
             found = tuple(listed(scope, item))
             if item.kind in ("mods", "world") and item.mod_count and not item.gone:   # a gone list can't be read
-                check = ("Check", lambda checked=False, i=item: self.open_doctor(i), "secondary", "Sparkle")
-                at = next((n for n, entry in enumerate(found) if entry and entry[0] == "More"), len(found))
-                found = found[:at] + (check,) + found[at:]   # after the card's own actions, before More
+                found = found[:1] + (("Check", lambda i=item: self.open_doctor(i)),) + found[1:]
             return found
-        view.actions_for = actions_for
+        view.more_for = more_for
         before = getattr(view, "back_one", None)
         view.back_one = lambda: self.close() or bool(callable(before) and before())
         view.model.changed.connect(self.sync)
@@ -1863,7 +2705,8 @@ class AiScreens:
         return model.api if model.live else None
 
     def sync(self):
-        self.build_button.setEnabled(self.api is not None)
+        if shiboken6.isValid(self.build_button):   # the page may be closed while its model still hears of a change
+            self.build_button.setEnabled(self.api is not None)
 
     def toast(self, title, body=""):
         self.view.toast(title, body)
@@ -1897,7 +2740,8 @@ class AiScreens:
                              use=use if callable(use) else None,
                              create=self.create_world if self.new_world_view() is not None else None,
                              pictures=getattr(self.view, "pictures", None),
-                             details=getattr(self.view, "open_mod", None))
+                             details=getattr(self.view, "open_mod", None),
+                             account=getattr(getattr(getattr(self.view, "ctx", None), "social", None), "account", None))
         return self.show(panel, "Mods")
 
     def new_world_view(self):
@@ -1921,7 +2765,7 @@ class AiScreens:
             view.start()
         self.view.ctx.open_view(view_index())
         view.review(Profile(kind="mods", name=name[:80], source=name[:80],
-                            mods=tuple((entry.id, entry.label, True) for entry in entries)))
+                            mods=tuple((entry.id, entry.label, entry.enabled) for entry in entries)))
         return True
 
     def open_draft_doctor(self, subject):
@@ -1958,7 +2802,8 @@ class AiScreens:
                 self.toast("Couldn’t open the list", error_words(error))
                 return
             from .mods_doctor import DoctorPanel, ListSubject
-            self.show(DoctorPanel(ListSubject(api, found), api, self.toast), "Mods")
+            self.show(DoctorPanel(ListSubject(api, found, saved=lambda _full, _sent: self.view.lists_changed(("mine",))),
+                                  api, self.toast), "Mods")
 
         read_later(self.view, f"doctor list {item.id}", work, done)
         return True
@@ -1966,7 +2811,7 @@ class AiScreens:
     def show(self, panel, back_words, keep=None):
         from ..pages import page
         outer = self.view.layout()
-        home = outer.itemAt(0).widget()
+        home = widget_at(outer, 0)
         screen, layout = page(roomy=True)
         back = tool(back_words, self.close, "link", "Back")
         back.setAccessibleName(f"Back to {back_words}")
@@ -2016,8 +2861,8 @@ class AiScreens:
             under.setFocus(Qt.FocusReason.OtherFocusReason)
         else:
             self.screen = None
-            self.view.layout().itemAt(0).widget().show()
-            self.view.render()
+            widget_at(self.view.layout(), 0).show()
+            self.view.redraw()
         self.to_top()
         return True
 
@@ -2026,4 +2871,4 @@ class AiScreens:
         while parent is not None and not isinstance(parent, QScrollArea):
             parent = parent.parentWidget()
         if parent is not None:
-            parent.verticalScrollBar().setValue(0)
+            SmoothScroll.to_top(parent)

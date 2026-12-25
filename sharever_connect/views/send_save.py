@@ -8,14 +8,15 @@ Try again are in Save copies.
 """
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QCheckBox
 
 from ..components import Dialog, label
+from ..plain_buttons import QCheckBox
 from ..words import pc_words
+from .world_dialog import about_world
 
 LOOKING = "Looking for your crew’s PCs…"
-NOBODY_ONLINE = ("None of your crew’s PCs are connected right now. Send it to all of them anyway: each one gets it "
-                 "once it connects while this PC is online, or when someone presses Start there.")
+NOBODY_ONLINE = ("No crew PC is connected right now. Send it anyway: each one gets it once it’s online together "
+                 "with this PC.")
 
 
 def choices(members):
@@ -26,9 +27,9 @@ def choices(members):
 
 class SendSaveDialog(Dialog):
     def __init__(self, parent, ctx, world_id, name):
-        super().__init__(parent, f"Send save · {name}", "The newest save of this world on this PC goes to the PCs "
-                         "you choose. Each one checks it before keeping it, and never replaces a newer save.",
-                         confirm="Send", cancel="Cancel")
+        super().__init__(parent, f"Send save · {name}", confirm="Send", cancel="Cancel",
+                         why="The newest save goes to the PCs you choose. It never replaces a newer one.")
+        about_world(self, ctx=ctx, world_id=world_id)
         self.ctx, self.world_id, self.name = ctx, str(world_id).lower(), name
         self.status = label(LOOKING, "body", wrap=True)
         self.body.addWidget(self.status)
@@ -75,8 +76,8 @@ class SendSaveDialog(Dialog):
             if not self.alive:
                 return
             if error is not None or members is None:
-                self.status.setText("Couldn’t connect to Sharever Network in time. You can still send it to every "
-                                    "crew PC that may host it: each one gets it once it connects.")
+                self.status.setText("Sharever Network didn’t connect in time. You can still send it: each PC gets "
+                                    "it once it connects.")
                 self.confirm_button.setEnabled(True)
                 return
             found = choices(members)

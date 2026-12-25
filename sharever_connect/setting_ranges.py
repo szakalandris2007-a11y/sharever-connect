@@ -84,6 +84,8 @@ VALUE_HINTS = {
     "ChatLogFileSplitIntervalSeconds": ((lambda value: value < 45, "The game raises this to 45"),),
     "ChatLogFlushIntervalSeconds": ((lambda value: value < 15, "The game raises this to 15"),),
 }
+FIXED_STARTS = tuple(f"PlayerBaseStatMultipliers[{index}]" for index in (6, 8, 9, 10, 11))
+VALUE_HINTS.update({key: ((lambda value: value != 0, "The game doesn’t change this one"),) for key in FIXED_STARTS})
 PER_STAT_KEYS = ("PlayerBaseStatMultipliers[", "PerLevelStatsMultiplier_")
 # Settings with no value of their own in the game: what an empty field means, under the name.
 EMPTY_NOTES = {
@@ -119,11 +121,8 @@ def placeholder(setting):
 
 
 def default_number(setting):
-    """The game's documented default as a number (1 for a per-stat multiplier the catalog leaves blank), or
-    None."""
+    """The game's documented default as a number, or None."""
     value = number(setting.default)
-    if value is None and setting.default is None and is_multiplier(setting):
-        return 1.0
     return None if value is None or value != value or abs(value) > 1e12 else value
 
 
@@ -200,8 +199,6 @@ def spec_for(setting, *values):
     if setting.type not in ("float", "integer"):
         return None
     mark = number(setting.default)
-    if mark is None and is_multiplier(setting):
-        mark = 1.0   # a per-stat multiplier the catalog leaves blank: the game's normal is 1
     shown = [v for v in (number(v) for v in values) if v is not None]
     if is_multiplier(setting):
         low, high = LOG_LOW, LOG_HIGH
@@ -244,7 +241,7 @@ def help_without_default(text):
 def shown_default(setting):
     """"1×", "5000", "Off": the game's default as the row shows it, or ""."""
     if setting.default is None:
-        return "1×" if is_multiplier(setting) else ""
+        return ""
     if setting.type == "boolean":
         return "On" if str(setting.default).strip().lower() == "true" else "Off"
     value = number(setting.default)

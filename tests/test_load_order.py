@@ -57,13 +57,10 @@ class Shown(Boards):
         self.addCleanup(patcher.stop)
 
     def rows(self, screen):
-        """The mod ids of the rows from the top, as the card holds them."""
-        box = screen.list_box
-        return [box.itemAt(index).widget().entry.id for index in range(box.count())
-                if box.itemAt(index).widget() is not None and not box.itemAt(index).widget().isHidden()]
-
+        """The mod ids of the cards from the first, as the board holds them."""
+        return [card.mod_id for card in screen.board.order]
     def places(self, screen):
-        return {row.entry.id: row.place.text() for row in screen.rows.values()}
+        return {row.mod_id: str(row.picture.number) for row in screen.rows.values()}
 
     def save(self, screen):
         self.sent.clear()
@@ -110,7 +107,7 @@ class Shown(Boards):
 
     def test_primal_fear_moved_to_the_top_is_first_everywhere(self):
         made, screen = self.open_mine(mods=START)
-        self.assertEqual(screen.order.text(), "Top loads first. Drag a row to change the order.")
+        self.assertFalse(screen.order.isHidden())
         self.assertTrue(screen.move_to(PRIMAL.id, 0))   # a drag's drop at the very top
         self.follow_through(screen, [PRIMAL.id, S_PLUS.id, ETERNAL.id, SPYGLASS.id])
 
@@ -244,9 +241,9 @@ class Helpers(unittest.TestCase):
         after = mods_page.needs_first((S_PLUS, extinction, SPYGLASS), (PRIMAL,), {extinction.id: (PRIMAL.id,)})
         self.assertEqual(ids(after), [S_PLUS.id, PRIMAL.id, extinction.id, SPYGLASS.id])
 
-    def test_the_doctors_order_fix_moves_only_the_named_mods(self):
+    def test_the_doctors_order_fix_is_the_order_it_was_sent(self):
         mods = (S_PLUS, ETERNAL, PRIMAL, SPYGLASS)
-        fix = mods_api.Fix("reorder", (PRIMAL.id, ETERNAL.id))
+        fix = mods_api.Fix("reorder", (PRIMAL.id, ETERNAL.id), (), (S_PLUS.id, PRIMAL.id, ETERNAL.id, SPYGLASS.id))
         after = mods_ai.apply_fix(mods, fix)
         self.assertEqual(ids(after), [S_PLUS.id, PRIMAL.id, ETERNAL.id, SPYGLASS.id])
 

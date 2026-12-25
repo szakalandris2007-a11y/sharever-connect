@@ -284,7 +284,7 @@ class TwoPcHandoverTest(unittest.TestCase):
         self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
         error, code = self.answers[-1][1:]
         self.assertEqual(code, "interrupted")
-        self.assertRegex(error, r"^The copy from Laptop stopped at (49|50)%\. Press Start again")
+        self.assertRegex(error, r"^The copy from Laptop stopped at (49|50)%\. Try again")
         self.assertEqual(self.site.claims, [])
         self.pc_crew.start_here(WORLD_ID, lambda *answer: self.answers.append(answer), need_copy=False, latest=latest)
         self.assertEqual(self.answers[-1], (3, None, None))   # Try again: it arrives and the world starts here
@@ -376,7 +376,7 @@ class TwoPcHandoverTest(unittest.TestCase):
 
     def test_save_line_when_nothing_was_saved_anywhere(self):
         self.pc_crew.remember(WORLD_ID, None, "Laptop", saved=False)
-        self.assertEqual(self.pc_crew.status(WORLD_ID), "Not saved yet anywhere")
+        self.assertEqual(self.pc_crew.status(WORLD_ID), "No save yet")
 
     def test_save_line_when_the_host_saved_but_sent_no_crew_copy_yet(self):
         # A host on 0.4.4: it saved, but its last save never reached the crew, so no copy is listed.

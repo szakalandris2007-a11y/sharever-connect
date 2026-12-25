@@ -1,6 +1,6 @@
 """Connect is used with the mouse (the owner, build11): no keyboard navigation. Only text fields take the focus, so
 Tab moves between a form's fields and nothing else; no button, link, card or menu row ever shows a keyboard
-highlight. Typing, Enter (a dialog's default button), Esc and Ctrl+K still work."""
+highlight. Typing, Enter (a dialog's default button), Esc, Ctrl+K and the few shortcuts (shortcuts.py) work."""
 
 import unittest
 

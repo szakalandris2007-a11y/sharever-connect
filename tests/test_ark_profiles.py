@@ -81,6 +81,25 @@ class ReadTests(unittest.TestCase):
         with self.assertRaises(ImportProblem):
             profiles.read("x", json.dumps(dict(v1, version=9)))
 
+    def test_untameable_creatures_from_before_0_5_5_become_lines(self):
+        """Up to 0.5.4 it was one value among the settings; a saved profile or shared file may still hold it."""
+        old = {"format": "sharever.world", "version": 3, "game": "ark_se", "kind": "world", "name": "Old",
+               "settings": {"XPMultiplier": 2,
+                            "PreventDinoTameClassNames": '"Rex_Character_BP_C", Dodo_Character_BP_C'}}
+        profile = profiles.read("old.sharever.world", json.dumps(old))
+        self.assertEqual((dict(profile.settings), profile.left_out), ({"XPMultiplier": "2"}, ()))
+        lines = ("[/script/shootergame.shootergamemode]\nPreventDinoTameClassNames=\"Rex_Character_BP_C\"\n"
+                 "PreventDinoTameClassNames=\"Dodo_Character_BP_C\"\n")
+        self.assertEqual(profiles.overrides(profile), ("", lines))
+        again = profiles.read("x.sharever.world", json.dumps(profiles.export(profile)))
+        self.assertEqual(profiles.overrides(again), ("", lines))
+
+    def test_a_lists_line_pasted_without_its_header_goes_where_ark_reads_it(self):
+        for line in ('PreventDinoTameClassNames="Rex_Character_BP_C"',
+                     'NPCReplacements=(FromClassName="Rex_Character_BP_C",ToClassName="")'):
+            self.assertEqual(profiles.overrides(profiles.read("", line)),
+                             ("", f"[/script/shootergame.shootergamemode]\n{line}\n"))
+
     def check_sample_lines(self, first, second):
         self.assertEqual(first.mods, second.mods)
         self.assertEqual(dict(first.settings), dict(second.settings))
@@ -108,10 +127,15 @@ def replace_map(profile, map_id):
 
 
 class ModSectionTests(unittest.TestCase):
-    def test_the_descriptor_has_21_fields_in_5_sections(self):
-        infos = profiles.mod_infos()
-        self.assertEqual(len(infos), 5)
-        self.assertEqual(sum(len(info.fields) for info in infos.values()), 21)
+    def test_version_1_alone_still_has_its_21_fields_in_5_sections(self):
+        from sharever_connect import mod_descriptor
+        doc = json.loads((mod_descriptor.ASSETS / "ark-mod-settings-v1.json").read_text(encoding="utf-8"))
+        read = [mod_descriptor.read_mod(mod_id, mod, 1) for mod_id, mod in doc["mods"].items()]
+        self.assertEqual([wrong for _info, wrong in read], [[]] * 5)
+        self.assertEqual(len({info.section for info, _wrong in read}), 5)
+        self.assertEqual(sum(len(info.fields) for info, _wrong in read), 21)
+        for info, _wrong in read:
+            self.assertIn(info.section.casefold(), profiles.mod_infos(), "found by its section as before")
 
     def test_inverted_switches_show_what_the_fixture_expects(self):
         info = profiles.mod_infos()["primalfearextinctionexpansion"]

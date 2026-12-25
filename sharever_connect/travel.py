@@ -15,7 +15,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from .ini_safety import SECRET_KEY
+from .ini_safety import SERVER_REFUSED, is_secret
 
 log = logging.getLogger("sharever_connect.travel")
 
@@ -90,6 +90,12 @@ def arrived(install, package, *, local_build=None):
         log.warning("What travelled with a save couldn’t be kept")
 
 
+def arrived_epoch(install, world_id):
+    """The host epoch of the save that arrived last for ``world_id`` (also when its files were here already), or 0."""
+    epoch = (_read(_state(install) / f"travelled-{str(world_id).lower()}.json") or {}).get("hostEpoch")
+    return epoch if type(epoch) is int else 0
+
+
 def update_wanted(install, *, current):
     """The server build a save needs when it is newer than ``current``, else None (and the request goes)."""
     path = _state(install) / UPDATE
@@ -156,8 +162,7 @@ def prove(world):
     except OSError:
         log.warning("The pre-start check couldn’t be written to the world’s history")
     if not ok:
-        raise PrepareError("The save in place isn’t the one Connect checked. Nothing was started: press Start "
-                           "again so Connect brings the latest save in once more.")
+        raise PrepareError("The save changed after Connect checked it, so nothing was started. Press Start again.")
     return True
 
 
@@ -165,14 +170,13 @@ def prove(world):
 # sharever.app holds a world's settings and raw INI overrides, and every host writes its INIs from them. What a
 # save carries besides is a cross-check, never a second source: the mod sections and per-class rows the host
 # last applied. The next host compares them with what it applied itself, and Diagnostics says whether they
-# matched. Lines the host had that sharever.app never sent (kept from an INI that was on that PC before) are
-# named too: they don't move with the world, and nobody should find that out by losing them.
+# matched. Lines the host had that sharever.app never sent are named too. They move with the save on their own
+# (world_config.own_settings), but a host with an older Connect doesn't take them in.
 ARK_SECTIONS = {"serversettings", "sessionsettings", "/script/shootergame.shootergameusersettings",
                 "/script/engine.gamesession", "scalabilitygroups", "messageoftheday",
                 "/script/shootergame.shootergamemode", "/script/engine.gamenetworkmanager", "startupactions",
                 "/game/primalearth/coreblueprints/testgamemode.testgamemode_c"}
-# One secret-key pattern for every way out (0.5.0): passwords, RCON, web addresses, tokens, API/licence keys...
-SECRET = SECRET_KEY
+# Passwords, RCON, web addresses, tokens and keys never travel: one check for every way out, ini_safety.is_secret.
 MAX_INI_LINES = 2000
 INI_CHECK = "handover-check-{}.json"
 
@@ -184,7 +188,7 @@ def carried_lines(text):
 
     out = []
     for line in Ini(text or "").lines:
-        if not line.key or SECRET.search(line.key):
+        if not line.key or is_secret(line.key, line.value):
             continue
         if line.section.casefold() not in ARK_SECTIONS or row_class(line.value) is not None:
             out.append(f"[{line.section}] {line.key.strip()}={line.value.strip()}"[:1000])
@@ -193,13 +197,26 @@ def carried_lines(text):
     return out
 
 
+def applied_record(install, world_id):
+    """What Connect last applied for ``world_id`` on this install: the world's own record, or the one all web
+    worlds shared up to 0.5.1 (studio/applied.json) when that was this world's. None when there is none."""
+    own = _read(_state(install) / f"applied-{str(world_id).lower()}.json")
+    if own is not None:
+        return own
+    record = _read(_state(install) / "applied.json")
+    try:
+        return record if str(record["plan"]["scope"][0]).lower() == str(world_id).lower() else None
+    except (KeyError, TypeError, IndexError):
+        return None
+
+
 def applied_texts(install, world_id):
     """([GameUserSettings text, Game text], server identities): the INIs Connect last applied for ``world_id``
-    on this install (studio/applied.json and its staged copy), whole, or (None, set()) when there is none."""
+    on this install (its applied_record and the staged copy), whole, or (None, set()) when there is none."""
     from .ark_studio_config import decode_ini
 
     state = _state(install)
-    record = _read(state / "applied.json")
+    record = applied_record(install, world_id)
     try:
         scope = record["plan"]["scope"] if record is not None else None
         if not scope or str(scope[0]).lower() != str(world_id).lower():
@@ -217,7 +234,7 @@ def applied_texts(install, world_id):
 
 def applied_lines(install, world_id):
     """({"gus": [...], "game": [...]}, server identities) from the INIs Connect last applied for ``world_id``
-    on this install (studio/applied.json and its staged copy), or (None, set()) when there is none."""
+    on this install (applied_texts), or (None, set()) when there is none."""
     texts, owned = applied_texts(install, world_id)
     if texts is None:
         return None, set()
@@ -225,7 +242,7 @@ def applied_lines(install, world_id):
 
 
 def local_only(install, world_id):
-    """Applied lines that sharever.app never sent: they stay on this PC when the world moves."""
+    """Applied lines that sharever.app never sent: only the world's save takes them to another PC."""
     lines, owned = applied_lines(install, world_id)
     if lines is None:
         return []
@@ -296,61 +313,62 @@ def ini_check_words(result):
         return None
     if result.get("matched"):
         return "Last handover: the world’s settings matched the last host’s", "success"
-    parts = []
-    if result.get("different"):
-        parts.append(f"{len(result['different'])} differ")
-    if result.get("missing"):
-        parts.append(f"{len(result['missing'])} missing")
-    names = ", ".join((result.get("different") or []) + (result.get("missing") or []))[:200]
-    return f"Last handover: some settings didn’t match the last host’s ({', '.join(parts)}): {names}", "warning"
+    lost = [*(result.get("different") or []), *(result.get("missing") or [])]
+    names = list(dict.fromkeys(line_name(*line[1:].partition("] ")[::2]) for line in lost))
+    return (f"After the last handover, some settings didn’t match the last host’s: {listed(names)}", "warning")
 
 
-def local_only_words(install):
-    """("16 lines in GameUserSettings.ini live only on this PC\n…", "warning") for the world last applied on
-    this install, or None (nothing local-only, or the owner chose to keep exactly these lines here)."""
-    report = local_lines(install)
-    if report is None or report.silenced:
-        return None
-    return local_lines_words(report), "warning"
-
-
-# Lines that live only on this PC (22 Dec, the owner: "what exactly, and how do I fix it?") ----------------------
-# The row says how many lines, in which file, what kind of settings they are and what a friend's host would do
-# without them. The owner can keep them with the world (they join the world's iniOverrides/gameIniOverrides on
-# sharever.app, and from then on every host applies them) or leave them on this PC (Diagnostics stops warning
-# about exactly these lines; a change warns again).
+# Lines sharever.app doesn't have (22 Dec, the owner: "what exactly, and how do I fix it?") ----------------------
+# Diagnostics says how many settings they are and of which mod or kind, never the raw lines (25 Dec, the owner sent
+# the row back with a "?": a class path of two lines, "One thing needs a look" for something that isn't a fault). They
+# move with the save; only a friend's host with an older Connect goes without them. The owner can keep them with the
+# world (they join its iniOverrides/gameIniOverrides on sharever.app, and every host applies them) or leave them on
+# this PC (Diagnostics is quiet about exactly these lines; a change brings them up again).
 INI_FILES = ("GameUserSettings.ini", "Game.ini")
 OVERRIDE_FIELDS = ("iniOverrides", "gameIniOverrides")    # the same order as INI_FILES
 LOCAL_STATE = "local-lines-{}.json"
 MAX_FIELD = 200_000                                        # sharever.app's limit per override field
-SERVER_REFUSED = frozenset(("serverpassword", "serveradminpassword", "spectatorpassword", "rconenabled", "rconport"))
-GENERIC = "these settings aren’t used"
-# key (folded): (friendly words, what a host without them does)
+# ARK's own keys (folded) for rows of a class each, in plain words.
 KINDS = {
-    "configoverridesupplycrateitems": ("loot tables", "crates use normal loot"),
-    "configoverrideitemmaxquantity": ("stack sizes", "items stack to the normal amounts"),
-    "configoverridenpcspawnentriescontainer": ("creature spawns", "creatures spawn as normal"),
-    "configaddnpcspawnentriescontainer": ("added creature spawns", "the added creatures don’t spawn"),
-    "configsubtractnpcspawnentriescontainer": ("removed creature spawns", "the removed creatures spawn again"),
-    "configoverrideitemcraftingcosts": ("crafting costs", "items cost the normal amounts to craft"),
-    "harvestresourceitemamountclassmultipliers": ("resource multipliers", "resources gather at the normal rates"),
-    "overridenamedengramentries": ("engram overrides", "engrams use their normal levels and points"),
-    "overrideengramentries": ("engram overrides", "engrams use their normal levels and points"),
-    "engramentryautounlocks": ("engram auto-unlocks", "those engrams aren’t unlocked by themselves"),
-    "npcreplacements": ("creature replacements", "those creatures aren’t replaced"),
-    "dinospawnweightmultipliers": ("spawn weights", "creatures spawn as often as normal"),
-    "dinoclassdamagemultipliers": ("creature damage", "creatures deal normal damage"),
-    "dinoclassresistancemultipliers": ("creature resistance", "creatures take normal damage"),
-    "tameddinoclassdamagemultipliers": ("tamed creature damage", "tames deal normal damage"),
-    "tameddinoclassresistancemultipliers": ("tamed creature resistance", "tames take normal damage"),
-    "levelexperiencerampoverrides": ("level ramps", "levels need the normal experience"),
-    "overrideplayerlevelengrampoints": ("engram points per level", "levels give the normal engram points"),
-    "itemstatclamps": ("item stat limits", "item stats aren’t limited"),
+    "configoverridesupplycrateitems": "loot tables",
+    "configoverrideitemmaxquantity": "stack sizes",
+    "configoverridenpcspawnentriescontainer": "creature spawns",
+    "configaddnpcspawnentriescontainer": "added creature spawns",
+    "configsubtractnpcspawnentriescontainer": "removed creature spawns",
+    "configoverrideitemcraftingcosts": "crafting costs",
+    "harvestresourceitemamountclassmultipliers": "resource multipliers",
+    "overridenamedengramentries": "engram overrides",
+    "overrideengramentries": "engram overrides",
+    "engramentryautounlocks": "engram auto-unlocks",
+    "npcreplacements": "creature replacements",
+    "dinospawnweightmultipliers": "spawn weights",
+    "dinoclassdamagemultipliers": "creature damage",
+    "dinoclassresistancemultipliers": "creature resistance",
+    "tameddinoclassdamagemultipliers": "tamed creature damage",
+    "tameddinoclassresistancemultipliers": "tamed creature resistance",
+    "levelexperiencerampoverrides": "level ramps",
+    "overrideplayerlevelengrampoints": "engram points per level",
+    "itemstatclamps": "item stat limits",
 }
-# A loot table's crate, by its class: supply crates, creature drops, fishing, beaver dams, everything else.
-CRATES = (("supplycrate", "supply crate"), ("dinodropinventorycomponent", "creature drop"),
-          ("fishing", "fishing"), ("beaver", "beaver dam"))
-CRATE = __import__("re").compile(r'SupplyCrateClassString\s*=\s*"?([^",)]*)', __import__("re").I)
+_MOD_PATH = __import__("re").compile(r"/game/mods/([^/]+)/", __import__("re").I)
+
+
+def line_name(section, key):
+    """What a line is about, in plain words: the mod's name for a mod's own section ("/Game/Mods/Primal_Fear/…" is
+    "Primal Fear"; a folder with only a number names nothing: "a mod"), the kind of row for ARK's own sections."""
+    if section.casefold() not in ARK_SECTIONS:
+        path = _MOD_PATH.match(section if section.endswith("/") else section + "/")
+        name = (path[1] if path else section.rpartition("/")[2].partition(".")[0]).replace("_", " ").strip()
+        return name if name and not name.isdigit() else "a mod"
+    plain = key.lstrip("+-.!").strip()
+    return KINDS.get(plain.casefold(), plain)
+
+
+def listed(names, most=3):
+    """"Primal Fear", "Primal Fear and loot tables", "Primal Fear, loot tables, stack sizes and 2 more"."""
+    if len(names) > most:
+        return f"{', '.join(names[:most])} and {len(names) - most} more"
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
 @dataclass(frozen=True)
@@ -388,7 +406,7 @@ def local_entries(texts, owned):
     out = []
     for index, text in enumerate(texts):
         for line in Ini(text or "").lines:
-            if not line.key or SECRET.search(line.key):
+            if not line.key or is_secret(line.key, line.value):
                 continue
             key = line.key.strip()
             if line.section.casefold() in ARK_SECTIONS and row_class(line.value) is None:
@@ -411,12 +429,18 @@ def fingerprint(entries):
 
 def applied_world(install):
     """The world id Connect last applied INIs for on this install, or None."""
-    record = _read(_state(install) / "applied.json")
     try:
-        found = str(record["plan"]["scope"][0]).lower() if record is not None else None
-    except (KeyError, TypeError, IndexError):
+        records = sorted(_state(install).glob("applied*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
         return None
-    return found if found is not None and world_id_ok(found) else None
+    for path in records:
+        try:
+            found = str(_read(path)["plan"]["scope"][0]).lower()
+        except (KeyError, TypeError, IndexError):
+            continue
+        if world_id_ok(found):
+            return found
+    return None
 
 
 # A world id becomes part of a file name: only a canonical UUID ever does (as mod_store._WORLD).
@@ -462,66 +486,21 @@ def settle_local(install, world_id, mark, how):
                                              "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")})
 
 
-def _plural(count, one, many=None):
-    return f"{count} {one if count == 1 else (many or one + 's')}"
-
-
-def crate_kinds(values):
-    """"9 supply crates, 6 creature drops, 1 fishing" for loot table values, by their SupplyCrateClassString."""
-    counts = {}
-    for value in values:
-        found = CRATE.search(value or "")
-        name = (found[1] if found else "").casefold()
-        kind = next((words for part, words in CRATES if part in name), "other")
-        counts[kind] = counts.get(kind, 0) + 1
-    order = [words for _, words in CRATES] + ["other"]
-    return ", ".join(f"{counts[kind]} {kind}" if kind in ("fishing", "other") else _plural(counts[kind], kind)
-                     for kind in order if kind in counts)
-
-
 def local_groups(entries):
-    """[(count, words, consequence)] for the lines, biggest group first: by key for ARK's own sections (with a
-    friendly name for the common ones), by section for a mod's own section."""
-    groups = {}
-    for index, section, key, value in entries:
-        if section.casefold() in ARK_SECTIONS:
-            group = groups.setdefault(("key", key.lstrip("+-.!").casefold()), {"name": key.lstrip("+-.!"),
-                                                                               "values": []})
-        else:
-            group = groups.setdefault(("section", section.casefold()), {"name": section, "values": []})
-        group["values"].append(value)
-    out = []
-    for (kind, folded), group in groups.items():
-        count, values = len(group["values"]), group["values"]
-        if kind == "section":
-            out.append((count, f"{count} × {group['name']} mod settings", "the mod uses its own defaults"))
-            continue
-        friendly, consequence = KINDS.get(folded, (None, GENERIC))
-        words = f"{count} × {friendly} ({group['name']})" if friendly else f"{count} × {group['name']}"
-        if folded == "configoverridesupplycrateitems":
-            words += f": {crate_kinds(values)}"
-        out.append((count, words, consequence))
-    out.sort(key=lambda group: -group[0])
-    return out
+    """[(count, name)] for the lines, biggest group first: the mods and the kinds of rows (line_name)."""
+    counts = {}
+    for _index, section, key, _value in entries:
+        name = line_name(section, key)
+        counts[name] = counts.get(name, 0) + 1
+    return sorted(((count, name) for name, count in counts.items()), key=lambda group: -group[0])
 
 
-def local_lines_words(report):
-    """The row's words: how many lines in which file, what they are, and what a friend's host does without
-    them. Three short lines (a fourth names how many more kinds there are)."""
-    files = report.files
-    where = " and ".join(files)
-    head = f"{_plural(report.count, 'line')} in {where} " + ("lives" if report.count == 1 else "live") + \
-        " only on this PC"
-    groups = local_groups(report.entries)
-    shown = [words for _, words, _ in groups[:3]]
-    if len(groups) > 3:
-        shown.append(f"and {_plural(len(groups) - 3, 'more kind')}")
-    consequences = list(dict.fromkeys(consequence for _, _, consequence in groups))
-    if len(consequences) > 2 or GENERIC in consequences:
-        consequences = [GENERIC]
-    they = "this line isn’t" if report.count == 1 else "these lines aren’t"
-    means = f"If a friend hosts this world, {they} there, so {' and '.join(consequences)}."
-    return "\n".join([head, *shown, means])
+def local_lines_words(report, world="this world"):
+    """The row's words: how many settings of what, and what it means. One line, no file and no raw name."""
+    names = [name for _count, name in local_groups(report.entries)]
+    one = report.count == 1
+    return (f"{report.count} setting{'' if one else 's'} for {listed(names)} {'is' if one else 'are'} only in the save "
+            f"of {world}. A friend with an older Connect hosts without {'it' if one else 'them'}.")
 
 
 def line_problem(index, section, key, value):
@@ -531,11 +510,11 @@ def line_problem(index, section, key, value):
 
     plain = key.lstrip("+-.!").strip().casefold()
     if plain in SERVER_REFUSED:
-        return "passwords and RCON settings never go to sharever.app"
-    if SECRET.search(plain) and not plain.endswith("url"):
+        return "passwords and RCON settings never go to Sharever"
+    if is_secret(plain, value) and not plain.endswith("url"):
         return "passwords, keys and tokens never leave this PC"
     if plain.endswith("url"):
-        return "settings that hold a web address never go to sharever.app"
+        return "settings that hold a web address never go to Sharever"
     if __import__("re").match(r"\s*https?://", value, __import__("re").I):
         return "it holds a web address"
     try:
@@ -580,7 +559,7 @@ def keep_plan(entries, current, limit=MAX_FIELD):
         if bound[index] > limit:
             doc.lines = before
             bound[index] = len(doc.text())
-            left_out.append((entry, f"{INI_FILES[index]}’s lines on sharever.app would be over "
+            left_out.append((entry, f"{INI_FILES[index]}’s lines on Sharever would be over "
                                     f"{limit:,} characters"))
             continue
         kept.append(entry)

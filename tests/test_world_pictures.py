@@ -92,8 +92,8 @@ class PickerTests(test_ui.ScreenTests):
         self.assertEqual([t.accessibleName() for t in picker.tiles.values()], [title for _, title in PICTURES])
         self.assertEqual([t.picture.size().toTuple() for t in picker.tiles.values()], [(76, 76)] * 5)
         self.assertEqual([t.chosen for t in picker.tiles.values()], [True, False, False, False, False])
-        self.assertEqual(picker.footnote.text(), FOOTNOTE)
-        self.assertEqual(FOOTNOTE, "For now this picture shows only on this PC.")
+        self.assertEqual(picker.title.mark.tip_text, FOOTNOTE)
+        self.assertEqual(FOOTNOTE, "This picture shows only on this PC.")
         self.assertTrue(picker.windowFlags() & Qt.WindowType.Popup, "Esc and a click outside close it")
 
     def test_choosing_applies_at_once_everywhere_and_closes(self):

@@ -9,13 +9,14 @@ from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QLabel, QVBoxLayo
 
 from ..popover import Chevron, Popover
 from ..components import plain_tip
-from ..components import (Activity, Emblem, IconTile, Pill, button, card, divider, icon, label,
-                          repolish, reveal, set_tip)
+from ..components import (Activity, Emblem, IconTile, Pill, SpillRow, button, card, divider, icon, label,
+                          repolish, reveal, set_tip, set_shown, show_if)
 from ..device_session import ConnectionState
 from ..pages import header, page
 from .common import HOSTING, WORLDS, LinkCard, StatusTile, map_badge
-from .network import HandoffCard, VisitCard, network_of, visit_name
-from .state import JOIN_TIP, live_line, ago, first_start_text, map_name, start_eta_text
+from .network import HandoffCard, network_of, visit_name
+from .undo import later
+from .state import JOIN_TIP, OFFLINE_HOST, appearing_offline, live_line, ago, first_start_text, map_name, start_eta_text
 
 def greeting(hour=None):
     """The page's eyebrow: a hello that follows the PC's clock."""
@@ -26,14 +27,15 @@ def greeting(hour=None):
 GAP = 28   # Mossort: the space between cards
 PAIR_GAP = 16   # between cards that sit side by side (design review)
 TOUR_TITLE = "Take the Sharever tour"
+TOUR_START = "Start the tour"
 TOUR_CONTINUE = "Continue the tour"
 TOUR_LINE = "Everything Sharever does, one short step at a time."
 TOUR_DONE_TITLE = "Sharever tour"
-TOUR_DONE = "Completed ✓ · Forgot something? Every step is still here."
+TOUR_DONE = "Completed ✓ · Every step is still here."
 TOUR_AGAIN = "Take the tour again"
 # The pages the tour visits, in its order, for the strip under its words (the owner, 20 Dec: keep the tour on Home
 # after it's done, with more to see).
-TOUR_STOPS = (("Home", "home"), ("Worlds", "globe"), ("Friends", "users"), ("Games", "game"), ("Help", "help"),
+TOUR_STOPS = (("Home", "home"), ("Worlds", "globe"), ("Friends", "users"), ("Mods", "puzzle"), ("Help", "help"),
               ("Settings", "gear"), ("Support", "heart"))
 
 
@@ -61,6 +63,7 @@ class TourStops(QWidget):
             stop.addWidget(tile, 0, Qt.AlignmentFlag.AlignHCenter)
             words = label(name, "caption")
             words.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+            words.setMaximumWidth(70)   # a page's name with its check, never more: the row's width is Home's
             self.names[name] = words
             stop.addWidget(words, 0, Qt.AlignmentFlag.AlignHCenter)
             row.addLayout(stop)
@@ -70,8 +73,8 @@ class TourStops(QWidget):
 
     def show_progress(self, seen, total, steps):
         """``seen`` steps of ``total`` shown so far; ``steps`` the tour's steps (for their pages)."""
-        from .common import FRIENDS, GAMES, HELP, HOME, SETTINGS, SUPPORT, WORLDS
-        names = {HOME: "Home", WORLDS: "Worlds", FRIENDS: "Friends", GAMES: "Games", HELP: "Help",
+        from .common import FRIENDS, HELP, HOME, MODS, SETTINGS, SUPPORT, WORLDS
+        names = {HOME: "Home", WORLDS: "Worlds", FRIENDS: "Friends", MODS: "Mods", HELP: "Help",
                  SETTINGS: "Settings", SUPPORT: "Support"}
         lit = {names.get(step.page) for step in steps[:seen]}
         for name, (tile, glyph) in self.tiles.items():
@@ -170,7 +173,12 @@ class StatusPill(Pill):
             set_tip(self, plain_tip(detail or headline))
             return
         ready = [tile.dot.tone == "success" for tile in (home.account, home.game, home.files)]
-        if all(ready):
+        offline = appearing_offline(home.ctx)
+        if self.panel is not None:
+            self.show_offline(offline)
+        if all(ready) and offline:   # it can't host now, whatever is ready
+            self.set("Connected · You’re offline to friends", "neutral")
+        elif all(ready):
             self.set("Connected · This PC is ready", "success")
         else:
             self.set(f"Connected · {sum(ready)} of 3 ready", "warning" if any(t.dot.tone == "warning" for t in
@@ -211,11 +219,28 @@ class StatusPill(Pill):
         self.panel_title = label("This PC", "panel-title")
         head.addWidget(self.panel_title)
         head.addWidget(home.summary)
+        self.offline_line = label(OFFLINE_HOST, "small", wrap=True)
+        head.addWidget(self.offline_line)
+        self.online = button("Go online", self.go_online, "secondary", "Globe")
+        head.addSpacing(6)
+        head.addWidget(self.online, 0, Qt.AlignmentFlag.AlignLeft)
         column.addLayout(head)
         for tile in (home.account, home.game, home.files):
             column.addWidget(tile)
         self.panel = Popover(self, holder, "notes", width=PANEL_WIDTH)
         self.panel.chevron = self.chevron
+        self.show_offline(appearing_offline(home.ctx))
+
+    def show_offline(self, offline):
+        """While the player appears offline, the panel says so in the summary's place, with the way back."""
+        show_if(self.home.summary, not offline)
+        show_if(self.offline_line, offline)
+        show_if(self.online, offline)
+
+    def go_online(self):
+        from .web_worlds import go_online
+        self.panel.close_popup()
+        go_online(self.home.ctx)
 
     def open_panel(self):
         if self.panel is None:
@@ -243,20 +268,20 @@ class HomeView(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
         # What's happening now, above everything (round 2), each only while it is: a world running here as a
-        # slim bar, a friend's world you're in, and a world moving between PCs.
+        # slim bar, and a world moving between PCs. A friend's world you're in is the line under the welcome.
         self.hero = None
-        self.visit = None
         self.now_box = QWidget()   # hidden while nothing happens, so no empty gap sits above the welcome
         cards = QVBoxLayout(self.now_box)
         cards.setSpacing(16)
         cards.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.now_box)
         self.cards = cards
+        from .mods_interrupted import InterruptedCard
+        self.interrupted = InterruptedCard(ctx, widget)   # only after a mod download was cut off; hidden otherwise
+        layout.addWidget(self.interrupted)
         if ctx.hosting is not None:
             self.hero = self._build_hero()
             cards.addWidget(self.hero)
-            self.visit = VisitCard(ctx)
-            cards.addWidget(self.visit)
             self.handoff = HandoffCard(ctx, compact=True)
             cards.addWidget(self.handoff)
         # The welcome: the hero card (the owner's words, Start a world, Report a problem, the hills).
@@ -278,7 +303,6 @@ class HomeView(QWidget):
         # One message bar at a time (a holiday note); the rest wait in the bell (Mossort step 4).
         from .holiday import HolidayCard
         self.holiday = HolidayCard(ctx)
-        layout.addWidget(self.holiday)
         self.belled = set()
 
         self.setup = None
@@ -287,7 +311,16 @@ class HomeView(QWidget):
             from .guide import SetupCard
             self.setup = SetupCard(ctx, ctx.ui, lambda index=None: ctx.window.open_guide(index))
 
+        self.column = layout
         layout.addWidget(self.status_band())   # this PC's status on its own line, above the tour (the owner, 21 Dec)
+        # Someone who has played before: their last world, one line under the welcome (0.5.6; the owner, 25 Dec).
+        self.again = None
+        if ctx.hosting is not None and window is not None:
+            from .home_continue import HomeAgain
+            self.again = HomeAgain(ctx)
+            self.again.hide()
+            layout.addWidget(self.again)
+        layout.addWidget(self.holiday)
         layout.addWidget(self.tour_band())   # the Sharever tour, nothing else in its card
         self.link_card = LinkCard(ctx) if ctx.device is not None else None
         if self.link_card:
@@ -315,6 +348,7 @@ class HomeView(QWidget):
                 source.changed.connect(self.refresh)
         if ctx.device is not None:
             ctx.device.changed.connect(lambda *_: self.refresh())
+        later(ctx).changed.connect(self.refresh)   # a world on its way out, or back with Undo
         self.clock = QTimer(self)
         self.clock.setInterval(30_000)
         self.clock.timeout.connect(self.refresh)
@@ -347,8 +381,14 @@ class HomeView(QWidget):
         self.arrange()
 
     def eventFilter(self, watched, event):
+        """The window narrowed while the page kept its width: stack the cards. A click on the hero card (not on its
+        button) opens the running world's page."""
         if event.type() == QEvent.Type.Resize and watched.objectName() == "qt_scrollarea_viewport":
-            self.arrange()   # the window narrowed while the page kept its width: stack the cards
+            self.arrange()
+        elif watched is getattr(self, "hero", None) and event.type() == QEvent.Type.MouseButtonRelease \
+                and event.button() == Qt.MouseButton.LeftButton and self.ctx.view.running:
+            self.ctx.open_view(HOSTING)
+            return True
         return super().eventFilter(watched, event)
 
     def watch_viewport(self):
@@ -424,6 +464,9 @@ class HomeView(QWidget):
         side.setSpacing(10)
         self.tour_actions = QHBoxLayout()
         self.tour_actions.setSpacing(10)
+        self.continue_title = label("Continue", "section")
+        self.continue_title.hide()
+        side.addWidget(self.continue_title)
         side.addLayout(self.tour_actions)
         side.addStretch(1)
         side.addWidget(self.connection, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -438,33 +481,37 @@ class HomeView(QWidget):
         self.tour_box = QBoxLayout(QBoxLayout.Direction.LeftToRight, frame)   # narrow: the pill goes under
         self.tour_box.setContentsMargins(20, 12, 20, 12)
         self.tour_box.setSpacing(12)
-        row = QHBoxLayout()
-        row.setSpacing(14)
+        row = SpillRow(spacing=14, room=410)   # a narrow window: the buttons under the words (the line got 1 px)
         self.tour_box.addLayout(row, 1)
+        head = QHBoxLayout()
+        head.setSpacing(14)
         self.tour_icon = IconTile("compass")
-        row.addWidget(self.tour_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(self.tour_icon, 0, Qt.AlignmentFlag.AlignVCenter)
         words = QVBoxLayout()
         words.setSpacing(2)
         self.tour_title = label(TOUR_TITLE, "row-heading")
         words.addWidget(self.tour_title)
-        self.tour_line = label(TOUR_LINE, "small", wrap=True)
+        self.tour_line = label("", "small", wrap=True)   # only once it is done
+        self.tour_line.hide()
         self.tour_stops = TourStops()
-        under = QHBoxLayout()   # the line and the pages side by side: Home still fits one screen (1360 x 900)
-        under.setSpacing(16)
-        under.addWidget(self.tour_line, 1)
-        under.addWidget(self.tour_stops, 0, Qt.AlignmentFlag.AlignVCenter)
-        words.addLayout(under)
-        row.addLayout(words, 1)
-        self.tour_button = button(TOUR_TITLE, self.take_tour, "secondary", "compass")
-        row.addWidget(self.tour_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        words.addWidget(self.tour_line)
+        # The words and the pages side by side, both in the card's middle: Home still fits one screen (1360 x 900).
+        # Without room for both, the pages go under the words.
+        beside = SpillRow(spacing=16, room=lambda: max(150, self.tour_title.sizeHint().width()))   # never a cut title
+        beside.set_words(words)
+        beside.addWidget(self.tour_stops)
+        head.addLayout(beside, 1)
+        row.set_words(head)
+        self.tour_button = button(TOUR_START, self.take_tour, "secondary", "compass")
+        row.addWidget(self.tour_button)
         self.tour_again = button(TOUR_AGAIN, self.take_tour, "secondary", "compass")
-        row.addWidget(self.tour_again, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.tour_again)
         # A quiet way to the full story on sharever.app (build13, the owner), shown once that page exists.
         from .. import HOW_IT_WORKS_PATH
         self.how_detail = button("How it works in detail", self.open_how_detail, "link")
         self.how_detail.setToolTip("Opens sharever.app in your browser")
         self.how_detail.setVisible(bool(HOW_IT_WORKS_PATH))
-        row.addWidget(self.how_detail, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.how_detail)
         self.tour_row = row
         self.tour = frame
         return frame
@@ -488,9 +535,10 @@ class HomeView(QWidget):
         # The card stays once the tour is done (the owner, 20 Dec): its title, a line and the pages it shows.
         self.tour_button.setVisible(not done)
         self.tour_again.setVisible(done)
-        self.tour_title.setText(TOUR_DONE_TITLE if done else TOUR_CONTINUE if started else TOUR_TITLE)
-        self.tour_line.setText(TOUR_DONE if done else TOUR_LINE)
-        self.tour_button.setText(TOUR_CONTINUE if started else TOUR_TITLE)
+        self.tour_title.setText(TOUR_DONE_TITLE if done or started else TOUR_TITLE)   # the button says the rest
+        self.tour_line.setText(TOUR_DONE if done else "")
+        set_shown(self.tour_line, done)
+        self.tour_button.setText(TOUR_CONTINUE if started else TOUR_START)
         from .tour import STEPS
         self.tour_stops.show_progress(len(STEPS) if done else min(step, len(STEPS)), len(STEPS), STEPS)
 
@@ -537,15 +585,6 @@ class HomeView(QWidget):
         frame.setToolTip("Open this world’s page")
         frame.installEventFilter(self)
         return frame
-
-    def eventFilter(self, watched, event):
-        """A click on the hero card (not on its button) opens the running world's page."""
-        from PySide6.QtCore import QEvent
-        if watched is self.hero and event.type() == QEvent.Type.MouseButtonRelease \
-                and event.button() == Qt.MouseButton.LeftButton and self.ctx.view.running:
-            self.ctx.open_view(HOSTING)
-            return True
-        return super().eventFilter(watched, event)
 
     def primary_action(self):
         ctx = self.ctx
@@ -621,7 +660,7 @@ class HomeView(QWidget):
                     percent = f" · {100 * (progress.done or 0) // progress.total}%"
                     transfer = prep.transfer_text()
                     detail += f" · {transfer}" if transfer else ""
-                self.files.set("Downloading" + percent, detail, "warning", moving=not measured)
+                self.files.set(prep.doing() + percent, detail, "warning", moving=not measured)
             elif files_ready:
                 self.files.set("Ready to host", "ARK server checked and good to go", "success")
             else:
@@ -638,15 +677,29 @@ class HomeView(QWidget):
             summary = "Ready to host."
         if self.hero is not None:
             summary = self.refresh_hero(linked) or summary
-            summary = self.refresh_visit(summary)
-            self.now_box.setVisible(any(not card.isHidden() for card in (self.hero, self.visit, self.handoff)))
+            self.handoff.refresh()
+            summary = self.visit_words(summary)
+            self.now_box.setVisible(any(not card.isHidden() for card in (self.hero, self.handoff)))
         elif prep is not None and not files_ready:
             summary = "Download server files to host worlds from this PC."
         self.summary.setText(summary)
         # What's coming steps aside while a world runs or moves here: its bar takes the room, so Home still fits.
         self.roadmap.setVisible(self.now_box.isHidden())
         self.connection.refresh()
+        self.refresh_again()
         self.one_message()
+
+    def refresh_again(self):
+        """The welcome for everyone; under it the last world, for someone who has played, or the visited one."""
+        from .welcome import returning
+        again = self.again is not None and self.again.refresh() and (
+            returning(self.ctx) or not self.again.visit.isHidden())
+        if self.again is not None:
+            self.again.setVisible(again)
+        self.continue_title.setVisible(again)
+        if again:
+            self.hero.hide()   # the card below says it
+            self.now_box.setVisible(not self.handoff.isHidden())
 
     def refresh_hero(self, linked):
         ctx = self.ctx
@@ -654,7 +707,8 @@ class HomeView(QWidget):
         word, tone, _ = view.status()
         self.pill.set(word, tone)
         active = view.running or word in ("Starting", "Saving", "Stopping", "Preparing")
-        reveal(self.hero, bool(active), animate=self.isVisible())   # the slim bar: only while something happens
+        # The slim bar: only while something happens, and never beside the big card that says the same
+        reveal(self.hero, bool(active) and (self.again is None or self.again.isHidden()), animate=self.isVisible())
         self.starting = word == "Starting"
         self.update_eta()
         self.sync_tick()
@@ -664,13 +718,13 @@ class HomeView(QWidget):
         busy = ctx.hosting.busy
         if view.running:
             evidence = view.evidence
-            self.hero_map.set_map(map_name(evidence.map))
+            self.hero_map.set_map(map_name(view.world_map()))
             self.hero_map.show_world(evidence.world)
             self.world_title.setText(f"{view.world_title()} is running" if word == "Hosting" else view.world_title())
             players = view.players_text()
             playing = f"{players} playing" if players.isdigit() else ""
             saved = f"saved {ago(evidence.saved_at)}" if evidence.saved_at else ""
-            self.world_meta.setText(" · ".join(part for part in (map_name(evidence.map), playing, saved) if part))
+            self.world_meta.setText(" · ".join(part for part in (map_name(view.world_map()), playing, saved) if part))
             if word == "Hosting":
                 self.pill.set("Running", tone)   # the facts line says who is playing
             joinable = evidence.join_target is not None
@@ -698,8 +752,7 @@ class HomeView(QWidget):
             return "Starting a world…"
         if prep is not None and not prep.ready:
             self.world_title.setText("Host worlds from this PC")
-            self.world_meta.setText("Download the ARK server files once, and friends can join worlds running on "
-                                    "your PC. No rented server, no monthly bill.")
+            self.world_meta.setText("Download the ARK server files once, and friends can join worlds on your PC.")
             self.primary.setText("Get this PC ready")
             return "Download server files to host worlds from this PC." if linked else None
         self.world_title.setText("No world running right now")
@@ -709,23 +762,13 @@ class HomeView(QWidget):
         self.primary.setText("Choose a world")
         return "This PC is ready to host." if linked else None
 
-    def refresh_visit(self, summary):
-        self.visit.refresh()
-        self.handoff.refresh()
-        network = network_of(self.ctx)
-        if self.visit.isHidden():
+    def visit_words(self, summary):
+        """The panel's line, with the friend's world this PC is in."""
+        guest = getattr(network_of(self.ctx), "guest", None)
+        if guest is None:
             return summary
-        name = visit_name(self.ctx, network.guest if network is not None else None)
-        # The world you're in goes first; while you host, your own world stays on top.
-        running = self.ctx.view.running
-        hero, visit = self.cards.indexOf(self.hero), self.cards.indexOf(self.visit)
-        if (visit > hero) == (not running):
-            moved = self.hero if running else self.visit
-            self.cards.removeWidget(moved)
-            self.cards.insertWidget(min(hero, visit), moved)
-        if running:
-            return f"{summary} You’re also visiting {name}."
-        return f"You’re visiting {name}."
+        name = visit_name(self.ctx, guest)
+        return f"{summary} You’re also visiting {name}." if self.ctx.view.running else f"You’re visiting {name}."
 
     def first_start_hint(self):
         prep = self.ctx.preparation

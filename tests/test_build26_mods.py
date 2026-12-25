@@ -30,6 +30,12 @@ HELP = ("Mod list: just the mods, in load order.",
         "Settings profile: game settings only, no mods.")
 
 
+def source_words(picker, part):
+    """What the shown source rows say: ``part`` "note" (what is used) or "changed"."""
+    lines = [getattr(row, part).text.text() for row in picker.source_rows.values()]
+    return " · ".join(line for line in lines if line)
+
+
 class ModsHead(Base):
     def test_import_is_in_the_pages_head_with_an_icon_and_a_word(self):
         control = self.view.import_any
@@ -40,7 +46,25 @@ class ModsHead(Base):
         self.view.show_tab("mine")
         self.assertTrue(control.isVisibleTo(self.view), "from every tab")
         control.click()
+        menu = self.view.import_menu
+        self.assertEqual([action.text() for action in menu.actions() if not action.isSeparator()],
+                         ["A Steam collection", "A file", "A folder", "Pasted text", "A friend’s code"])
+        menu.trigger_text("Pasted text")
         self.assertIsInstance(self.dialogs[-1], mods_import.ImportSource)
+        self.assertEqual(self.dialogs[-1].choice, "paste")
+        self.assertTrue(all(row.isHidden() for row in self.dialogs[-1].rows.values()), "chosen already")
+        menu.trigger_text("A Steam collection")
+        self.assertEqual(type(self.dialogs[-1]).__name__, "ImportCollection")
+        menu.trigger_text("A friend’s code")
+        self.assertIsInstance(self.dialogs[-1], mods_dialogs.CodeDialog)
+
+    def test_a_file_is_picked_and_read_with_no_step_between(self):
+        from sharever_connect.views.mods_import import open_import
+        asked = len(self.dialogs)
+        self.assertIsNone(open_import(self.view, pickers={"files": lambda parent: []}, start="files"))
+        self.assertEqual(len(self.dialogs), asked, "nothing picked: no window at all")
+        open_import(self.view, pickers={"files": lambda parent: ["C:/some/Game.ini"]}, start="files")
+        self.assertEqual(self.dialogs[-1].paths["files"], ["C:/some/Game.ini"])
 
     def test_import_a_list_says_what_its_file_choice_takes(self):
         titles = {key: title for key, title, _detail in mods_dialogs.IMPORT_CHOICES}
@@ -79,29 +103,16 @@ class KindHelp(Base):
     def test_the_three_lines_are_the_same_everywhere(self):
         self.assertEqual(mods_parts.KIND_HELP, dict(zip(("mods", "world", "settings"), HELP)))
 
-    def test_community_says_it_under_its_kind_tabs(self):
-        panel = self.view.panels["community"]
-        self.assertIsInstance(panel, mods_community.CommunityPanel)
-        self.assertEqual(panel.kind_help.text(), " ".join(HELP), "All: each of the three")
-        for key, words in zip(("mods", "world", "settings"), HELP):
-            panel.pick_kind(key)
-            self.assertEqual(panel.kind_help.text(), words)
-        panel.clear_filters()
-        self.assertEqual(panel.kind_help.text(), " ".join(HELP))
-        self.assertEqual(panel.kind_help.property("role"), "small")
 
     def test_share_is_on_every_card_in_my_lists_whatever_the_kind(self):
         self.api.save(name="Mods only", mods=[S_PLUS])
         self.api.save(name="Whole world", kind="world", mods=[PRIMAL], settings=Settings(PROFILE_INI, "", None))
         self.api.save(name="Rates", kind="settings", settings=Settings(PROFILE_INI, "", None))
         self.view.show_tab("mine")
-        self.view.toggle_profiles()
         cards = self.view.cards["mine"]
         self.assertEqual(sorted(card.item.kind for card in cards), ["mods", "settings", "world"])
         for card in cards:
-            shares = [b for b in card.findChildren(QPushButton) if b.text() == "Share"]
-            self.assertEqual(len(shares), 1, card.item.kind)
-            self.assertTrue(shares[0].isVisibleTo(card), card.item.kind)
+            self.assertIn("Share", [words for words, _run in card.in_menu()], card.item.kind)
 
 
 class UseInANewWorld(Base):
@@ -196,18 +207,19 @@ class ListModSettings(Base):
         _made, screen = self.open(name="Starter", mods=[S_PLUS, TELEPORTERS, SPYGLASS])
         for entry in (TELEPORTERS, SPYGLASS):
             control = screen.rows[entry.id].mod_settings
-            self.assertEqual(control.text(), "Mod settings")
-            self.assertFalse(control.icon().isNull())
+            self.assertEqual(control.text(), "Settings")
             self.assertEqual(control.focusPolicy(), Qt.FocusPolicy.NoFocus)
             self.assertTrue(control.isVisibleTo(screen))
-        self.assertTrue(screen.settings_link.isHidden(), "a mod list has no settings to go to")
+        self.assertTrue(screen.parts.isHidden(), "a mod list has no settings to go to")
 
     def test_a_world_profile_edits_the_mods_section_in_its_ini_text(self):
         made, screen = self.open(name="Whole world", kind="world", mods=[S_PLUS, TELEPORTERS],
                                  settings=Settings(PROFILE_INI, "", "Ragnarok"))
-        self.assertFalse(screen.settings_link.isHidden())
-        self.assertEqual(screen.settings_link.link.text(), "Settings for this list")
-        self.assertTrue(mods_list_settings.show_settings(screen))
+        self.assertTrue(screen.parts.isVisibleTo(screen))
+        self.assertTrue(screen.mods_part.isVisibleTo(screen))
+        screen.show_part("settings")
+        self.assertTrue(screen.settings_part.isVisibleTo(screen))
+        self.assertFalse(screen.mods_part.isVisibleTo(screen), "one side at a time")
         self.assertFalse(screen.dirty())
         seen = []
 
@@ -242,22 +254,21 @@ class ListModSettings(Base):
 
     def test_a_settings_profile_asks_which_mod(self):
         _made, screen = self.open(name="Rates", kind="settings", settings=Settings(PROFILE_INI, "", None))
-        self.assertFalse(screen.settings_link.mods.isHidden())
-        self.assertEqual(screen.settings_link.mods.text(), "Mod settings")
+        section = screen.mod_settings_section
+        self.assertTrue(section.isVisibleTo(screen))
 
         def run(dialog):
             self.dialogs.append(dialog)
             if isinstance(dialog, profiles_view.ModFieldsDialog):
-                dialog.controls["TeleportCooldown"].setValue(45)
+                dialog.controls["AllowOutline"].setChecked(not dialog.controls["AllowOutline"].isChecked())
                 return Dialog.DialogCode.Accepted
-            choices = [b for b in dialog.findChildren(QPushButton) if b.text().startswith("Awesome Teleporters")]
-            self.assertEqual(choices[0].text(), "Awesome Teleporters! · 2 set")
+            choices = [b for b in dialog.findChildren(QPushButton) if b.text().startswith("Awesome SpyGlass")]
             choices[0].click()
             return Dialog.DialogCode.Accepted
         self.fake_exec = run
-        screen.settings_link.mods.click()
+        section.add.click()
         text = screen.settings_card.texts["ini"].toPlainText()
-        self.assertEqual(profiles.section_values(text, "AwesomeTeleporters")["TeleportCooldown"], "45")
+        self.assertIn("AllowOutline", profiles.section_values(text, "AwesomeSpyGlass"))
 
     def test_someone_elses_profile_is_not_changed(self):
         made, code = self.friends_list()
@@ -285,7 +296,8 @@ class ListModSettings(Base):
 
 
 class NewWorldFromAList(unittest.TestCase):
-    """New world's side: a list from "Use one of my lists" or from Mods goes in with its settings and is linked."""
+    """New world's side: a list from "Start from one of your lists" or from Mods goes in with its settings and is
+    linked."""
 
     def setUp(self):
         from sharever_connect.views import mod_picker
@@ -320,24 +332,22 @@ class NewWorldFromAList(unittest.TestCase):
         self.picker = self.view.mod_picker
         self.mod_picker = mod_picker
 
-    def test_the_row_is_first_in_the_mods_card_and_the_old_dropdown_is_gone(self):
-        self.assertEqual(self.picker.layout().indexOf(self.picker.list_row), 0)
+    def test_the_old_dropdown_is_gone_and_there_is_nothing_to_manage_yet(self):
         self.assertFalse(hasattr(self.picker, "list_choice"))
-        self.assertEqual(self.picker.list_line.text(), "Lists you make under Mods show up here.")
-        self.assertTrue(self.view.profiles_button.isHidden(), "no empty My profiles to walk into")
-        self.assertEqual(self.view.profiles_button.text(), "Profiles on this PC")
-
+        self.assertEqual(self.picker.list_line.text(), "No mod lists yet. Make one under Mods.")
+        self.assertTrue(self.picker.manage_button.isHidden(), "no empty My profiles to walk into")
+        self.assertEqual(self.picker.manage_button.text(), "Manage profiles on this PC")
     def test_a_list_made_meanwhile_is_there_when_how_it_plays_opens(self):
         made = self.api.save(name="Primal Fear Ragnarok Edition", mods=[PRIMAL, S_PLUS])
-        self.assertNotIn(made.id, self.picker.choice_rows)
-        self.view.show_step(1)
+        self.assertIn(made.id, self.picker.choice_rows, "0.5.3: every page hears of a new list at once")
+        self.view.choose_list("mods")
         self.assertIn(made.id, self.picker.choice_rows)
 
     def test_a_world_profile_brings_its_mods_settings_and_map_and_is_linked(self):
         made = self.api.save(name="Whole world", kind="world", mods=[PRIMAL, TELEPORTERS],
                              settings=Settings(PROFILE_INI, "[/script/shootergame.shootergamemode]\n"
                                                "BabyMatureSpeedMultiplier=10.0\n", "Ragnarok"))
-        self.view.show_step(1)
+        self.view.choose_list("world")
         self.picker.choice_rows[made.id].use.click()
         draft = self.view.draft
         self.assertEqual([mod[0] for mod in draft.mods], [PRIMAL.id, TELEPORTERS.id])
@@ -347,7 +357,7 @@ class NewWorldFromAList(unittest.TestCase):
         self.assertEqual(dict(draft.sections)["AwesomeTeleporters"], (("TeleportCooldown", "30"),
                                                                     ("AllowFindDinos", "1")))
         self.assertEqual(self.picker.list_link(), (made.id, made.revision, "follow"))
-        self.assertEqual(self.picker.list_note.text.text(), "Mods from Whole world · Settings from Whole world",
+        self.assertEqual(source_words(self.picker, "note"), "Mods and settings from Whole world",
                          "quick26: both sources are named")
         self.assertFalse(self.view.mod_settings_card.isHidden())
         world_id = "11111111-2222-4333-8444-555555555555"
@@ -357,7 +367,7 @@ class NewWorldFromAList(unittest.TestCase):
     def test_a_settings_profile_changes_the_settings_and_leaves_the_mods(self):
         rates = self.api.save(name="Rates", kind="settings", settings=Settings(PROFILE_INI, "", None))
         self.picker.set_mods(((S_PLUS.id, "S+", True),))
-        self.view.show_step(1)
+        self.view.choose_list("settings")
         self.picker.choice_rows[rates.id].use.click()
         self.assertEqual([mod[0] for mod in self.view.draft.mods], [S_PLUS.id])
         self.assertEqual(dict(self.view.draft.edits)["XPMultiplier"], 3.0)
@@ -365,12 +375,11 @@ class NewWorldFromAList(unittest.TestCase):
 
     def test_mod_rows_with_a_form_open_mod_settings_right_there(self):
         made = self.api.save(name="Starter", mods=[S_PLUS, TELEPORTERS])
-        self.view.show_step(1)
+        self.view.choose_list("mods")
         self.picker.choice_rows[made.id].use.click()
-        # quick26 Part D: every row has Mod settings; a mod without a form asks for one (tests/test_quick26.py)
-        self.assertEqual(self.picker.row_of[S_PLUS.id].mod_settings.text(), "Mod settings")
+        self.assertTrue(self.picker.row_of[S_PLUS.id].mod_settings.isHidden(), "nothing to set: asked for under More")
         control = self.picker.row_of[TELEPORTERS.id].mod_settings
-        self.assertEqual(control.text(), "Mod settings")
+        self.assertEqual(control.text(), "Settings")
         self.assertEqual(control.focusPolicy(), Qt.FocusPolicy.NoFocus)
 
         def run(dialog):
@@ -387,27 +396,26 @@ class NewWorldFromAList(unittest.TestCase):
         self.assertFalse(self.view.draft.mods[0][2])
         self.picker.row_of[TELEPORTERS.id].up.click()
         self.assertEqual(self.view.draft.mods[0][0], TELEPORTERS.id)
-        self.assertEqual(self.picker.changed_note.text.text(), "Changed from Starter: this world won’t follow it")
+        self.assertEqual(source_words(self.picker, "changed"), "Changed from Starter: this world won’t follow it")
 
     def test_new_world_with_this_list_from_mods_opens_it_applied_and_linked(self):
         full = self.api.save(name="Starter", mods=[PRIMAL, S_PLUS])
         self.assertTrue(self.view.start_from_list(full))
         self.assertEqual(self.harness.opened, [NEW_WORLD])
-        self.assertEqual(self.view.step, 0)
         self.assertEqual([mod[0] for mod in self.view.draft.mods], [PRIMAL.id, S_PLUS.id])
         self.assertEqual(self.picker.list_link(), (full.id, full.revision, "follow"))
-        self.assertTrue(self.view.mods_card.expanded, "the mods are in sight on How it plays")
+        self.assertEqual(self.view.mods_card.summary.text(), "2 mods")
         self.view.reset()
         self.assertIsNone(self.picker.list_link())
-        self.assertEqual(self.picker.list_note.text.text(), "")
+        self.assertEqual(source_words(self.picker, "note"), "")
 
     def test_a_profile_on_this_pc_is_in_the_same_row_and_the_button_only_manages_files(self):
         self.library.save(profiles.Profile(mods=((S_PLUS.id, "S+", True),),
                                            settings=(("XPMultiplier", "4.0"),)), "world", "Kept here")
-        self.view.show_step(1)
+        self.view.choose_list("world")
         row = next(row for key, row in self.picker.choice_rows.items() if key.startswith("pc:"))
-        self.assertEqual(row.tag.text.text(), "On this PC")
-        self.assertFalse(self.view.profiles_button.isHidden(), "there is something to manage now")
+        self.assertIn("on this PC", row.line.text())
+        self.assertFalse(self.picker.manage_button.isHidden(), "there is something to manage now")
         row.use.click()
         self.assertEqual([mod[0] for mod in self.view.draft.mods], [S_PLUS.id])
         self.assertEqual(dict(self.view.draft.edits)["XPMultiplier"], 4.0)

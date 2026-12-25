@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from sharever_connect.ark_worlds import World
@@ -33,6 +34,7 @@ class StudioStartTitleTests(unittest.TestCase):
         host = ark_hosting.ArkHosting.__new__(ark_hosting.ArkHosting)
         host.worlds = {} if existing is None else {STUDIO: existing}
         host.run, host.build_note = None, ""
+        host.path = Path("C:/no-such-folder/worlds.json")
         launched = []
         host._launch = lambda world, *args, **kwargs: launched.append(world)
         host._need_idle = host.observe = host._emit = lambda *args, **kwargs: None

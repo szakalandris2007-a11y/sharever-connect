@@ -5,6 +5,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
@@ -15,7 +16,9 @@ from .ark_hosting import ArkHosting, Evidence, HOST_ERRORS, Phase
 from .ark_join import (
     JOIN_WAIT, STEAM_LAUNCH, ClientState, JoinStage, active_steam_account, ark_client_state, check_client,
 )
+from .ark_local_protocol import Unanswered
 from .ark_worlds import MAPS
+from .platform import full_screen_in_front
 from . import power, uninstall
 from .components import Toggle, button, label
 from .game_discovery import discover
@@ -23,8 +26,8 @@ from .handover import with_seconds_left
 from .local import Event
 from .network_link import NetworkLink, guest_port_map, open_ark_port_map
 from .pages import surface
-from .preparation_io import PrepareError
-from .server_preparation import RECEIPT, lock_policy
+from .preparation_io import PrepareCancelled, PrepareError
+from .server_preparation import RECEIPT, install_lock, lock_policy
 from .world_saves import SuspectSave
 
 log = logging.getLogger("sharever_connect.hosting")
@@ -32,12 +35,24 @@ log = logging.getLogger("sharever_connect.hosting")
 # reached sharever.app (contract 2.12), so the crew continues without the "hasn't arrived" choice. At most this
 # long; then it shuts down anyway (the mark stays on disk and goes out at the next boot).
 FINAL_SAVE_CAP = 10 * 60
-SENDING_LAST_SAVE = "Sending the last save to sharever.app…"
+STILL_ON_AFTER = 30   # seconds after Windows took the shutdown until Connect says that the PC is still on
+COUNTDOWN_LATE = 20   # a countdown that ends this many seconds late: the PC slept meanwhile
+FRIEND_STAYS = 120   # seconds a friend's PC still counts as here after it was last connected
+SENDING_LAST_SAVE = "Sending the last save to Sharever…"
 
 
 PLAY_LOOK = 10        # seconds between two looks at how much an open ARK sends to a friend's world
 PLAY_RATE = 10        # packets a second that only a player's connection reaches, never a Refresh of ARK's list
+STILL_RATE = 3        # packets a second a player who stands still in a quiet world keeps up ...
+STILL_LOOKS = 6       # ... for this many looks in a row, which pressing Refresh again and again doesn't
+PLAY_LASTS = 60          # s of one session with ARK open: the player is in, whatever Join saw of it
+PLAY_GAP = 45            # s without a session before the player counts as gone (a level loads, the link moves)
+PLAYED = 300          # packets of a visit that may have been play, even when Connect never saw it as such
 VISIT_UNUSED = 600   # seconds a visit may wait for ARK to open before Connect leaves it
+WAITING = (JoinStage.IN_GAME, JoinStage.STILL_LOADING)   # ARK was opened; Connect looks for the player in the world
+CLIENT_GONE = 10     # seconds without ARK's process before a join says it closed (its launcher hands over to it)
+FRIEND_GONE = 60     # seconds a friend's PC may be out of reach before a late join calls it an error
+
 
 class HostingJobs(QObject):
     observed = Signal(object)
@@ -49,12 +64,15 @@ class HostingJobs(QObject):
     join_checked = Signal(object, object, object)
     join_observed = Signal(object, bool)
     network_seen = Signal(object)
+    names_kept = Signal(object, object)   # ({world key: name} now in this PC's record, its worlds from sharever.app)
     client_seen = Signal(object)
     client_now = Signal(object)   # the ARK game client on this PC, every poll (Join waits while it's open)
     crew_seen = Signal(object, object)
     assistant_seen = Signal(object, object)
-    shutdown_pending = Signal(int)       # Windows shuts down in this many seconds (cancel_shutdown stops it)
+    shutdown_pending = Signal(int)       # this PC shuts down in this many seconds (cancel_shutdown stops it)
+    shutdown_answered = Signal(bool)     # whether Windows took the shutdown (from a worker)
     shutdown_cancelled = Signal()
+    shutdown_skipped = Signal(str)       # stopped by itself, but the PC stays on for the player at it (why)
     shutdown_waiting = Signal(str)       # the shutdown waits for the final save to go out first (this line)
 
     def __init__(self, paths, preparation, parent=None, *, diagnostics=None, managed_authorized=lambda: False,
@@ -74,6 +92,10 @@ class HostingJobs(QObject):
         self.preparation = preparation
         self.state_dir = paths.state
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-host")
+        # Looks at the ARK game on this PC and checks before joining a friend: they never wait for a hosting step
+        # (a server download keeps the worker above for an hour). Nothing here uses the engine.
+        self.game_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-game")
+        self.game_look = None     # the last look's future: a new one starts only when it is done
         self.engine = ArkHosting(paths.state / "ark-local-worlds.json", self.observed.emit)
         self.engine.window_shown = lambda: bool(getattr(self._saved_preferences(), "server_window", False))
         if diagnostics is not None:
@@ -82,10 +104,17 @@ class HostingJobs(QObject):
         self.worlds = ()
         self.web_worlds = ()          # worlds sharever.app runs here (Studio), shown but started from the site
         self._web_snapshot = ()
+        self._new_names = {}          # {world key: name} from sharever.app that this PC's record doesn't have yet
+        self._naming = None           # the write of them that waits for the hosting worker
+        self.site_maps = {}           # {world key: map id} as sharever.app last listed it (shown, never the record's)
         self.busy = False
+        self.engine.step_waiting = lambda: self.busy or self.closed   # no planned respawn meanwhile (wild_wipe_host)
+        self.start_step = False       # the step under way starts a world that lives only on this PC
+        self.ended_start = False      # the step that just ended was one: only its error is that start's
         self.web_notice = ""
         self.web_progress = None
         self.lock_waiting = ""   # "Waiting for … to finish…" while a step waits for the server folder
+        self.start_queued = False   # a world's start is behind the step that runs now
         self.start_failure = None  # {"step", "reason", "at", "worldId"}: the last web start step that failed here
         self.pending = 0
         self.closed = False
@@ -95,14 +124,17 @@ class HostingJobs(QObject):
         self.join_target = None
         self.join_again = False   # a Join for the world this PC is already in
         self.join_ports = None    # (port map, ARK can list it), worked out when ARK was open at Join
-        self.play_seen = None     # (monotonic time, packets, busy looks in a row) while ARK was open at Join
+        self.play_seen = None     # (monotonic time, packets, busy looks in a row, quiet ones) while joining a friend
         self.join_stage = None
         self.join_deadline = 0.0
         self.join_started = None
+        self.join_reached = None         # monotonic: the friend's PC was last connected during this join
+        self.join_saw_client, self.client_gone_since = False, None
         self.steam_handoff_until = 0.0
         self.join_managed = False
         self.join_preflight = None
         self.guest_saw_client = False
+        self.guest_gone_since = None     # monotonic time ARK was first seen closed during the visit
         self.guest_since = 0.0           # monotonic time the visit began (a visit ARK never opened ends)
         self.handovers = ()
         self.replica = None              # replication.ReplicaState of the running world
@@ -127,6 +159,7 @@ class HostingJobs(QObject):
         self.assistant_seen.connect(self._assistant_received, Qt.ConnectionType.QueuedConnection)
         self.client_seen.connect(self._client_seen, Qt.ConnectionType.QueuedConnection)
         self.client_now.connect(self._client_now, Qt.ConnectionType.QueuedConnection)
+        self.shutdown_answered.connect(self._shutdown_answered)
         # Then shut down this PC (power.py). Connected before any UI handler of ``completed``, so a
         # clean idle auto-stop has scheduled the shutdown before the UI hears the stop finished.
         self.preferences = preferences or (lambda: None)
@@ -142,9 +175,16 @@ class HostingJobs(QObject):
         self.shutdown_refused = ""       # why the last schedule_shutdown said no
         self.final_save_gate = None      # callable(world key, done(ok)) -> bool: CommandJobs.wait_final_save
         self._final_wait = None          # token while the shutdown waits for the final save
+        self.full_screen = full_screen_in_front
+        self.connect_in_front = lambda: False   # set by the window: its own full screen hides no countdown
+        self.still_working = lambda: False      # set by the app: a download or a save still needs this PC
+        self.countdown = None            # token of the countdown that runs: an older one's end changes nothing
+        self.ark_unsure = False          # the last look at the ARK game failed
+        self.friend_seen = None          # monotonic time a friend's PC was last connected to the world here
         uninstall.on_before_removal(self.prepare_removal)
         self.observed.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
+        self.names_kept.connect(self._names_kept, Qt.ConnectionType.QueuedConnection)
         self.join_checked.connect(self._checked_join, Qt.ConnectionType.QueuedConnection)
         self.join_observed.connect(self._observe_join, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
@@ -247,7 +287,7 @@ class HostingJobs(QObject):
             key = uuid.UUID(world.world).hex
             crew = next((item for item in self.crew_worlds if item["worldId"] == world.world), None)
             if world.role == "host":
-                local = self.engine.worlds.get(key)
+                local = self.world_named(key)
                 name = local.title if local is not None else crew["name"] if crew else None
                 host = self._self_name()
             else:
@@ -301,9 +341,8 @@ class HostingJobs(QObject):
         self.crew_error = CREW_UNLINKED
         if self.evidence.process_running:
             # Never stopped for this: the world keeps running and saving here. Say what changed.
-            self.web_notice = ("This PC was signed out of Sharever while your world is running. It keeps running "
-                               "here, but sharever.app can’t control it and friends can’t join through Sharever "
-                               "until you sign in again. Use Save and stop when you’re done.")
+            self.web_notice = ("This PC was signed out while your world is running. The world keeps running here, "
+                               "but friends can’t join through Sharever until you sign in again.")
         self.notify_changed()
 
     def _crew_received(self, items, error):
@@ -367,10 +406,203 @@ class HostingJobs(QObject):
             try:
                 reply = (self.engine.local_admin(command), "")
             except HOST_ERRORS as error:
-                reply = (None, str(error) if isinstance(error, PrepareError)
+                reply = (None, str(error) if isinstance(error, (PrepareError, Unanswered))
                          else "The server didn’t answer. Try again in a moment.")
             except Exception:
                 reply = (None, "The server didn’t answer. Try again in a moment.")
+            self.assistant_seen.emit(callback, reply)
+
+        try:
+            self.worker.submit(run)
+        except RuntimeError:
+            return False
+        return True
+
+    # Admins in ARK (the People tab)      ----------------------------------------------------------
+    def ingame_admins(self, world_id, players, callback):
+        """Read who may use ARK's admin commands in this world: callback(rows, problem text or "") on the UI
+        thread. False (and no callback) while a start or stop runs."""
+        from . import ingame_admins
+
+        return self._access_step(world_id, callback, lambda world: ingame_admins.rows(
+            world, players, active_steam_account()))
+
+    def admins_by_hand(self, world_id, players, callback):
+        """Who was added to the world's admins on this PC, beside sharever.app's list: as ingame_admins."""
+        from . import ingame_admins
+
+        return self._access_step(world_id, callback, lambda world: ingame_admins.by_hand(
+            world, players, active_steam_account()))
+
+    def banned_players(self, world_id, callback):
+        """Who is banned from this world, from its own list: callback(Steam IDs, problem text or "") on the UI
+        thread. False (and no callback) while a start or stop runs."""
+        from .world_config import access_lists
+
+        return self._access_step(world_id, callback, lambda world: access_lists(world)["bans"], "ban list")
+
+    # Names from sharever.app ------------------------------------------------------------------------------
+    def note_names(self, worlds):
+        """sharever.app's list was just read (or it took a new name from here): a world of its that has run on this PC
+        goes by the name it has there, on screen at once and in this PC's record as soon as the hosting worker is
+        free. What runs keeps running: ARK takes the new name at the world's next start."""
+        from .world_truth import shown_map, site_name
+        if self.closed:
+            return
+        names, maps = dict(self._new_names), dict(self.site_maps)
+        for world in worlds:
+            try:
+                key = uuid.UUID(str(world.get("worldId"))).hex
+            except (ValueError, AttributeError):
+                continue
+            maps[key] = shown_map(world, maps.get(key, ""))
+            kept, name = self.engine.worlds.get(key), site_name(world)
+            if kept is not None and kept.studio and name and name != kept.title:
+                names[key] = name
+            else:
+                names.pop(key, None)
+        moved = names != self._new_names or maps != self.site_maps
+        self._new_names, self.site_maps = names, maps
+        if names and (self._naming is None or self._naming.done()):
+            try:
+                self._naming = self.worker.submit(self._keep_names)
+            except RuntimeError:
+                pass
+        if moved:
+            self.web_worlds = self._by_name(self._web_snapshot)
+            self.notify_changed()
+
+    def _keep_names(self):
+        """On the hosting worker, between its steps: the newest names of that moment go into this PC's record."""
+        names = self._new_names
+        try:
+            self.engine.take_names(names)
+        except (OSError, ValueError, PrepareError) as error:
+            log.warning("A world's new name couldn't be kept yet: %s", type(error).__name__)
+            return   # shown all the same, and tried again with the next list
+        self.names_kept.emit(dict(names), tuple(world for world in self.engine.worlds.values() if world.studio))
+
+    def _names_kept(self, names, worlds):
+        self._new_names = {key: name for key, name in self._new_names.items() if names.get(key) != name}
+        self._web_snapshot = worlds
+        self.web_worlds = self._by_name(worlds)
+        self.notify_changed()
+
+    def _by_name(self, worlds):
+        names = self._new_names
+        return tuple(replace(world, title=names[world.key]) if world.key in names else world for world in worlds) \
+            if names else worlds
+
+    def world_named(self, key):
+        """The world this PC keeps under ``key`` with its newest name, or None."""
+        world = self.engine.worlds.get(key)
+        return self._by_name((world,))[0] if world is not None else None
+
+    def note_worlds(self, worlds):
+        """sharever.app's list of worlds arrived: remember which ones this account created (admin_sources)."""
+        from . import admin_sources
+        said = tuple(sorted((str(world.get("worldId")), world.get("role") == "owner") for world in worlds
+                            if isinstance(world, dict)))
+        if self.closed or not said or said == getattr(self, "_worlds_noted", None):
+            return
+        self._worlds_noted = said
+        hosted = [world.get("worldId") for world in worlds
+                  if isinstance(world, dict) and world.get("hostIsThisDevice") is True]
+
+        def run():
+            self.engine.note_hosted(hosted)
+            try:
+                admin_sources.note_owned(self.engine.path.parent, [
+                    {"worldId": world_id, "role": "owner" if mine else ""} for world_id, mine in said])
+                self.engine.keep_creators()
+            except (OSError, ValueError) as error:
+                log.warning("Whose worlds these are couldn't be kept: %s", type(error).__name__)
+
+        try:
+            self.worker.submit(run)
+        except RuntimeError:
+            pass
+
+    def set_ingame_admin(self, world_id, ref, on, callback):
+        """Give or take one person's admin right in ARK, from the world's next start on."""
+        from . import ingame_admins
+
+        return self._access_step(world_id, callback, lambda world: ingame_admins.change(
+            world, ref, on, active_steam_account() if ref == ingame_admins.ME else None))
+
+    def own_steam_id(self, callback):
+        """callback(the Steam ID signed in to Steam on this PC, or None). For worlds/steam-id only, never shown or
+        logged."""
+        if self.closed:
+            return False
+
+        def run():
+            self.assistant_seen.emit(callback, (active_steam_account(),))
+
+        try:
+            self.worker.submit(run)
+        except RuntimeError:
+            return False
+        return True
+
+    def admin_now(self, world_id, steam_id, callback):
+        """callback(ArkHosting.admin_now, for the account signed in to Steam here when ``steam_id`` is None)."""
+        if self.closed:
+            return False
+
+        def run():
+            try:
+                found = self.engine.admin_now(world_id, steam_id or active_steam_account())
+            except Exception as error:   # noqa: BLE001 - its text could hold a path: only the kind is logged
+                log.warning("Whether you are an admin now couldn't be read: %s", type(error).__name__)
+                found = None
+            self.assistant_seen.emit(callback, (found,))
+
+        try:
+            self.worker.submit(run)
+        except RuntimeError:
+            return False
+        return True
+
+    def confirm_creator(self, world_id, steam_id):
+        """This account's Steam account was confirmed on People: in a world it created, that entry is kept on this
+        PC (admin_sources). Nothing to do for anyone else's world, or one that isn't here."""
+        from . import admin_sources
+
+        def step(world):
+            if admin_sources.is_owner(self.engine.path.parent, str(world_id)):
+                with install_lock(Path(world.install)):
+                    admin_sources.confirm(world, steam_id)
+
+        return self.has_world_here(world_id) and self._access_step(world_id, lambda _result, _problem: None, step)
+
+    def has_world_here(self, world_id):
+        """True while this PC has the world and no other PC has taken it over."""
+        try:
+            world = self.engine.worlds.get(uuid.UUID(str(world_id)).hex)
+        except ValueError:
+            return False
+        return world is not None and not (world.managed_epoch is not None and self.engine._epoch_retired(
+            str(uuid.UUID(hex=world.key)), world.managed_epoch))
+
+    def _access_step(self, world_id, callback, step, what="admin list"):
+        if self.closed or self.busy:
+            return False
+        from .ingame_admins import MOVED
+
+        def run():
+            try:
+                if not self.has_world_here(world_id):
+                    raise PrepareError(MOVED)
+                with lock_policy(f"the world’s {what}", wait=True, cancel=self._go_on, report=self._lock_wait,
+                                 start=lambda: self.start_queued):
+                    reply = (step(self.engine.worlds[uuid.UUID(str(world_id)).hex]), "")
+            except PrepareError as error:
+                reply = (None, str(error))
+            except Exception as error:   # noqa: BLE001 - its text could hold a path: only the kind is logged
+                log.warning("The world's %s couldn't be read or saved: %s", what, type(error).__name__)
+                reply = (None, f"Connect couldn’t read or save this world’s {what}. Try again in a moment.")
+            self.lock_waiting = ""
             self.assistant_seen.emit(callback, reply)
 
         try:
@@ -456,7 +688,7 @@ class HostingJobs(QObject):
             return None
         status = next((item for item in reversed(statuses) if item.state not in ("superseded",)), statuses[-1])
         key = uuid.UUID(status.world).hex
-        local = self.engine.worlds.get(key)
+        local = self.world_named(key)
         crew = next((item for item in self.crew_worlds if item["worldId"] == status.world), None)
         name = local.title if local is not None else crew["name"] if crew else ""
         if status.state == "failed":
@@ -521,9 +753,12 @@ class HostingJobs(QObject):
             return
         if getattr(status, "unauthorized", False):
             self.unauthorized()    # throttled by the device session; it checks the link right away
+        if self._friend_connected(status):
+            self.friend_seen = time.monotonic()
         before = self.evidence
         self.evidence = self._with_handover(replace(before, **self._network_fields(status)))
         self._follow_remote_join()
+        self._note_playing(status)
         # netd's status is read every poll too: the pages hear of it only when it moved.
         seen, self._status_seen = getattr(self, "_status_seen", None), status
         if self._moved(before, self.evidence) or seen != status:
@@ -532,21 +767,52 @@ class HostingJobs(QObject):
     def _follow_remote_join(self):
         target = self.join_target
         if target is None or not target.remote or self.join_stage not in (
-                JoinStage.IN_GAME, JoinStage.OPEN_CONNECTING, JoinStage.IN_OPEN_ARK):
+                *WAITING, JoinStage.OPEN_CONNECTING, JoinStage.IN_OPEN_ARK):
             return
         status = self.network.status
         visit = status.world(self.network.guest_world) if self.network.guest_world else None
         if status.state == "error":
             self.network.leave()
             self._join_status(JoinStage.NETWORK_UNAVAILABLE)
-        elif self.join_stage is not JoinStage.IN_GAME:
+        elif self.join_stage not in WAITING:
             self._follow_open_ark(visit)
-        elif visit is not None and visit.game_traffic == "on" and visit.active_game_sessions > 0:
+        elif visit is not None and self._playing(visit):
             self._join_status(JoinStage.CONNECTED)
-        elif time.monotonic() >= self.join_deadline:
-            # The friend's world stays mirrored: ARK may still be loading.
-            self._join_status(JoinStage.JOIN_UNCONFIRMED if visit is not None and visit.members_connected
-                              else JoinStage.NETWORK_UNAVAILABLE)
+        else:
+            now = time.monotonic()
+            if visit is not None and visit.members_connected:
+                self.join_reached = now
+            if now < self.join_deadline:
+                return
+            # The friend's world stays mirrored: ARK may still be loading. A short gap in the link is no error.
+            if self.join_reached is not None and now - self.join_reached < FRIEND_GONE:
+                self._wait_or_stop()
+            else:
+                self._join_status(JoinStage.NETWORK_UNAVAILABLE)
+
+    def _join_client(self):
+        """What ARK did since Join: "open" (it runs or starts), "closed" (it ran and is gone), "never" (it hasn't
+        opened) or None (Windows didn't say)."""
+        state = getattr(self, "ark_client", None)
+        if state is None:
+            return None
+        if state is not ClientState.CLOSED:
+            self.join_saw_client, self.client_gone_since = True, None
+            return "open"
+        if not self.join_saw_client:
+            return "never"
+        if self.client_gone_since is None:
+            self.client_gone_since = time.monotonic()
+        return "closed" if time.monotonic() - self.client_gone_since >= CLIENT_GONE else "open"
+
+    def _wait_or_stop(self):
+        """After JOIN_WAIT: while ARK is open the player may still be loading, so Connect keeps looking."""
+        stage = {"open": JoinStage.STILL_LOADING, "closed": JoinStage.GAME_CLOSED,
+                 "never": JoinStage.ARK_NOT_OPEN}.get(self._join_client(), JoinStage.JOIN_UNCONFIRMED)
+        if stage is not JoinStage.STILL_LOADING:
+            self.steam_handoff_until = 0   # Join again opens ARK right away
+        if stage is not self.join_stage:
+            self._join_status(stage)
 
     def _follow_open_ark(self, visit):
         """ARK was open at Join: the steps come once the world answers here, and stay until the player is in it.
@@ -563,7 +829,7 @@ class HostingJobs(QObject):
 
     def _playing(self, visit):
         """Whether this PC plays there. A Refresh of ARK's list opens a session too, but carries only a few packets;
-        a player's connection carries many every second."""
+        a player's connection carries many every second, and some even while they stand still."""
         if visit.game_traffic != "on" or not visit.active_game_sessions:
             self.play_seen = None
             return False
@@ -571,14 +837,45 @@ class HostingJobs(QObject):
             return True   # this netd doesn't count them
         now = time.monotonic()
         if self.play_seen is None or visit.game_packets < self.play_seen[1]:
-            self.play_seen = (now, visit.game_packets, 0)
+            self.play_seen = (now, visit.game_packets, 0, 0)
             return False
-        since, packets, looks = self.play_seen
+        since, packets, looks, quiet = self.play_seen
         if now - since < PLAY_LOOK:
             return False
-        looks = looks + 1 if (visit.game_packets - packets) / (now - since) >= PLAY_RATE else 0
-        self.play_seen = (now, visit.game_packets, looks)
-        return looks >= 2
+        rate = (visit.game_packets - packets) / (now - since)
+        looks = looks + 1 if rate >= PLAY_RATE else 0
+        quiet = quiet + 1 if rate >= STILL_RATE else 0
+        self.play_seen = (now, visit.game_packets, looks, quiet)
+        return looks >= 2 or quiet >= STILL_LOOKS
+
+    def _note_playing(self, status):
+        """When this PC's ARK was last seen playing in the friend's world. A session that lasts tells it also after
+        Connect was opened again; ARK's own list opens short ones."""
+        there = self.network.guest_world if self.network is not None else None
+        visit = status.world(there) if there else None
+        if visit is None or not self.ark_client_open or not visit.active_game_sessions:
+            self.session_since = None
+            return
+        now = time.monotonic()
+        if self.session_since is None:
+            self.session_since = now
+        if self.join_stage is JoinStage.CONNECTED or now - self.session_since >= PLAY_LASTS:
+            self.played_at = visit.world, now
+
+    session_since = played_at = None
+
+    @property
+    def playing_there(self):
+        """The id of the friend's world this PC's ARK plays in now, else "". A gap of PLAY_GAP is no leaving."""
+        if self.played_at is None or not self.ark_client_open or self.network is None:
+            return ""
+        world, at = self.played_at
+        return world if world == self.network.guest_world and time.monotonic() - at < PLAY_GAP else ""
+
+    def _may_have_played(self):
+        """True when so much went through this visit that "ARK closed before you joined" could be wrong."""
+        visit = self.network.status.world(self.network.guest_world) if self.network.guest_world else None
+        return visit is not None and (visit.game_packets or 0) >= PLAYED
 
     def allow_network_firewall(self):
         """Ask Windows (one UAC prompt) for the "Sharever Network" firewall rule.
@@ -607,8 +904,37 @@ class HostingJobs(QObject):
         """True while ARK (the game) runs on this PC, as of the last poll."""
         return getattr(self, "ark_client", None) not in (None, ClientState.CLOSED)
 
+    @property
+    def ark_may_be_open(self):
+        """For what must never happen under a game: also True when the look failed. None until the first look."""
+        if getattr(self, "ark_unsure", False):
+            return True
+        state = getattr(self, "ark_client", None)
+        return None if state is None else state is not ClientState.CLOSED
+
+    @property
+    def friend_here(self):
+        """A friend's PC is connected to the world here to play, or was a moment ago (ARK still loads for them)."""
+        return self.friend_seen is not None and time.monotonic() - self.friend_seen < FRIEND_STAYS
+
+    def _friend_connected(self, status):
+        host = getattr(status, "host", None)
+        connected = [member for member in host.members if member.state == "connected"] if host is not None else []
+        if not connected:
+            return False
+        seen = getattr(getattr(self.network, "supervisor", None), "peers_seen", None)
+        peers = (seen(host.world) or ()) if callable(seen) else ()
+        copying = {peer.get("deviceId") for peer in peers if peer.get("purpose") == "sync"}
+        return any(member.device_id is None or member.device_id not in copying for member in connected)
+
     def _client_now(self, state):
-        if self.closed or state is getattr(self, "ark_client", None):
+        """``state``: None when the look failed."""
+        if self.closed:
+            return
+        self.ark_unsure = state is None
+        if state is not ClientState.CLOSED:
+            self._keep_pc_on()
+        if state is None or state is getattr(self, "ark_client", None):
             return
         self.ark_client = state
         self.notify_changed()   # Join turns off or back on
@@ -619,20 +945,28 @@ class HostingJobs(QObject):
             return
         if state is ClientState.CLOSED:
             now = time.monotonic()
+            if self.guest_gone_since is None:
+                self.guest_gone_since = now
             if self.guest_saw_client and now >= self.steam_handoff_until:
+                if now - self.guest_gone_since < CLIENT_GONE:
+                    return   # ARK's launcher hands over to the game, or ARK restarts for a mod: not closed yet
+                waiting = self.join_stage in WAITING and not self._may_have_played()
                 self.leave_friend()
+                if waiting and self.join_stage is JoinStage.CANCELLED:   # nobody pressed Cancel
+                    self._join_status(JoinStage.GAME_CLOSED)
             elif not self.guest_saw_client and not self.joining and now - self.guest_since >= VISIT_UNUSED:
                 # ARK never opened for this visit (0.4.8: a visit left over held this PC "visiting" and
                 # every crew save waited "until you leave the world you're visiting").
                 self.leave_friend()
         else:
-            self.guest_saw_client = True
+            self.guest_saw_client, self.guest_gone_since = True, None
 
     def local_ports(self):
-        """UDP ports this PC's own world uses (ARK's defaults while they aren't known yet)."""
+        """UDP ports this PC's own world uses (ARK's defaults while they aren't known yet, also while a step that may
+        start it still runs: a friend's world mirrored meanwhile must not take them)."""
         evidence = self.evidence
         if evidence.process_running is not True:
-            return set()
+            return {7777, 7778, 27015} if self.busy else set()
         target = evidence.join_target
         if target is not None and not target.remote:
             return set(target.remote_ports)
@@ -643,12 +977,14 @@ class HostingJobs(QObject):
     def _complete(self, worlds, error, action):
         self.pending -= 1
         if action:
-            self.busy = False
+            self.busy = self.start_queued = False
+            self.ended_start, self.start_step = self.start_step, False
+        web = self._by_name(self._web_snapshot)
         moved = (action or error or not getattr(self, "_completed_once", False) or worlds != self.worlds
-                 or self._web_snapshot != self.web_worlds)
+                 or web != self.web_worlds)
         self._completed_once = True
         self.worlds = worlds
-        self.web_worlds = self._web_snapshot
+        self.web_worlds = web
         if moved:   # a poll that found the same worlds changes nothing the pages show
             self.notify_changed()
         if action and self.idle_stop is not None:
@@ -664,7 +1000,8 @@ class HostingJobs(QObject):
         """After a clean idle auto-stop: the countdown starts once the final save went out (FINAL_SAVE_CAP at
         most), at once when there's nothing to send or the shutdown is off. No polling here: the gate answers."""
         prefs, gate = self._saved_preferences(), self.final_save_gate
-        if not callable(gate) or prefs is None or not prefs.auto_shutdown_pc:
+        stays_on = self.ark_may_be_open is not False or self._covered()   # said at once: no window over a game
+        if not callable(gate) or prefs is None or not prefs.auto_shutdown_pc or stays_on:
             self.schedule_shutdown(power.DELAY)
             return
         token = self._final_wait = object()
@@ -708,40 +1045,88 @@ class HostingJobs(QObject):
             return None
         return evidence.world
 
-    def schedule_shutdown(self, seconds=power.DELAY):
-        """Ask Windows to shut down in ``seconds`` with its own warning. Refused (False) unless a clean idle
-        auto-stop just finished, "Then shut down this PC" is on, and no handoff, world copy or visit to a
-        friend's world still needs this PC. True when the countdown runs (also when it already did)."""
+    def _shutdown_decision(self):
         prefs = self._saved_preferences()
         verified = (self.idle_stopped_at is not None
                     and time.monotonic() - self.idle_stopped_at < 600 + FINAL_SAVE_CAP)
         visiting = self.network is not None and bool(self.network.guest)
-        decision = power.after_auto_stop(bool(prefs is not None and prefs.auto_shutdown_pc), stop_verified=verified,
-                                         evidence=self.evidence, visiting=visiting)
+        try:
+            working = bool(self.busy or self.still_working())
+        except Exception:   # noqa: BLE001  can't tell: as if something still ran
+            working = True
+        return power.after_auto_stop(bool(prefs is not None and prefs.auto_shutdown_pc), stop_verified=verified,
+                                     evidence=self.evidence, visiting=visiting,
+                                     ark_open=self.ark_may_be_open is not False, full_screen=self._covered(),
+                                     working=working)
+
+    def schedule_shutdown(self, seconds=power.DELAY):
+        """Count down ``seconds``, then shut this PC down. Refused (False) unless a clean idle auto-stop just
+        finished, "Then shut down this PC" is on, and nothing still needs this PC (power.after_auto_stop).
+        True when the countdown runs (also when it already did)."""
+        verified = self.idle_stopped_at is not None
+        decision = self._shutdown_decision()
         self.shutdown_refused = decision.reason
         if not decision.go:
             log.info("No shutdown after the automatic stop: %s", decision.reason)
+            if verified and decision.reason.startswith("This PC stays on because"):
+                self.idle_stopped_at = None   # not later either, for this stop
+                self.shutdown_skipped.emit(decision.reason)
             return False
         if self.power.state == "pending":
             return True
-        if not self.power.start(seconds):
-            self.shutdown_refused = "Windows didn’t accept the shutdown, so your PC stays on."
-            return False
+        self.power.start()
+        self.countdown, ends = object(), time.monotonic() + seconds
+        token = self.countdown
         self.shutdown_pending.emit(int(seconds))
+        self._later(seconds, lambda: self._countdown_over(token, ends))
         return True
 
+    def _countdown_over(self, token, ends):
+        """0: everything is looked at once more, then Windows is asked. The window goes in any case."""
+        if self.closed or self.power.state != "pending" or token is not self.countdown:
+            return
+        decision = self._shutdown_decision()
+        if time.monotonic() - ends > COUNTDOWN_LATE:
+            decision = power.Decision(False, "This PC slept during the countdown, so it stays on.")
+        self.cancel_shutdown()   # Connect's part ends here
+        if not decision.go:
+            log.info("No shutdown at the end of the countdown: %s", decision.reason)
+            self.shutdown_skipped.emit(decision.reason)
+            return
+        log.info("Asking Windows to shut down after the automatic stop")
+        self.game_worker.submit(lambda: self.shutdown_answered.emit(self.power.ask()))
+
+    def _shutdown_answered(self, ok):
+        if self.closed:
+            return
+        if ok:
+            self._later(STILL_ON_AFTER, self._still_on)
+        else:
+            self.shutdown_skipped.emit("Windows didn’t accept the shutdown, so this PC stays on.")
+
+    def _still_on(self):
+        if not self.closed:
+            self.shutdown_skipped.emit("Windows didn’t shut down. A program may be asking to save.")
+
+    def _covered(self):
+        """Another full-screen program is in front, or Windows doesn't say: nobody would see the countdown."""
+        return not self.connect_in_front() and self.full_screen() is not False
+
+    def _keep_pc_on(self):
+        """ARK opened after the automatic stop: no shutdown under a game. Every poll looks."""
+        counting = getattr(getattr(self, "power", None), "state", "") == "pending"
+        if counting or getattr(self, "_final_wait", None) is not None:
+            log.info("ARK is open on this PC: the shutdown after the automatic stop is cancelled")
+            self.cancel_shutdown()
+            self.shutdown_skipped.emit("This PC stays on because ARK is open.")
+
     def cancel_shutdown(self):
-        """Stop Windows' shutdown countdown. True when nothing is counting down any more."""
-        if self._final_wait is not None:   # still waiting for the final save: no countdown runs yet
-            self._final_wait = None
+        """End the countdown, or the wait for the final save before it. Windows knows nothing of either."""
+        counting = self._final_wait is not None or self.power.state == "pending"
+        self._final_wait = None
+        self.power.cancel()
+        if counting:
             self.idle_stopped_at = None
-            self.shutdown_cancelled.emit()
-            return True
-        pending = self.power.state == "pending"
-        if not self.power.cancel():
-            return False
-        self.idle_stopped_at = None
-        if pending:
             self.shutdown_cancelled.emit()
         return True
 
@@ -751,29 +1136,43 @@ class HostingJobs(QObject):
             self.lock_waiting = text
             self.notify_changed()
 
-    def submit(self, operation, *, action=False):
+    def _go_on(self):
+        """A step that waits for the server folder ends here once Connect closes: nothing of it was begun."""
+        if self.closed:
+            raise PrepareCancelled("Connect is closing. Nothing was changed.")
+
+    def start_waits(self):
+        """A world's start is ready to go, but another step the player asked for still runs. When that one waits for a
+        mod download (deleting a world, a backup), the download gives way: for the start, not for that step."""
+        if self.busy:
+            self.start_queued = True
+
+    def submit(self, operation, *, action=False, start=False):
+        """``start``: the step starts a world, or is part of that (a mod download in the background gives way)."""
         if self.closed or self.busy or (self.pending and not action):
             return False
         self.pending += 1
         self.busy = action
         if action:   # a poll (busy stays off) shows nothing new until it is answered
+            self.start_queued = bool(start)
             self.notify_changed()
 
         def run():
             try:
                 # A step the player asked for waits for a busy server folder (and says so) instead of failing.
-                with lock_policy("a step in Connect", wait=action, report=self._lock_wait if action else None):
+                with lock_policy("a step in Connect", wait=action, cancel=self._go_on,
+                                 start=(lambda: start or self.start_queued) if action else False,
+                                 report=self._lock_wait if action else None):
                     operation()
             except HOST_ERRORS as error:
                 # Preserve raw vendor output, paths, and credentials inside the worker.
                 problem = str(error) if isinstance(error, PrepareError) else (
-                    "Connect couldn’t finish that server step. Check that ARK and your storage drive are available, "
-                    "then try again.")
+                    "Connect couldn’t finish that. Check that your storage drive is connected, then try again.")
                 self.engine.observe()
             except Exception:   # noqa: BLE001 - anything else must still end the step, or busy stays on for good
                 log.exception("A server step failed unexpectedly")
-                problem = ("Connect couldn’t finish that server step. Check that ARK and your storage drive are "
-                           "available, then try again.")
+                problem = ("Connect couldn’t finish that. Check that your storage drive is connected, then try "
+                           "again.")
                 try:
                     self.engine.observe()
                 except Exception:   # noqa: BLE001
@@ -795,22 +1194,27 @@ class HostingJobs(QObject):
     def poll(self):
         target = self.join_target
         remote = target is not None and target.remote
-        attempt = self.join_id if self.join_stage is JoinStage.IN_GAME and not remote else None
+        attempt = self.join_id if self.join_stage in WAITING and not remote else None
         guest = self.network is not None and self.network.guest
         if self.network is not None:
             self.network.refresh()
             self._follow_remote_join()
 
-        def observe():
-            self.engine.observe()
+        def look():
             try:
                 state = ark_client_state()
             except HOST_ERRORS:
                 state = None
-            if state is not None:
-                self.client_now.emit(state)
-                if guest:
-                    self.client_seen.emit(state)
+            self.client_now.emit(state)
+            if guest and state is not None:
+                self.client_seen.emit(state)
+
+        if not self.closed and (self.game_look is None or self.game_look.done()):
+            self.game_look = self.game_worker.submit(look)
+
+        def observe():
+            self.engine.observe()
+            self.engine.keep_creators_later()
             if attempt is not None:
                 confirmed = False
                 try:
@@ -824,7 +1228,7 @@ class HostingJobs(QObject):
 
     @property
     def joining(self):
-        return self.join_stage in (JoinStage.CHECKING, JoinStage.IN_GAME, JoinStage.OPEN_CONNECTING)
+        return self.join_stage in (JoinStage.CHECKING, *WAITING, JoinStage.OPEN_CONNECTING)
 
     def _join_status(self, stage):
         self.join_stage = stage
@@ -908,7 +1312,7 @@ class HostingJobs(QObject):
                 problem = JoinStage.CLIENT_NOT_FOUND
             self.join_checked.emit(attempt, problem, client)
 
-        self.join_preflight = self.worker.submit(preflight)
+        self.join_preflight = self.game_worker.submit(preflight)
         return True
 
     def leave_friend(self):
@@ -947,7 +1351,14 @@ class HostingJobs(QObject):
                 return
             # Don't ask Steam again while it is still starting ARK.
             self.steam_handoff_until = now + 90
+        self._begin_wait(now, client)
+
+    def _begin_wait(self, now, client):
         self.join_deadline = now + JOIN_WAIT
+        self.join_saw_client, self.client_gone_since = client not in (None, ClientState.CLOSED), None
+        self.join_reached = self.play_seen = None
+        if client is not None:
+            self.ark_client = client   # the last poll may be older than what the check just saw
         self._join_status(JoinStage.IN_GAME)
 
     def _checked_remote_join(self, problem, client):
@@ -963,7 +1374,7 @@ class HostingJobs(QObject):
             log.info("Join: ARK is open and no port its LAN search asks is free (code J09)")
             self._join_status(JoinStage.NO_LAN_PORT)
             return
-        self.guest_saw_client = open_ark
+        self.guest_saw_client, self.guest_gone_since = open_ark, None
         self.guest_since = time.monotonic()
         self.network.join(target.world, target.remote_ports, ports)
         if self.network.status.state == "error":
@@ -982,10 +1393,10 @@ class HostingJobs(QObject):
                 self._join_status(JoinStage.STEAM_UNAVAILABLE)
                 return
             self.steam_handoff_until = now + 90
-        self._join_status(JoinStage.IN_GAME)
+        self._begin_wait(now, client)
 
     def _observe_join(self, attempt, confirmed):
-        if self.closed or attempt != self.join_id or self.join_stage is not JoinStage.IN_GAME:
+        if self.closed or attempt != self.join_id or self.join_stage not in WAITING:
             return
         if self.evidence.process_running is False or self.evidence.world != self.join_target.world:
             self._join_status(JoinStage.WORLD_CHANGED)
@@ -994,8 +1405,8 @@ class HostingJobs(QObject):
         elif confirmed:
             self.steam_handoff_until = 0
             self._join_status(JoinStage.JOINED)
-        elif time.monotonic() >= self.join_deadline:
-            self._join_status(JoinStage.JOIN_UNCONFIRMED)
+        elif self._join_client() == "closed" or time.monotonic() >= self.join_deadline:
+            self._wait_or_stop()
 
     def cancel_join(self):
         if self.joining:
@@ -1008,8 +1419,10 @@ class HostingJobs(QObject):
         if self.preparation.busy or self.active() is not False:
             return False
         root, manual = self.preparation.root, tuple(self.preparation.manual)
-        return self.submit(lambda: self.engine.start(root, key, map_name, manual=manual,
-                                                     allow_steam_family_sharing=allow_steam_family_sharing), action=True)
+        self.start_step = self.submit(lambda: self.engine.start(
+            root, key, map_name, manual=manual, allow_steam_family_sharing=allow_steam_family_sharing), action=True,
+            start=True)
+        return self.start_step
 
     def save(self, *, stop=False):
         idle = self._idle_world() if stop else None
@@ -1084,7 +1497,9 @@ class HostingJobs(QObject):
             self.engine.restore_damaged(world, seq)
             if start:
                 self.engine.start(root, world, None, manual=manual)
-        return self.submit(run, action=True)
+        submitted = self.submit(run, action=True)
+        self.start_step = submitted and start
+        return submitted
 
     def set_held(self, world, seq, held=False):
         """Clear (or set) a copy's hold as a step; ``released`` tells replication when one is cleared."""
@@ -1106,11 +1521,20 @@ class HostingJobs(QObject):
 
     def deleted_worlds(self):
         """Deleted worlds that can still come back: [(World, deleted_at, seq)], or [] when unavailable."""
-        installs = {world.install for world in (*self.worlds, *self.web_worlds)} | {str(self.preparation.root)}
         try:
-            return self.engine.deleted_worlds(installs)
+            return self.engine.deleted_worlds(self._installs())
         except HOST_ERRORS:
             return []
+
+    def _installs(self):
+        return {world.install for world in (*self.worlds, *self.web_worlds)} | {str(self.preparation.root)}
+
+    def keeps_save_of(self, world_id):
+        """Whether this PC has a save of a sharever.app world to start from (ArkHosting.keeps_save_of)."""
+        try:
+            return self.engine.keeps_save_of(world_id, self._installs()) is not False
+        except (*HOST_ERRORS, ValueError):
+            return False
 
     def world_access(self, world):
         """Its password and player limit (world_access.Access). Raises ValueError when unreadable."""
@@ -1118,9 +1542,38 @@ class HostingJobs(QObject):
 
     def set_world_access(self, world, access):
         """Keep a new password / player limit for ``world``; it applies from its next start."""
+        if world.studio:   # sharever.app hears of a password that was added or removed once the world runs with it
+            try:
+                before = self.engine.access.get(world.key)
+                unsent = before.password_unsent or before.protected != access.protected
+            except ValueError:
+                unsent = True
+            access = replace(access, password_unsent=unsent)
         self.engine.access.set(world.key, access)
         self.engine._protection = None   # Crash protection is read again at the next check
         self.notify_changed()
+
+    def respawn_plan(self, world):
+        """The world's planned respawns (wild_wipe_host.Plan). File work: not on the UI thread."""
+        return self.engine.respawns.plan(world.key)
+
+    def choose_respawn(self, world, *, hours=None, once=None):
+        """Keep the owner's choice, also for the world running now. File work: not on the UI thread."""
+        plan = self.engine.respawns.choose(world.key, hours=hours, once=once)
+        self._respawn_answer()
+        return plan
+
+    def ask_respawn(self, what, view):
+        """"skip" or "later" for the respawn ``view`` (evidence.respawn) shows. Never refused."""
+        self.engine.respawns.ask(what, view)
+        self._respawn_answer()
+
+    def _respawn_answer(self):
+        if not self.closed:
+            try:
+                self.worker.submit(self.engine.respawns.answer)
+            except RuntimeError:   # closing
+                pass
 
     def play_style(self, world):
         """(pve, gamma, damage) the world runs with at its next start, or None when unknown.
@@ -1182,7 +1635,8 @@ class HostingJobs(QObject):
             return []
         import uuid as _uuid
         from .ark_studio import mod_name, world_mods
-        return [(number, mod_name(world.install, number))
+        from .workshop_search import shown_title
+        return [(number, shown_title(number, mod_name(world.install, number)))
                 for number in world_mods(world.install, str(_uuid.UUID(hex=world.key)))]
 
     def restore_deleted(self, world):
@@ -1203,7 +1657,8 @@ class HostingJobs(QObject):
         for reader in (self.crew_reader, self.assistant_reader):
             if reader is not None:
                 reader.shutdown(wait=False, cancel_futures=True)
-        self.worker.shutdown(wait=True, cancel_futures=True)
+        for worker in (self.game_worker, self.worker):   # what still runs ends first: no thread outlives Connect
+            worker.shutdown(wait=True, cancel_futures=True)
         if self.network is not None:
             self.network.close()
 
@@ -1231,11 +1686,11 @@ def crew_error_message(code, status=None):
     if code == "network":
         return "Couldn’t reach Sharever. Check your internet connection. Connect tries again."
     if code == "rate_limited":
-        return "Sharever is busy right now. Connect tries again in a moment."
+        return "Sharever is busy. Connect tries again in a moment."
     if code in ("bad_answer", "invalid_request", "not_supported"):
-        return "Couldn’t read the friends’ worlds list from Sharever. Connect tries again. Updating Connect may help."
+        return "Couldn’t read your friends’ worlds. Connect tries again. Updating Connect may help."
     suffix = f" (error {status})" if status else ""
-    return f"Sharever couldn’t list your friends’ worlds right now{suffix}. Connect tries again."
+    return f"Couldn’t read your friends’ worlds right now{suffix}. Connect tries again."
 
 
 def crew_worlds(items):
@@ -1273,6 +1728,9 @@ def crew_worlds(items):
                  "hostDeviceId": device if isinstance(device, str) and len(device) <= 64 else None,
                  "running": running is True or (isinstance(running, str) and running.lower() == "true"),
                  "ports": ports, "map": map_name if map_name in MAPS else ""}
+        started_as = item.get("runningName")   # 0.5.4, optional: the name it was started under
+        if isinstance(started_as, str) and started_as.strip() and len(started_as) <= 80:
+            entry["runningName"] = started_as.strip()
         if world in seen:
             if entry["running"] and not worlds[seen[world]]["running"]:
                 worlds[seen[world]] = entry

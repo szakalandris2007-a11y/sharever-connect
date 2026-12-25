@@ -132,33 +132,42 @@ class ServerAnswerTests(unittest.TestCase):
     def test_the_sites_refusals_in_plain_words(self):
         cases = (
             ({"field": "settings", "reason": "unknown_or_out_of_range", "keys": ["TamingSpeedMultiplier"]},
-             "sharever.app didn’t accept the setting ‘Taming speed’. Remove it or change it."),
+             "Sharever didn’t accept the setting ‘Taming speed’. Remove it or change it."),
             ({"field": "settings", "reason": "unknown_or_out_of_range",
               "keys": ["TamingSpeedMultiplier", "PerLevelStatsMultiplier_Player[7]"]},
-             "sharever.app didn’t accept the settings ‘Taming speed’, ‘Player level-up: Weight’. "
+             "Sharever didn’t accept the settings ‘Taming speed’, ‘Player level-up: Weight’. "
              "Remove them or change them."),
             ({"field": "mods.3.label", "reason": "invalid_type"},
-             "sharever.app didn’t accept the mod list: mod 4 has no name."),
-            ({"field": "mods", "reason": "too_big"}, "sharever.app didn’t accept the mod list: it has more than 200 mods."),
-            ({"field": "settings", "reason": "forbidden_key", "keys": ["ServerAdminPassword"]}, SECRETS_STAY),
+             "Sharever didn’t accept the mod list: mod 4 has no name."),
+            ({"field": "mods", "reason": "too_big"}, "Sharever didn’t accept the mod list: it has more than 200 mods."),
+            ({"field": "settings", "reason": "forbidden_key", "keys": ["ServerAdminPassword"]},
+             "Passwords and RCON settings stay on this PC: ServerAdminPassword."),
+            ({"field": "iniOverrides", "reason": "forbidden_key",
+              "keys": ["RCONPort=27020", "<b>RCONEnabled</b>\n", "RCONPort", "A", "B" * 100]},
+             "Passwords and RCON settings stay on this PC: RCONPort, bRCONEnabled/b, A and 1 more."),
+            ({"field": "iniOverrides", "reason": "forbidden_key", "keys": [7, None, "\u202e", "<>"]}, SECRETS_STAY),
+            ({"field": "gameIniOverrides", "reason": "remote_url", "keys": ["+BanListURL"]},
+             "Settings ending in URL can’t be saved on Sharever: +BanListURL."),
+            ({"field": "iniOverrides", "reason": "remote_url", "keys": ["Message"]},
+             "Settings with a web address can’t be saved on Sharever: Message."),
             ({"field": "iniOverrides", "reason": "forbidden_key"}, SECRETS_STAY),
             ({"field": "gameIniOverrides", "reason": "remote_url"}, NO_URLS),
             ({"field": "gameIniOverrides", "reason": "too_large"},
-             "The extra Game.ini lines are too long to keep on sharever.app."),
-            ({"field": "mapId", "reason": "unknown_map"}, "sharever.app doesn’t know that map. Pick another map."),
+             "The extra Game.ini lines are too long to keep on Sharever."),
+            ({"field": "mapId", "reason": "unknown_map"}, "Sharever doesn’t know that map. Pick another map."),
             ({"field": "launch", "reason": "invalid_launch"},
-             "sharever.app didn’t accept the launch options. Check them and try again."),
+             "Sharever didn’t accept the launch options. Check them and try again."),
             ({"field": "preset", "reason": "unknown_preset"},
-             "sharever.app didn’t accept that play style. Pick another one."),
+             "Sharever didn’t accept that play style. Pick another one."),
             ({"field": "config", "reason": "invalid_config"},
-             "sharever.app didn’t accept this world’s settings. Check them and try again."),
+             "Sharever didn’t accept this world’s settings. Check them and try again."),
         )
         for answer, words in cases:
             with self.subTest(answer=answer):
                 error = refused({"error": "invalid_request", **answer})
                 self.assertEqual(message(error, "create this world", PARITY_ERRORS), words)
         self.assertEqual(SECRETS_STAY, "Passwords and RCON settings stay on this PC.")
-        self.assertEqual(NO_URLS, "Settings ending in URL can’t be saved on sharever.app.")
+        self.assertEqual(NO_URLS, "Settings ending in URL can’t be saved on Sharever.")
 
     def test_a_site_without_the_fields_keeps_todays_line(self):
         for answer in ({"error": "invalid_request"}, {"error": "invalid_request", "field": None, "reason": 7},
@@ -192,7 +201,8 @@ class ServerAnswerTests(unittest.TestCase):
             client.parity("worlds/create", body)
         self.assertEqual((caught.exception.field, caught.exception.why, caught.exception.local),
                          ("iniOverrides", "remote_url", False))
-        self.assertEqual(message(caught.exception, "", PARITY_ERRORS), NO_URLS)
+        self.assertEqual(message(caught.exception, "", PARITY_ERRORS),
+                         "Settings ending in URL can’t be saved on Sharever: BanListURL.")
         self.assertIn("worlds/create refused: field iniOverrides, reason remote_url, keys 1", "\n".join(logs.output))
         self.assertNotIn("BanListURL", "\n".join(logs.output))
         old, _server = linked(detail=False)
@@ -205,9 +215,9 @@ class ServerAnswerTests(unittest.TestCase):
         error = ModsError.from_answer(400, {"error": "invalid_request", "field": "settings",
                                             "reason": "unknown_or_out_of_range", "keys": ["TamingSpeedMultiplier"]})
         self.assertEqual(shared_words(error),
-                         "sharever.app didn’t accept the setting ‘Taming speed’. Remove it or change it.")
+                         "Sharever didn’t accept the setting ‘Taming speed’. Remove it or change it.")
         error = ModsError.from_answer(400, {"error": "invalid_request", "field": "mods.3.label", "reason": "invalid_type"})
-        self.assertEqual(shared_words(error), "sharever.app didn’t accept the mod list: mod 4 has no name.")
+        self.assertEqual(shared_words(error), "Sharever didn’t accept the mod list: mod 4 has no name.")
         self.assertEqual(ModsError.from_answer(400, {"error": "invalid_request", "keys": "x"}).keys, ())
 
 
@@ -340,7 +350,7 @@ class CreateWorldWordsTests(unittest.TestCase):
         harness = Harness(FakeSocial(replies={"worlds/create": reply}))
         self.addCleanup(discard, harness.view)
         harness.view.name_field.setText("Island Crew")
-        harness.view.show_step(2)
+        harness.view.show_part("who")
         harness.view.go_on()
         self.assertFalse(harness.view.creating)
         return harness.view.problem.text()

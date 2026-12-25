@@ -6,13 +6,17 @@ Delivery is the window's choice: an in-app toast while Connect is in front,
 otherwise a Windows notification from the tray icon.
 """
 
+import re
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .common import DIAGNOSTICS, HOME, HOSTING, WORLDS
+from ..ark_join import JoinStage
+from ..ark_worlds import CHECK_TITLE
+from .common import DIAGNOSTICS, HOME, HOSTING, SETTINGS, WORLDS
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,33 @@ class Note:
     page: int | None = None       # page to show when the Windows notice is clicked
     feedback: bool = False        # direct answer to the player's own button press
     lifetime: int | None = None   # None: 6 s, or 3 s for a short confirmation (no line, no button)
+    more: tuple = ()              # a second button of the toast: ((text, run),)
+
+
+# What Windows itself keeps of a tray notice (szInfoTitle and szInfo): it cuts the rest in the middle of a word, so a
+# title is a few fixed words and every name goes in the body (the owner, 25 Dec: "… APÁ is on thi").
+TITLE_MOST, BODY_MOST, NAME_MOST = 63, 255, 48
+
+
+def cut_at_word(text, most):
+    """``text`` in at most ``most`` of Windows' characters (an emoji is two), cut after a whole word, with "…"."""
+    text = re.sub(r"[ \t\r\n]+", " ", str(text or "")).strip()   # a no-break space stays ("22 Dec")
+
+    def size(words):
+        return len(words.encode("utf-16-le", "surrogatepass")) // 2
+    if size(text) <= most:
+        return text
+    kept = text
+    while size(kept) > most - 1:
+        kept = kept[:-1]
+    if text[len(kept)] != " " and " " in kept[most // 2:]:   # one endless word is cut where it must be
+        kept = kept[:kept.rindex(" ")]
+    return kept.rstrip(" .,:;·-–") + "…"
+
+
+def named(name):
+    """A world's, crew's or player's name as a notice says it."""
+    return cut_at_word(name, NAME_MOST)
 
 
 START_GRACE = 180     # seconds after a world is up while Sharever Network problems aren't announced
@@ -38,7 +69,12 @@ LEAVE_RECHECK = 3     # seconds until the next read of a member gone from one (a
 WAKE_MARGIN = 1       # seconds after a grace ends that the Notifier looks again by itself
 # Notices about a condition, not an event (21 Dec, the owner: a "Sign in again" warning stayed 31 minutes after he
 # had signed in): the bell marks them resolved once the condition is gone, and drops their button.
-CONDITIONS = ("network_problem", "attention", "crashed", "files_failed")
+CONDITIONS = ("network_problem", "attention", "crashed", "files_failed", "respawn")
+# How joining a friend's world can end without the player in it. A PC that hosts nothing has no other place for it:
+# the visit's card is gone with the visit. Leaving and Cancel (the player's own) say nothing.
+JOIN_ENDS = (JoinStage.GAME_CLOSED, JoinStage.ARK_NOT_OPEN, JoinStage.NETWORK_UNAVAILABLE, JoinStage.STEAM_UNAVAILABLE,
+             JoinStage.NO_LAN_PORT, JoinStage.CLIENT_NOT_FOUND, JoinStage.CLIENT_INCOMPATIBLE,
+             JoinStage.JOIN_UNCONFIRMED)
 
 
 def network_fix(problem):
@@ -70,6 +106,7 @@ class Notifier(QObject):
         self.ui = ui
         self.deliver = deliver
         self.previous = None          # (word, running, world, players)
+        self.lock_said = ""           # what a step in Connect waits for, as last said
         self.stop_expected = False
         self.saving = False
         self.preparing = None
@@ -86,6 +123,9 @@ class Notifier(QObject):
         self.safe = False             # a handed-off world is with its new host: said once until it isn't
         self.copies = {}              # (transfer, direction) -> state at the last look
         self.handovers = None         # world id -> (step, time) of its save handover's last step at the last look
+        self.in_world = None          # the join that last got the player in
+        self.join_end = None          # (join, stage) of the last join that ended without the player in
+        self.others = None            # world id -> what it did on another PC at the last list, None before the first
         self.handover_failed = {}     # world id -> the failure last announced: a retry failing alike stays quiet
         # Hosting's ``changed`` comes only when something moved (build23), so a condition that lasts unchanged
         # past its grace would never be looked at again: one single-shot timer, aimed at the next moment a
@@ -98,6 +138,10 @@ class Notifier(QObject):
         if hosting is not None and ctx.view is not None:
             hosting.changed.connect(self.check)
             hosting.completed.connect(self.completed)
+            hosting.changed.connect(self.check_joined)
+        rights = getattr(getattr(ctx, "social", None), "rights", None)
+        if rights is not None:
+            rights.connect(self.rights_in_ark)
         if prep is not None:
             prep.changed.connect(self.check_preparation)
             self.preparing = prep.busy
@@ -130,6 +174,50 @@ class Notifier(QObject):
         finally:
             self._arm()
 
+    def check_others(self, worlds):
+        """``worlds``: the list as Worlds shows it. One that somebody else starts, and one that then runs, is said on
+        every page: until 0.5.6 nobody heard of it who didn't have Worlds open."""
+        from .network import in_world
+        from .web_worlds import RUNNING, STARTING, starts_here, where_line
+        now, before = {}, self.others
+        for world in worlds:
+            key, status = str(world.get("worldId") or "").lower(), world.get("status")
+            if status == "unknown":   # what it did when it was last known, so nothing is new when it is again
+                now[key] = (before or {}).get(key, "")
+                continue
+            now[key] = "" if starts_here(world) or status not in RUNNING else \
+                "starting" if status in STARTING else status
+            if before is None or key not in before or now[key] == before[key] or in_world(self.ctx, key):
+                continue
+            where = " · ".join(filter(None, (named(world.get("name") or "It"), where_line({**world, "step": None}))))
+            if now[key] == "starting":
+                self.emit(Note("world_starting", "A world is starting", f"{where}. You can join as soon as it runs.",
+                               "info", page=WORLDS))
+            elif now[key] == "running":
+                self.emit(Note("world_running", "A world is running", f"{where}. You can join now.", "success", "Join",
+                               lambda k=key: self.join_other(k), WORLDS))
+        if before is not None or now:
+            self.others = now
+
+    def join_other(self, world_id):
+        """Join from the notice, as from the world's card; a moment too early it says so."""
+        from .network import join_friend
+        from .web_worlds import joinable
+        world = joinable(self.ctx, world_id)
+        if world is None or not join_friend(self.ctx, world):
+            from .home_continue import open_world
+            open_world(self.ctx, ("web", world_id))
+
+    def check_lock(self):
+        """A step the player asked for (an admin change, a backup put back) waits for another one, often a mod
+        download: said once, or it looks as if nothing happens."""
+        words = getattr(self.ctx.hosting, "lock_waiting", "")
+        words = words if isinstance(words, str) else ""
+        if words and words != self.lock_said:
+            self.emit(Note("lock_waiting", "Not started yet", f"{words} Then it goes on by itself.", "info",
+                           feedback=True))
+        self.lock_said = words
+
     def look_again_in(self, seconds):
         """Look again in ``seconds`` (the earliest of what this check asked for wins)."""
         self.wants.append(max(0.0, float(seconds)))
@@ -158,6 +246,9 @@ class Notifier(QObject):
         self.check_handoff(view.evidence)
         self.check_transfers(view.evidence)
         self.check_handover()
+        self.check_respawn(getattr(view.evidence, "respawn", None))
+        self.check_join()
+        self.check_lock()
         current = self.snapshot()
         previous, self.previous = self.previous, current
         word, running, world, players = current
@@ -194,8 +285,8 @@ class Notifier(QObject):
         if running is True and was_running is not True:
             self.resolve("crashed")   # running again
         if word == "Needs attention" and before != "Needs attention" and running is not False:
-            self.emit(Note("attention", f"{title} needs attention",
-                           view.evidence.message or "Open the world for details.", "error", "View details",
+            self.emit(Note("attention", "Your world needs attention",
+                           f"{named(title)}: {view.evidence.message or 'open it for details.'}", "error", "View details",
                            lambda: self.go(HOSTING), HOSTING))
         elif before == "Needs attention" and word != "Needs attention":
             self.resolve("attention")
@@ -203,7 +294,7 @@ class Notifier(QObject):
                 and old_players is not None and players != old_players and self.ui.notify_players):
             joined = players > old_players
             self.emit(Note("players", f"A player {'joined' if joined else 'left'} · {players_word(players)}",
-                           title, "info", page=HOSTING))
+                           named(title), "info", page=HOSTING))
         if running is not True:
             self.stop_expected = self.stop_expected and running is None
 
@@ -220,8 +311,9 @@ class Notifier(QObject):
                  for member in world.members if member.state == "connected" and member.path}
         for key, path in paths.items():
             if path == "relay" and self.paths.get(key) == "direct":
-                self.emit(Note("relay", f"{key[1]} is connected through the Sharever Relay, a backup route through "
-                                        "Sharever’s servers. Ping may be a bit higher.", "", "info", page=HOSTING))
+                self.emit(Note("relay", "Connected through the Sharever Relay",
+                               f"{named(key[1])} uses a backup route now. Ping may be a bit higher.", "info",
+                               page=HOSTING))
         self.paths = paths
         problem = network.problem or next((world.problem for world in network.worlds if world.problem), "")
         before, self.network_problem = self.network_problem, problem
@@ -295,7 +387,7 @@ class Notifier(QObject):
         for name in sorted(connected - self.crew):
             self.crew.add(name)
             if self.ui.notify_players:
-                self.emit(Note("crew_joined", f"{name} connected to your world", "", "info", page=HOSTING))
+                self.emit(Note("crew_joined", "A friend is in your world", named(name), "info", page=HOSTING))
         for name in sorted(self.crew):
             if name in here:
                 self.missing.pop(name, None)
@@ -305,7 +397,7 @@ class Notifier(QObject):
                 self.crew.discard(name)
                 self.missing.pop(name, None)
                 if self.ui.notify_players:
-                    self.emit(Note("crew_left", f"{name} left your world", "", "info", page=HOSTING))
+                    self.emit(Note("crew_left", "A friend left your world", named(name), "info", page=HOSTING))
         if self.missing:
             self.look_again_in(LEAVE_RECHECK)   # the next read, even when nothing else moves meanwhile
 
@@ -316,6 +408,73 @@ class Notifier(QObject):
             self.emit(Note("safe_to_shutdown", "Your world is safe with your crew.", "You can turn off your PC.",
                            "success", page=HOSTING, lifetime=8000))
         self.safe = safe
+
+    def check_join(self):
+        """Once, when joining a friend's world ended without the player in it: why, and what to do."""
+        hosting = self.ctx.hosting
+        stage, target = getattr(hosting, "join_stage", None), getattr(hosting, "join_target", None)
+        if stage not in JOIN_ENDS or target is None or not target.remote:
+            self.join_end = None
+            return
+        end = (getattr(hosting, "join_id", None), stage)
+        if end == self.join_end:
+            return
+        self.join_end = end
+        from .network import OpenArkDialog
+        window = getattr(self.ctx, "window", None)
+        if window is not None and any(box.isVisible() for box in window.findChildren(OpenArkDialog)):
+            return   # that window says it already
+        title = "Not sure you’re in" if stage is JoinStage.JOIN_UNCONFIRMED else "Couldn’t join"
+        self.emit(Note("join_ended", title, f"{named(target.session)}: {stage.text(target)}", "warning", page=WORLDS, feedback=True, lifetime=12000))
+
+    def check_joined(self):
+        """Once per join that worked: SocialModel hears with which Steam account the player is in that world."""
+        hosting, social = self.ctx.hosting, getattr(self.ctx, "social", None)
+        target = getattr(hosting, "join_target", None)
+        if (getattr(hosting, "join_stage", None) not in (JoinStage.CONNECTED, JoinStage.JOINED) or target is None
+                or not callable(getattr(social, "joined_with", None))):
+            return
+        join = (getattr(hosting, "join_id", None), target.world)
+        if join == self.in_world:
+            return
+        self.in_world = join
+        try:
+            world_id = str(uuid.UUID(str(target.world)))
+        except ValueError:
+            return   # a world of this PC only
+        account = social.account()
+        hosting.own_steam_id(lambda steam_id: social.joined_with(world_id, steam_id, target.session, account))
+
+    def rights_in_ark(self, world_id, name, found, say):
+        """Your right in ARK in a world: Connect gave the host your Steam account, needs it, or saw another one."""
+        if not say:
+            return
+        name = name or "a world"
+        people = lambda: self.open_people(world_id)   # noqa: E731
+        if found == "given":
+            self.emit(Note("ark_admin", "You’re an admin in ARK",
+                           f"In {named(name)}, from its next start.", "success",
+                           run=people, page=WORLDS))
+        elif found == "missing":
+            self.emit(Note("ark_admin", "You’re an admin in ARK",
+                           f"In {named(name)}, once you have joined it. Or add your Steam account now.",
+                           "info", "Add it now", people, WORLDS, lifetime=12000))
+        elif found == "other":
+            self.emit(Note("ark_admin", "You joined with another Steam account",
+                           f"In {named(name)} you’re an admin in ARK with the one you used before.", "info", "Change it", people,
+                           WORLDS, lifetime=12000))
+
+    def open_people(self, world_id):
+        """The People tab of this world."""
+        from ..overlays import open_world
+        window = getattr(self.ctx, "window", None)
+        if window is None:
+            return
+        open_world(window, world_id)
+        page = window.views[HOSTING]
+        source = page.edit_source() if getattr(page, "card", None) is not None else None
+        if source is not None and str(source[1].get("worldId") or "").lower() == str(world_id).lower():
+            page.show_tab("people")
 
     def check_handover(self):
         """A crew world's save copy (Save copies) finished or stopped, on the host or on this crew PC. Steps that were
@@ -331,21 +490,43 @@ class Notifier(QObject):
             seen[world_id] = (last["step"], last["at"])
             if self.handovers is None or self.handovers.get(world_id) == seen[world_id]:
                 continue
-            name = log.title(world_id) or "your crew world"
+            handoff = getattr(self.ctx, "handoff", None)   # its name now; a step keeps the one it had then
+            name = (handoff.world_name(world_id) if handoff is not None else "") or log.title(world_id) \
+                or "your crew world"
             if last["step"] in ("confirmed", "ready"):
                 self.handover_failed.pop(world_id, None)
             if last["step"] == "confirmed":
-                self.emit(Note("handover_done", f"Your crew has the latest save of {name}",
-                               "A crew PC received and verified it. Any of you can continue the world now.",
+                self.emit(Note("handover_done", "Your crew has the newest save",
+                               f"Any of you can now continue {named(name)}.",
                                "success", page=WORLDS))
             elif last["step"] == "ready":
-                self.emit(Note("handover_received", f"The latest save of {name} is on this PC",
-                               "Received and verified. You can start the world here.", "success", page=WORLDS))
+                self.emit(Note("handover_received", "The newest save is here",
+                               f"On this PC you can now start {named(name)}.", "success", page=WORLDS))
             elif last["step"] == "failed" and self.handover_failed.get(world_id) != last["detail"]:
                 self.handover_failed[world_id] = last["detail"]
-                self.emit(Note("handover_failed", f"Copying the save of {name} stopped", last["detail"], "warning",
+                self.emit(Note("handover_failed", "Copying the save stopped", f"{named(name)}: {last['detail']}", "warning",
                                page=WORLDS))
         self.handovers = seen
+
+    respawn_said = None   # the countdown already announced: (run, turn, step)
+
+    def check_respawn(self, respawn):
+        """Once per countdown, when the first warning reached the game: the same two buttons as on Live."""
+        phase = getattr(respawn, "phase", "")
+        if phase == "saving":
+            return
+        if phase != "countdown":
+            self.resolve("respawn")
+            return
+        said = (respawn.run, respawn.turn, respawn.step)
+        if said == self.respawn_said:
+            return
+        self.respawn_said = said
+        from .wild_respawn import LATER, SKIP
+        hosting = self.ctx.hosting
+        self.emit(Note("respawn", "Wild creatures respawn in 15 minutes", "Tamed creatures stay. Players got a "
+                       "warning in the game.", "info", SKIP, lambda: hosting.ask_respawn("skip", respawn), HOSTING,
+                       lifetime=15000, more=((LATER, lambda: hosting.ask_respawn("later", respawn)),)))
 
     def check_transfers(self, evidence):
         """One "World copy received" when a receive finishes, one "World copy failed" when a copy fails.
@@ -369,7 +550,7 @@ class Notifier(QObject):
             elif key[1] == "receive":
                 handoff = getattr(self.ctx, "handoff", None)
                 name = handoff.world_name(item.get("world")) if handoff is not None else ""
-                self.emit(Note("copy_received", "World copy received", name, "success", page=HOSTING))
+                self.emit(Note("copy_received", "World copy received", named(name), "success", page=HOSTING))
         self.copies = seen
 
     def completed(self, worlds, error, action):
@@ -381,7 +562,7 @@ class Notifier(QObject):
                 self.emit(Note("save_failed", "Couldn’t save the world", error, "error", "View details",
                                lambda: self.ctx.open_view(HOSTING), HOSTING))
             else:
-                self.emit(Note("saved", "World saved", "A verified copy is kept on this PC.", "success",
+                self.emit(Note("saved", "World saved", "A checked copy is kept on this PC.", "success",
                                page=HOSTING, feedback=True))
         elif error and self.stop_expected:
             self.stop_expected = False
@@ -398,12 +579,39 @@ class Notifier(QObject):
         if prep.ready and not prep.failed:
             self.resolve("files_failed")
         if was and not busy:
-            if prep.ready and not prep.failed:
+            if getattr(prep, "work", ""):
+                self.stored_files(prep)
+            elif getattr(prep, "checking", False):
+                self.checked_files(prep)
+            elif prep.ready and not prep.failed:
                 self.emit(Note("files_ready", "Server files are ready", "This PC can host ARK worlds now.", "success",
                                "Start a world", lambda: self.ctx.open_view(WORLDS), WORLDS))
             elif prep.failed:
                 self.emit(Note("files_failed", "Server files couldn’t be downloaded", prep.result, "error",
                                "View details", lambda: self.go(HOME, "ready"), HOME))
+
+    def stored_files(self, prep):
+        """The server files were moved or deleted (Settings, Server storage). A move the player cancelled is no news."""
+        moved = prep.work == "move"
+        there = lambda: self.go(SETTINGS, "setting:Server storage")   # noqa: E731
+        if not prep.failed:
+            self.emit(Note("files_moved", "Server files moved" if moved else "Server files deleted",
+                           " ".join(part for part in (
+                               f"Everything is in {prep.jobs.root} now. Windows may ask about the firewall at the next "
+                               "start." if moved else "Your worlds and their saves are still here.", prep.result) if part),
+                           "success", page=SETTINGS))
+        elif not prep.jobs.cancel.is_set():
+            self.emit(Note("files_failed", "The server files weren’t moved" if moved else
+                           "Not all server files were deleted", prep.result, "error", "View details", there, SETTINGS))
+
+    def checked_files(self, prep):
+        """Check server files ended. Its own Cancel is no news while the files still work."""
+        there = lambda: self.go(SETTINGS, f"setting:{CHECK_TITLE}")   # noqa: E731
+        if not prep.failed:
+            self.emit(Note("files_ready", "Server files checked", prep.result, "success", page=SETTINGS))
+        elif not (prep.ready and prep.jobs.cancel.is_set()):
+            self.emit(Note("files_failed", "The server files check didn’t finish", prep.result, "error",
+                           "View details", there, SETTINGS))
 
     # Delivery --------------------------------------------------------------------------------
     def join(self):

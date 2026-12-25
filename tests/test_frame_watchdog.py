@@ -82,7 +82,7 @@ class FrameWatchdogTests(every.EveryFoldTests):
         slow.start(0)
         wait(80)
         self.assertEqual(dog.stalls, [], "nothing moved")
-        run_motion(dog, view.all_checks.header.click, during=[lambda: time.sleep(0.02)])
+        run_motion(dog, view.all_checks.header.clicked.emit, during=[lambda: time.sleep(0.02)])
         self.assertEqual(len(dog.stalls), 1, dog.stalls)
         self.assertGreater(dog.stalls[0].ms, 15)
 
@@ -183,7 +183,9 @@ class FrameWatchdogTests(every.EveryFoldTests):
             run_motion(dog, lambda p=page: window.open_view(getattr(V, p)), during=self.live(window))
         run_motion(dog, window.toggle_sidebar, during=self.live(window))
         run_motion(dog, window.toggle_sidebar, during=self.live(window))
-        self.assertGreaterEqual(len(seen), 18)
+        # 17 until 0.5.6: Settings' "ARK and server files" and Support's "Why free forever?" are plain cards now, and
+        # "About Connect" folds. Fewer means a fold isn't found any more, and so isn't looked at.
+        self.assertGreaterEqual(len(seen), 16, seen)
         self.assertEqual(dog.stalls, [], "\n".join(repr(s) for s in dog.stalls))
 
 
@@ -304,6 +306,7 @@ class GateTests(unittest.TestCase):
         class Jobs(QObject):
             discovered = Signal(object)
             updated = Signal(object)
+            stored = Signal(bool, str)
             finished = Signal(object, object)
             availability_changed = Signal()
             busy, inventory, root = True, None, None

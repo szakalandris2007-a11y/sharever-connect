@@ -188,7 +188,7 @@ class SwitchTests(Case):
         (kept.path / "content" / "Content" / "Test.uasset").write_bytes(b"bit rot")
         with self.assertRaises(PrepareError) as caught, self.assertLogs("sharever_connect.mod_store", "WARNING"):
             self.mods.restore(PRIMAL, "100", self.cancel)
-        self.assertIn("Nothing in ARK’s Mods folder changed", str(caught.exception))
+        self.assertIn("ARK’s own mods are as they were", str(caught.exception))
         self.assertEqual(self.installed_bytes(PRIMAL), b"v2")
         self.assertEqual(self.receipt(PRIMAL)["version"], "200")
         self.assertIsNone(self.store.get(PRIMAL, "100"))

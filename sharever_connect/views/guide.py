@@ -7,18 +7,20 @@ worlds, invites). Steps that are already true are skipped. Progress is kept in U
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer,
 )
-from PySide6.QtGui import QColor, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from ..theme import Select
+from ..theme import Select, blit
 from ..components import (
     MOTION,
-    COLORS, Activity, CheckCircle, Meter, button, divider, icon, label, mark_pixmap, reduces_motion, repolish, reveal,
+    COLORS, Activity, CheckCircle, Meter, button, hinted, icon, icon_pixmap, label, reduces_motion, repolish, reveal,
+    set_shown,
 )
-from .. import link_path
+from .. import link_path, map_art
 from ..device_session import ConnectionState
+from ..map_tiles import _Picture
 from .state import map_name
 from ..painting import ends_painters
 
@@ -46,8 +48,8 @@ def invite_text(ctx):
     if not title and hosting is not None and hosting.worlds:
         title = tuple(hosting.worlds)[0].title
     name = session or title or "my world"
-    return (f"Come play ARK: Survival Evolved with me on Sharever! Get Sharever Connect at sharever.app, then "
-            f"press Join on “{name}” in Worlds. Connect opens ARK and finds the world for you.")
+    return (f"Come play ARK: Survival Evolved with me! Get Sharever Connect at sharever.app, then press Join on “{name}” "
+            "in Worlds.")
 
 
 class SetupProgress:
@@ -89,87 +91,116 @@ class SetupProgress:
         return None
 
 
-class Dots(QWidget):
-    """Progress dots: done steps quiet, the current one a crimson bar."""
-
-    def __init__(self, count):
-        super().__init__()
-        self.count = count
-        self.current = 0
-        self.done = set()
-        self.setFixedSize(count * 14 + 12, 10)
-
-    def set(self, current, done):
-        self.current, self.done = current, set(done)
-        self.setAccessibleName(f"Step {current + 1} of {self.count}")
-        self.update()
-
-    @ends_painters
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        x = 0.0
-        for index in range(self.count):
-            if index == self.current:
-                painter.setBrush(QColor(COLORS["accentHighlight"]))
-                painter.drawRoundedRect(QRectF(x, 2, 18, 6), 3, 3)
-                x += 24
-                continue
-            painter.setBrush(QColor(COLORS["secondary"] if index in self.done else COLORS["border"]))
-            painter.drawEllipse(QRectF(x, 2, 6, 6))
-            x += 12
-
-
-ILLUSTRATIONS = {
-    "welcome": (None, ("Users", "Worlds")),
-    "link": ("Link", ("Home", "Check")),
-    "ark": ("Folder", ("Play", "Storage")),
-    "files": ("Download", ("Storage", "Check")),
-    "world": ("Worlds", ("Play", "Hosting")),
-    "invite": ("Users", ("Copy", "Play")),
+# Each step's name on the rail, its icon and the map whose art stands over it while it has no drawing of its own.
+PICTURES = {
+    "welcome": ("Welcome", "Flag", "island"),
+    "link": ("Sign in", "Link", "crystal-isles"),
+    "ark": ("ARK", "controller", "ragnarok"),
+    "files": ("Server files", "Download", "scorched-earth"),
+    "world": ("World", "Worlds", "center"),
+    "invite": ("Invite", "Users", "lost-island"),
 }
+WIDE, TALL, LOW = 720, 210, 76   # the panel's width; its picture's height, and in a very low window
+RADIUS = 18
+STEP_TALL = 122   # px a step's own words and controls take at most
 
 
-class Illustration(QWidget):
-    """A centred badge in Sharever's line style: dark radial disc, crimson ring, one big icon, two satellites."""
+class StepRail(QWidget):
+    """Every step as a picture with its name: done ones ticked, the current one lit, the rest quiet."""
+
+    DISC = 32
 
     def __init__(self):
         super().__init__()
-        self.key = "welcome"
-        self.setFixedSize(200, 112)
+        self.current = 0
+        self.done = set()
+        self.setFixedHeight(self.DISC + 24)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-    def set_step(self, key):
-        self.key = key
+    def set(self, current, done):
+        self.current, self.done = current, set(done)
+        self.setAccessibleName(f"Step {current + 1} of {len(STEPS)}: {PICTURES[STEPS[current]][0]}")
+        self.update()
+
+    def centre(self, index):
+        return QPointF(self.width() / len(STEPS) * (index + 0.5), self.DISC / 2)
+
+    @ends_painters
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        half, each = self.DISC / 2, self.width() / len(STEPS)
+        for index in range(1, len(STEPS)):
+            start, end = self.centre(index - 1), self.centre(index)
+            line = QColor(COLORS["accent"] if index <= self.current else COLORS["border"])
+            line.setAlpha(150 if index <= self.current else 255)
+            painter.setPen(QPen(line, 2))
+            painter.drawLine(QPointF(start.x() + half + 8, start.y()), QPointF(end.x() - half - 8, end.y()))
+        font = QFont(self.font())
+        font.setPixelSize(12)
+        for index, key in enumerate(STEPS):
+            name, glyph, _ = PICTURES[key]
+            spot, here, done = self.centre(index), index == self.current, index in self.done
+            fill = QColor(COLORS["accent"] if here or done else COLORS["hover"])
+            if done and not here:
+                fill.setAlpha(56)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawEllipse(spot, half, half)
+            tone = "text" if here else "accentHighlight" if done else "muted"
+            image = icon_pixmap("Check" if done and not here else glyph, tone, 16)
+            painter.drawPixmap(QRectF(spot.x() - 8, spot.y() - 8, 16, 16), image, QRectF(image.rect()))
+            font.setWeight(QFont.Weight.DemiBold if here else QFont.Weight.Normal)
+            painter.setFont(font)
+            painter.setPen(QColor(COLORS["text" if here else "secondary" if done else "muted"]))
+            painter.drawText(QRectF(spot.x() - each / 2, self.DISC + 6, each, 18), Qt.AlignmentFlag.AlignCenter, name)
+
+
+class StepPicture(QWidget):
+    """The panel's top: the step's picture, darker towards its foot, where the step's title stands."""
+
+    def __init__(self):
+        super().__init__()
+        self.pictures = {}
+        self.key = self.before = None
+        self.blend = 1.0
+        self.setFixedHeight(TALL)
+
+    def set_picture(self, key):
+        if key != self.key:
+            self.before, self.key = self.key, key
+            if key not in self.pictures:
+                self.pictures[key] = _Picture(self, *key)
+            self.update()
+
+    def set_blend(self, value):
+        """How far the step's picture has come over the one before it."""
+        self.blend = value
         self.update()
 
     @ends_painters
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        main, satellites = ILLUSTRATIONS[self.key]
-        center = QPointF(self.width() / 2, self.height() / 2)
-        gradient = QRadialGradient(center, 52)
-        gradient.setColorAt(0, QColor("#2A1518"))
-        gradient.setColorAt(1, QColor(COLORS["surface"]))
-        ring = QColor(COLORS["accent"])
-        ring.setAlphaF(0.55)
-        painter.setPen(QPen(ring, 1.4))
-        painter.setBrush(gradient)
-        painter.drawEllipse(center, 50, 50)
-        faint = QColor(COLORS["border"])
-        painter.setPen(QPen(faint, 1, Qt.PenStyle.DashLine))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(center, 64, 40)
-        image = mark_pixmap(42) if main is None else icon(main, "accentHighlight", 40).pixmap(40, 40)
-        size = 42 if main is None else 40
-        painter.drawPixmap(QPointF(center.x() - size / 2, center.y() - size / 2), image)
-        for (dx, dy), name in zip(((-70, -18), (70, 18)), satellites):
-            spot = QPointF(center.x() + dx, center.y() + dy)
-            painter.setPen(QPen(QColor(COLORS["border"]), 1))
-            painter.setBrush(QColor(COLORS["elevated"]))
-            painter.drawEllipse(spot, 17, 17)
-            painter.drawPixmap(QPointF(spot.x() - 9, spot.y() - 9), icon(name, "secondary", 18).pixmap(18, 18))
+        rect = QRectF(self.rect())
+        shape = QPainterPath()   # round at the top only: the panel goes on under it
+        shape.addRoundedRect(rect.adjusted(0, 0, 0, RADIUS), RADIUS - 1, RADIUS - 1)
+        painter.setClipPath(shape)
+        if self.key is not None:
+            self.pictures[self.key].draw(painter, rect)
+        if self.blend < 1 and self.before is not None:   # the picture before it, on its way out
+            image = self.pictures[self.before].get(self.width(), self.height())
+            if image is not None:
+                painter.setOpacity(1.0 - self.blend)
+                blit(painter, image, 0, 0)
+                painter.setOpacity(1.0)
+        shade = QLinearGradient(0, 0, 0, rect.height())
+        foot = QColor(COLORS["elevated"])
+        for at, strength in ((0, 40), (0.35, 70), (0.72, 205), (1, 255)):
+            foot.setAlpha(strength)
+            shade.setColorAt(at, foot)
+        painter.fillRect(rect, shade)
 
 
 class SetupGuide(QWidget):
@@ -199,59 +230,63 @@ class SetupGuide(QWidget):
         outer.addStretch(1)
         self.panel = QFrame()
         self.panel.setObjectName("guide")
-        self.panel.setFixedWidth(560)
+        self.panel.setFixedWidth(WIDE)
         panel = QVBoxLayout(self.panel)
-        panel.setContentsMargins(28, 20, 28, 24)
+        panel.setContentsMargins(1, 1, 1, 1)   # inside the border
         panel.setSpacing(0)
-        top = QHBoxLayout()
-        self.back = button("Back", self.go_back, "ghost")
-        self.back.setFixedWidth(72)
-        top.addWidget(self.back)
-        top.addStretch()
-        self.dots = Dots(len(STEPS))
-        top.addWidget(self.dots)
-        top.addStretch()
+        self.art = StepPicture()
+        over = QVBoxLayout(self.art)
+        over.setContentsMargins(28, 12, 12, 10)
         self.close_button = button("", self.close_guide, "ghost", "Close")
-        self.close_button.setIcon(icon("Close", "secondary", 16))
+        self.close_button.setIcon(icon("Close", "text", 16))
         self.close_button.setToolTip("Close the setup guide. You can continue later from Home.")
         self.close_button.setAccessibleName("Close setup guide")
-        top.addWidget(self.close_button)
-        panel.addLayout(top)
-        panel.addSpacing(8)
+        over.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignRight)
+        over.addStretch(1)
+        heading = QHBoxLayout()
+        heading.setSpacing(10)
+        self.check = CheckCircle(22)
+        heading.addWidget(self.check)
+        self.title = hinted("", "", "guide-title")
+        heading.addWidget(self.title, 1)
+        over.addLayout(heading)
+        panel.addWidget(self.art)
 
+        self.body = QWidget()
+        body = QVBoxLayout(self.body)
+        body.setContentsMargins(28, 0, 28, 22)
+        body.setSpacing(0)
         self.page = QWidget()
         page = QVBoxLayout(self.page)
         page.setContentsMargins(0, 0, 0, 0)
-        page.setSpacing(10)
-        self.art = Illustration()
-        page.addWidget(self.art, 0, Qt.AlignmentFlag.AlignHCenter)
-        heading = QHBoxLayout()
-        heading.setSpacing(10)
-        heading.addStretch()
-        self.check = CheckCircle(22)
-        heading.addWidget(self.check)
-        self.title = label("", "guide-title")
-        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        heading.addWidget(self.title)
-        heading.addStretch()
-        page.addLayout(heading)
+        page.setSpacing(12)
         self.text = label("", "muted", wrap=True)
-        self.text.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         page.addWidget(self.text)
         # Plain show/hide instead of a stacked widget, so wrapped text gets its full height.
         self.inline = QWidget()
         self.inline_layout = QVBoxLayout(self.inline)
         self.inline_layout.setContentsMargins(0, 0, 0, 0)
         page.addWidget(self.inline)
+        page.addStretch(1)
         self.inline_pages = {}
         self._build_inline()
-        page.addSpacing(6)
+        body.addWidget(self.page, 1)
+        body.addSpacing(14)
+        self.rail = StepRail()
+        body.addWidget(self.rail)
+        body.addSpacing(18)
+        foot = QHBoxLayout()   # always on the same line: Back, then Skip and the step's own button
+        foot.setSpacing(10)
+        self.back = button("Back", self.go_back, "ghost")
+        foot.addWidget(self.back)
+        foot.addStretch(1)
+        self.skip = button("Skip for now", self.skip_step, "ghost")
+        foot.addWidget(self.skip)
         self.primary = button("", self.primary_action, "primary")
-        self.primary.setMinimumWidth(240)
-        page.addWidget(self.primary, 0, Qt.AlignmentFlag.AlignHCenter)
-        self.skip = button("Skip for now", self.skip_step, "link")
-        page.addWidget(self.skip, 0, Qt.AlignmentFlag.AlignHCenter)
-        panel.addWidget(self.page)
+        self.primary.setMinimumWidth(180)
+        foot.addWidget(self.primary)
+        body.addLayout(foot)
+        panel.addWidget(self.body)
         middle = QHBoxLayout()
         middle.addStretch(1)
         middle.addWidget(self.panel)  # no alignment flag: the card then gets the height its wrapped text needs
@@ -280,21 +315,19 @@ class SetupGuide(QWidget):
         page("welcome")
         layout = page("link")
         self.code = label("", "code")
-        self.code.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.code.setAccessibleName("Pairing code")
         self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.code)
         self.link_web = button("Open sharever.app to approve", lambda: self.ctx.open_web(link_path(self.ctx.device.connection.code)),
                                "link",
                                "External")
-        layout.addWidget(self.link_web, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.link_web, 0, Qt.AlignmentFlag.AlignLeft)
 
         layout = page("ark")
         self.ark_path = label("", "mono", wrap=True)
-        self.ark_path.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.ark_path)
-        self.rescan = button("Scan again", self._rescan, "link")
-        layout.addWidget(self.rescan, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.rescan = button("Scan again", self._rescan, "secondary", "Refresh")
+        layout.addWidget(self.rescan, 0, Qt.AlignmentFlag.AlignLeft)
 
         layout = page("files")
         self.files_activity = Activity("Server file download in progress")
@@ -302,13 +335,14 @@ class SetupGuide(QWidget):
         self.files_meter = Meter()
         layout.addWidget(self.files_meter)
         self.files_amount = label("", "small", wrap=True)
-        self.files_amount.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.files_amount)
 
         layout = page("world")
         self.choices = Select()
         self.choices.setAccessibleName("World to start")
         self.choice_signature = None
+        self.picked = False   # a map was chosen here: its own picture shows instead of the step's
+        self.choices.activated.connect(self.pick)
         layout.addWidget(self.choices)
 
         layout = page("invite")
@@ -320,8 +354,6 @@ class SetupGuide(QWidget):
         self.invite.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box_layout.addWidget(self.invite)
         layout.addWidget(box)
-        layout.addWidget(label("To play yourself, press Join world in Connect. It opens ARK on this PC the "
-                               "same way.", "small", wrap=True))
 
     def _rescan(self):
         if self.ctx.preparation is not None:
@@ -371,6 +403,32 @@ class SetupGuide(QWidget):
 
     def cover(self):
         self.setGeometry(self.parentWidget().rect())
+        self.fit()
+
+    def fit(self):
+        """The panel in the window it has: the same height on every step, so its buttons stay where they are; in a
+        low window the picture gives way first, then the rail."""
+        self.panel.setFixedWidth(max(320, min(WIDE, self.width() - 48)))
+        room = self.height() - 48 - 2
+        self.page.setMinimumHeight(0)
+        set_shown(self.rail, room >= 400)
+        rest = 14 + 18 + 22 + self.primary.sizeHint().height() + (self.rail.height() if room >= 400 else 0)
+        tall = max(LOW, min(TALL, room - rest - STEP_TALL))
+        self.art.setFixedHeight(tall)
+        self.page.setMinimumHeight(max(0, min(STEP_TALL, room - rest - tall)))
+
+    def pick(self, *_):
+        self.picked = True
+        self.show_picture()
+
+    def show_picture(self):
+        """The step's picture; choosing a map for a new world shows that map."""
+        art = map_art.scene(f"guide-{self.key}", PICTURES[self.key][2])
+        if self.key == "world" and self.picked:
+            chosen = self.choices.currentData()
+            if chosen and chosen[1]:
+                art = "card", map_art.card_key(map_name(chosen[1]))
+        self.art.set_picture(art)
 
     def eventFilter(self, watched, event):
         if watched is self.parentWidget() and event.type() == QEvent.Type.Resize:
@@ -450,6 +508,7 @@ class SetupGuide(QWidget):
             self._slide(direction)
         else:
             self.transition = None
+            self.art.set_blend(1.0)
 
     def _slide(self, direction):
         if self.transition is not None:
@@ -470,6 +529,7 @@ class SetupGuide(QWidget):
         def step(value, effect=effect, page=self.page):
             value = float(value)
             effect.setOpacity(value)
+            self.art.set_blend(value)
             page.move(round(start.x() + (end.x() - start.x()) * value), end.y())
         run.valueChanged.connect(step)
         run.finished.connect(lambda: self.page.setGraphicsEffect(None))
@@ -519,13 +579,15 @@ class SetupGuide(QWidget):
         elif not done:
             self.check.set_state(False)
         self.was_done = done
-        self.dots.set(self.index, [i for i, name in enumerate(STEPS) if self.progress.done(name)])
+        self.rail.set(self.index, [i for i, name in enumerate(STEPS) if self.progress.done(name)])
         self.back.setVisible(self.index > 0)
-        self.art.set_step(key)
+        self.show_picture()
         for name, widget in self.inline_pages.items():
             widget.setVisible(name == key)
         self.check.setVisible(done and key != "welcome")
+        self.title.set_tip("")
         getattr(self, f"_refresh_{key}")(done)
+        set_shown(self.text, bool(self.text.text()))
         if self.replay:
             # A walk-through: the screen as it is (done steps say so), its button only moves on, and nothing on
             # it acts: no code to approve, no scan, no map to pick, no skip.
@@ -550,8 +612,8 @@ class SetupGuide(QWidget):
 
     def _refresh_welcome(self, done):
         self.title.setText("Welcome to Sharever Connect")
-        self.text.setText("Play together. Host together. Run ARK worlds for your friends right from this PC. "
-                          "No rented server, and your saves stay with you.")
+        self.text.setText("Run ARK worlds for your friends, right from this PC.")
+        self.title.set_tip("No rented server, and your saves stay with you.")
         self._primary("Let’s go")
 
     def _refresh_link(self, done):
@@ -563,22 +625,22 @@ class SetupGuide(QWidget):
         self.code.setVisible(bool(code) and not done)
         self.link_web.setVisible(bool(code) and not done)
         if done:
-            self.title.setText("This PC is linked")
+            self.title.setText("This PC is signed in")
             name = device.account_name if device is not None else None
-            self.text.setText(f"Signed in as {name}." if name else "Worlds you start in Connect run here.")
+            self.text.setText(f"Signed in as {name}." if name else "")
             self._primary("Next")
         elif state is ConnectionState.WAITING or code:
             self.title.setText("Approve this PC")
-            self.text.setText("Open sharever.app and enter this code. This step finishes by itself a few seconds "
-                              "after you do.")
+            self.text.setText("Open sharever.app and enter this code.")
+            self.title.set_tip("This step finishes by itself a few seconds after you enter the code.")
             self._primary("Waiting for approval…", enabled=False, waiting=True)
         elif state is ConnectionState.LOST:
             self.title.setText("Sign in")
-            self.text.setText("Reconnecting to Sharever. This usually takes a few seconds.")
+            self.text.setText("This usually takes a few seconds.")
             self._primary("Reconnecting…", enabled=False, waiting=True)
         else:
             self.title.setText("Sign in")
-            self.text.setText("Sign in to your Sharever account so the worlds you create there can run here.")
+            self.text.setText("Then your worlds can run on this PC.")
             self._primary("Sign in again" if state is ConnectionState.RECONNECT else "Sign in")
 
     def _refresh_ark(self, done):
@@ -592,7 +654,7 @@ class SetupGuide(QWidget):
         self.rescan.setVisible(found is False)
         if done:
             self.title.setText("ARK is installed")
-            self.text.setText("Found it! ARK: Survival Evolved is on this PC.")
+            self.text.setText("")
             self._primary("Next")
         elif found is None:
             self.title.setText("Looking for ARK")
@@ -600,8 +662,7 @@ class SetupGuide(QWidget):
             self._primary("Checking…", enabled=False, waiting=True)
         else:
             self.title.setText("Find your game on this PC")
-            self.text.setText("Couldn’t find ARK: Survival Evolved. Install it in Steam, or show Connect where "
-                              "it’s installed.")
+            self.text.setText("Install ARK: Survival Evolved in Steam, or show Connect where it is.")
             self._primary("Locate ARK…")
 
     def _refresh_files(self, done):
@@ -621,19 +682,23 @@ class SetupGuide(QWidget):
         self.files_amount.setVisible(bool(self.files_amount.text()))
         if done:
             self.title.setText("Server files are ready")
-            self.text.setText("This PC can host ARK worlds now.")
+            self.text.setText("")
             self._primary("Next")
         elif busy:
             self.title.setText("Downloading server files")
-            self.text.setText("The download runs in the background, so you can carry on and use your PC.")
+            self.text.setText("It runs in the background, so you can carry on.")
             self._primary("Continue in background", waiting=True)
+        elif prep is not None and prep.failed and prep.result:   # it stopped: say why here, not only in a notice
+            self.title.setText("The download didn’t finish")
+            self.text.setText(prep.result)
+            self._primary("Try again", enabled=prep.can_prepare)
         else:
             self.title.setText("Download the server files")
-            self.text.setText("Connect downloads the official ARK dedicated server from Steam. You only do "
-                              "this once. It needs about 36 GB and usually takes 10–15 minutes.")
+            self.text.setText("About 36 GB, usually 10–15 minutes. You only do this once.")
+            self.title.set_tip("It is the official ARK dedicated server, downloaded from Steam.")
             can = prep is not None and prep.can_prepare
             self._primary("Download server files", enabled=can,
-                          tip="" if can else "Connect can’t start the download yet. Press Get this PC ready on Home "
+                          tip="" if can else "Connect can’t start the download yet. Press Get this PC ready on Worlds "
                                              "to see why.")
 
     def _world_choices(self):
@@ -657,7 +722,7 @@ class SetupGuide(QWidget):
             self.title.setText("Your first world")
             word = ctx.view.status()[0] if ctx.view is not None else ""
             self.text.setText("It’s starting now. Large maps take a few minutes." if word == "Starting" else
-                              "You have a world on this PC. Start it from Worlds any time.")
+                              "")
             self._primary("Next")
             return
         choices = self._world_choices()
@@ -675,17 +740,21 @@ class SetupGuide(QWidget):
             self.text.setText("Starting your world. This can take a few minutes.")
             self._primary("Starting…", enabled=False, waiting=True)
         elif not ready:
-            self.text.setText("Download the server files first. Then pick a map here.")
-            self._primary("Start world", enabled=False, tip="Download the server files first.")
+            busy = getattr(prep, "busy", False)
+            self.text.setText("The server files are downloading. Then pick a map here." if busy else
+                              "Download the server files first. Then pick a map here.")
+            self._primary("Start world", enabled=False, tip="Wait for the server files first." if busy else
+                          "Download the server files first.")
         else:
-            self.text.setText("Pick a map for a new world. It runs on this PC and its saves stay here.")
+            self.text.setText("Pick a map. The world runs on this PC and its saves stay here.")
             self._primary("Start world", enabled=bool(choices))
 
     def _refresh_invite(self, done):
         self.invite.setText(invite_text(self.ctx))
         self.title.setText("Invite your friends")
-        self.text.setText("Your friends can join your world from Sharever Connect, and it opens ARK for "
-                          "them. Send them this:")
+        self.text.setText("Send them this:")
+        self.title.set_tip("They join from Sharever Connect, and it opens ARK for them. To play yourself, press Join in "
+                           "Connect.")
         self._primary("Copy invite" if not done else "Finish")
 
     # Actions --------------------------------------------------------------------------------
@@ -718,6 +787,9 @@ class SetupGuide(QWidget):
             world = next((item for item in ctx.hosting.worlds if item.key == key_), None)
             sharing = (world.allow_steam_family_sharing if world is not None
                        else ctx.preparation.jobs.allow_steam_family_sharing if ctx.preparation is not None else None)
+            from .start_guard import allow_start
+            if not allow_start(ctx, self.window(), None, world.title if world is not None else "your world"):
+                return
             if ctx.hosting.start(key_, map_key, allow_steam_family_sharing=sharing):
                 self.ui.set(hosted=True)
                 self.refresh()
@@ -783,7 +855,9 @@ class SetupCard(QFrame):
         rows.setSpacing(0)
         for key in READY_STEPS:
             line = QWidget()
-            line.setFixedHeight(ROW_HEIGHT)   # 36 px rows, no lines between them (design review)
+            # 36 px rows, no lines between them (design review); beside a taller What's coming they stand further apart
+            line.setMinimumHeight(ROW_HEIGHT)
+            line.setMaximumHeight(ROW_HEIGHT + 20)
             item = QHBoxLayout(line)
             item.setContentsMargins(0, 0, 0, 0)
             item.setSpacing(12)
@@ -812,7 +886,8 @@ class SetupCard(QFrame):
                 self.invite = action
             rows.addWidget(line)
             self.items[key] = (mark, name)
-        layout.addLayout(rows)
+        layout.addLayout(rows, 1)
+        layout.addStretch()   # what the rows don't take goes under them
         self.next_text = label("", "small", wrap=True)
         self.resume = button("Open the setup guide", open_guide, "link")
         layout.addLayout(_row(self.next_text, self.resume))
@@ -867,7 +942,12 @@ class SetupCard(QFrame):
         }
         self.next_text.setText(hints.get(current, ""))   # spoken only: the arrow shows it
         self.next_text.setAccessibleName(hints.get(current, ""))
-        self.next_text.hide()
+        prep = self.ctx.preparation
+        failed = current == "files" and prep is not None and prep.failed and not prep.busy
+        if failed:
+            self.next_text.setText("The download didn’t finish. Press Download to see why.")
+        self.next_text.setVisible(failed)
+        self.actions["files"].setText("View progress" if prep is not None and prep.busy else READY_ACTIONS["files"][0])
         for key, arrow in self.arrows.items():
             arrow.setVisible(key == current)
         reveal(self, self.wanted_with(self.left), animate=False)

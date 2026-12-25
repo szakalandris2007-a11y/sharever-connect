@@ -56,11 +56,11 @@ def map_problem(map_id, world_name, state):
     """The words before Join (or Start when this PC also plays), or "" when nothing needs saying."""
     title = map_title(map_id)
     if state == MISSING and map_id in PAID:
-        return (f"{world_name} uses {title}, a paid ARK DLC. This PC’s ARK doesn’t have it, so you can’t join. "
-                "Buy it on Steam, or pick a free map. Hosting works without it.")
+        return (f"{world_name} uses {title}, a paid ARK map this PC doesn’t have. Buy it on Steam to join. Hosting "
+                "works without it.")
     if state == MISSING:
-        return (f"{world_name} uses {title}, a free ARK DLC that isn’t installed on this PC. Turn it on in Steam "
-                "(ARK → Properties → DLC), let Steam download it, then join.")
+        return (f"{world_name} uses {title}, a free ARK map that isn’t installed here. Turn it on in Steam (ARK → "
+                "Properties → DLC), let it download, then join.")
     return ""
 
 

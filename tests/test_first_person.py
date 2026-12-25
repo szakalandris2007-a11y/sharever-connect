@@ -12,8 +12,10 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORD = re.compile(r"\b(we|we['’](?:ll|re|ve|d)|us|our|ours|ourselves|team)\b", re.IGNORECASE)
 # "we" that means the maker together with the players, words players type to search Help, and a team of players
-# in ARK's own setting help (the PvP respawn settings)
-ALLOWED = ("We're building this together.", "help us", "killed by a team")
+# in ARK's own setting help (the PvP respawn settings); the patterns that read a player's message to the Builder
+# (pack_keeper.py), whole, so no sentence of the app's fits them
+ALLOWED = ("We're building this together.", "help us", "killed by a team",
+           "should i|should we|why", "(?:you|we)", "my our your this", "\n    we want wanted would", "for me us ki le")
 
 
 def strings(path):
@@ -42,7 +44,8 @@ OWNER_TEXTS = ("Come play ARK: Survival Evolved with me", "For example: I presse
                 "For quicker help, message me on Discord.",   # Report a problem: the owner answers there himself
                 "…and a lot more to come, as you and I build it together")   # roadmap, his words (same on the website)
 # Words in the user's own voice (a tab they pick), not the app's
-USER_TEXTS = ("Shared with me", "Me and ", "Only me")   # New world: who plays, in the player's words
+USER_TEXTS = ("Shared with me", "Me and ", "Only me", "Take me there",   # New world: who plays, in the player's words
+              "Make me an admin in ARK")   # New world: the player's own switch
 UI_FILES = ("views", "window.py", "overlays.py", "components.py", "pages.py", "title_bar.py")
 
 

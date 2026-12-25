@@ -88,6 +88,12 @@ class ServerFeatures:
             log.info("Server release: %s", state)
             return state
 
+    def ask_again(self):
+        """Try again, pressed by the player: what got no answer is asked at the next ``check``, not RETRY_S later."""
+        for asked in (self, *self.routes.values()):
+            if asked.state == "unknown":
+                asked.state = None
+
     @property
     def available(self):
         return self.state == "yes"

@@ -115,7 +115,7 @@ class F1StoppedOnlyWithTheFinalSaveTests(unittest.TestCase):
             self.clock[0] += 20 * 60
             self.sender.tick(evidence(False, "STOPPED"))
             self.assertFalse(self.sender.final_pending(WORLD_ID))
-        self.assertIn("couldn’t pack this world’s last save", self.sender.state.error)
+        self.assertIn("couldn’t send this world’s last save", self.sender.state.error)
 
     def test_a_world_another_pc_hosts_now_has_nothing_to_wait_for(self):
         self.play_then_stop()
@@ -212,7 +212,11 @@ class F6QuitTests(unittest.TestCase):
             def exec(self):
                 return 1   # the first button
 
-        with patch.object(window_module, "Dialog", Answer):
+        def stay(parent, title, detail, action, **kw):
+            asked.append((title, detail, kw["recommend"][0]))
+            return False   # Keep Connect open, Esc or the ×
+
+        with patch.object(window_module, "Dialog", Answer), patch.object(window_module, "confirm", stay):
             window_module.MainWindow.request_exit(fake)
         return asked
 
@@ -239,9 +243,10 @@ class F6QuitTests(unittest.TestCase):
 
     def test_downloading_server_files_names_the_page_that_is_open(self):
         from sharever_connect import window as window_module
-        asked = []
+        asked, doing = [], ["Downloading"]
         fake = SimpleNamespace(preparation=SimpleNamespace(busy=True), restore_window=lambda: None,
-                               open_view=lambda *a, **k: None)
+                               open_view=lambda *a, **k: None,
+                               ctx=SimpleNamespace(preparation=SimpleNamespace(doing=lambda: doing[0])))
 
         class Answer:
             def __init__(self, parent, title, detail, **kw):
@@ -253,7 +258,14 @@ class F6QuitTests(unittest.TestCase):
         with patch.object(window_module, "Dialog", Answer):
             window_module.MainWindow.request_exit(fake)
         self.assertNotIn("sidebar", asked[0])
-        self.assertIn("Hosting page that’s open now", asked[0])
+        self.assertIn("press Cancel next to it", asked[0])
+        doing[0] = "Moving"
+        with patch.object(window_module, "Dialog", Answer):
+            window_module.MainWindow.request_exit(fake)
+        self.assertTrue(asked[1].startswith("Let the move finish"), asked[1])
+        self.assertIn("downloading", window_module.MainWindow.update_blocked(SimpleNamespace(
+            preparation=fake.preparation, ctx=SimpleNamespace(preparation=SimpleNamespace(doing=lambda: "Downloading")))))
+        self.assertIn("moving the server files", window_module.MainWindow.update_blocked(fake))
 
     def test_crew_online_comes_from_the_peers_sharever_app_listed(self):
         crew = CrewHosting.__new__(CrewHosting)
@@ -333,13 +345,13 @@ class DesignTests(unittest.TestCase):
         self.assertIn("mod 123456789", named_reason(ctx, "Steam couldn’t download mod 123456789."))  # name unknown
 
     def test_d2_d3_a_failed_card_drops_the_usual_time_and_says_the_save_is_safe(self):
-        from sharever_connect.views.start_steps import SAVE_SAFE, StartSteps
+        from sharever_connect.views.start_steps import StartSteps
         steps = StartSteps()
         self.addCleanup(steps.widget.deleteLater)
         steps.fail("Starting Crew Island didn’t finish", 1, "Steam couldn’t download a mod.", lambda: None,
                    lambda: None, safe=True)
         self.assertTrue(steps.expect.isHidden())
-        self.assertTrue(steps.detail.text().endswith(SAVE_SAFE))
+        self.assertFalse(steps.safe.isHidden())
         steps._unfail()
         self.assertFalse(steps.expect.isHidden())
 
@@ -381,7 +393,7 @@ class DesignTests(unittest.TestCase):
         from sharever_connect.views.worlds import ACCESS_CREW_TEXT, ACCESS_TEXT, AccessDialog
         from sharever_connect.world_access import Access
         for text in (ACCESS_TEXT, ACCESS_CREW_TEXT):
-            self.assertTrue(text.startswith("Only people you invite can reach this world. The password is an "
+            self.assertTrue(text.startswith("Only people you invite can reach this world. A password is an "
                                             "extra lock"))
             self.assertNotIn("server list", text)
         dialog = AccessDialog(None, SimpleNamespace(title="Crew Island", studio=True), Access(), web_limit=10)

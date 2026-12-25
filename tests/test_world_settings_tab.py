@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 from sharever_connect.components import Toggle
 from sharever_connect.social_qt import NOT_CONNECTED, PARITY_ERRORS
 from sharever_connect.views.world_settings import READ_ONLY, STALE, WorldSettingsTab
+from tests.isolation import widgets_in
 
 WORLD = "6f1c3f8e-0000-4000-8000-000000000001"
 EDITABLE = {"worldId": WORLD, "name": "Crew Island", "mapId": "TheIsland", "revision": 3, "role": "owner",
@@ -45,8 +46,9 @@ class WorldSettingsTabTests(unittest.TestCase):
         return tab
 
     def open(self, tab, category):
+        tab.show_view("all")
         fold = tab.folds[category][0]
-        fold.header.setChecked(True)
+        fold.set_expanded(True, animate=False)
         return fold
 
     def test_categories_fold_and_rows_are_built_when_opened(self):
@@ -91,8 +93,8 @@ class WorldSettingsTabTests(unittest.TestCase):
         tab.search.setText("MaxHexagonsPerCharacter")
         tab.show_search()
         self.assertEqual(tab.rows["MaxHexagonsPerCharacter"].box.value(), 2000000000, "not cut at a billion")
-        names = [fold.header.text() for fold, _layout, _built in tab.folds.values()]
-        self.assertIn("Engrams && progression · 12", names, "an & shows as itself, not a shortcut mark")
+        names = [f"{fold.title.text()} {fold.summary.text().split(' ')[0]}" for fold, _layout, _built in tab.folds.values()]
+        self.assertIn("Engrams & progression 12", names)
 
     def test_search_finds_a_setting_across_categories(self):
         tab = self.tab()
@@ -103,12 +105,12 @@ class WorldSettingsTabTests(unittest.TestCase):
         self.assertIn("XPMultiplier", tab.rows)
         tab.search.clear()
         tab.show_search()
-        self.assertTrue(tab.folds_holder.isVisibleTo(tab))
+        self.assertTrue(tab.simple.isVisibleTo(tab), "back to the view the search started from")
 
     def found(self, tab, text):
         tab.search.setText(text)
         tab.show_search()
-        rows = [tab.found_layout.itemAt(i).widget() for i in range(tab.found_layout.count())]
+        rows = widgets_in(tab.found_layout)
         self.assertTrue(all(row.isVisibleTo(tab) for row in rows))
         return [row.setting.key for row in rows if hasattr(row, "setting")]
 
@@ -122,6 +124,8 @@ class WorldSettingsTabTests(unittest.TestCase):
             self.assertEqual(keys[0], "DinoCountMultiplier", text)
         self.assertEqual(self.found(tab, "number of wild creatures"), ["DinoCountMultiplier"])
         self.assertNotIn("CraftingSkillBonusMultiplier", self.found(tab, "wild"))
+        for text in ("wipe", "dino wipe", "Wild Dino Wipe"):
+            self.assertIn("ServerAutoForceRespawnWildDinosInterval", self.found(tab, text), text)
         self.assertEqual(self.found(tab, "zzzz"), [])
         self.assertEqual(tab.found_note.text(), "Nothing matches that.")
         hidden = [key for key, row in tab.rows.items() if row.isVisibleTo(tab)]
@@ -131,23 +135,22 @@ class WorldSettingsTabTests(unittest.TestCase):
         tab = self.tab()
         self.open(tab, "Creatures")
         layout = tab.folds["Creatures"][1]
-        before = [layout.itemAt(i).widget().setting.key for i in range(layout.count())
-                  if hasattr(layout.itemAt(i).widget(), "setting")]
+        before = [row.setting.key for row in widgets_in(layout) if hasattr(row, "setting")]
         self.found(tab, "wild")
         self.found(tab, "damage")
         self.found(tab, "player")
         tab.search.clear()
         tab.show_search()
         self.assertEqual(tab.found_layout.count(), 0)
-        after = [layout.itemAt(i).widget() for i in range(layout.count())
-                 if hasattr(layout.itemAt(i).widget(), "setting")]
+        after = [row for row in widgets_in(layout) if hasattr(row, "setting")]
         self.assertEqual([row.setting.key for row in after], before)
         self.assertTrue(all(not row.isHidden() for row in after))
         self.open(tab, "Players")   # searched before it was ever opened
         players = tab.folds["Players"][1]
         rows = [players.itemAt(i).widget() for i in range(players.count())]
         self.assertTrue(rows and all(not row.isHidden() for row in rows))
-        self.assertEqual(sum(1 for item in tab.settings() if item.category == "Players"), len(rows))
+        self.assertEqual(sum(1 for item in tab.settings() if item.category == "Players"), 
+                         sum(1 for row in rows if hasattr(row, "setting")))
 
     def test_a_big_default_reads_as_a_number(self):
         from sharever_connect.setting_ranges import shown_default
@@ -181,7 +184,7 @@ class WorldSettingsTabTests(unittest.TestCase):
 
     def test_settings_are_owner_only_since_the_20_dec_server_change(self):
         tab = self.tab(editable=dict(EDITABLE, role="admin"))
-        self.assertFalse(tab.can_edit, "an admin reads them; sharever.app refuses an admin's save")
+        self.assertFalse(tab.can_edit, "an admin reads them; Sharever refuses an admin's save")
         self.assertEqual(tab.status.text(), READ_ONLY)
         tab = self.tab(update=(None, PARITY_ERRORS["forbidden"], "forbidden"))
         self.open(tab, "Players")
@@ -223,6 +226,21 @@ class WorldSettingsTabTests(unittest.TestCase):
         self.assertEqual(tab.edits, {"serverPVE": False}, "the change made while it saved is still to save")
         self.assertTrue(tab.save.isEnabled())
 
+    def test_lines_changed_meanwhile_stay_when_engram_points_are_saved(self):
+        """0.5.5: the tab kept the Game.ini lines it had read, so saving engram points after somebody chose the
+        world's creatures sent the old lines back."""
+        head = "[/script/shootergame.shootergamemode]\n"
+        creature = 'NPCReplacements=(FromClassName="Dodo_Character_BP_C",ToClassName="")\n'
+        tab = self.tab(editable=dict(EDITABLE, gameIniOverrides=head), update=STALE_REPLY)
+        tab.engram_edit = [8, 9]
+        self.social.replies["worlds/get"] = (dict(EDITABLE, revision=7, gameIniOverrides=head + creature), None, None)
+        tab.save_changes()
+        self.assertEqual((tab.revision, tab.engram_edit), (7, [8, 9]))
+        self.social.replies["worlds/update"] = ({"revision": 8}, None, None)
+        tab.save_changes()
+        self.assertEqual(self.social.calls[-1][1]["gameIniOverrides"], head + creature
+                         + "OverridePlayerLevelEngramPoints=8\nOverridePlayerLevelEngramPoints=9\n")
+
     def test_a_save_that_cannot_be_sent_says_so(self):
         tab = self.tab()
         self.open(tab, "Players")
@@ -238,10 +256,10 @@ class WorldSettingsTabTests(unittest.TestCase):
         self.assertEqual(tab.status.text(), READ_ONLY)
         self.assertFalse(tab.bar.isVisibleTo(tab))
         self.open(tab, "Players")
-        self.assertFalse(tab.rows["MaxPlayers"].isEnabled())
+        self.assertFalse(tab.rows["MaxPlayers"].column.isEnabled())
 
     def test_an_unreadable_world_offers_try_again(self):
-        self.social = FakeSocial({"worlds/get": (None, "Connect couldn’t reach sharever.app.", None)})
+        self.social = FakeSocial({"worlds/get": (None, "Connect couldn’t reach Sharever.", None)})
         tab = WorldSettingsTab(("web", {"worldId": WORLD}), self.social.call, lambda *a: None)
         self.addCleanup(tab.close)
         self.assertTrue(tab.retry.isVisibleTo(tab) or not tab.isVisible())

@@ -28,10 +28,12 @@ class FakeSupervisor:
         self.desired = {}           # world -> role, oldest first (like NetworkSupervisor 0.3)
         self.raw = {}
         self.fail_start = False
+        self.purposes = []          # (world, why) of every start
 
-    def start(self, world_id, role, ports=(), port_map=None):
+    def start(self, world_id, role, ports=(), port_map=None, purpose=None):
         if self.fail_start:
             raise RuntimeError("netd missing")
+        self.purposes.append((world_id, purpose))
         self.calls.append(("start", world_id, role, list(ports), port_map))
         self.desired.pop(world_id, None)
         self.desired[world_id] = role
@@ -315,6 +317,16 @@ class NetworkLinkTests(unittest.TestCase):
         self.link.end_copy(FRIEND)
         self.assertEqual(len(self.factory.supervisor.calls), calls)  # ... and ending it leaves the visit alone
         self.assertTrue(self.link.guest)
+
+    def test_only_a_visit_is_told_as_play(self):
+        """24 Dec, the owner: a friend whose PC only fetched a save was shown as playing."""
+        ports, moved = (7777, 7778, 27015), "17777=7777,17778=7778,27016=27015"
+        self.link.host(WORLD_ID, 7777, 27015)
+        self.link.copy_world(FRIEND)
+        self.link.join(FRIEND, ports, moved)   # Join while its save is still coming
+        self.link.leave()                      # back to only the copy
+        self.assertEqual(self.factory.supervisor.purposes,
+                         [(WORLD_ID, None), (FRIEND, "sync"), (FRIEND, "play"), (FRIEND, "sync")])
 
     def test_host_and_visit_run_together(self):
         self.link.host(WORLD_ID, 7777, 27015)
@@ -613,8 +625,8 @@ class HostingWiringTests(unittest.TestCase):
         self.assertIs(jobs.join_stage, JoinStage.IN_GAME)
         self.assertEqual(self.factory.supervisor.calls, [("start", FRIEND, "guest", [], None)])
         self.assertEqual(JoinStage.IN_GAME.text(target),
-                         "In ARK, choose Join ARK and pick “Bea's Island [Sharever]” from the LAN list. "
-                         "The first join can take a few minutes while ARK loads. It hasn’t frozen.")
+                         "In ARK, choose Join ARK and pick “Bea's Island [Sharever]” from the LAN list. The first "
+                         "join can take a few minutes.")
         self.assertIn("Bea's Island [Sharever]", target.details)
         self.factory.supervisor.raw = {"sessions": [{"worldId": FRIEND, "gameTraffic": "on", "activeGameSessions": 1}]}
         self.process(jobs, lambda: jobs.join_stage is JoinStage.CONNECTED)
@@ -680,9 +692,80 @@ class HostingWiringTests(unittest.TestCase):
         self.process(jobs, lambda: jobs.join_stage is JoinStage.NETWORK_UNAVAILABLE)
         self.assertIs(jobs.join_stage, JoinStage.NETWORK_UNAVAILABLE)  # nobody connected in time
         self.assertTrue(jobs.network.guest)
-        jobs._client_seen(ClientState.CLOSED)  # ARK was open and has closed
+        self.close_ark(jobs)  # ARK was open and has closed
         self.assertFalse(jobs.network.guest)
         self.assertEqual(self.factory.supervisor.calls[-1], ("stop", None, False))
+
+    def close_ark(self, jobs):
+        """ARK is closed for good: its launcher's hand-over (a moment without ARK) never ends a visit."""
+        from sharever_connect.hosting_panel import CLIENT_GONE
+
+        jobs._client_seen(ClientState.CLOSED)
+        self.assertTrue(jobs.network.guest, "the visit ended on one look")
+        jobs.guest_gone_since -= CLIENT_GONE
+        jobs._client_seen(ClientState.CLOSED)
+
+    def test_ark_missing_for_one_look_keeps_the_visit(self):
+        """23 Dec: one look between ARK's launcher and the game cut a playing friend's connection."""
+        from sharever_connect.hosting_panel import CLIENT_GONE
+
+        jobs = self.make()
+        self.join(jobs, self.friend(), ClientState.OPEN)
+        for _ in range(3):
+            jobs._client_seen(ClientState.CLOSED)
+            self.assertTrue(jobs.network.guest)
+            jobs.guest_gone_since -= CLIENT_GONE - 1
+            jobs._client_seen(ClientState.STARTING)   # back: the wait begins anew next time
+        self.close_ark(jobs)
+        self.assertFalse(jobs.network.guest)
+
+    def test_a_friends_world_is_joined_while_a_server_step_runs(self):
+        """23 Dec: Join a friend stood at "Checking…" for as long as this PC downloaded its server files."""
+        import threading
+
+        from sharever_connect import hosting_panel
+
+        jobs = self.make()
+        jobs.timer.stop()
+        self.process(jobs, lambda: not jobs.pending)
+        done = threading.Event()
+        self.addCleanup(done.set)
+        self.assertTrue(jobs.submit(lambda: done.wait(30), action=True))
+        self.join(jobs, self.friend())
+        self.assertIs(jobs.join_stage, JoinStage.IN_GAME)
+        # The step may be starting this PC's own world: its ports stay free for it.
+        self.assertEqual(self.factory.supervisor.calls,
+                         [("start", FRIEND, "guest", [], "17777=7777,17778=7778,27016=27015")])
+        with patch.object(hosting_panel, "ark_client_state", return_value=ClientState.OPEN):
+            jobs.poll()
+            self.process(jobs, lambda: jobs.ark_client_open)
+        self.assertTrue(jobs.ark_client_open and jobs.guest_saw_client)
+        self.assertTrue(jobs.busy, "the step still runs")
+
+    def test_looks_at_ark_never_pile_up_and_end_with_connect(self):
+        import threading
+
+        from sharever_connect import hosting_panel
+
+        jobs = self.make()
+        jobs.timer.stop()
+        done, looks = threading.Event(), []
+        self.addCleanup(done.set)
+
+        def slow():
+            looks.append(threading.current_thread())
+            done.wait(30)
+            return ClientState.CLOSED
+
+        with patch.object(hosting_panel, "ark_client_state", slow):
+            for _ in range(5):
+                jobs.poll()
+            self.process(jobs, lambda: looks)
+            done.set()
+            jobs.close()
+        self.assertEqual(len(looks), 1)
+        self.assertFalse(looks[0].is_alive())
+        jobs.poll()   # a last tick after closing asks for nothing
 
     def answers(self, sessions=0, packets=0):
         """The friend's PC is connected; ``sessions`` and ``packets`` as netd counts them for the mirror."""
@@ -711,7 +794,7 @@ class HostingWiringTests(unittest.TestCase):
         self.process(jobs)
         self.assertIs(jobs.join_stage, JoinStage.IN_OPEN_ARK)
         self.assertTrue(jobs.network.guest)
-        jobs._client_seen(ClientState.CLOSED)
+        self.close_ark(jobs)
         self.assertFalse(jobs.network.guest)
         self.assertIs(jobs.join_stage, JoinStage.CANCELLED)
 
@@ -743,7 +826,7 @@ class HostingWiringTests(unittest.TestCase):
         jobs = self.make()
         self.join(jobs, self.friend(), ClientState.OPEN, used=range(27015, 27021))
         self.assertIs(jobs.join_stage, JoinStage.NO_LAN_PORT)
-        self.assertTrue(jobs.join_stage.message.endswith("Close ARK, then press Join."))
+        self.assertTrue(jobs.join_stage.message.endswith("It can’t show this world while it’s open."))
         self.assertFalse(jobs.network.guest)   # no steps that can't work, and no visit left behind
         far = JoinTarget(FRIEND, "Bea's Island", "TheIsland", 7777, 27090, remote=True)
         self.join(jobs, far, ClientState.OPEN)   # the host's own port is outside: mirrored inside
@@ -773,7 +856,7 @@ class HostingWiringTests(unittest.TestCase):
     def test_ark_closing_during_the_join_ends_it(self):
         jobs = self.make()
         self.join(jobs, self.friend(), ClientState.OPEN)
-        jobs._client_seen(ClientState.CLOSED)
+        self.close_ark(jobs)
         self.assertIs(jobs.join_stage, JoinStage.CANCELLED)
         self.assertFalse(jobs.network.guest)
         preset, launch = self.join(jobs, self.friend())   # Join now opens ARK as always
@@ -960,7 +1043,7 @@ class HostingWiringTests(unittest.TestCase):
         self.assertEqual(jobs.crew_worlds, [])
         self.assertIn("Sign in", jobs.crew_error)
         self.assertIn("keeps running", jobs.web_notice)
-        self.assertIn("Save and stop", jobs.web_notice)
+        self.assertIn("until you sign in again", jobs.web_notice)
 
     def test_network_refusing_the_device_token_marks_the_status_unauthorized(self):
         status = summarize({"supervisor": {"state": "running", "worlds": [
@@ -1225,6 +1308,14 @@ class ShutdownAfterAutoStopTests(HostingWiringTests):
         self.jobs.shutdown_pending.connect(lambda seconds: self.events.append(("pending", seconds)))
         self.jobs.shutdown_cancelled.connect(lambda: self.events.append("cancelled"))
         self.jobs.engine.save = lambda stop=False: None
+        self.jobs._client_now(ClientState.CLOSED)
+        self.covered, self.skipped = False, []
+        self.jobs.full_screen = lambda: self.covered
+        self.jobs.shutdown_skipped.connect(self.skipped.append)
+        self.later = []
+        self.jobs._later = lambda seconds, callback: self.later.append((seconds, callback))
+        self.jobs.game_worker.shutdown(wait=True)
+        self.jobs.game_worker = SimpleNamespace(submit=lambda work: work(), shutdown=lambda **how: None)
         self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
 
     def stop(self, error=""):
@@ -1236,13 +1327,68 @@ class ShutdownAfterAutoStopTests(HostingWiringTests):
     def test_clean_idle_auto_stop_schedules_windows_countdown(self):
         self.stop()
         self.assertEqual(self.events, [("pending", 60)])
-        self.assertEqual(self.calls[0][:3], ["/s", "/t", "60"])
         self.assertTrue(self.jobs.schedule_shutdown(60))     # the UI asking again changes nothing
-        self.assertEqual((len(self.calls), len(self.events)), (1, 1))
+        self.assertEqual((len(self.events), [seconds for seconds, _ in self.later]), (1, [60]))
         self.assertTrue(self.jobs.cancel_shutdown())
-        self.assertEqual(self.calls[-1], ["/a"])
         self.assertEqual(self.events[-1], "cancelled")
         self.assertFalse(self.jobs.schedule_shutdown(60))    # cancelled: not again for that stop
+        self.later[0][1]()                                   # the 60 seconds end
+        self.assertEqual((self.calls, self.skipped), ([], []))   # Windows never heard of it
+
+    def test_at_the_end_windows_is_asked_and_the_window_goes(self):
+        self.stop()
+        self.later[0][1]()
+        self.assertEqual(self.calls, [["/s", "/t", "0"]])
+        self.assertEqual((self.events[-1], self.skipped), ("cancelled", []))
+        self.assertGreaterEqual(self.later[1][0], 10)
+        self.later[1][1]()                                   # still on: a program asks to save
+        self.assertEqual(self.skipped, ["Windows didn’t shut down. A program may be asking to save."])
+        self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
+        self.stop()                                          # a second automatic stop counts down again
+        self.assertEqual(self.events[-1], ("pending", 60))
+        self.later[0][1]()                                   # the first one's end says nothing now
+        self.assertEqual(self.jobs.power.state, "pending")
+        self.later[2][1]()
+        self.assertEqual(len(self.calls), 2)
+
+    def test_everything_is_looked_at_again_at_the_end(self):
+        def world_runs():
+            self.jobs.evidence = Evidence(phase=Phase.STARTING, process_running=True, world=WORLD_KEY)
+
+        def copy_moves():
+            self.jobs.evidence = Evidence(phase=Phase.STOPPED, process_running=False, transfers=({"state": "running"},))
+
+        def broken():
+            raise RuntimeError
+        for name, change, word in (
+                ("ark", lambda: setattr(self.jobs, "ark_client", ClientState.OPEN), "ARK is open"),
+                ("full screen", lambda: setattr(self, "covered", True), "full screen"),
+                ("world", world_runs, "still running"), ("copy", copy_moves, "still moving"),
+                ("step", lambda: setattr(self.jobs, "busy", True), "still downloading or being saved"),
+                ("work", lambda: setattr(self.jobs, "still_working", lambda: True), "still downloading"),
+                ("unknown", lambda: setattr(self.jobs, "still_working", broken), "still downloading"),
+                ("slept", lambda: None, None)):
+            with self.subTest(name):
+                self.later.clear(), self.skipped.clear()
+                self.jobs.ark_client, self.covered, self.jobs.busy = ClientState.CLOSED, False, False
+                self.jobs.still_working = lambda: False
+                self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
+                self.stop()
+                self.assertEqual(self.events[-1], ("pending", 60))
+                change()
+                now = time.monotonic()
+                with patch("sharever_connect.hosting_panel.time.monotonic", lambda: now + (400 if word is None else 60)):
+                    self.later[0][1]()
+                self.assertEqual((self.calls, self.events[-1]), ([], "cancelled"))
+                self.assertIn(word or "slept", self.skipped[0])
+
+    def test_closing_connect_ends_it(self):
+        self.stop()
+        self.jobs.closed = True
+        self.later[0][1]()
+        self.jobs.closed = False
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.make().power.state, "idle")    # nothing about it is kept
 
     def test_refused_without_a_clean_idle_auto_stop(self):
         from dataclasses import replace
@@ -1276,11 +1422,71 @@ class ShutdownAfterAutoStopTests(HostingWiringTests):
         self.assertEqual(self.calls, [])
         self.assertIn("world copy", self.jobs.shutdown_refused)
 
+    def test_never_while_ark_is_open_here(self):
+        for state in (ClientState.OPEN, ClientState.STARTING, None):   # None: the look failed
+            with self.subTest(state):
+                self.jobs._client_now(state)
+                self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
+                self.stop()
+                self.assertEqual((self.calls, self.events), ([], []))
+                self.assertIn("ARK is open", self.jobs.shutdown_refused)
+        self.jobs.ark_client, self.jobs.ark_unsure = None, False           # not looked yet
+        self.assertFalse(self.jobs.schedule_shutdown(60))
+
+    def test_another_full_screen_program_keeps_the_pc_on(self):
+        """Nobody would see the countdown over it (24 Dec). None: Windows doesn't say."""
+        for self.covered in (True, None):
+            with self.subTest(self.covered):
+                self.skipped.clear()
+                self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
+                self.stop()
+                self.assertEqual((self.calls, self.events), ([], []))
+                self.assertEqual(self.skipped, ["This PC stays on because something was running full screen."])
+                self.covered = False
+                self.assertFalse(self.jobs.schedule_shutdown(60))          # not later either, for this stop
+        self.covered, self.jobs.connect_in_front = True, lambda: True      # Connect itself is full screen
+        self.jobs.evidence = Evidence(phase=Phase.READY, process_running=True, world=WORLD_KEY, players=0)
+        self.stop()
+        self.assertEqual(self.events, [("pending", 60)])
+
+    def test_ark_started_during_the_countdown_cancels_it(self):
+        self.stop()
+        self.jobs._client_now(ClientState.CLOSED)
+        self.assertEqual(self.jobs.power.state, "pending")
+        self.jobs._client_now(ClientState.STARTING)
+        self.assertEqual(self.events[-1], "cancelled")
+        self.assertEqual(self.skipped, ["This PC stays on because ARK is open."])
+        self.jobs._client_now(ClientState.OPEN)
+        self.assertEqual((self.calls, len(self.skipped)), ([], 1))         # said once
+        self.assertFalse(self.jobs.schedule_shutdown(60))
+
+    def test_a_friends_pc_counts_as_here_for_two_minutes_unless_it_only_copies_a_save(self):
+        from sharever_connect.network_link import NetworkMember, NetworkStatus, WorldNetwork
+        peers = []
+        self.jobs.network = SimpleNamespace(supervisor=SimpleNamespace(peers_seen=lambda world: peers), guest=False,
+                                            close=lambda: None)
+
+        def status(state):
+            member = NetworkMember("Friend", state, device_id="d1")
+            return NetworkStatus(state="running", worlds=(WorldNetwork(WORLD_ID, "host", (member,)),))
+        self.assertFalse(self.jobs.friend_here)
+        self.assertFalse(self.jobs._friend_connected(status("searching")))
+        peers[:] = [{"deviceId": "d1", "purpose": "sync"}]
+        self.assertFalse(self.jobs._friend_connected(status("connected")))
+        for said in ([{"deviceId": "d1", "purpose": "play"}], [{"deviceId": "d1"}], []):
+            peers[:] = said
+            self.assertTrue(self.jobs._friend_connected(status("connected")))
+        self.jobs.friend_seen = time.monotonic() - 119
+        self.assertTrue(self.jobs.friend_here)
+        self.jobs.friend_seen = time.monotonic() - 121
+        self.assertFalse(self.jobs.friend_here)
+
     def test_windows_refusing_is_reported(self):
         self.off.runner = lambda arguments: 1
         self.stop()
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.off.state, "failed")
+        self.later[0][1]()
+        self.assertEqual((self.off.state, self.events[-1]), ("failed", "cancelled"))
+        self.assertEqual(self.skipped, ["Windows didn’t accept the shutdown, so this PC stays on."])
 
 
 if __name__ == "__main__":

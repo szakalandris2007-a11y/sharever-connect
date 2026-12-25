@@ -7,33 +7,49 @@ from html import escape
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QGridLayout, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
+    QApplication, QBoxLayout, QGridLayout, QFrame, QHBoxLayout, QLineEdit, QMenu,
     QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 
 from ..ark_worlds import World
+from ..plain_buttons import QCheckBox, QPushButton
 from ..save_mods import ModSet
 from ..theme import TabStrip, styled_menu
-from ..popover import PopMenu
+from ..popover import PopMenu, refuse
 from ..components import plain_tip, tip_words
-from ..components import (OneLine, Collapsible, Dialog, Emblem, FoldCard, HoverFill, IconTile, Pill, SettingRow, button, card,
-                          confirm, divider, hinted, icon, label, link_line, repolish, reveal, row, Skeleton)
+from ..components import (MEDIUM, OneLine, Dialog, Emblem, FoldCard, HoverFill, IconTile, Pill, button, card,
+                          confirm, divider, hinted, icon, label, repolish, reveal, row, still, Skeleton)
 from ..pages import header, page
-from .common import HOSTING, map_badge
-from .mods import ModsLine, ServerLine
+from .common import HOSTING, map_badge, on_world_page
+from .setting_rows import Row
+from .settings_editor import PVE_TITLE
 from .network import CrewWorldsCard
-from .state import JOIN_TIP, ago, map_name, size_text
+from .repairs import repair
+from .moments import BUSY, CHECKING, standing
+from .save_first import DeleteGuard, all_safe, decide_first
+from .undo import hidden, hidden_refs, later, world_ref
+from .state import JOIN_TIP, OFFLINE_HOST, ago, appearing_offline, map_name, size_text
 from ..crew_hosting import NO_CREW_COPY, NO_CREW_COPY_TIP, saved_text
 from ..words import pc_words
-from .start_steps import (KIND_STEPS, STOP_STARTING, StartBlocked, StartSteps, StepHistory, can_stop_start,
-                          current_step, named_reason)
-from .ready_host import STEPS as READY_STEPS, TOTAL_TEXT as READY_TOTAL, ReadyToHost
-from .web_worlds import (FOCUS_GAP, STARTING, STATUS_TONES, WebWorlds, host_blocked_reason, joinable,
-                         last_start_failure_text, pill_text, role_text, start_lock, starts_here, step_line,
+from .start_steps import (FILES, JOINABLE, KIND_STEPS, SERVER, STOP_STARTING, UP, StartBlocked, StartSteps,
+                          StepHistory, can_stop_start, cancelled_words, current_step, named_reason)
+from .ready_host import PLACES as READY_PLACES, STEPS as READY_STEPS, TOTAL_TEXT as READY_TOTAL, ReadyToHost
+from . import world_overview
+from .start_join import StartAndJoin
+from .world_dialog import about_world, world_picture
+from . import card_words
+from .card_facts import INFO, LEAVING, NOTE, NOW, WHY, BandFacts, CardLine, StatePlace, mods_fact
+from .deleted_tiles import DeletedCard, deleted_tile
+from .world_card import add_button, open_menu
+from .web_worlds import (FOCUS_GAP, RUNNING, STARTING, STATUS_TONES, WebWorlds, after_cancel, host_blocked_reason,
+                         joinable, start_plan,
+                         last_start_failure_text, offline_header, pill_text, role_text, start_lock, starts_here,
                          status_text)
-from ..world_state import STARTING_HERE
+from ..world_trash import days_left, key_of as trash_key, trash
+from ..world_truth import NOT_KNOWN, WorldTruth, named
 from ..world_access import DEFAULT_LOCAL_PLAYERS, MAX_PLAYERS, PASSWORD_RULE, Access, valid_password
+from ..layouts import layout_at, widget_at
 
 # Why a backup was kept, as a short word on its row (Go back to an earlier save).
 REASONS = {
@@ -49,11 +65,9 @@ REASONS = {
     "go-back": "Restored save",
 }
 
-DELETE_TEXT = "A backup is kept first: bring it back from Recently deleted."   # 21 Dec: one line, two rows
-DELETE_WEB_TEXT = ("This world was created on sharever.app. Deleting it here removes only this PC’s copy. The "
-                   "world stays on sharever.app. If it’s started on this PC again, it starts without these saves "
-                   "unless "
-                   "you bring them back first. To delete it for everyone, delete it on sharever.app as well.")
+DELETE_TEXT = "A backup is kept; bring it back from Recently deleted."   # 21 Dec: one line, two rows
+DELETE_WEB_TEXT = ("Only this PC’s copy goes; the world stays on Sharever. If you start it here again, it starts "
+                   "without these saves unless you bring them back first.")
 
 
 def backup_time(snapshot):
@@ -102,12 +116,12 @@ class BackupsDialog(Dialog):
     the UI thread ("Loading backups…" until they are there)."""
 
     def __init__(self, parent, ctx, world):
-        super().__init__(parent, f"Backups of {world.title}",
-                         "Copies of this world’s saves that Connect has checked and kept on this "
-                         "PC.", confirm="Close", cancel=None)
+        super().__init__(parent, f"Backups of {world.title}", confirm="Close", cancel=None,
+                         why="Checked copies of its saves on this PC.")
         self.ctx = ctx
         self.world = world
-        self.setMinimumWidth(520)
+        about_world(self, getattr(world, "map", ""))
+        self.setMinimumWidth(MEDIUM)
         self.restores = []
         self.items = None   # None until read
         tools = QHBoxLayout()
@@ -151,10 +165,11 @@ class BackupsDialog(Dialog):
         while self.rows.count():
             item = self.rows.takeAt(0)
             if item.widget() is not None:
+                item.widget().hide()   # gone now: "Loading backups…" stood over the first row until it was deleted
                 item.widget().deleteLater()
         self.loading = None
         hosting = self.ctx.hosting
-        reason = self.blocked_reason()
+        reason = standing(self.blocked_reason)
         share = self.share if world_owner(self.ctx, self.world) else None
         self.restores = backup_rows(self.rows, self.items[:30], reason, self.restore, share,
                                     running=backups_running(self.ctx, self.world),
@@ -172,14 +187,18 @@ class BackupsDialog(Dialog):
         self.reason.setText(reason if shown else "")
         self.reason.setVisible(bool(shown))
         if self.isVisible():
+            for index in range(self.rows.count()):   # shown now, not in a moment: a hidden row isn't measured, and
+                row = widget_at(self.rows, index)    # the dialog cut its words in half
+                if row.objectName() != "saveMods":   # a save's mods stay closed until its "21 mods" is pressed
+                    row.show()
             self.fit()
 
     def clean_up(self):
         hosting = self.ctx.hosting
         if hosting is None or not confirm(
                 self, "Clean up old backups?",
-                f"Connect keeps the newest backup of {self.world.title}, the newest one of each kind and the newest "
-                "automatic ones, and removes the other backups from this PC. The world itself doesn’t change.",
+                f"Keeps the newest backup of {self.world.title}, the newest of each kind and the newest automatic "
+                "ones, and deletes the rest from this PC. The world doesn’t change.",
                 "Clean up"):
             return
         if hosting.tidy_backups(self.world.key):
@@ -191,8 +210,8 @@ class BackupsDialog(Dialog):
     def share(self, seq):
         share_held(self.ctx, self.world, seq, then=self.accept)
 
-    def blocked_reason(self):
-        return backup_blocked_reason(self.ctx)
+    def blocked_reason(self, moments=True):
+        return backup_blocked_reason(self.ctx, moments)
 
 
 HELD_TAG = "Looks damaged"
@@ -329,7 +348,7 @@ def mods_chip(modset):
             entry.addWidget(label("Off", "small"))
         lines.addLayout(entry)
     listing.setVisible(False)
-    chip.toggled.connect(listing.setVisible)
+    chip.toggled.connect(lambda on: reveal(listing, on))
     return chip, listing
 
 
@@ -382,16 +401,16 @@ def share_held(ctx, world, seq, then=None):
     return True
 
 
-def backup_blocked_reason(ctx):
-    """Why a backup can't be restored right now, or "" when it can."""
+def backup_blocked_reason(ctx, moments=True):
+    """Why a backup can't be restored right now, or "" when it can. ``moments`` False: only what lasts."""
     hosting = ctx.hosting
     if hosting is None:
         return "Backups aren’t available in this build."
-    if hosting.busy:
-        return "Connect is still busy with another task. Try again in a moment."
+    if hosting.busy and moments:
+        return BUSY
     active = hosting.active()
-    if active is None:
-        return "Connect is still checking whether a world is running. Try again in a few seconds."
+    if active is None and moments:
+        return CHECKING
     if active:
         return "Stop the world first. Backups can’t be restored while a world runs."
     return ""
@@ -422,7 +441,9 @@ def restore_backup(parent, ctx, world, seq, then=None):
     the UI thread first (backups and mod files on disk); the question comes when that answer is there, and
     ``then()`` once the step started. True when the read began."""
     global _asking
-    if backup_blocked_reason(ctx):
+    reason = backup_blocked_reason(ctx)
+    if reason:
+        ctx.toast("Couldn’t go back yet", reason, "warning")
         return False
     from ..background import read_later
     owner = parent
@@ -452,6 +473,11 @@ def restore_backup(parent, ctx, world, seq, then=None):
 
 
 
+STOP_RUNNING = "Stop the running world first."
+DELETED_TEXT = "Deleted worlds keep a backup on this PC until you uninstall Connect."
+DELETED_ACCOUNT_TEXT = "A world from your account can come back for 7 days. " + DELETED_TEXT
+
+
 def delete_blocked_reason(ctx, world, is_current):
     hosting = ctx.hosting
     if hosting is None:
@@ -459,12 +485,12 @@ def delete_blocked_reason(ctx, world, is_current):
     if is_current:
         return "Stop this world first. A running world can’t be deleted."
     if hosting.busy:
-        return "Connect is still busy with another task. Try again in a moment."
+        return BUSY
     active = hosting.active()
     if active is None:
-        return "Connect is still checking whether a world is running. Try again in a few seconds."
+        return CHECKING
     if active:
-        return "Stop the running world first."
+        return STOP_RUNNING
     return ""
 
 
@@ -488,38 +514,34 @@ class WhereRow(QFrame):
         return f"{self.words.text()} · {self.pill.text.text()} · {self.toolTip()}"
 
 
-ONLY_HERE_TITLE = "The newest save is only on this PC"
-ONLY_HERE_TEXT = "Send it to a crew PC first, so the world never loses it."
+class DeleteWorldDialog(DeleteGuard):
+    """Confirm deleting one world from this PC: one line and two rows, what goes and what stays.
 
+    Deleting is never refused over the newest save (build27). Unless that save is known to be safe elsewhere
+    (``only_here``) the dialog says so and offers the safe way beside "Delete anyway": Send the save first when
+    a PC that can take it is online, Keep a copy on this PC when nobody is. ``where``: what save_guard.check found.
+    ``running``: Delete is off, with "Save and stop the world first."; nothing here stops a world."""
 
-class DeleteWorldDialog(Dialog):
-    """Confirm deleting one world from this PC: one line and two rows, what goes and what stays. When this PC
-    holds the world's only newest save (``only_here``), Delete isn't offered: Send the save first is."""
-
-    def __init__(self, parent, world, deleted_on_web=False, only_here=False):
+    def __init__(self, parent, world, deleted_on_web=False, only_here=False, *, ctx=None, running=False, where=None):
         self.only_here = bool(only_here)
-        if self.only_here:
-            super().__init__(parent, ONLY_HERE_TITLE, ONLY_HERE_TEXT, confirm="Send the save first",
-                             header_icon="save")
-        else:
-            super().__init__(parent, f"Delete {world.title} from this PC?", DELETE_TEXT.format(title=world.title),
-                             confirm="Delete", destructive=True, header_icon="trash")
+        super().__init__(parent, f"Delete {world.title} from this PC?", DELETE_TEXT,
+                         confirm="Delete anyway" if self.only_here else "Delete", destructive=True,
+                         header_icon="trash")
+        about_world(self, getattr(world, "map", ""))
         rows = QVBoxLayout()
         rows.setSpacing(6)
         self.web = None
-        if self.only_here:
-            self.here = WhereRow("pc", "This PC’s copy", "Newest save", "warning")
-            self.others = WhereRow("laptop", "Other PCs", "Older or none", "neutral")
-            rows.addWidget(self.here)
-            rows.addWidget(self.others)
-        else:
-            self.here = WhereRow("pc", "This PC’s copy", "Deleted", "error",
-                                 "A backup of its saves is kept first, under Recently deleted on this page.")
-            rows.addWidget(self.here)
-            if world.studio and not deleted_on_web:
-                self.web = WhereRow("globe", "The world in your account", "Stays", "success", DELETE_WEB_TEXT)
-                rows.addWidget(self.web)
+        self.here = WhereRow("pc", "This PC’s copy", "Deleted", "error",
+                             "A backup of its saves is kept first, under Recently deleted on this page.")
+        rows.addWidget(self.here)
+        if world.studio and not deleted_on_web:
+            self.web = WhereRow("globe", "The world in your account", "Stays", "success", DELETE_WEB_TEXT)
+            rows.addWidget(self.web)
         self.body.addLayout(rows)
+        if self.only_here:
+            self.add_delete_guard(ctx, [(web_world_id(world) or "", world.title)], "Delete", where)
+        if running:
+            self.block_running()
 
 
 def web_requests(ctx):
@@ -546,6 +568,93 @@ def uuid_key(world_id):
         return ""
 
 
+def key_of(rows, key):
+    """The key a Worlds page keeps ``key``'s world under, or None while it has no card: the site's list knows a world
+    by its account id, the page also as one kept on this PC."""
+    wanted = uuid_key(key[1])
+    return key if key in rows else next((k for k in rows if wanted and uuid_key(k[1]) == wanted), None)
+
+
+def start_key(world_id):
+    """The key a start is filed under: uuid_key, or the plain key of a world made on this PC ("" for none)."""
+    return uuid_key(world_id) or str(world_id or "")
+
+
+def failure_key(failure):
+    """The key of the world a failed start (web.start_failure, hosting.start_failure) was for, or ""."""
+    return start_key(failure.get("worldId") or (failure.get("world") or {}).get("worldId") or failure.get("key"))
+
+
+def never_saved(summary):
+    """True for a sharever.app world that has never run anywhere, so no save of it exists."""
+    return summary.get("status") in ("not_started", "draft") and not start_lock(summary)
+
+
+NEWEST_HERE = "Newest save here"
+
+
+def no_save_words(world, summary=None):
+    """What a world kept here says when this PC has no save of it: "No save yet" only when there is none anywhere, as
+    far as sharever.app's ``summary`` tells."""
+    return "No save on this PC yet" if world.studio and summary and not never_saved(summary) else "No save yet"
+
+
+def saved_here(world):
+    """When the save this PC keeps of ``world`` was written (epoch seconds), by its file; None while there is none."""
+    try:
+        return (world.directory / f"{world.map}.ark").stat().st_mtime
+    except (OSError, AttributeError, TypeError):
+        return None
+
+
+def saved_here_words(when):
+    """"Newest save here · 13 h ago"."""
+    return f"{NEWEST_HERE} · {ago(when).lower()}" if isinstance(when, (int, float)) and when > 0 else NEWEST_HERE
+
+
+def web_save_words(summary):
+    """The save of a sharever.app world that isn't kept on this PC, one answer for its card, its Overview and its Saves
+    tab: "No save yet", "No save on this PC yet" while sharever.app names this PC as its host, "" when another PC has it."""
+    if never_saved(summary):
+        return "No save yet"
+    return "No save on this PC yet" if summary.get("hostIsThisDevice") and summary.get("status") != "running" else ""
+
+
+def style_words(style):
+    """"PvE" or "PvP" for a world's (pve, gamma, damage); "" while that isn't known."""
+    return "" if not style or style[0] is None else "PvE" if style[0] else "PvP"
+
+
+def where_words(place, world, here=False):
+    """The line of a world that starts, runs or stops: "The Island · on Anna’s PC"; () when it doesn't."""
+    if here:
+        return card_words.line(place, card_words.ON_THIS_PC)
+    if (world.get("status") or "") not in RUNNING:
+        return ()
+    if starts_here(world):
+        return card_words.line(place, card_words.ON_THIS_PC)
+    return card_words.line(place, *card_words.on_pc(world.get("startingName") if world.get("status") in STARTING and
+                                                    world.get("startingName") else world.get("hostName")))
+
+
+def runs_elsewhere(summary):
+    """True when another PC runs, starts or stops a sharever.app world."""
+    return bool(summary) and summary.get("status") in RUNNING and not starts_here(summary)
+
+
+def maybe_elsewhere(summary):
+    """``runs_elsewhere``, or nobody knows: sharever.app can't be reached, and another PC may run it."""
+    return runs_elsewhere(summary) or bool(summary) and summary.get("status") == "unknown"
+
+
+def deletes_everywhere(view, world):
+    """True for a world of the player's own account that is there too: it can go from both in one window. Someone else's
+    can only be left, and one that isn't listed has only this PC's copy to delete."""
+    if getattr(view.ctx, "deleting", None) is None or not world.studio or deleted_on_web(view.ctx, world):
+        return False
+    return (view.web.by_id().get(web_world_id(world) or "") or {}).get("role") == "owner"
+
+
 def deleted_on_web(ctx, world):
     """True when sharever.app deleted this web world; Connect keeps it as a local copy of the saves."""
     hosting = getattr(ctx, "hosting", None)
@@ -557,22 +666,19 @@ def deleted_on_web(ctx, world):
         return False
 
 
-ACCESS_TEXT = ("Only people you invite can reach this world. The password is an extra lock: ARK asks for it when "
-               "your friends join. It’s stored only on this PC and never sent to sharever.app.")
+ACCESS_TEXT = ("Only people you invite can reach this world. A password is an extra lock: ARK asks for it when they join.\n"
+               "It stays on this PC, never sent to Sharever.")
 ACCESS_RUNNING = "Your world is running: the change applies the next time it starts."
-ACCESS_CREW_TEXT = ("Only people you invite can reach this world. The password is an extra lock: ARK asks for it "
-                    "when your friends join. The owner sets it, and it goes to your crew’s PCs with the world’s "
-                    "saves, encrypted on the way. It’s never sent to sharever.app.")
+ACCESS_CREW_TEXT = ("Only people you invite can reach this world. A password is an extra lock: ARK asks for it when "
+                    "they join.\nIt goes to your crew’s PCs with the saves, encrypted, and is never sent to Sharever.")
 CRASH_PROTECTION = "Crash protection"
 CRASH_PROTECTION_TEXT = "Saves every 5 minutes while people play."
 OWNER_SETS_PASSWORD = ("Only the world’s owner can change the server password. It comes to this PC with the world’s "
                        "saves.")
 PLAY_SWITCHES = (
-    ("pve", "PvE: play together", "On for new worlds. When on, players can’t hurt each other, or each other’s dinos "
-                                  "and bases. When off, it’s PvP."),
-    ("gamma", "Allow gamma", "On for new worlds. When on, players can make dark nights and caves brighter with "
-                             "ARK’s gamma command."),
-    ("damage", "Show damage numbers", "On for new worlds. When on, the damage you deal floats up as numbers."),
+    ("pve", PVE_TITLE, "On by default. On: players can’t hurt each other or their bases (PvE). Off: they can (PvP)."),
+    ("gamma", "Allow gamma", "On by default. On: players can brighten dark nights and caves."),
+    ("damage", "Show damage numbers", "On by default. The damage you deal shows as numbers."),
 )
 
 
@@ -588,7 +694,8 @@ class AccessDialog(Dialog):
 
     def __init__(self, parent, world, access, running=False, style=None, web_limit=None, owner=True):
         super().__init__(parent, f"Server password and players · {world.title}",
-                         ACCESS_TEXT if not world.studio else ACCESS_CREW_TEXT, confirm="Save")
+                         "", confirm="Save")
+        about_world(self, getattr(world, "map", ""))
         self.world = world
         self.kept = access
         # A crew world's password is its owner's to set. Someone else only fills in one that didn't arrive.
@@ -601,11 +708,11 @@ class AccessDialog(Dialog):
         self.show_password = QCheckBox("Show password")
         self.show_password.toggled.connect(lambda shown: self.password.setEchoMode(
             QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password))
-        self.body.addWidget(label("Server password", "row-title"))
+        self.body.addWidget(hinted("Server password", ACCESS_CREW_TEXT if world.studio else ACCESS_TEXT, "row-title"))
         self.body.addWidget(self.password)
         self.body.addWidget(self.show_password)
         if self.password_editable:
-            self.body.addWidget(label(PASSWORD_RULE + " Leave it empty for no password.", "small", wrap=True))
+            self.body.addWidget(label(PASSWORD_RULE, "small", wrap=True))
         else:
             self.password.setReadOnly(True)
             self.password.setEnabled(False)
@@ -638,28 +745,24 @@ class AccessDialog(Dialog):
                 box.setChecked(bool(style[[f for f, *_ in PLAY_SWITCHES].index(field)]))
                 self.switches[field] = box
                 self.body.addWidget(box)
-            self.body.addWidget(label("New worlds start with all three on: Sharever worlds are for playing "
-                                      "together.",
-                                      "small", wrap=True))
         # Crash protection (ark_hosting.PROTECTED_SAVE_SECONDS): the owner's choice, it moves with the world.
         from ..components import Toggle
         self.protection = Toggle(CRASH_PROTECTION)
         self.protection.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.protection.setChecked(access.crash_protection is not False)
         self.protection.setEnabled(owner)
-        protection_row = SettingRow(CRASH_PROTECTION, CRASH_PROTECTION_TEXT if owner else
-                                    CRASH_PROTECTION_TEXT + " Set by the owner.", self.protection)
+        protection_row = Row(CRASH_PROTECTION, self.protection, CRASH_PROTECTION_TEXT if owner else
+                             CRASH_PROTECTION_TEXT + " Set by the owner.")
         protection_row.layout().setContentsMargins(0, 8, 0, 8)
         self.body.addWidget(protection_row)
         if running:
             self.body.addWidget(label(ACCESS_RUNNING, "small", wrap=True))
-        self.problem = label("", "small", wrap=True)
+        self.problem = label("", "warning-small", wrap=True)
         self.problem.hide()
-        self.body.addWidget(self.problem)
+        self.keep_in_sight(self.problem)
         if access.needs_password and not access.password:
-            self.problem.setText("This world had a password on its previous host, and it didn’t come along (that "
-                                 "PC runs an older Connect). Enter it here so the world can start: ask the owner "
-                                 "for it.")
+            self.problem.setText("This world has a password that didn’t come with the save. Ask the owner for it "
+                                 "and type it here.")
             self.problem.show()
 
     def access(self):
@@ -707,62 +810,48 @@ def pull_text(pulling):
 
 def pull_tip(host):
     where = f"{host}’s PC" if host else "a crew PC"
-    return (f"Connect is copying the newest save of this world from {where}. It checks the save, then starts the "
-            "world here.")
+    return (f"Getting the newest save of this world from {where}. Then the world starts here.")
 
 
-def details_lines(world, facts, access, style, mods, crew="", web_limit=None):
-    """[(title, value)] for the Details dialog. Plain text; mods are listed separately. ``crew`` is the
-    crew copy line (CrewHosting.status), "" when there is none. ``web_limit``: a sharever.app world's player limit."""
-    if access is None:
-        players, password = "Unknown", "Unknown"
-    else:
-        players = str(web_limit or "On its Settings tab") if world.studio else str(access.max_players or DEFAULT_LOCAL_PLAYERS)
-        password = "On" if access.protected else "Off"
+def details_lines(world, facts, truth, crew=""):
+    """[(title, value)] for the Details dialog and a world's Overview. Plain text; mods are listed separately.
+    ``facts``: what this PC knows of the world's files (HostingJobs.world_facts); ``truth``: the rest (WorldTruth).
+    ``crew`` is the crew copy line (CrewHosting.status), "" when there is none."""
+    style = truth.style
     lines = [
-        ("Map", map_name(world.map)),
-        ("Made", "On sharever.app" if world.studio else "On this PC"),
+        ("Map", map_name(truth.map)),
+        ("Made", "On Sharever" if world.studio else "On this PC"),
         ("Hosted on", "This PC"),
-        ("Created", _date(facts.get("created"))),
+        ("Created", truth.created_day if truth.of_site else _date(truth.created)),
         ("Last saved", _date(facts.get("saved"))),
         ("Size on disk", size_text(facts.get("size"))),
         ("Backups", str(facts.get("backups", 0))),
-        ("Most players", players),
-        ("Password", password),
+        ("Most players", truth.players_text),
+        ("Password", "Unknown" if truth.password is None else "On" if truth.password else "Off"),
     ]
     if style:
-        lines += [("Play", "PvE (together)" if style[0] else "PvP (against each other)"),
-                  ("Gamma", "Allowed" if style[1] else "Not allowed"),
-                  ("Damage numbers", "Shown" if style[2] else "Hidden")]
-    lines.append(("Mods", str(len(mods)) if mods else "None"))
+        words = ("PvE (together)", "PvP (against each other)"), ("Allowed", "Not allowed"), ("Shown", "Hidden")
+        lines += [(title, yes if on else no) for title, (yes, no), on in
+                  zip(("Play", "Gamma", "Damage numbers"), words, style) if on is not None]
+    lines.append(("Mods", NOT_KNOWN if truth.mods is None else str(truth.mods or "None")))
     if getattr(world, "allow_steam_family_sharing", False):
         lines.append(("Steam Family Sharing", "On"))
     if crew:
         lines.append(("Crew copy", crew))
-    return lines
-
-
-def web_limit(hosting, world):
-    """The player limit of a sharever.app world as its settings on this PC have it, or None: not known here."""
-    try:
-        limit = hosting.web_max_players(world) if world.studio else None
-    except (AttributeError, OSError, ValueError):
-        return None   # a world that never ran here has no settings file yet
-    return limit if type(limit) is int else None
+    return [line for line in lines if line != ("Created", "")]   # sharever.app didn't say when: nothing to show
 
 
 class DetailsDialog(Dialog):
     """What there is to know about one world: where it lives, its saves, how it plays and its mods."""
 
-    def __init__(self, parent, ctx, world, mods, style):
-        super().__init__(parent, world.title, "About this world on this PC.", confirm="Close", cancel=None)
-        self.setMinimumWidth(460)
+    def __init__(self, parent, ctx, world, summary=None):
         hosting = ctx.hosting
         facts = hosting.world_facts(world) if hosting is not None and hasattr(hosting, "world_facts") else {}
-        try:
-            access = hosting.world_access(world) if hosting is not None else None
-        except ValueError:
-            access = None
+        truth = WorldTruth(world, summary, hosting, getattr(ctx, "client_mods", None), facts)
+        super().__init__(parent, truth.name, confirm="Close", cancel=None,
+                         header_icon="Worlds")
+        about_world(self, getattr(world, "map", ""))
+        mods = truth.mod_list
         listing = QFrame()
         listing.setObjectName("card")
         rows = QVBoxLayout(listing)
@@ -773,8 +862,7 @@ class DetailsDialog(Dialog):
             crew_line = crew.status(str(uuid.UUID(hex=world.key))) if crew is not None and world.studio else ""
         except Exception:
             crew_line = ""
-        for title, value in details_lines(world, facts, access, style, mods, crew_line,
-                                          web_limit(hosting, world)):
+        for title, value in details_lines(world, facts, truth, crew_line):
             line = label(value, "small", wrap=len(value) > 36)   # short facts stay on one line
             line.setAccessibleName(f"{title}: {value}")
             rows.addLayout(row(label(title, "row-title"), None, line))
@@ -783,8 +871,7 @@ class DetailsDialog(Dialog):
             self.body.addWidget(label("Mods, in load order", "row-title"))
             mod_links(self.body, mods)
         elif not world.studio:
-            self.body.addWidget(label("Worlds made on this PC run without mods. For mods, make a world with "
-                                      "New world.", "small", wrap=True))
+            self.body.addWidget(label("Worlds made on this PC run without mods.", "small", wrap=True))
 
 
 def mod_links(layout, mods):
@@ -795,6 +882,7 @@ def mod_links(layout, mods):
             continue
         # Mod names come from Steam Workshop files: escaped, never markup.
         link = label(f'{escape(name or "Workshop item")} · <a href="{WORKSHOP}{number}">{number}</a>', "small")
+        link.setWordWrap(True)   # not label's own wrap: its breaks in long words would go into the link's address
         link.setTextFormat(Qt.TextFormat.RichText)
         link.setOpenExternalLinks(True)
         link.setToolTip("Open its Steam Workshop page")
@@ -807,29 +895,25 @@ class ModsDialog(Dialog):
     def __init__(self, parent, world, mods):
         count = sum(1 for number, _ in mods if str(number).isdigit())
         super().__init__(parent, f"Mods · {world.title}",
-                         f"This world runs with {count} mod{'s' if count != 1 else ''}, loaded in this order. Change "
-                         "them on sharever.app.", confirm="Close", cancel=None)
-        self.setMinimumWidth(420)
+                         f"{count} mod{'s' if count != 1 else ''}", confirm="Close", cancel=None,
+                         why="They load in this order.")
         mod_links(self.body, mods)
 
 
-PASSWORD_TIP = ("ARK asks for the server password when someone joins. It’s kept encrypted on this PC and never "
-                "sent to sharever.app. For a crew world only the owner can change it, and it goes to the crew’s "
-                "PCs with the world’s saves. Friends who join through Connect still have to enter it in ARK.")
+PASSWORD_TIP = ("ARK asks for it when someone joins. It’s encrypted on this PC and never sent to Sharever. In a "
+                "crew world, only the owner can change it, and it goes to the crew’s PCs with the saves.")
 
 
-CREW_TIP = ("After every save, the PC hosting a crew world automatically sends a copy to the other crew PCs. "
-            "That way any of you can press Start here and continue where it left off, even when the host PC is "
-            "off. If this PC has no copy, Connect first fetches the newest save from a crew PC that’s online, "
-            "which usually takes a minute or two.")
+CREW_TIP = ("After every save, the other crew PCs get a copy, so any of you can go on from it. If this PC has none, "
+            "Start gets it first from a crew PC that’s online.")
 
 
 ROW_GAP = 24        # between a row's words and its controls
 CARD_BAND = 176     # a world card's picture band at a 316 px card: the map's whole picture (map art v2)
 GRID_GAP = 28       # between cards
-ACTION_WIDTH = 120  # Start, Start here and Open are as wide, so the rows' controls line up
+ACTION_WIDTH = 120  # Start, Join and Open are as wide, so the rows' controls line up
 
-SAVE_COPIES_TIP = "Open Save copies: where this world’s newest save is, and every step of getting it to your crew."
+SAVE_COPIES_TIP = "Where this world’s newest save is, and how it gets to your crew."
 
 
 def elsewhere_save_text(text, host):
@@ -842,48 +926,22 @@ def elsewhere_save_text(text, host):
     return f"Last Save and stop here {when}".rstrip() + f" · now running on {where}"
 
 
-def crew_line(ctx, world_id, running_on=None):
-    """A row's line about where the world's latest save is, or None when crew hosting is off.
-
-    Plain words, not a link (the owner, build12): a click on it is a click on the card, and the saves themselves
-    are on the world page (Saves). ``running_on`` names the PC the world runs on when it isn't this one."""
+def crew_words(ctx, world_id, running_on=None):
+    """Where a crew world's newest save is, for its card's picture; "" when crew hosting is off. ``running_on`` names
+    the PC the world runs on when it isn't this one."""
     crew = getattr(ctx, "crew", None)
     if crew is None or not getattr(crew, "available", False) or not world_id:
-        return None
-
-    def words_now():
-        short = getattr(crew, "card_status", None)
+        return ""
+    short = getattr(crew, "card_status", None)
+    try:
         text = short(str(world_id).lower(), running_on=running_on) if callable(short) else None
         if not isinstance(text, str):   # a crew without the card's words (an older one, a stand-in)
             text = crew.status(str(world_id).lower())
             if running_on is not None and isinstance(text, str):
                 text = elsewhere_save_text(text, running_on)
-        return text if isinstance(text, str) else ""
-
-    try:
-        text = words_now()
-    except Exception:   # a copy being written right now: the next refresh shows it
-        return None
-    if not text:
-        return None
-    line = QHBoxLayout()
-    line.setSpacing(6)
-    words = label(text, "small", wrap=True)   # wraps in a narrow window instead of pushing Start off the row
-    words.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-    words.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # the card takes the click
-    line.addWidget(words, 1)
-
-    def update():
-        """Put the newest words in place (0.4.9: progress rebuilt every row twice a second)."""
-        try:
-            now = words_now()
-        except Exception:   # noqa: BLE001 - a copy being written right now: next tick
-            return
-        if now and words.text() != now:
-            words.setText(now)
-
-    line.update_words = update
-    return line
+    except Exception:   # noqa: BLE001 - a copy being written right now: the next refresh shows it
+        return ""
+    return text if isinstance(text, str) else ""
 
 
 def model_pill(holder, word=""):
@@ -894,66 +952,20 @@ def model_pill(holder, word=""):
     if tag is None or not isinstance(getattr(holder, "source", None), tuple):
         return
     try:
-        heading = world_state.header(facts_for(holder.source, word))
+        heading = offline_header(world_state.header(facts_for(holder.source, word)), getattr(holder, "action", None))
     except Exception:   # noqa: BLE001 - the card keeps the words it had
         log.exception("A card's state couldn’t be worked out")
         return
-    tag.set(heading.label, heading.tone)
+    # Short here, so the world's name keeps its room: the line under it says on which PC.
+    short = {world_state.RUNNING_HERE: "Running", world_state.RUNNING_ELSEWHERE: "Running",
+             world_state.STOPPING: "Stopping"}
+    tag.set(short.get(heading.state, heading.label), heading.tone)
+    tag.setToolTip(plain_tip(heading.label) if heading.state in short else "")
     tag.dot.setVisible(heading.tone != "neutral")
     repolish(tag)
     repolish(tag.text)
 
 
-def right_now_words(world):
-    """(value, line) for a sharever.app world's "Right now" tile, from the one state model."""
-    from .. import world_state
-    return world_state.right_now(world_state.facts_from_web(world))
-
-
-# Facts about how a world is doing now; the rest describe the world itself (Mossort review: two cards).
-RIGHT_NOW = {"Status", "Right now", "Host", "Hosted on", "Latest save", "Last saved", "Crew copy", "You are", "Players"}
-UNKNOWN = {"", "Unknown", "—", "-", None}
-FACT_ROW = 46
-FACT_LABEL = 150
-
-
-def known(lines):
-    """The facts Connect has: never an "Unknown" row (Mossort review)."""
-    return [(title, value) for title, value in lines if value not in UNKNOWN]
-
-
-def fact_card(title, lines):
-    frame, layout = card(spacing=0, margins=(24, 18, 24, 12))
-    layout.addWidget(label(title, "card-title"))
-    layout.addSpacing(6)
-    for index, (name, value) in enumerate(lines):
-        if index:
-            layout.addWidget(divider())
-        row = QWidget()
-        row.setFixedHeight(FACT_ROW)
-        line = QHBoxLayout(row)
-        line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(12)
-        name_label = OneLine(name, "fact-label")
-        name_label.setFixedWidth(FACT_LABEL)
-        line.addWidget(name_label)
-        value_label = OneLine(value, "fact-value")
-        value_label.setAccessibleName(f"{name}: {value}")
-        line.addWidget(value_label, 1)
-        layout.addWidget(row)
-    layout.addStretch(1)
-    return frame
-
-
-def running_since(started):
-    """ "Running since 21:14" (today) or "Running since Dec 3, 21:14"; "Running" without a time."""
-    if not started:
-        return "Running"
-    moment = datetime.fromtimestamp(started)
-    clock = moment.strftime("%H:%M")
-    if moment.date() == datetime.now().date():
-        return f"Running since {clock}"
-    return f"Running since {moment.strftime('%b')} {moment.day}, {clock}"
 
 
 def when_text(timestamp):
@@ -963,41 +975,6 @@ def when_text(timestamp):
     if moment.date() == datetime.now().date():
         return f"today {clock}"
     return f"{moment.strftime('%b')} {moment.day}, {clock}"
-
-
-def settings_card(title, rows):
-    """A card of rows: title and one line on the left, the row's button on the right."""
-    frame, layout = card(spacing=0, margins=(24, 18, 24, 12))
-    layout.addWidget(label(title, "card-title"))
-    layout.addSpacing(6)
-    for index, (name, detail, control) in enumerate(rows):
-        if index:
-            layout.addWidget(divider())
-        row = QWidget()
-        line = QHBoxLayout(row)
-        line.setContentsMargins(0, 12, 0, 12)
-        line.setSpacing(16)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        words.addWidget(OneLine(name, "row-heading"))
-        words.addWidget(label(detail, "muted", wrap=True))
-        line.addLayout(words, 1)
-        line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(row)
-    return frame
-
-
-def facts_grid(lines):
-    """A world's facts as two cards side by side: "Right now" and "About this world" (Mossort review)."""
-    lines = known(lines)
-    now = [line for line in lines if line[0] in RIGHT_NOW]
-    about = [line for line in lines if line[0] not in RIGHT_NOW]
-    cards = QHBoxLayout()
-    cards.setSpacing(GRID_GAP)
-    for title, part in (("Right now", now), ("About this world", about)):
-        if part:
-            cards.addWidget(fact_card(title, part), 1)
-    return cards
 
 
 class FactTile(QFrame):
@@ -1033,50 +1010,6 @@ class FactTile(QFrame):
         super().keyPressEvent(event)
 
 
-def fact_tile(glyph, name, value, line="", run=None, hint=""):
-    """One of Overview's four quick facts: a 44 px icon tile, a label, the value in bold and a muted line. The
-    icon sits at the top, level with the label, in every tile however many lines its words take (build12: the
-    icons of the four tiles stood at different heights)."""
-    frame = FactTile(run, hint)
-    layout = QVBoxLayout(frame)
-    edge = 0 if run is None else 1   # the style sheet's 1 px border sits inside a plain card; a button paints its own
-    layout.setContentsMargins(18 + edge, 16 + edge, 18 + edge, 16 + edge)
-    layout.setSpacing(0)
-    top = QHBoxLayout()
-    top.setSpacing(14)
-    glyph_tile = IconTile(glyph, 44)
-    top.addWidget(glyph_tile, 0, Qt.AlignmentFlag.AlignTop)
-    words = QVBoxLayout()
-    words.setSpacing(2)
-    words.addWidget(OneLine(name, "small"))
-    shown = label(value, "row-heading", wrap=True)
-    shown.setAccessibleName(f"{name}: {value}")
-    shown.setProperty("quickFact", name)
-    words.addWidget(shown)
-    muted = label(line, "small", wrap=True)
-    muted.setVisible(bool(line))
-    words.addWidget(muted)
-    top.addLayout(words, 1)
-    layout.addLayout(top)
-    layout.addStretch(1)
-    frame.value, frame.line, frame.glyph = shown, muted, glyph_tile
-    if run is not None:
-        frame.setAccessibleName(f"{name}: {value}")
-        for child in frame.findChildren(QWidget):
-            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)   # the tile takes the click
-    return frame
-
-
-def quick_facts(tiles):
-    """Four equal tiles in a row (round 2: Status, Latest save, People, Mods). A tile is (glyph, name, value,
-    line) or (glyph, name, value, line, run, hint) for one that is a button."""
-    row = QHBoxLayout()
-    row.setSpacing(16)
-    for tile in tiles:
-        row.addWidget(fact_tile(*tile), 1)
-    return row
-
-
 def world_page_of(layout):
     """The world's page a layout of its Overview sits on, or None (built away from the page in tests)."""
     widget = layout.parentWidget() if layout is not None else None
@@ -1097,62 +1030,6 @@ def tab_tile(page, tab, hint):
     return (lambda _tile, p=page, t=tab: p.show_tab(t)), hint
 
 
-def save_tile(view, page, world_id, name):
-    """(run, hint) for the Latest save quick fact: the save actions that fit, on a menu at the tile (build12,
-    the owner: get the save, download it if it didn't come by itself, or check what's going on), and all of the
-    world's saves on its Saves tab."""
-    crew = getattr(view.ctx, "crew", None)
-    if crew is None or not world_id:
-        return tab_tile(page, "saves", "See this world’s saves")
-
-    def run(tile):
-        from .save_menu import add_save_actions
-        menu = PopMenu(tile, name="saveActions")
-        menu.align = "left"
-        if page is not None and "saves" in page.tabs_shown():
-            menu.addAction("All saves").triggered.connect(lambda checked=False: page.show_tab("saves"))
-        add_save_actions(menu, view, {"worldId": world_id, "name": name}, name)
-        actions = [action for action in menu.actions() if not action.isSeparator()]
-        if not actions:
-            return
-        while menu.actions() and menu.actions()[0].isSeparator():
-            menu.removeAction(menu.actions()[0])
-        tile.save_menu = menu
-        menu.open()
-    return run, "Get the newest save, check it or send it"
-
-
-def facts_pairs(lines):
-    """A world's facts as a two-column grid of label and value (round 2's About this world): only the facts
-    Connect has. Values carry "Name: value" for screen readers (and the page header reads Play and Created)."""
-    holder = QWidget()
-    grid = QGridLayout(holder)
-    grid.setContentsMargins(16, 8, 16, 8)
-    grid.setHorizontalSpacing(24)
-    grid.setVerticalSpacing(14)
-    for index, (name, value) in enumerate(known(lines)):
-        place, column = divmod(index, 2)
-        cell = QVBoxLayout()
-        cell.setSpacing(2)
-        cell.addWidget(label(name, "fact-label"))
-        shown = label(value, "fact-value", wrap=True)
-        shown.setAccessibleName(f"{name}: {value}")
-        cell.addWidget(shown)
-        grid.addLayout(cell, place, column)
-    grid.setColumnStretch(0, 1)
-    grid.setColumnStretch(1, 1)
-    return holder
-
-
-def about_summary(parts):
-    """ "The Island · PvE · password on · 34 MB": the facts there are, in that order."""
-    return " · ".join(part for part in parts if part and part not in UNKNOWN)
-
-
-def backups_word(count):
-    return f"{count} backup{'' if count == 1 else 's'}"
-
-
 BACKUPS_SHOWN = 5   # the newest backups listed on Overview; the rest are one click away
 
 
@@ -1164,14 +1041,15 @@ SYNC_NOTE_AFTER_MS = 1000   # a load shorter than this shows nothing at all
 def steady(worlds):
     """The listed worlds without the times the site stamps on every answer: rows are rebuilt only when
     something they show changed, not on every sync."""
-    return repr([{key: value for key, value in world.items() if not key.endswith("At")} for world in worlds])
+    return repr([{key: value for key, value in world.items() if not key.endswith("At") or key == "createdAt"}
+                 for world in worlds])
 # Parts of Worlds' page signature (refresh) that every row depends on; the rest is per world (rebuild_rows).
 # How the rows' Start / Join look: "quiet" (secondary, so the page has one crimson action at most; the owner's
 # choice, redesign phase 3) or "primary" (crimson on every row, as up to 0.4.9).
 ROW_ACTIONS = "quiet"
 TIMES_EVERY_MS = 60_000   # "3 min ago" on the rows is updated in place this often
 from ..pages import WIDE_PAGE   # noqa: E402 - with the other page constants
-PAGE_WIDE = (1, 2, 3, 4, 5, 6, 8, 9, 10)   # current, phase, reason, requests, requested, web, starting, pulling, host
+PAGE_WIDE = (3, 4, 6, 10)   # the lasting reason, requests, web, host: what every row depends on (0.5.6: only that)
 SYNC_AFTER_STOP = 20     # a check this long after a crew world stopped on another PC: its last save is ready
 # 0.4.9 hotspot test: the first look came before the host's offer reached this PC (its link had just dropped
 # and come back), and the next was the 2-minute round: the save sat there 2 m 40 s. Now Connect looks again
@@ -1200,21 +1078,29 @@ class RowClicks(QObject):
 
     PREPARE_AFTER_MS = 120
 
-    def __init__(self, select, prepare=None):
+    def __init__(self, select, prepare=None, menu=None):
         super().__init__()
         self.select = select
         self.prepare = prepare
+        self.menu = menu
         self.hovered = None
+        self.pressed = None   # the card the mouse button went down on
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._prepare_when_idle)
 
     def eventFilter(self, watched, event):
         kind = event.type()
-        if kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
-            key = watched.property("rowKey")
-            if key is not None:
+        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self.pressed = watched.property("rowKey")   # a press on one of its buttons never comes here
+        elif kind == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            key, pressed = watched.property("rowKey"), self.pressed
+            self.pressed = None
+            if key is not None and key == pressed and watched.rect().contains(event.position().toPoint()):
                 self.select(key)
+        elif kind == QEvent.Type.ContextMenu and self.menu is not None and watched.property("rowKey") is not None:
+            self.menu(watched.property("rowKey"), event.globalPos())
+            return True
         elif kind == QEvent.Type.Enter and self.prepare is not None:
             self.hovered = watched.property("rowKey")
             self.timer.start(self.PREPARE_AFTER_MS)
@@ -1240,11 +1126,11 @@ class PillPlacer(QObject):
     def __init__(self, line, controls):
         super().__init__(line)
         self.line, self.controls = line, controls
-        self.pill = next((controls.itemAt(i).widget() for i in range(controls.count())
-                          if isinstance(controls.itemAt(i).widget(), Pill)), None)
+        self.pill = next((widget_at(controls, i) for i in range(controls.count())
+                          if isinstance(widget_at(controls, i), Pill)), None)
         row = line.layout()
-        self.words = next((row.itemAt(i).layout() for i in range(row.count())
-                           if row.itemAt(i).layout() is not None and row.itemAt(i).layout() is not controls), None)
+        self.words = next((layout_at(row, i) for i in range(row.count())
+                           if layout_at(row, i) is not None and layout_at(row, i) is not controls), None)
         self.under = False
         if self.pill is not None and self.words is not None:
             line.installEventFilter(self)
@@ -1257,10 +1143,10 @@ class PillPlacer(QObject):
     def place(self, width):
         row = self.line.layout()
         margins = row.contentsMargins()
-        others = sum(self.controls.itemAt(i).widget().sizeHint().width() + self.controls.spacing()
+        others = sum(widget_at(self.controls, i).sizeHint().width() + self.controls.spacing()
                      for i in range(self.controls.count())
-                     if self.controls.itemAt(i).widget() not in (None, self.pill))
-        badge = row.itemAt(0).widget().sizeHint().width() + row.spacing() if row.itemAt(0).widget() else 0
+                     if widget_at(self.controls, i) not in (None, self.pill))
+        badge = widget_at(row, 0).sizeHint().width() + row.spacing() if widget_at(row, 0) else 0
         room = (width - margins.left() - margins.right() - badge - self.controls.contentsMargins().left() - others
                 - self.pill.sizeHint().width() - self.controls.spacing() - self.SLACK)
         under = room < self.WORDS_ROOM
@@ -1275,42 +1161,9 @@ class PillPlacer(QObject):
             self.controls.insertWidget(0, self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
 
-class TagFit(QObject):
-    """A card's state tag sits beside the name while both fit, and under it when they don't, so the name always
-    keeps its room (a long "Running on Anna’s PC" in a narrow card)."""
-
-    ROOM = 220   # what the name keeps before the tag gives way
-
-    def __init__(self, card, name, tag, top, words):
-        super().__init__(card)
-        self.card, self.name, self.tag, self.top, self.words = card, name, tag, top, words
-        self.under = False
-        card.installEventFilter(self)
-
-    def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.LayoutRequest):
-            self.fit()
-        return False
-
-    def fit(self):
-        inner = self.card.width() - 40
-        wanted = min(self.name.sizeHint().width(), self.ROOM) + 10 + self.tag.sizeHint().width()
-        under = inner < wanted
-        if under == self.under:
-            return
-        self.under = under
-        if under:
-            self.top.removeWidget(self.tag)
-            self.words.insertWidget(1, self.tag, 0, Qt.AlignmentFlag.AlignLeft)
-        else:
-            self.words.removeWidget(self.tag)
-            self.top.addWidget(self.tag, 0, Qt.AlignmentFlag.AlignTop)
-
-
 class CardSizer(QObject):
-    """Every Worlds card is as tall as the tallest one at the column's width (build13 feedback: equal cards).
-    The grid sizes a row from each card's plain size hint, which measures wrapped words at their narrowest
-    and left 150 px of empty card under two short lines."""
+    """Every Worlds card is the same size (0.5.6, the owner: "a méret mindig ugyanaz"), at the top of its row. The grid
+    sizes a row from each card's plain size hint, which doesn't know the picture's height at the column's width."""
 
     def __init__(self, view):
         super().__init__(view)
@@ -1318,9 +1171,17 @@ class CardSizer(QObject):
         self.pending = False
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Resize:
+        # LayoutRequest comes from a card (watch): something on it needs another height now, a live update's words
+        # or the server's download line, and the cards were only fitted when the list was built (23 Dec).
+        if event.type() == QEvent.Type.Resize or (event.type() == QEvent.Type.LayoutRequest
+                                                  and watched is not self.view.list_card):
             self.later()
         return False
+
+    def watch(self, row):
+        line = getattr(row, "line", None)
+        if line is not None:
+            line.installEventFilter(self)   # once per card: installing it again only moves it to the front
 
     def later(self):
         if not self.pending:
@@ -1343,14 +1204,12 @@ class CardSizer(QObject):
                 break
 
     def fit(self):
-        """Cards of one line of the grid share the tallest one's height; each line of cards is as tall as its
-        own cards need, as in Browse's grid (build22: a world with a long mods line made every card on the page
-        as tall as itself, an empty band of 150 px under the short ones)."""
+        """All cards get the same height at the column's width."""
         self.pending = False
         grid = self.view.list_layout
         by_line = {}
         for index in range(grid.count()):
-            row = grid.itemAt(index).widget()
+            row = widget_at(grid, index)
             line = getattr(row, "line", None)
             if row is None or row.isHidden() or line is None or line.layout() is None:
                 continue
@@ -1358,23 +1217,22 @@ class CardSizer(QObject):
         if not by_line:
             self.hold_rows([])   # no card left: the height kept for the cards before doesn't stay as an empty page
             return
-        width = max(line.width() for lines in by_line.values() for line in lines)
+        lines = [line for some in by_line.values() for line in some]
+        width = max(line.width() for line in lines)
         if width < 80:
             return
-        heights = []
-        for _, lines in sorted(by_line.items()):
-            height = max(line.layout().totalHeightForWidth(width) if line.layout().hasHeightForWidth()
-                         else line.sizeHint().height() for line in lines)
-            for line in lines:
-                if line.minimumHeight() != height or line.maximumHeight() != height:
-                    line.setFixedHeight(height)
-            heights.append(height)
-        self.hold_rows(heights)
+        # A pixel that doesn't divide makes one column narrower, and its picture a pixel lower: still one height.
+        tallest = max(line.layout().totalHeightForWidth(line.width() if width - 3 < line.width() else width)
+                      if line.layout().hasHeightForWidth() else line.sizeHint().height() for line in lines)
+        for line in lines:
+            if line.minimumHeight() != tallest or line.maximumHeight() != tallest:
+                line.setFixedHeight(tallest)
+        self.hold_rows([tallest] * len(by_line))
 
     def hold_rows(self, heights):
         """The grid as tall as its lines of cards (``heights``, one per line). A line with an empty column (two
         worlds, three columns) was measured as if its cards had the empty column's width too: fewer wrapped
-        lines, a row 30 px short, and the bottom of each card cut off ("Latest save is on this PC", 22 Dec)."""
+        lines, a row 30 px short, and the bottom of each card cut off (22 Dec)."""
         grid = self.view.list_layout
         need = sum(heights) + max(0, len(heights) - 1) * grid.verticalSpacing()
         if self.view.list_card.minimumHeight() != need:
@@ -1405,12 +1263,12 @@ class WorldsView(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
+        self.start_join = StartAndJoin(self)
         widget, layout = page(roomy=True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        heading, _, actions = header(layout, "Worlds", eyebrow="Your worlds", subtitle="Start a world, jump in, or make a new one.")
-        self.eyebrow = heading.eyebrow   # "5 WORLDS" once the list is known (design review 16)
+        _, _, actions = header(layout, "Worlds")   # how many there are stands on the tabs: "All · 5"
         self.web = WebWorlds(ctx, self)
         self.web.changed.connect(self.web_changed)
         social = getattr(ctx, "social", None)
@@ -1418,26 +1276,27 @@ class WorldsView(QWidget):
             # Read the world list as soon as sharever.app can answer, also before Worlds is opened: its first
             # visit then lays out from a list already in memory (build9 feedback: the first visit hitched).
             social.changed.connect(self.preload)
-        self.mod_lines = {}   # Sharever world id -> ModsLine under its row
+        if social is not None and hasattr(social, "update_guard"):
+            from .start_guard import StartGuard
+            social.update_guard = StartGuard(self).allow   # a change saved during a start ends that start: ask first
+        self.mod_lines = {}   # world id -> the facts on its card's picture (card_facts.BandFacts)
         if getattr(ctx, "client_mods", None) is not None:
             ctx.client_mods.changed.connect(self.refresh_mods)
         # A load that takes more than a second says so in the header, calmly, instead of anything flashing.
         self.sync_note = label("Getting your worlds…", "small")
         self.sync_note.hide()
         actions.addWidget(self.sync_note)
+        self.after_press = QTimer(self)
+        self.after_press.setSingleShot(True)
+        self.after_press.setInterval(60)
+        self.after_press.timeout.connect(self.refresh)
         self.sync_delay = QTimer(self)
         self.sync_delay.setSingleShot(True)
         self.sync_delay.setInterval(SYNC_NOTE_AFTER_MS)
         self.sync_delay.timeout.connect(lambda: self.sync_note.setVisible(self.web.loading))
-        self.reload = button("Refresh", lambda: self.refreshing.start(lambda: self.reread_mods() or self.web.load()
-                                                                       or self.web.loading), "ghost", "Refresh")
-        self.reload.setToolTip("Check for new worlds")
-        from .refresh_feedback import RefreshFeedback
-        self.refreshing = RefreshFeedback(self.reload, code="L01")
-        actions.addWidget(self.reload)
         # Worlds step 2: New world opens the in-app create flow (plan rev35, boards 01-11).
-        # Quiet, like the rows' Start and Join: Worlds shows one crimson button at most (the owner, phase 3).
-        self.new_world = button("New world", self.open_create, "primary", "Plus")   # build13: the red one
+        # Quiet since 0.5.6: the crimson buttons are the cards' own Start and join.
+        self.new_world = button("New world", self.open_create, "secondary", "Plus")
         self.new_world.setAccessibleName("New world")
         actions.addWidget(self.new_world)
 
@@ -1460,11 +1319,18 @@ class WorldsView(QWidget):
 
         startup = getattr(getattr(getattr(ctx, "hosting", None), "engine", None), "startup", None)
         folder = getattr(getattr(startup, "path", None), "parent", None)
+        # The start's steps, and why the last Start couldn't go ahead (someone else starts it, a start that never
+        # finished holds it). Worked out here, for the cards and the pages alike, and shown on the world's own page
+        # (world_page.show_start): Worlds itself only says "Starting on this PC…" on the card (23 Dec).
+        self.start_parts = QWidget(self)
+        self.start_parts.hide()   # holds them until the page takes them; never on Worlds
         self.steps = StartSteps(StepHistory(folder / "start-steps.json" if isinstance(folder, Path) else None))
-        layout.addWidget(self.steps.widget)
-        # Why the last Start couldn't go ahead (someone else starts it, a start that never finished holds it).
+        self.steps.widget.setParent(self.start_parts)
         self.blocked = StartBlocked(on_close=lambda: self.web.unblock())
-        layout.addWidget(self.blocked.widget)
+        self.blocked.widget.setParent(self.start_parts)
+        self.steps_for = ""      # the key of the world the steps are about (start_key)
+        self.cancelled = set()   # keys of worlds whose last start here the player cancelled
+        self.local_start = ""    # the key of the last world of this PC only that was started here
         self.steps_timer = QTimer(self)
         self.steps_timer.setInterval(1000)
         self.steps_timer.timeout.connect(self.steps_tick)
@@ -1473,7 +1339,8 @@ class WorldsView(QWidget):
                                       blocked=lambda: host_blocked_reason(ctx), needs_password=self.needs_password,
                                       parent=self)
         self.ready_host.changed.connect(self.ready_changed)
-        self.ready_steps = StartSteps(steps=READY_STEPS, total=READY_TOTAL, name="Get ready to host progress")
+        self.ready_steps = StartSteps(steps=READY_STEPS, places=READY_PLACES, total=READY_TOTAL,
+                                      name="Get ready to host progress")
         layout.addWidget(self.ready_steps.widget)
         # The sharever.app list stays current while Worlds is on screen and Connect's window is in front.
         self.live_timer = QTimer(self)
@@ -1527,7 +1394,7 @@ class WorldsView(QWidget):
         split.addWidget(self.inspector, 2, Qt.AlignmentFlag.AlignTop)
         self.inspector.hide()
         self.wide = False
-        self.row_clicks = RowClicks(lambda key: self.select(key), lambda key: self.prepare_page(key))
+        self.row_clicks = RowClicks(lambda key: self.select(key), lambda key: self.prepare_page(key), self.card_menu_at)
         self.selected = None      # the expandable key of the world the inspector shows
         self.inspected = None     # (key, row widget) the inspector was last built for
         layout.addWidget(self.split)
@@ -1541,9 +1408,7 @@ class WorldsView(QWidget):
         # Crew worlds this PC keeps a copy of (contract 2.7). With the sharever.app list (2.8) they are
         # rows of the one list; on an older site they keep their own card.
         self.crew_card, crew_layout = card(spacing=0, margins=(18, 12, 18, 12))
-        crew_layout.addWidget(label("Crew worlds", "row-title"))
-        crew_layout.addWidget(label("Every crew PC keeps the newest save. Whoever starts it carries on where you "
-                                    "left off. One PC hosts at a time.", "small", wrap=True))
+        crew_layout.addWidget(hinted("Crew worlds", "Whoever starts it goes on where you left off.", "row-title"))
         self.crew_rows = QVBoxLayout()
         self.crew_rows.setSpacing(0)
         crew_layout.addLayout(self.crew_rows)
@@ -1589,15 +1454,8 @@ class WorldsView(QWidget):
             layout.addWidget(self.friends)
 
         self.deleted = []
-        deleted_body = QWidget()
-        deleted_layout = QVBoxLayout(deleted_body)
-        deleted_layout.setSpacing(0)
-        deleted_layout.addWidget(label("Deleted worlds keep a backup on this PC until you uninstall Connect.",
-                                       "small", wrap=True))
-        self.deleted_rows = QVBoxLayout()
-        self.deleted_rows.setSpacing(0)
-        deleted_layout.addLayout(self.deleted_rows)
-        self.deleted_card = Collapsible("Recently deleted", deleted_body)
+        self.trash = trash(ctx)
+        self.deleted_card = DeletedCard()
         self.deleted_card.hide()
         layout.addWidget(self.deleted_card)
         layout.addStretch()
@@ -1615,6 +1473,8 @@ class WorldsView(QWidget):
                     "Old backups cleaned up", f"{size_text(freed) or '0 MB'} freed on this PC.", "info"))
         if ctx.preparation is not None:
             ctx.preparation.changed.connect(self.refresh)
+        self.trash.changed.connect(self.refresh)
+        later(ctx).changed.connect(self.refresh)   # a world on its way out, or back with Undo
         self.refresh()
 
     def row_clicks_for_empty(self):
@@ -1622,6 +1482,11 @@ class WorldsView(QWidget):
         return self._empty_click
 
     def completed(self, worlds, error, action):
+        # Another step's error while the world loads (Save, Cancel start, an admin command) isn't the start's.
+        if action and self.starting_local() and (not error or getattr(self.ctx.hosting, "ended_start", False)):
+            self.local_answered(error)
+            self.refresh()   # at once, not after any motion as below: its card and its page say the same
+            error = ""   # its own page says why, and its card that it didn't finish
         self.problem.setText(error)
         self.problem.setVisible(bool(error))
         # Every hosting poll (2.5 s) ends here. One that found the same worlds and no problem changes nothing:
@@ -1636,30 +1501,75 @@ class WorldsView(QWidget):
         from ..frame_clock import when_idle
         when_idle(("worlds completed", id(self)), lambda: shiboken6.isValid(self) and self.refresh())
 
-    def blocked_reason(self):
+    def blocked_reason(self, moments=True):
         ctx = self.ctx
         if ctx.hosting is None or ctx.preparation is None:
             return "Hosting isn’t available in this build."
         if ctx.preparation.busy:
-            return "Wait for the server files to finish downloading (usually 10–15 minutes)."
+            return ("Wait for the server files to finish downloading (usually 10–15 minutes)."
+                    if ctx.preparation.doing() == "Downloading" else
+                    f"Connect is {ctx.preparation.doing().lower()} the server files.")
         if not ctx.preparation.ready:
             return "Download the server files first."
-        if ctx.hosting.busy:
-            return "Connect is still busy with another task. Try again in a moment."
+        if ctx.hosting.busy and moments:
+            return BUSY
         active = ctx.hosting.active()
-        if active is None:
-            return "Connect is still checking whether a world is running. Try again in a few seconds."
+        if active is None and moments:
+            return CHECKING
         if active:
             return "Stop the running world first. One world can run at a time."
         return ""
 
     def host(self, world):
+        """Start a world that lives only on this PC. Its own page shows the start, as for a sharever.app world."""
         ctx = self.ctx
-        if self.blocked_reason():
-            return
+        reason = self.blocked_reason()
+        if reason:
+            ctx.toast(f"{world.title} can’t start yet", reason, "warning")
+            return False
+        from .start_guard import allow_start
+        if not allow_start(ctx, self.window(), None, world.title):
+            return False
         self.problem.hide()
-        if ctx.hosting.start(world.key, None, allow_steam_family_sharing=world.allow_steam_family_sharing):
-            ctx.open_view(HOSTING)
+        if not ctx.hosting.start(world.key, None, allow_steam_family_sharing=world.allow_steam_family_sharing):
+            ctx.toast(f"{world.title} can’t start yet", "Connect is still busy with another task. Try again in a "
+                      "moment.", "warning")
+            return False
+        phase = getattr(getattr(getattr(ctx.hosting, "evidence", None), "phase", None), "name", "")
+        self.local_start = start_key(world.key)
+        self.web.started_here = (world.title, time.monotonic(), phase, world.key)
+        self.web.start_failure = ctx.hosting.start_failure = None
+        self.refresh()
+        self.show_page(("local", world.key))
+        return True
+
+    def show_page(self, key):
+        """Open the page of the world with this key, unless it is on screen already."""
+        views = getattr(getattr(self.ctx, "window", None), "views", None)
+        page = views[HOSTING] if views else None
+        if page is not None and getattr(page, "key", None) == key and page.isVisible():
+            return
+        self.select(key)
+
+    def starting_local(self):
+        """True while the start Worlds waits for is of a world that lives only on this PC."""
+        started = self.web.started_here
+        return bool(started is not None and self.local_start and len(started) > 3
+                    and start_key(started[3]) == self.local_start)
+
+    def local_answered(self, error):
+        """The local start's step on this PC has ended: ARK loads the world now, or it didn't start."""
+        evidence = getattr(self.ctx.hosting, "evidence", None)
+        if error:
+            self.local_failed(error, FILES)
+        elif getattr(evidence, "process_running", None) is False:
+            self.web.started_here = None   # nothing came of it, and Connect asks about the save (damaged_save)
+
+    def local_failed(self, reason, step):
+        name, _at, _phase, key = self.web.started_here[:4]
+        self.web.started_here = None
+        self.ctx.hosting.start_failure = {"step": step, "reason": reason, "at": time.time(), "worldId": None,
+                                          "key": key, "name": name}
 
     def preload(self):
         web = self.web
@@ -1697,7 +1607,7 @@ class WorldsView(QWidget):
                 self.web.sync_copies(done=self.crew_tick)
 
         if time.monotonic() - self.web.loaded_at > SYNC_GAP / 2 and not self.web.loading:
-            self.web.load()
+            self.web.load(quiet=True)
             QTimer.singleShot(15000, self, then)
         else:
             then()
@@ -1709,7 +1619,9 @@ class WorldsView(QWidget):
             self.web.refresh(load=True)
 
     def app_state_changed(self, state):
-        if state == Qt.ApplicationState.ApplicationActive and self.isVisible():
+        # Also on a world's own page: it may have been renamed, or its mods changed, on sharever.app meanwhile.
+        page = self.world_page()
+        if state == Qt.ApplicationState.ApplicationActive and (self.isVisible() or page is not None and page.isVisible()):
             self.web.refresh(load=True, gap=FOCUS_GAP)
 
     def web_changed(self):
@@ -1737,14 +1649,14 @@ class WorldsView(QWidget):
         self.refresh()
 
     def _web_changed(self):
-        refreshing = getattr(self, "refreshing", None)
-        if refreshing is not None and refreshing.running and not self.web.loading:
-            refreshing.finish(self.web.error or None)
         self.signature = None
         self.keep_rows = True   # a sync: rows whose world is the same stay (rebuild_rows)
+        if callable(note := getattr(self.ctx.hosting, "note_worlds", None)):
+            note(self.web.worlds)
         statuses = {world.get("worldId"): world.get("status") for world in self.web.worlds if world.get("crewName")}
         before, self.crew_statuses = getattr(self, "crew_statuses", None), statuses
-        if before and any(before.get(world_id) in ("running", "stopping") and status not in ("running", "stopping")
+        if before and any(before.get(world_id) in ("running", "stopping")
+                          and status not in ("running", "stopping", "unknown")
                           for world_id, status in statuses.items()):
             # A crew world just stopped on another PC: its last save is ready there. Get it now, not later.
             for seconds in SYNC_FOLLOW_UP:
@@ -1773,13 +1685,13 @@ class WorldsView(QWidget):
         failure = getattr(hosting, "start_failure", None)
         if not isinstance(failure, dict) or time.time() - (failure.get("at") or 0) > time.monotonic() - started[1]:
             return False
-        failed, asked = uuid_key(failure.get("worldId")), uuid_key(started[3]) if len(started) > 3 else ""
+        failed, asked = failure_key(failure), start_key(started[3]) if len(started) > 3 else ""
         return not failed or not asked or failed == asked
 
     def start_step(self):
         """The step of the start under way on this PC (start_steps.current_step), or None."""
         recent = not self.start_over() and time.monotonic() - self.web.started_here[1] < START_PATIENCE_S
-        return current_step(self.ctx, requested=recent)
+        return current_step(self.ctx, requested=recent, local=self.starting_local())
 
     def starting_key(self):
         """The key (32 hex digits, or a local world's own) of the world starting on this PC, or None: from the press
@@ -1799,7 +1711,9 @@ class WorldsView(QWidget):
             if phase in ("STARTING", "RUNNING") and here:
                 return here
             started = self.web.started_here
-            return (uuid_key(started[3]) if started is not None and len(started) > 3 else "") or here or None
+            if started is None and phase == "STARTING" and getattr(hosting, "web_kind", None) is None:
+                return self.local_start or None   # started again from a good copy (damaged_save)
+            return (start_key(started[3]) if started is not None and len(started) > 3 else "") or here or None
         # Pressed, and sharever.app hasn't answered yet: the start card waits for the answer, the world doesn't.
         asked = [uuid_key(world_id) for world_id in self.web.asked_here()] + sorted(self.requested)
         return next((key for key in asked if key), None)
@@ -1808,8 +1722,8 @@ class WorldsView(QWidget):
         """True when a start of this world on this PC failed or was cancelled just now: sharever.app's list can
         still say it is starting here until it has heard."""
         for failure in (self.web.start_failure, getattr(self.ctx.hosting, "start_failure", None)):
-            if isinstance(failure, dict) and time.time() - (failure.get("at") or 0) < START_PATIENCE_S and key == \
-                    uuid_key(failure.get("worldId") or (failure.get("world") or {}).get("worldId")):
+            if isinstance(failure, dict) and time.time() - (failure.get("at") or 0) < START_PATIENCE_S \
+                    and key == failure_key(failure):
                 return True
         return False
 
@@ -1823,7 +1737,12 @@ class WorldsView(QWidget):
                 return world   # it runs on another PC: the site's word
             return {**world, "siteStatus": status, "status": "starting", "startingHere": True, "startingName": None}
         if status in STARTING and starts_here(world) and self.ended_here(key):
-            return {**world, "siteStatus": status, "status": "stopped", "startingHere": False}
+            world = {**world, "siteStatus": status, "status": "stopped", "startingHere": False}
+        if key in self.cancelled and world.get("status") in ("stopped", "error", "needs_attention"):
+            last = world.get("lastStartFailure")
+            by = last.get("deviceId") if isinstance(last, dict) else None
+            if not by or by == self.web.me():   # a later start on another PC failed for a reason of its own
+                return after_cancel(world)
         return world
 
     def stopped_here(self, world, summary):
@@ -1847,14 +1766,70 @@ class WorldsView(QWidget):
     def steps_tick(self):
         """The start card's clock; and a start sharever.app never sent here is given up on time, everywhere."""
         self.steps.tick()
-        if not self.steps.failed and self.steps.step is not None and self.start_step() is None:
+        if self.steps.step == JOINABLE:
+            self.refresh_steps()   # friends can join by now, or it has waited long enough
+        elif not self.steps.failed and self.steps.step is not None and self.start_step() is None:
             self.refresh()
 
     def refresh_steps(self):
-        """The start card: from the click on Start until friends can join (views.start_steps)."""
+        """The start's steps, or why it didn't go ahead, on the world's own page: from the click on Start until
+        friends can join (views.start_steps)."""
+        self.fill_steps()
+        page = self.world_page()
+        if page is not None and hasattr(page, "show_start"):
+            page.show_start()
+
+    def world_page(self):
+        views = getattr(getattr(self.ctx, "window", None), "views", None)
+        try:
+            return views[HOSTING] if views else None
+        except (IndexError, KeyError, TypeError):
+            return None
+
+    def failed_start(self, state):
+        """The failed start to show, or None: it stays until the next start, a dismiss, or the world runs or is gone."""
+        from ..social_qt import is_gone
+        for holder in (self.web, self.ctx.hosting):
+            failure = getattr(holder, "start_failure", None)
+            if isinstance(failure, dict) and is_gone(self.web.social, failure.get("worldId")
+                                                     or (failure.get("world") or {}).get("worldId")):
+                holder.start_failure = None   # also when it was the only world: failure_resolved needs a list with one
+        if self.web.start_failure is not None and failure_resolved(self.web.start_failure, self.web.worlds):
+            self.web.start_failure = None
+        failure = self.web.start_failure or (getattr(self.ctx.hosting, "start_failure", None) if state is None else None)
+        return failure if isinstance(failure, dict) and not self.web.asked_here() else None
+
+    def start_note(self, key):
+        """What a world's card says after a Start that didn't go ahead, in the ways that fit there; its page has the
+        reason and the next step. () otherwise."""
+        blocked = self.web.blocked
+        if blocked and key and start_key(blocked.get("worldId")) == key:
+            return card_words.problem(blocked.get("title"), blocked.get("name") or "")
+        failure = self.failed_start(self.start_step())
+        if failure is None or cancelled_words(failure.get("reason")):
+            return ()   # the player's own cancel is no news: its page says it
+        return (card_words.FAILED,) if key and failure_key(failure) == key else ()
+
+    def still_opening(self):
+        """The world is up, but sharever.app doesn't see it yet, so friends can't join: the last step goes on."""
+        hosting = self.ctx.hosting
+        if self.steps.failed or self.steps.step is None or self.steps_for != getattr(hosting.evidence, "world", None):
+            return False
+        since = self.steps.step_started if self.steps.step == JOINABLE else None
+        if since is not None and time.monotonic() - since > START_PATIENCE_S:
+            return False   # the Live tab and the notice in the corner say it from here on
+        from .state import LIVE_WAITING, live_line
+        return live_line(self.ctx) == LIVE_WAITING
+
+    def fill_steps(self):
         hosting = self.ctx.hosting
         started = self.web.started_here
         phase = getattr(getattr(getattr(hosting, "evidence", None), "phase", None), "name", "")
+        if started is not None and phase in ("STARTING", "RUNNING") and started[2] != phase:
+            started = self.web.started_here = (*started[:2], phase, *started[3:])   # a problem from now on is its own
+        if self.starting_local() and phase in ("ATTENTION", "CRASHED") and phase != started[2] \
+                and hosting.evidence.process_running is False:
+            self.local_failed(hosting.evidence.message or "The ARK server stopped before the world was up.", SERVER)
         if self.start_over():
             self.web.started_here = None
         if phase in ("READY", "PLAYING"):
@@ -1864,20 +1839,33 @@ class WorldsView(QWidget):
         self.blocked.set(self.web.blocked)
         # "Getting ready" only once sharever.app accepted the start (started_here), never at the click.
         state = self.start_step()
-        if self.web.start_failure is not None and failure_resolved(self.web.start_failure, self.web.worlds):
-            self.web.start_failure = None
-        failure = self.web.start_failure or (getattr(hosting, "start_failure", None) if state is None else None)
-        if isinstance(failure, dict) and not self.web.starting:
-            if state is None or failure is self.web.start_failure:
-                self.show_start_failure(failure)
-                self.steps_timer.stop()
-                return
-        name = started[0] if started is not None else ""
+        failure = self.failed_start(state)
+        self.cancelled.discard(self.starting_key())   # a new start: what the site says of it counts again
+        if failure is not None:
+            self.steps_for = failure_key(failure)
+            if cancelled_words(failure.get("reason")):
+                self.cancelled.add(self.steps_for)
+            self.show_start_failure(failure)
+            self.steps_timer.stop()
+            return
+        if state is None and phase in UP and self.still_opening():
+            from .state import LIVE_WAITING
+            title = self.ctx.view.world_title() if self.ctx.view is not None else ""
+            self.steps.set(f"{title or 'Your world'} is running", (JOINABLE, LIVE_WAITING, None, None))
+            self.steps.set_shown_retry(None)
+            if not self.steps_timer.isActive():
+                self.steps_timer.start()
+            return
+        self.steps_for = (self.starting_key() or "") if state is not None else ""
+        name = (self.start_name(start_key(started[3])) if len(started) > 3 else "") or started[0] \
+            if started is not None else ""
         if not name and hosting is not None and getattr(hosting, "evidence", None) is not None:
-            world = hosting.engine.worlds.get(hosting.evidence.world) if hasattr(hosting, "engine") else None
+            kept = getattr(hosting, "world_named", None)
+            if kept is None and hasattr(hosting, "engine"):
+                kept = hosting.engine.worlds.get
+            world = kept(hosting.evidence.world) if kept is not None else None
             name = getattr(world, "title", "") if world is not None else ""
         self.steps.set(f"Starting {name}" if name else "Starting your world", state)
-        self.steps.set_stop(self.stop_starting if state is not None and can_stop_start(hosting) else None)
         quiet = state is not None and can_stop_start(hosting) and getattr(hosting, "quiet_start", lambda: False)()
         self.steps.set_shown_retry(self.start_shown if quiet else None)
         if state is None:
@@ -1889,10 +1877,16 @@ class WorldsView(QWidget):
         hosting = self.ctx.hosting
         if hosting is None or not hasattr(hosting, "stop_starting"):
             return
-        if confirm(self.window(), "Cancel this start?", STOP_STARTING, "Cancel start", destructive=True):
+        if confirm(self.window(), "Cancel this start?", STOP_STARTING, "Cancel start", destructive=True,
+                   cancel="Keep starting"):
             if getattr(self.ctx, "notifier", None) is not None:
                 self.ctx.notifier.expect_stop()
-            hosting.stop_starting()
+            if hosting.stop_starting() is False:
+                # Its step ended while the question was open: nothing was cancelled, and nobody is told it was.
+                self.ctx.toast("The start couldn’t be cancelled just now", "Connect is in the middle of a step. Try "
+                               "again in a moment.", "warning")
+            else:
+                self.start_join.drop("cancelled")
             self.refresh_steps()
 
     def start_shown(self):
@@ -1901,8 +1895,8 @@ class WorldsView(QWidget):
         if hosting is None or not hasattr(hosting, "stop_starting"):
             return
         if confirm(self.window(), "Start again with the server window shown?",
-                   "Connect stops this start. Press Start again: ARK then starts with its window shown on this "
-                   "PC. You can change this in Settings → Hosting.", "Stop and show the window"):
+                   "Connect stops this start. Press Start again and ARK starts with its window shown. You can "
+                   "change this in Settings.", "Stop and show the window"):
             self.ctx.ui.set(server_window=True)
             if getattr(self.ctx, "notifier", None) is not None:
                 self.ctx.notifier.expect_stop()
@@ -1927,11 +1921,28 @@ class WorldsView(QWidget):
         if not self.ready_host.begin(world):
             self.ctx.toast("Try again in a moment", "Connect is already getting another world ready.", "info")
 
+    def not_now(self, world):
+        """Why Get ready to host waits, or "": this PC does one start, copy or preparation at a time."""
+        world_id = str(world.get("worldId") or "").lower()
+        if world_id in {str(one).lower() for one in self.web.starting}:
+            return "This world is starting already."
+        copying = getattr(getattr(self.ctx, "crew", None), "starting", None)
+        if copying is not None:
+            return ("This PC is getting this world’s save right now." if str(copying).lower() == world_id else
+                    "This PC is getting another world’s save. Wait until it’s here.")
+        ready = self.ready_host.working()
+        if ready is None:
+            return ""
+        return ("This PC is getting it ready right now." if str(ready).lower() == world_id else
+                "This PC is getting another world ready. Wait until that’s done.")
+
     def refresh_ready(self):
         """The Get ready to host card: the steps while it runs, where it stopped when it didn't finish."""
         ready = self.ready_host
         world_id = ready.working()
-        shown = world_id or next((key for key, state in ready.states.items() if state.get("state") == "failed"), None)
+        listed = getattr(self.web.social, "listed_world", None)
+        shown = world_id or next((key for key, state in ready.states.items() if state.get("state") == "failed"
+                                  and not (callable(listed) and listed(key) is False)), None)   # deleted, or left
         state = ready.state(shown) if shown else None
         if state is None:
             if not self.ready_steps.failed:
@@ -1952,16 +1963,24 @@ class WorldsView(QWidget):
                     self.get_ready(world)
 
             self.ready_steps.fail(f"{name} isn’t ready to host yet", state["step"], state.get("reason") or "",
-                                  retry if world is not None else None, None, close=lambda: ready.dismiss(shown))
+                                  retry if world is not None else None, None, close=lambda: ready.dismiss(shown),
+                                  fix=repair(self.ctx, state.get("reason") or ""))
             self.ready_steps.retry.setVisible(world is not None)
             return
         self.ready_steps.set("", None)
 
     def show_start_failure(self, failure):
         """The start card in its failed state: the step it stopped at, why, Try again and Details."""
-        name = failure.get("name") or "your world"
+        name = self.start_name(failure_key(failure)) or failure.get("name") or "your world"
 
         def retry():
+            page = self.world_page()
+            if page is not None and not page.guard.may_start(retry):
+                return   # it asks about that world's changes that aren't saved; Save goes on from here
+            local = self.kept_world(failure.get("key"))
+            if local is not None:
+                self.host(local)   # it clears the failure once it starts; else a note says why not yet
+                return
             world = failure.get("world") or next((item for item in self.web.worlds if str(item.get("worldId") or "")
                                                   .lower() == str(failure.get("worldId") or "").lower()), None)
             self.web.start_failure = None
@@ -1970,16 +1989,21 @@ class WorldsView(QWidget):
                 hosting.start_failure = None
             if world is not None:
                 self.web.start(world)
-            self.refresh_steps()
+            self.refresh()
 
         def details():
             from .start_steps import STEPS
             step = STEPS[max(0, min(len(STEPS) - 1, int(failure.get("step") or 0)))][0]
             when = time.strftime("%H:%M", time.localtime(failure.get("at") or time.time()))
             Dialog(self.window(), f"Starting {name} didn’t finish",
-                   f"It stopped at “{step}” at {when}." + "\n\n" + (failure.get("reason") or "") + "\n\nThe save on this PC "
-                   "stays as it was: Connect keeps the one it replaces as a backup. Try again starts from the "
-                   "beginning; steps already done go quickly.", confirm="Close", cancel=None).exec()
+                   f"It stopped at “{step}” at {when}." + "\n\n" + (failure.get("reason") or "") + "\n\nThe save it "
+                                                                                                   "replaces stays "
+                                                                                                   "as a backup. "
+                                                                                                   "Try again "
+                                                                                                   "starts over, "
+                                                                                                   "but steps "
+                                                                                                   "already done go "
+                                                                                                   "quickly.", confirm="Close", cancel=None).exec()
 
         def close():
             self.web.start_failure = None
@@ -1987,19 +2011,53 @@ class WorldsView(QWidget):
             if hosting is not None:
                 hosting.start_failure = None
             self.steps.set("", None)
-            self.refresh_steps()
+            self.refresh()   # its card's line goes too
 
+        quiet = cancelled_words(failure.get("reason"))
+        if quiet:
+            self.steps.cancel(quiet, retry, close)
+            return
         # The card names mods by name; the Workshop number stays in Details. A start never changes the save.
         # Every result card closes (0.4.8: this one stayed with no way to close it).
+        reason = failure.get("reason") or ""
         self.steps.fail(f"Starting {name} didn’t finish", int(failure.get("step") or 0),
-                        named_reason(self.ctx, failure.get("reason") or ""), retry, details, close=close, safe=True)
+                        named_reason(self.ctx, reason), retry, details, close=close, safe=True,
+                        fix=repair(self.ctx, reason))
+
+    def card_that_starts(self, key):
+        """The card of the world with this key while its button can start it now, or None."""
+        for (_kind, own), card in self.rows_by_key().items():
+            action = getattr(card, "action", None)
+            if start_key(own) == key and action is not None and action.isEnabled() and action.text().startswith("Start"):
+                return card
+        return None
+
+    def kept_world(self, key):
+        """The world with this key among those that live only on this PC, or None."""
+        return next((world for world in getattr(self.ctx.hosting, "worlds", ()) or () if world.key == key), None) \
+            if key else None
+
+    def start_name(self, key):
+        """The name of the world a start was for, as its card says it."""
+        for world in self.web.worlds:
+            if key and uuid_key(world.get("worldId")) == key:
+                return world.get("name") or ""
+        return ""
 
     def web_rows(self, local_keys):
         """sharever.app worlds this PC doesn't keep, in the site's order."""
-        if not self.web.available:
+        if not self.web.listed:
             return ()
         return tuple(world for world in self.web.worlds
-                     if uuid_key(world.get("worldId")) not in local_keys)
+                     if uuid_key(world.get("worldId")) not in local_keys
+                     and not hidden(self.ctx, world_ref(world.get("worldId"))))
+
+    def truth(self, world, summary=None, files=None):
+        """What to show of a world: ``world`` is this PC's record of it (None: never ran here), ``summary``
+        sharever.app's row (as last listed, unless given)."""
+        if summary is None and world is not None:
+            summary = self.web.by_id().get(web_world_id(world) or "")
+        return WorldTruth(world, summary, self.ctx.hosting, getattr(self.ctx, "client_mods", None), files)
 
     def refresh(self, *_):
         ctx = self.ctx
@@ -2008,24 +2066,26 @@ class WorldsView(QWidget):
         self.refresh_ready()
         worlds = tuple(hosting.worlds) if hosting is not None else ()
         worlds += tuple(getattr(hosting, "web_worlds", ()) or ()) if hosting is not None else ()
+        listed = self.web.by_id()   # its worlds by the names they have there, whatever this PC wrote down
+        worlds = tuple(named(world, listed.get(web_world_id(world) or "")) for world in worlds)
         web_rows = tuple(self.as_now(world) for world in self.web_rows({world.key for world in worlds}))
+        worlds = tuple(world for world in worlds if not hidden(ctx, world_ref(world.key)))   # waiting for its Undo
         evidence = hosting.evidence if hosting is not None else None
         current = evidence.world if evidence is not None and evidence.process_running else None
-        reason = self.blocked_reason()
+        reason = standing(self.blocked_reason)   # busy for a moment changes no card: a press says so
         crew = getattr(ctx, "crew", None)
         pulling = getattr(crew, "pulling", None) if crew is not None else None
-        web = self.web.available
+        web = self.web.listed
         signature = (tuple((w.key, w.title, w.map, w.has_verified_save, w.allow_steam_family_sharing, w.studio,
                             w.managed_epoch, deleted_on_web(ctx, w)) for w in worlds),
                      current, evidence.phase if evidence else None, reason,
                      web_requests(ctx), tuple(sorted(self.requested)), web, steady(self.web.worlds),
                      tuple(sorted(self.web.starting)), pulling[0] if pulling else None,
-                     host_blocked_reason(ctx) if web else "",
+                     (standing(host_blocked_reason, ctx), appearing_offline(ctx)) if web else "",
                      self.starting_key(), steady(self.as_now(world) for world in self.web.worlds),
-                     self.joinable_signature(web), self.mod_counts(web))
+                     self.joinable_signature(web), self.start_notes(), self.mod_counts(web), self.leaving_signature(),
+                     hidden_refs(ctx))
         prep = ctx.preparation
-        self.reload.setVisible(web)
-        # Refresh stays as it is while a load runs (a second press waits for it): no greying on every sync.
         if self.web.loading:
             if not self.sync_delay.isActive() and not self.sync_note.isVisible():
                 self.sync_delay.start()
@@ -2036,8 +2096,12 @@ class WorldsView(QWidget):
         self.web_note.setVisible(web and bool(self.web.error))
         if prep is not None:
             if prep.busy:
-                self.files_text.setText("Downloading ARK server files…")
+                self.files_text.setText(f"{prep.doing()} the ARK server files…")
                 self.files_action.setText("View progress")
+            elif prep.failed and not prep.ready and not prep.work:
+                self.files_text.setText("The check of the ARK server files didn’t finish." if prep.checking else
+                                        "The ARK server files couldn’t be downloaded.")
+                self.files_action.setText("See why")
             else:
                 self.files_text.setText("To host, this PC needs the ARK server files once. About 36 GB, usually 10–15 minutes.")
                 self.files_action.setText("Get this PC ready")
@@ -2086,6 +2150,11 @@ class WorldsView(QWidget):
                 pass
         if signature == self.signature:
             return
+        if self.isVisible() and QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            # A press is on its way: a card built again under it lost the click. The rows follow once it is let go.
+            if not self.after_press.isActive():
+                self.after_press.start()
+            return
         if self.signature is None and not getattr(self, "keep_rows", False):
             # Something no signature holds changed (a ready-to-host copy, a filter, access settings): every row
             # is built again. Otherwise only the rows whose world changed are (rebuild_rows).
@@ -2093,6 +2162,18 @@ class WorldsView(QWidget):
         self.keep_rows = False
         self.signature = signature
         self.rebuild_rows(ctx, worlds, web_rows, web, current, reason)
+
+    def save_on_its_way(self, key):
+        """True while this world's newest save comes over from a crew PC (before its start): the card shows how far."""
+        pulling = getattr(getattr(self.ctx, "crew", None), "pulling", None)
+        return bool(pulling) and uuid_key(pulling[0]) == key
+
+    def start_notes(self):
+        """What the cards say about the last Start that didn't go ahead: (world key, its line), or ()."""
+        blocked, failure = self.web.blocked, self.failed_start(self.start_step())
+        keys = {start_key(blocked.get("worldId"))} if blocked else set()
+        keys |= {failure_key(failure)} if failure is not None else set()
+        return tuple((key, self.start_note(key)) for key in sorted(keys))
 
     def change_picture(self, key, anchor):
         """The world picture picker under the world's picture (round 2, step 9)."""
@@ -2104,6 +2185,8 @@ class WorldsView(QWidget):
         pictures = getattr(self.window(), "pictures", None)
         if pictures is None or not web or self.web.loading or not self.web.loaded_at or self.web.error:
             return
+        if getattr(self.web.social, "worlds_whole", True) is False:
+            return   # a world was left out of the list: one it doesn't name may still be there
         pictures.prune([w.key for w in worlds] + [w.get("worldId") for w in self.web.worlds])
 
     def join_running(self):
@@ -2129,8 +2212,6 @@ class WorldsView(QWidget):
         for key, chip in self.group_buttons.items():
             count = len(kinds) if key == "all" else kinds.count(key)
             chip.setText(dict(GROUPS)[key] + (f" · {count}" if count else ""))
-        if self.eyebrow is not None:
-            self.eyebrow.setText(f"{len(kinds)} WORLD{'' if len(kinds) == 1 else 'S'}" if kinds else "YOUR WORLDS")
         self.group_tabs.select(self.group)
         self.apply_group_state()
         return kinds
@@ -2152,15 +2233,17 @@ class WorldsView(QWidget):
         """Lay the rows out again, building only those whose world changed (redesign phase 2: a sync or one
         world's start rebuilt all of them before, 80 ms for ten worlds). A row is kept by its world's key while
         what it shows is the same: its world, its sharever.app summary, its mod count and whether it can be
-        joined, under the same page-wide state (what runs here, the phase, why hosting is blocked …)."""
+        joined, under the same page-wide state (why hosting is blocked for good …). What runs here, its phase and
+        what is on its way belong to the one world they are about (0.5.6): a press used to build every card again,
+        and the world's page with them."""
         word = ctx.view.status()[:2] if ctx.view is not None else ("Stopped", "neutral")
         summaries = {key: self.as_now(world) for key, world in self.web.by_id().items()} if web else {}
         kinds = self._groups(worlds, web_rows, summaries)
         wanted = [self.group in ("all", kind) for kind in kinds]
-        shared = (word, current, reason, web, tuple(self.signature[i] for i in PAGE_WIDE) if self.signature else None,
-                  bool(getattr(ctx.hosting, "joining", False)) if web else False)
-        counts = getattr(getattr(ctx, "client_mods", None), "count", None)
-        count = (lambda world_id: counts(world_id) if world_id and web and callable(counts) else None)
+        shared = (reason, web, tuple(self.signature[i] for i in PAGE_WIDE) if self.signature else None)
+        joining = bool(getattr(ctx.hosting, "joining", False))
+        target = getattr(getattr(ctx.view, "evidence", None), "join_target", None) is not None
+        mods_of = (lambda summary: self.mods_read(summary) if summary and web else None)
         plans = []
         for world, keep in zip(worlds, wanted):
             if keep:
@@ -2168,14 +2251,19 @@ class WorldsView(QWidget):
                 summary = self.stopped_here(world, summaries.get(world_id or ""))
                 own = ((world.key, world.title, world.map, world.has_verified_save, world.allow_steam_family_sharing,
                         world.studio, world.managed_epoch, deleted_on_web(ctx, world)),
-                       steady([summary]) if summary else None, count(world_id), self.can_join(world_id, web),
-                       self.starts_now(world, summary))
+                       steady([summary]) if summary else None, mods_of(summary), self.can_join(world_id, web),
+                       self.leaving_words(world_id), self.starts_now(world, summary),
+                       self.start_note(start_key(world.key)), self.save_on_its_way(world.key),
+                       world.key in self.requested, (word, target, joining) if world.key == current else None,
+                       self.button_look(summary) if summary and world.key != current else None)
                 plans.append((("here", world.key), own, lambda w=world, s=summary: self.world_row(
                     w, w.key == current, word, reason, s)))
         for world, keep in zip(web_rows, wanted[len(worlds):]):
             if keep:
                 world_id = world.get("worldId")
-                own = (steady([world]), count(world_id), self.can_join(world_id, web))
+                own = (steady([world]), mods_of(world), self.can_join(world_id, web),
+                       self.leaving_words(world_id), self.start_note(uuid_key(world_id)),
+                       self.save_on_its_way(uuid_key(world_id)), self.button_look(world))
                 plans.append((("web", world_id), own, lambda w=world: self.web_row(w)))
 
         cache = getattr(self, "row_cache", {})
@@ -2202,15 +2290,23 @@ class WorldsView(QWidget):
             self.row_cache, self.row_order = built, order
             self.update_inspector()
             return   # nothing on the list changed: not even a repaint
-        # Rows change with painting paused, so a Refresh never shows a half-built or empty list.
-        self.setUpdatesEnabled(False)
-        try:
+        # Rows change in one frame, at their real heights: a Refresh never shows a half-built or empty list.
+        with still(self):
             self.place_rows(cache, built, order, same)
             self.row_cache, self.row_order = built, order
             self.update_inspector()
-        finally:
-            self.setUpdatesEnabled(True)
+            if self.isVisible():
+                self.card_sizer.settle()
         self.follow_page()
+
+    def button_look(self, summary):
+        """What a sharever.app world's main button says and why, as its card would show it now."""
+        action = self.web.play_button(summary)
+        if action is None:
+            return None
+        look = (action.text(), action.isEnabled(), action.toolTip(), action.property("why"))
+        action.deleteLater()
+        return look
 
     def follow_page(self):
         """An open world page whose card was just built again takes the new one now (a sharever.app sync renamed
@@ -2235,59 +2331,68 @@ class WorldsView(QWidget):
                 old, new = cache[key][1], built[key][1]
                 if old is not new:
                     self.list_layout.replaceWidget(old, new)
+                    new.line.hover.follow(old.line.hover)   # the pointer is still on it: lit all along
                     old.hide()
                     old.deleteLater()
         else:
             kept = {id(entry[1]) for entry in built.values()}
             while self.list_layout.count():   # take everything out; kept cards go back in their new place
-                widget = self.list_layout.takeAt(0).widget()
-                if widget is not None and id(widget) not in kept:
+                # removeWidget, never takeAt: that left Qt's old item of a kept card alive, and Qt told only that
+                # one of a new height. The grid kept the card's height from before for good: gaps between the cards
+                # and a page over twice as tall as its cards, or the bottom of each card cut off (23 Dec).
+                widget = widget_at(self.list_layout, 0)
+                self.list_layout.removeWidget(widget)
+                if id(widget) not in kept:
                     widget.hide()   # a dropped card: gone at once, not after the next paint
                     widget.deleteLater()
             columns = self.columns_shown = self.grid_columns()
             for index in range(4):
                 self.list_layout.setColumnStretch(index, 1 if index < columns else 0)
-            for index, key in enumerate(order):   # cards of a line share its height (Mossort review)
+            for index, key in enumerate(order):
                 self.list_layout.addWidget(built[key][1], index // columns, index % columns)
         for entry in built.values():
             entry[1].show()
+            self.card_sizer.watch(entry[1])
         self.card_sizer.later()
 
-    def running_line(self, words):
-        """The world running here as a sentence under its name ("Running on this PC · 3 players · saved
-        2 min ago"); it changes in place with every refresh, the row stays."""
+    def running_line(self, said, place):
+        """The world running here ("The Island · 3 players"); it changes in place with every refresh."""
         view = getattr(self.ctx, "view", None)
-        if view is None or not hasattr(view, "sentence"):
+        if view is None or not hasattr(view, "running"):
             return
-        line = label(view.sentence(), "small", wrap=True)
-        line.setProperty("running", True)
-        words.addWidget(line)
+
+        def now():
+            if not view.running:
+                return ()
+            evidence = view.evidence
+            up = view.status()[0] in ("Hosting", "Saving")
+            return card_words.line(place, *card_words.players(getattr(evidence, "players", None) if up else None))
+
+        said.put(NOW, now)
 
         def update():
-            text = view.sentence()
-            if text != line.text():
-                line.setText(text)
-            line.setVisible(bool(text))
+            said.refresh()
 
-        update()
         update.sentence = True   # refresh calls these too (cheap: no disk, no network)
         self.__dict__.setdefault("live_updates", []).append(update)
 
+    def running_save(self):
+        """Where the save of the world running here is, and from when; "" while Connect doesn't know."""
+        view = getattr(self.ctx, "view", None)
+        if view is None or not getattr(view, "running", False):
+            return ""
+        if view.status()[0] == "Saving":
+            return "Saving now"
+        when = getattr(view.evidence, "saved_at", None)
+        return saved_here_words(when) if isinstance(when, (int, float)) and when > 0 else ""
+
     @staticmethod
-    def say_why(words, action):
-        """Never a dead button without its reason: a row whose Start / Join is off says why under its name
-        (its tip, or the reason the button carries), unless the row already says exactly that."""
-        if action.isEnabled():
-            return
-        why = action.property("why") or tip_words(action.toolTip())   # its words, never the escaped tip
-        if not why:
-            return
-        shown = [words.itemAt(i).widget() for i in range(words.count())]
-        if any(isinstance(item, QLabel) and QLabel.text(item) == why for item in shown):
-            return
-        line = label(why, "small", wrap=True)
-        line.setProperty("why", True)
-        words.addWidget(line)
+    def say_why(said, action, place):
+        """A world that can't be started or joined now says why under its name (its button's tip, or the reason the
+        button carries), unless the card has something newer to say. Its page shows the whole of it."""
+        if not action.isEnabled():
+            reason = action.property("why") or tip_words(action.toolTip())   # its words, never the escaped tip
+            said.put(WHY, card_words.line(place, *card_words.why_not(reason)))
 
     @staticmethod
     def style_action(action):
@@ -2318,7 +2423,7 @@ class WorldsView(QWidget):
     def rows_by_key(self):
         rows = {}
         for index in range(self.list_layout.count()):
-            widget = self.list_layout.itemAt(index).widget()
+            widget = widget_at(self.list_layout, index)
             if getattr(widget, "key", None) is not None:
                 rows[widget.key] = widget
         return rows
@@ -2350,6 +2455,13 @@ class WorldsView(QWidget):
             return
         views[HOSTING].show_world(key, rows[key])
         self.ctx.open_view(HOSTING)
+
+    def card_menu_at(self, key, point):
+        """The right-click menu of a card (0.5.6)."""
+        rows = self.rows_by_key()
+        key = next((k for k in rows if repr(k) == key), None) if isinstance(key, str) else key
+        if key in rows:
+            open_menu(self, rows[key], point)
 
     def prepare_page(self, key):
         """Fill the world page for the card under the pointer ahead (RowClicks)."""
@@ -2414,60 +2526,37 @@ class WorldsView(QWidget):
         except Exception:   # noqa: BLE001 - a probe never breaks the list
             return None
 
+    def put_facts(self, line, band, world_id, save, mods):
+        """The card's facts on its picture; they follow the save's and the mods' news in place."""
+        facts = BandFacts(line, band, lambda: (card_words.saved(save() if save else ""), "neutral"),
+                          mods or (lambda: ("", "neutral")))
+        self.mod_lines[world_id] = line.facts = facts
+        self.__dict__.setdefault("live_updates", []).append(facts.refresh)
+
     def refresh_mods(self):
         for line in self.mod_lines.values():
             line.refresh()
-        if self.signature is not None and self.signature[-1] != self.mod_counts(True):
-            self.refresh()   # a world's mod count changed: its row says so now
+        if self.signature is not None and self.signature[-2] != self.mod_counts(self.web.listed):
+            self.refresh()   # a world's mods changed: its row says so now
 
     def mod_counts(self, web):
-        """How many mods each listed world has, as worlds/get last read them (rows show it)."""
-        read = getattr(getattr(self.ctx, "client_mods", None), "count", None)
-        if not web or not callable(read):
-            return ()
-        return tuple(read(w.get("worldId")) for w in self.web.worlds)
+        """The mods each listed world has, as far as known (rows show how many)."""
+        return tuple(self.mods_read(world) for world in self.web.worlds) if web else ()
 
-    def mods_line(self, world_id, name, hosted=False):
-        """The mods lines under a world's row (hidden until its mods are known): playing here, and with
-        ``hosted``, the server's mods too."""
-        if not world_id or getattr(self.ctx, "client_mods", None) is None:
-            return None
-        holder = QWidget()
-        lines = QVBoxLayout(holder)
-        lines.setContentsMargins(0, 0, 0, 0)
-        lines.setSpacing(2)
-        if getattr(self.ctx.client_mods, "sync", None) is not None:
-            # Mods part D hook: Smart Mod Sync's card states (board 17), against what the world's host runs.
-            from .mods_ready import ReadyLine
-            key = str(world_id).lower()
-            line = ReadyLine(self.ctx, world_id, name, lambda: next(
-                (item for item in self.web.worlds if str(item.get("worldId") or "").lower() == key), None))
-            line.fit = getattr(getattr(self, "card_sizer", None), "later", None)   # equal cards follow it
-        else:
-            line = ModsLine(self.ctx, world_id, name)
-        lines.addWidget(line)
-        self.mod_lines[world_id] = line
-        if hosted:
-            server = ServerLine(self.ctx, world_id, name)
-            lines.addWidget(server)
-            self.mod_lines[("server", world_id)] = server
-        return holder
-
-    def reread_mods(self):
-        """Refresh reads every world's mods again too (0.4.9: a new mod showed only up to 5 minutes later)."""
-        forget = getattr(getattr(self.ctx, "client_mods", None), "forget", None)
-        if callable(forget):
-            forget()
-        return None
+    def mods_read(self, summary):
+        """(how many mods, their ids once the list itself was read) of a sharever.app world."""
+        truth = self.truth(None, summary)
+        return truth.mods, truth.listed
 
     def joinable_signature(self, web):
         """Which listed worlds can be joined right now, and whether a join is already on its way."""
         if not web:
             return ()
+        from .network import in_world
         running = [w.get("worldId") for w in self.web.worlds
                    if w.get("status") == "running" and not w.get("hostIsThisDevice")]
         return (tuple(bool(joinable(self.ctx, world_id)) for world_id in running),
-                bool(getattr(self.ctx.hosting, "joining", False)))
+                bool(getattr(self.ctx.hosting, "joining", False)), in_world(self.ctx))
 
     def refresh_crew(self):
         crew = getattr(self.ctx, "crew", None)
@@ -2502,7 +2591,7 @@ class WorldsView(QWidget):
             layout.addLayout(words, 1)
             waiting = starting == copy.world_id
             action = button(pull_text(pulling) if waiting and pulling and pulling[0] == copy.world_id
-                            else "Starting…" if waiting else "Start here",
+                            else "Starting…" if waiting else "Start",
                             lambda checked=False, c=copy: self.start_here(c), "primary", "Play")
             action.setEnabled(starting is None)
             action.setAccessibleName(f"Start {copy.title} here")
@@ -2518,31 +2607,33 @@ class WorldsView(QWidget):
             return
         if not continue_from_last and not confirm(
                 self.window(), f"Start {copy.title} here?",
-                "This PC will host it from your copy of the latest save, and your crew can join as soon as "
-                "it’s running. If someone in your crew is already hosting it, sharever.app tells you and nothing "
-                "changes.",
-                "Start here"):
+                "This PC hosts it from the newest save, and your crew can join as soon as it’s running.",
+                "Start"):
+            return
+        from .start_guard import allow_start
+        if not allow_start(self.ctx, self.window(), copy.world_id, copy.title):
             return
 
         def done(epoch, error, code):
             self.crew_signature = None
             if error is None:
-                self.ctx.toast(f"Starting {copy.title} here", "sharever.app is getting this PC ready. You’ll "
-                               "see it on Hosting once it’s running.", "success")
+                if not on_world_page(self.ctx):
+                    self.ctx.toast(f"Starting {copy.title} here", "Sharever is getting this PC ready. The world’s "
+                                   "page shows each step.", "success")
             elif code == "needs_latest_save" and not continue_from_last:
                 when = saved_text(copy.saved_at).removeprefix("from ") or "your copy"
                 if confirm(self.window(), "Your copy isn’t the newest save",
-                           f"{error} If the host’s PC has been off for a while, you can continue from your copy "
-                           f"instead. Progress after {when} may be lost if the old host comes back online.",
-                           "Continue from my copy"):
+                           f"{error} If the host’s PC stays off, you can go on from your copy. What was played after "
+                           f"{when} may be lost.",
+                           "Continue from my copy", picture=world_picture(getattr(copy, "map", ""))):
                     self.start_here(copy, continue_from_last=True)
             elif code == "stuck_unconfirmed" and not continue_from_last:
                 # 2.13: the last host's final save never came. Continue from the last save sharever.app knows,
                 # or wait for that PC (Not now).
                 if confirm(self.window(), "The last save hasn’t arrived",
-                           f"{error} Continue from the last save sharever.app knows, or wait for that PC to come "
-                           "online. Anything played after that save is lost if you continue now.",
-                           "Continue from last save"):
+                           f"{error} Wait for that PC, or go on from the last save Sharever knows. What was played "
+                           "after it is lost.",
+                           "Continue from last save", picture=world_picture(getattr(copy, "map", ""))):
                     self.start_here(copy, continue_from_last=True)
             else:
                 self.ctx.toast(f"Couldn’t start {copy.title} here", error, "error")
@@ -2555,7 +2646,7 @@ class WorldsView(QWidget):
             self.crew_timer.start()
 
     def crew_tick(self):
-        """While Start here runs (the latest save may be on its way from a crew PC), show its progress: the
+        """While such a start runs (the latest save may be on its way from a crew PC), show its progress: the
         words change in place; the rows are rebuilt only when something else changed (0.4.9: a full rebuild
         twice a second made the app flicker and swallow clicks for the whole download)."""
         crew = getattr(self.ctx, "crew", None)
@@ -2614,7 +2705,7 @@ class WorldsView(QWidget):
         box.setDirection(QBoxLayout.Direction.TopToBottom)
         box.setContentsMargins(0, 0, 0, 18)
         box.setSpacing(12)
-        band = box.itemAt(0).widget() if box.count() else None
+        band = widget_at(box, 0) if box.count() else None
         if isinstance(band, Emblem):
             band.band = True
             band.radius = 16
@@ -2625,12 +2716,12 @@ class WorldsView(QWidget):
             policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             policy.setHeightForWidth(True)
             band.setSizePolicy(policy)
-        words = box.itemAt(1).layout() if box.count() > 1 else None
+        words, name = layout_at(box, 1) if box.count() > 1 else None, None
         if words is not None:
             words.setContentsMargins(20, 0, 20, 0)
         layout.setContentsMargins(20, 0, 20, 0)
-        tag = next((layout.itemAt(i).widget() for i in range(layout.count())
-                    if isinstance(layout.itemAt(i).widget(), Pill)), None)
+        tag = next((widget_at(layout, i) for i in range(layout.count())
+                    if isinstance(widget_at(layout, i), Pill)), None)
         if tag is not None and tag.text.text() == "Hosting":
             tag.text.setText("Running")   # the plan's state names: Running, Stopped, Starting …
         if tag is not None:
@@ -2638,22 +2729,16 @@ class WorldsView(QWidget):
             tag.dot.setVisible(tag.property("tone") != "neutral")
             repolish(tag)
             repolish(tag.text)
-        if tag is not None and words is not None:
+        if tag is not None:
             layout.removeWidget(tag)
-            top = QHBoxLayout()
-            top.setSpacing(10)
-            name = words.itemAt(0).widget() if words.count() else None
-            if name is not None:
-                words.removeWidget(name)
-                top.addWidget(name, 1, Qt.AlignmentFlag.AlignVCenter)   # centred on the tag
-            top.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
-            words.insertLayout(0, top)
+            line.state_place = StatePlace(line, band, tag)   # on the picture, so the name has the whole line
         if words is not None:
             # build12 (the owner): a card with fewer lines (no save line) spread its name and map down the spare
-            # height, so names stood lower than their tag and than the next card's. The words keep to the top.
+            # height, so names stood lower than the next card's. The words keep to the top.
             words.addStretch(1)
+            name = widget_at(words, 0) if words.count() else None
             if name is not None:
-                line.tag_fit = TagFit(line, name, tag, top, words)
+                name.setProperty("elides", True)   # a name longer than the card ends in "…", whole on hover
         more = getattr(line.menu, "trigger", None) if getattr(line, "menu", None) is not None else None
         action = None
         if more is not None:
@@ -2667,7 +2752,7 @@ class WorldsView(QWidget):
                                "max-height: 30px; }")   # 32 with its border
             more.setFixedSize(32, 32)   # a square: its dots sit at the card's right edge, under the tag
         for index in range(layout.count()):
-            widget = layout.itemAt(index).widget()
+            widget = widget_at(layout, index)
             if isinstance(widget, QPushButton):
                 action = widget
         if action is not None:   # a compact main button on the left, "…" on the right (Mossort review)
@@ -2680,7 +2765,7 @@ class WorldsView(QWidget):
             layout.setContentsMargins(20, 0, 10, 0)
         if CARD_BUTTONS:
             for index in range(box.count()):   # the button line sits at the card's foot, however tall the card is
-                if box.itemAt(index).layout() is layout:
+                if layout_at(box, index) is layout:
                     box.insertStretch(index, 1)
                     break
         else:
@@ -2691,58 +2776,23 @@ class WorldsView(QWidget):
                     control.setVisible(False)
                     control.setProperty("cardHidden", True)
         line.installEventFilter(self.row_clicks)
+        holder.key, holder.action, holder.badge, holder.line = key, action, band, line
+        holder.go, holder.title = None, name.text() if name is not None else ""
+        if not CARD_BUTTONS:
+            add_button(self, holder, box)   # 0.5.6: Start and join, or Join, on the card again
         line.setObjectName("worldCard")
-        HoverFill(line)   # its fill fades on hover; the border and size never change
+        line.hover = HoverFill(line)   # its fill fades on hover; the border and size never change
         line.setCursor(Qt.CursorShape.PointingHandCursor)
         line.setProperty("rowKey", repr(key))
         line.setToolTip("Open this world’s page")
         holder.menu = getattr(line, "menu", None)
-        holder.key, holder.build_details, holder.line = key, build, line
-        holder.tag, holder.action = tag, action
+        holder.build_details, holder.tag = build, tag
         holder.saves = []
         return holder
 
     def web_details(self, world, panel):
-        """Overview of a sharever.app world (round 2): four quick facts, then folding cards with a summary."""
-        status = status_text(world)
-        word = status.split(" · ")[0].split(" on ")[0] or "Unknown"
-        host = world.get("hostName") or "" if world.get("status") in ("running", "stopping") else ""
-        count = world.get("modsCount") or 0
-        limit = world.get("maxPlayers")
-        role = role_text(world, getattr(getattr(getattr(self.ctx, "social", None), "session", None),
-                                        "host_opt_out", None))
-        crew = getattr(self.ctx, "crew", None)
-        try:
-            save = crew.status(str(world.get("worldId") or "").lower()) if crew is not None and world.get("crewName") \
-                else ""
-        except Exception:   # noqa: BLE001 - a copy being written right now
-            save = ""
-        save_parts = save.split(" · ", 1) if save else []
-        page = world_page_of(panel)
-        world_id = str(world.get("worldId") or "").lower()
-        panel.addLayout(quick_facts((
-            # Worlds step 1: "Right now" in the state model's words, as the page's header says it.
-            ("power", "Right now", *right_now_words(world), *tab_tile(page, "live", "See it live")),
-            ("save", "Latest save", save_parts[0] if save_parts else "With the host",
-             save_parts[1] if len(save_parts) > 1 else "Saves travel with the world",
-             *(save_tile(self, page, world_id, world.get("name") or "this world") if world.get("crewName")
-               else tab_tile(page, "saves", "See this world’s saves"))),
-            ("users", "People", role, f"Up to {limit} players" if limit else "Game’s player limit",
-             *tab_tile(page, "people", "See who can play")),
-            ("puzzle", "Mods", str(count) if count else "None", "From sharever.app" if count else "Runs without mods",
-             *tab_tile(page, "mods", "See this world’s mods")),
-        )))
-        place = map_name(world.get("mapId") or "")
-        password = "On" if world.get("passwordProtected") else "Off"
-        about = FoldCard("info", "About this world", about_summary(
-            (place, f"password {password.lower()}", f"{count} mod{'' if count == 1 else 's'}" if count else "")),
-            rows=[facts_pairs([("Map", place), ("Crew", world.get("crewName") or ""), ("Password", password),
-                               ("Most players", str(limit) if limit else "Game default"), ("You are", role),
-                               ("Host", host)])], expanded=True)
-        panel.addWidget(about)
-        if world.get("worldId") and getattr(self.ctx, "client_mods", None) is not None:
-            panel.addWidget(self.mods_fold(world.get("worldId"), world.get("name") or "this world"))
-        pass   # no "On sharever.app: Settings · Mods · Members · Backups" links (build12)
+        """Overview of a sharever.app world that was never on this PC."""
+        world_overview.web_overview(self, world, panel)
 
     def mods_fold(self, world_id, name, local_mods=None):
         """The Mods card: closed, its header saying how many are ready and when they were checked, with
@@ -2769,84 +2819,8 @@ class WorldsView(QWidget):
         return fold
 
     def local_details(self, world, panel):
-        """Overview of a world kept on this PC (round 2): four quick facts, About this world (open), This world
-        on this PC and Mods (closed), then the sharever.app links."""
-        hosting = self.ctx.hosting
-        facts = hosting.world_facts(world) if hosting is not None and hasattr(hosting, "world_facts") else {}
-        try:
-            access = hosting.world_access(world) if hosting is not None and hasattr(hosting, "world_access") else None
-        except ValueError:
-            access = None
-        mods = self.world_mods(world)
-        style = self.play_style(world)
-        lines = dict(details_lines(world, facts, access, style, mods, web_limit=web_limit(hosting, world)))
-        view = getattr(self.ctx, "view", None)
-        evidence = getattr(view, "evidence", None)
-        running = bool(evidence is not None and getattr(evidence, "process_running", False)
-                       and getattr(evidence, "world", None) == world.key)
-        summary = self.web.by_id().get(web_world_id(world) or "")
-        starting = self.starts_now(world, self.as_now(summary) if summary else None)
-        saved = facts.get("saved")
-        backups = facts.get("backups", 0) or 0
-        limit = lines.get("Most players", "Unknown")
-        playing = getattr(evidence, "players", None) if running else None
-        page = world_page_of(panel)
-        panel.addLayout(quick_facts((
-            ("power", "Right now", "Starting" if starting else "Running on this PC" if running else "Not running",
-             STARTING_HERE if starting else "On this PC" + running_since(getattr(evidence, "started_at", None))[len("Running"):] if running
-             else "Start it when you want to play.", *(tab_tile(page, "live", "See it live") if running
-                                                      else (None, ""))),
-            ("save", "Latest save", when_text(saved).capitalize() if saved else "No save yet",
-             f"On this PC · {backups_word(backups)}", *tab_tile(page, "saves", "See this world’s backups")),
-            ("users", "People", ("Nobody playing" if playing == 0 else f"{playing} playing") if playing is not None
-             else ("Running" if running else "Nobody playing"),
-             f"Up to {limit} at once" if limit.isdigit() else limit if limit not in UNKNOWN else "",
-             *tab_tile(page, "people", "See who can play")),
-            ("puzzle", "Mods", str(len(mods)) if mods else "None", "In load order" if mods else "Runs without mods",
-             *tab_tile(page, "mods", "See this world’s mods")),
-        )))
-        play = lines.get("Play", "")
-        mode = "PvE" if play.startswith("PvE") else "PvP" if play.startswith("PvP") else ""
-        password = lines.get("Password", "Unknown")
-        about = FoldCard("info", "About this world", about_summary(
-            (lines.get("Map"), mode, f"password {password.lower()}" if password not in UNKNOWN else "",
-             lines.get("Size on disk"))),
-            rows=[facts_pairs([("Map", lines.get("Map", "")), ("Play style", play), ("Password", password),
-                               ("Created", lines.get("Created", "")), ("Most players", limit),
-                               ("Size on disk", lines.get("Size on disk", ""))])], expanded=True)
-        panel.addWidget(about)
-        panel.addWidget(self.this_pc_fold(world, backups))
-        if world.studio and web_world_id(world) and getattr(self.ctx, "client_mods", None) is not None:
-            panel.addWidget(self.mods_fold(web_world_id(world), world.title))   # are its mods ready on this PC
-        # A world of this PC only: its mods are on the Mods tab (build13: Overview with relevant data only).
-        if world.studio and not deleted_on_web(self.ctx, world):
-            pass   # no links out to sharever.app (build12)
-
-    def this_pc_fold(self, world, backups):
-        """The world's own settings on this PC: its server password and player limit."""
-        rows = []
-        if not deleted_on_web(self.ctx, world):
-            password = button("Change…", lambda checked=False, w=world: self.edit_access(w), "secondary", "Lock")   # the small key read as a spinner
-            password.setAccessibleName("Server password and players")
-            password.setToolTip(PASSWORD_TIP)
-            password.setAccessibleDescription(PASSWORD_TIP)
-            rows.append(SettingRow("Server password and players", "A password and the player limit, kept on this PC.",
-                                   password))
-        # Its backups, with Restore, are on the Saves tab (build13: Overview with relevant data only).
-        return FoldCard("pc", "This world on this PC", "Server password and player limit", rows=rows)
-
-    def right_now(self, world, facts):
-        """Status, the host while it runs, and the latest save: always there, never "Unknown"."""
-        view = getattr(self.ctx, "view", None)
-        evidence = getattr(view, "evidence", None)
-        running = bool(evidence is not None and getattr(evidence, "process_running", False)
-                       and getattr(evidence, "world", None) == world.key)
-        lines = [("Status", running_since(getattr(evidence, "started_at", None)) if running else "Stopped")]
-        if running:
-            lines.append(("Host", "This PC"))
-        saved = facts.get("saved")
-        lines.append(("Latest save", f"On this PC · {when_text(saved)}" if saved else "No save yet"))
-        return lines
+        """Overview of a world kept on this PC."""
+        world_overview.local_overview(self, world, panel)
 
     @staticmethod
     def row_columns(layout, words):
@@ -2869,60 +2843,44 @@ class WorldsView(QWidget):
         layout.addWidget(badge)
         words = QVBoxLayout()
         words.setSpacing(3)
-        name = world.get("name") or "World"
-        words.addWidget(label(name, "row-title", wrap=True))
-        # Two short lines under the name (0.4.8 feedback): map · mods, then one save line. The rest is in
-        # the row's details.
-        count = world.get("modsCount") or 0
-        read = getattr(getattr(self.ctx, "client_mods", None), "count", None)
-        fresh = read(world.get("worldId")) if callable(read) else None
-        count = fresh if isinstance(fresh, int) else count   # worlds/get's own list, read within a minute
+        name, world_id = world.get("name") or "World", world.get("worldId")
+        words.addWidget(OneLine(name, "row-title"))
+        said = CardLine()
+        words.addWidget(said)
+        truth = self.truth(None, world)
+        count, style = truth.mods, truth.style
         place = map_name(world.get("mapId") or "")
-        details = [place if place != name else "", f"{count} mod" + ("" if count == 1 else "s") if count else ""]
-        info = label(" · ".join(part for part in details if part), "small", wrap=True)
-        if world.get("crewName"):
-            info.setToolTip(plain_tip(f"Crew: {world['crewName']}"))
-        info.setVisible(bool(info.text()))
-        words.addWidget(info)
-        step = step_line(world) or (STARTING_HERE if world.get("status") in STARTING and starts_here(world) else "")
-        if step:
-            words.addWidget(label(step, "small", wrap=True))
-        lock = start_lock(world)
-        if lock is not None and lock.get("reason") != "starting" and world.get("status") not in ("running",):
-            words.addWidget(label("Stuck on an unfinished start. That PC isn’t running it: you can clear it."
-                                  if lock.get("clearable") is True else
-                                  "Stuck on an unfinished start. Start it again once it’s cleared.", "warning-small",
-                                  wrap=True))
-        failure = world.get("statusNote") or last_start_failure_text(world)
-        if failure:
-            words.addWidget(label(failure, "small", wrap=True))
-        ready_text = self.ready_host.row_text(world) if world.get("crewName") else ""
-        if ready_text:
-            words.addWidget(label(ready_text, "success-small", wrap=True))
+        place = "" if place == name else place   # never the same twice on a card
+        said.put(INFO, card_words.line(place, style_words(style)))
+        leaves = self.say_leaving(said, world_id)
+        line.setProperty("leaving", world_id if leaves else "")   # what Stay or leave… asks about
+        # Starting here: only that, on every step (its page has the steps); elsewhere, the step sharever.app names.
+        here = world.get("status") in STARTING and starts_here(world)
         elsewhere = (world.get("hostName") or "") if (world.get("status") == "running"
                                                      and not world.get("hostIsThisDevice")) else None
-        copies = crew_line(self.ctx, world.get("worldId"), running_on=elsewhere) if world.get("crewName") else None
-        if copies is not None:
-            self.__dict__.setdefault("live_updates", []).append(copies.update_words)
-        if copies is not None and ready_text:
-            # "Ready to host ✓ · save from …" already says it: one save line. Save copies stays in More.
-            while copies.count():
-                item = copies.takeAt(0)
-                if item.widget() is not None:
-                    item.widget().deleteLater()
-        elif copies is not None:
-            words.addLayout(copies)
-        if copies is None and not ready_text and not step and not failure:
-            where = ""
-            if world.get("status") == "running" and not world.get("hostIsThisDevice"):
-                where = f"Hosted on {pc_words(world.get('hostName') or '')}"
-            elif world.get("hostIsThisDevice") and world.get("status") != "running":
-                where = "Latest save is on this PC"
-            if where:
-                words.addWidget(label(where, "small", wrap=True))
-        mods = self.mods_line(world.get("worldId"), name, bool(world.get("hostIsThisDevice")))
-        if mods is not None:
-            words.addWidget(mods)
+        said.put(NOW, where_words(place, world, here))
+        lock = start_lock(world)
+        stuck = lock is not None and lock.get("reason") != "starting" and world.get("status") not in ("running",)
+        note = self.start_note(uuid_key(world_id)) or world.get("statusNote") or last_start_failure_text(world)
+        if isinstance(note, str):
+            note = card_words.problem(note, name)
+        if not note and stuck:
+            note = (card_words.CLEARABLE if lock.get("clearable") is True else card_words.STUCK,)
+        if note:
+            said.put(NOTE, card_words.line(place, *note), "warning-small")
+        ready = bool(world.get("crewName") and self.ready_host.row_text(world))   # nothing left to get for a Start here
+        copies = bool(world.get("crewName") and (not here or self.save_on_its_way(uuid_key(world_id)))
+                      and crew_words(self.ctx, world_id, elsewhere))
+
+        def save():
+            """Where its newest save is: as the crew's PCs know it, else as sharever.app does."""
+            host = world.get("hostName") if not world.get("hostIsThisDevice") else None
+            return self.running_save() if world.get("hostIsThisDevice") and world.get("status") == "running" else (
+                crew_words(self.ctx, world_id, elsewhere) if world.get("crewName") else "") or web_save_words(world) or (
+                f"Newest save on {pc_words(host)}")
+
+        self.put_facts(line, badge, world_id, save, lambda: mods_fact(
+            self.ctx, world_id, world, bool(world.get("hostIsThisDevice")), count))
         controls = self.row_columns(layout, words)
         status = world.get("status") or ""
         pill = Pill(pill_text(world), STATUS_TONES.get(status, "neutral"))
@@ -2933,19 +2891,15 @@ class WorldsView(QWidget):
         menu = PopMenu(more)
         menu.addAction("Change picture…").triggered.connect(
             lambda checked=False, k=world.get("worldId"), b=badge: self.change_picture(k, b))
-        if copies is not None:
+        if copies:
             menu.addAction("Save copies…").triggered.connect(lambda checked=False, w=world: self.show_handover(
                 w.get("worldId"), w.get("name") or "World", w.get("hostName")))
-        if self.web.can_stop(world) and not world.get("hostIsThisDevice"):
-            menu.addAction(f"Stop {name}…").triggered.connect(lambda checked=False, w=world: self.web.stop(w))
-        if self.web.can_get_latest(world) and not ready_text:
-            # Start here does all of it by itself; this does every step but the start ahead of time (0.4.8).
+        if self.web.can_get_latest(world) and not ready:
+            # Start does all of it by itself; this does every step but the start ahead of time (0.4.8).
             fetch = menu.addAction("Get ready to host")
-            fetch.setToolTip("Gets the newest save from your crew, checks it, puts it in place and checks the "
-                             "server files and mods, so Start only has to start the server.")
-            fetch.setEnabled(str(world.get("worldId") or "").lower() not in self.web.starting
-                             and getattr(getattr(self.ctx, "crew", None), "starting", None) is None
-                             and self.ready_host.working() is None)
+            fetch.setToolTip("Gets the newest save, the server files and the mods ready, so Start is quick.")
+            menu.aboutToShow.connect(lambda a=fetch, w=world: refuse(a, self.not_now(w)))   # as it is then
+            refuse(fetch, self.not_now(world))
             fetch.triggered.connect(lambda checked=False, w=world: self.get_ready(w))
         if world.get("crewName"):
             from .save_menu import add_save_actions
@@ -2954,8 +2908,7 @@ class WorldsView(QWidget):
         if local is not None:
             # Also before the first start: the password is kept on this PC and used whenever it hosts the world.
             locked = menu.addAction("Server password and players…")
-            locked.setToolTip("Set a server password and the player limit. Both are stored on this PC and used "
-                              "whenever this PC hosts the world, also its first start.")
+            locked.setToolTip("Set a server password and the player limit for this PC.")
             locked.triggered.connect(lambda checked=False, w=local: self.edit_access(w))
         more.clicked.connect(menu.open)
         more.popup_menu = menu
@@ -2966,16 +2919,16 @@ class WorldsView(QWidget):
             self.style_action(action)
             action.setMinimumWidth(ACTION_WIDTH)
             controls.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.say_why(words, action)
+            self.say_why(said, action, place)
         line.setAccessibleName(f"{name}, {status_text(world)}")
         if world.get("hostIsThisDevice") and world.get("status") == "running":
-            self.running_line(words)
+            self.running_line(said, place)
         holder = self.expandable(("web", world.get("worldId")), line, controls,
                                  lambda panel, w=world: self.web_details(w, panel))
         holder.inspect = (name, world.get("mapId") or "", status_text(world))
         holder.source = ("web", world)   # the world page's tabs read it (Worlds step 1)
         model_pill(holder)
-        if copies is not None:
+        if copies:
             holder.saves.append((("Save copies", "Save copies…", "The newest save of this crew world, kept on "
                                   "the PCs that host it."), lambda checked=False, w=world: self.show_handover(
                 w.get("worldId"), w.get("name") or "World", w.get("hostName"))))
@@ -2986,49 +2939,56 @@ class WorldsView(QWidget):
         layout = QHBoxLayout(line)
         layout.setContentsMargins(18, 14, 18, 14)
         layout.setSpacing(14)
-        badge = map_badge(world.map, 44, world=world.key)
+        truth = self.truth(world, summary)   # what sharever.app says of its worlds, not this PC's last start of them
+        badge = map_badge(truth.map, 44, world=world.key)
         layout.addWidget(badge)
         words = QVBoxLayout()
         words.setSpacing(3)
-        words.addWidget(label(world.title, "row-title", wrap=True))
-        # the board's meta line: "The Island · PvE · 3 mods" (review 14); a map the name already says is left out
-        details = [map_name(world.map)] if map_name(world.map) != world.title else []
-        style = self.play_style(world)
-        if style:
-            details.append("PvE" if style[0] else "PvP")
+        words.addWidget(OneLine(world.title, "row-title"))
+        place = map_name(truth.map) if map_name(truth.map) != world.title else ""   # never the same twice on a card
         fresh = world.studio and world.managed_epoch is None and not world.has_verified_save
-        deleted = deleted_on_web(self.ctx, world)
+        from ..social_qt import is_gone
+        left = (world.studio and summary is None and not is_current and not deleted_on_web(self.ctx, world)
+                and is_gone(getattr(self.web, "social", None), web_world_id(world)))   # its saves here are what's left
+        deleted = left or deleted_on_web(self.ctx, world)
         starting = not deleted and self.starts_now(world, summary)
+        # Kept here, but another PC runs it: the site's words and its host, never this PC's "Ready" (23 Dec).
+        away = summary if not (is_current or starting or deleted) and maybe_elsewhere(summary) else None
         state_word = "Starting" if starting else word[0] if is_current else ""
-        # Two short lines under the name (0.4.8 feedback): map · mods, then one save line. Where it was made,
-        # PvE and gamma, Family Sharing: in the row's details.
-        if deleted:
-            details.append("Deleted on sharever.app")
-        elif fresh and not starting:
-            details.append("Not started yet")
-        mods = self.world_mods(world)
-        if mods:
-            details.append(f"{len(mods)} mod" + ("" if len(mods) == 1 else "s"))
-        info = label(" · ".join(part for part in details if part), "small", wrap=True)   # wraps when narrow
-        info.setVisible(bool(details))
-        if mods:
-            info.setToolTip(plain_tip("Mods on this PC, in load order:\n" + "\n".join(
-                f"{name} ({number})" if name else f"Workshop item {number}" for number, name in mods)))
-            info.setAccessibleDescription("Mods: " + ", ".join(name or number for number, name in mods))
-        words.addWidget(info)
-        if is_current:
-            self.running_line(words)
-        elif starting:
-            words.addWidget(label(STARTING_HERE, "small", wrap=True))
-        copies = crew_line(self.ctx, web_world_id(world)) if world.studio else None
-        if not is_current and not starting and copies is None and not deleted and world.has_verified_save:
-            words.addWidget(label("Latest save is on this PC", "small", wrap=True))
-        if copies is not None:
-            words.addLayout(copies)
-            self.__dict__.setdefault("live_updates", []).append(copies.update_words)
-        mods_line = self.mods_line(web_world_id(world), world.title, True) if world.studio else None
-        if mods_line is not None:
-            words.addWidget(mods_line)
+        # One line under the name: the map and one more thing. Where it was made, gamma, Family Sharing: on its page.
+        said = CardLine()
+        words.addWidget(said)
+        said.put(INFO, card_words.line(place, *(("you’re not in it any more", "you left it") if left else
+                                                ("deleted on Sharever",) if deleted else (style_words(truth.style),))))
+        web_id = web_world_id(world)
+        leaves = self.say_leaving(said, web_id)
+        line.setProperty("leaving", web_id if leaves else "")
+        host = (away.get("hostName") or "") if away is not None and away.get("status") == "running" else None
+        if starting:
+            said.put(NOW, where_words(place, None, True))   # its page has the steps
+        elif is_current:
+            self.running_line(said, place)
+        elif away is not None:
+            said.put(NOW, where_words(place, away))
+        if not starting:
+            note = self.start_note(start_key(world.key))
+            said.put(NOTE, card_words.line(place, *note) if note else (), "warning-small")
+        copies = bool(world.studio and (not starting or self.save_on_its_way(world.key))
+                      and crew_words(self.ctx, web_id, host))
+
+        when = saved_here(world)
+
+        def save():
+            """Where its newest save is: here while it runs here, else as the crew's PCs know it, else what is here."""
+            found = self.running_save() if is_current else ""
+            if not found and world.studio and not deleted:
+                found = crew_words(self.ctx, web_id, host)
+            if not found and away is not None:
+                found = f"Newest save on {pc_words(away.get('hostName'))}"
+            return found or (saved_here_words(when) if world.has_verified_save else no_save_words(world, summary))
+
+        self.put_facts(line, badge, web_id or world.key, save, lambda: mods_fact(
+            self.ctx, web_id if not deleted else None, self.web.by_id().get(web_id), away is None, truth.mods))
         controls = self.row_columns(layout, words)
         if is_current:
             controls.addWidget(Pill(*word), 0, Qt.AlignmentFlag.AlignVCenter)
@@ -3044,8 +3004,9 @@ class WorldsView(QWidget):
         elif deleted:
             controls.addWidget(Pill("Local copy", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
             action = button("Backups", lambda checked=False, w=world: self.show_backups(w), "secondary")
-            action.setToolTip("This world was deleted on sharever.app. Its saves stay on this PC until you "
-                              "delete it here.")
+            action.setToolTip("You’re not in this world any more. Its saves stay on this PC until you delete it here."
+                              if left else
+                              "This world was deleted on Sharever. Its saves stay on this PC until you delete it here.")
         elif world.studio and summary is not None:
             status = summary.get("status") or ""
             controls.addWidget(Pill(pill_text(summary), STATUS_TONES.get(status, "neutral")), 0,
@@ -3060,13 +3021,11 @@ class WorldsView(QWidget):
                                 lambda checked=False, w=world: self.request_start(w), "primary", "Play")
                 action.setEnabled(not waiting)
                 action.setProperty("web", True)
-                action.setToolTip(plain_tip(f"Start {world.title}. sharever.app starts it on its host PC, which "
-                                            "may be this one."))
+                action.setToolTip(plain_tip(f"Starts {world.title} on this PC."))
             else:
                 action = button("Start", lambda checked=False: None, "primary", "Play")
                 action.setEnabled(False)
-                action.setToolTip("Connect is still connecting to sharever.app. Start works as soon as it’s "
-                                  "connected, usually within a few seconds.")
+                action.setToolTip("Connect is still connecting to Sharever. Start works in a few seconds.")
         else:
             controls.addWidget(Pill("Stopped", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
             action = button("Start", lambda checked=False, w=world: self.host(w), "primary", "Play")
@@ -3088,17 +3047,17 @@ class WorldsView(QWidget):
             locked = menu.addAction("Server password and players…")
             locked.setToolTip("Set a server password and the player limit. Both are stored on this PC.")
             locked.triggered.connect(lambda checked=False, w=world: self.edit_access(w))
-        if copies is not None:
+        if copies:
             menu.addAction("Save copies…").triggered.connect(
                 lambda checked=False, w=world: self.show_handover(web_world_id(w), w.title))
             from .save_menu import add_save_actions
             add_save_actions(menu, self, {"worldId": web_world_id(world), "name": world.title}, world.title)
         menu.addSeparator()
-        delete = menu.addAction("Remove from this PC…")
-        blocked = delete_blocked_reason(self.ctx, world, is_current)
-        delete.setEnabled(not blocked)
-        delete.setToolTip(blocked)
-        menu.setToolTipsVisible(True)
+        theirs = world.studio and summary is not None and summary.get("role") not in (None, "owner")
+        delete = menu.addAction("Remove from this PC" if theirs else "Delete world")
+        refuse(delete, delete_blocked_reason(self.ctx, world, is_current))
+        menu.aboutToShow.connect(lambda a=delete, w=world, current=is_current: refuse(
+            a, delete_blocked_reason(self.ctx, w, current)))
         delete.triggered.connect(lambda checked=False, w=world: self.delete_world(w))
         more.clicked.connect(menu.open)
         more.popup_menu = menu
@@ -3107,13 +3066,14 @@ class WorldsView(QWidget):
         if action is not None:
             action.setAccessibleName(f"{action.text()} {world.title}")
             self.style_action(action)
-            self.say_why(words, action)
+            self.say_why(said, action, place)
             action.setMinimumWidth(ACTION_WIDTH)
             controls.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
-        holder = self.expandable(("local", world.key), line, controls,
-                                 lambda panel, w=world: self.local_details(w, panel))
-        holder.inspect = (world.title, world.map, state_word)
-        holder.source = ("local", world)
+        holder = self.expandable(("local", world.key), line, controls, (
+            lambda panel, w=away: self.web_details(w, panel)) if away is not None else (
+            lambda panel, w=world: self.local_details(w, panel)))
+        holder.inspect = (world.title, truth.map, status_text(away) if away is not None else state_word)
+        holder.source = ("web", away) if away is not None else ("local", world)
         # Also a sharever.app world: its page's Settings, Mods and People are the site's, as before its first start.
         holder.web_summary = summary if world.studio and not deleted else None
         holder.deleted_on_web = bool(deleted)
@@ -3121,50 +3081,138 @@ class WorldsView(QWidget):
             model_pill(holder, state_word)
         holder.saves.append((("Backups", "Backups…", "Copies of this world’s save that Connect keeps on this PC. Restore "
                               "one to go back in time."), lambda checked=False, w=world: self.show_backups(w)))
-        if copies is not None:
+        if copies:
             holder.saves.append((("Save copies", "Save copies…", "The newest save of this crew world, kept on the "
                                   "PCs that host it."), lambda checked=False, w=world: self.show_handover(
                 web_world_id(w), w.title)))
         return holder
 
-    def play_style(self, world):
-        hosting = self.ctx.hosting
-        if hosting is None or not hasattr(hosting, "play_style"):
-            return None
-        try:
-            return hosting.play_style(world)
-        except Exception:
-            return None
-
     def show_details(self, world):
-        DetailsDialog(self.window(), self.ctx, world, self.world_mods(world), self.play_style(world)).exec()
+        DetailsDialog(self.window(), self.ctx, world, self.web.by_id().get(web_world_id(world) or "")).exec()
 
-    def world_mods(self, world):
-        hosting = self.ctx.hosting
-        if not world.studio or hosting is None or not hasattr(hosting, "world_mods"):
-            return []
+    # A leave that waits for this PC's save to go back (build27, save_guard.PendingLeaves)
+    def leaving_words(self, world_id):
+        """("Leaving · the save goes back when …", what is happening or why the last try failed), or None."""
+        leaving = getattr(self.ctx, "leaving", None)
+        if leaving is None or not world_id:
+            return None
         try:
-            return hosting.world_mods(world)
-        except Exception:
-            return []
+            key, _entry = leaving.for_world(world_id)
+            found = leaving.words(key, world_id) if key else None
+        except Exception:   # noqa: BLE001 - the row draws without the line
+            return None
+        return found if found and found[0] else None
+
+    def leaving_signature(self):
+        leaving = getattr(self.ctx, "leaving", None)
+        try:
+            return tuple(sorted((key, *leaving.words(key), *(
+                leaving.words(key, world["worldId"])[0] for world in entry["worlds"]))
+                for key, entry in leaving.entries.items())) if leaving else ()
+        except Exception:   # noqa: BLE001
+            return ()
+
+    def say_leaving(self, said, world_id):
+        """The card of a world that is being left says that and nothing else: its line, and Stay or leave… for its
+        button, which tells the rest. True when it is one."""
+        found = self.leaving_words(world_id)
+        if found:
+            said.put(LEAVING, (found[0], found[0].partition(" · ")[0]), "warning-small")
+        return bool(found)
+
+    def decide_leave(self, world_id):
+        """Stay or leave…: the same question as on the world's page, or on Friends for a crew."""
+        from .save_first import STAY_CREW, STAY_WORLD, stay
+        leaving = getattr(self.ctx, "leaving", None)
+        key, entry = leaving.for_world(world_id) if leaving is not None else (None, None)
+        if key and stay(self.window(), self.ctx, key, entry["name"],
+                        STAY_CREW if entry["kind"] == "crew" else STAY_WORLD):
+            self.refresh()
 
     def delete_world(self, world):
         ctx = self.ctx
-        if delete_blocked_reason(ctx, world, False):
+        blocked = delete_blocked_reason(ctx, world, False)
+        if blocked and blocked != STOP_RUNNING:
             return
-        from .save_menu import only_newest_here
+        # Never refused over the newest save (build27): unless it is known to be safe elsewhere the dialog offers
+        # Send the save first or Keep a copy beside Delete anyway, and goes on by itself once the save is confirmed
+        # received or the copy is checked.
         world_id = web_world_id(world)
-        only_here = bool(world_id) and only_newest_here(getattr(ctx, "crew", None), world_id)
-        dialog = DeleteWorldDialog(self.window(), world, deleted_on_web(ctx, world), only_here)
-        if dialog.exec() != Dialog.DialogCode.Accepted:
+        if not world_id:   # a world made on this PC: no crew, only its own backup
+            self.ask_delete(world, None)
             return
-        if dialog.only_here:   # never deleted then: the save goes to the crew first
-            from .send_save import SendSaveDialog
-            SendSaveDialog(self.window(), ctx, world_id, world.title).exec()
+        if deletes_everywhere(self, world):
+            from .world_menu import delete_both
+            delete_both(ctx, self.window(), self.web, world_id, world.title, lambda: "", self.show_worlds)
+            return
+        decide_first(ctx, [(world_id, world.title)], lambda where: self.ask_delete(world, where))
+
+    def show_worlds(self):
+        from .common import WORLDS
+        self.ctx.open_view(WORLDS)
+
+    def remove_here(self, world):
+        """Only this PC's copy goes; the world stays in the account. Its save is backed up first, as always."""
+        blocked = delete_blocked_reason(self.ctx, world, False)
+        if blocked and blocked != STOP_RUNNING:
+            return
+        world_id = web_world_id(world)
+        decide_first(self.ctx, [(world_id, world.title)], lambda where: self.ask_delete(world, where))
+
+    def ask_delete(self, world, where):
+        ctx = self.ctx
+        blocked = delete_blocked_reason(ctx, world, False)   # as it is now
+        if blocked and blocked != STOP_RUNNING:
+            return
+        only_here = where is not None and not all_safe(where, [(web_world_id(world), world.title)])
+        if not only_here and not blocked:   # nothing can be lost: one press, then Undo
+            self.delete_soon(world)
+            return
+        dialog = DeleteWorldDialog(self.window(), world, deleted_on_web(ctx, world), only_here, ctx=ctx,
+                                   running=bool(blocked), where=where)
+        if dialog.exec() != Dialog.DialogCode.Accepted or dialog.running:
+            return
+        if delete_blocked_reason(ctx, world, False):   # a world started while the dialog was open
             return
         self.problem.hide()
         if ctx.hosting.delete_world(world.key):
             ctx.toast(f"Deleting {world.title}", "A backup of its saves is kept on this PC.", "info")
+
+    def delete_soon(self, world):
+        from .world_menu import once_free
+        ctx = self.ctx
+        account = world.studio and not deleted_on_web(ctx, world)
+
+        def send(entry):
+            def go():
+                if not ctx.hosting.delete_world(world.key):
+                    entry.finish(False)
+                    ctx.toast(f"{world.title} wasn’t deleted", BUSY, "warning")
+                    return
+                self.when_done(lambda: entry.finish(world.key not in {
+                    w.key for w in (*ctx.hosting.worlds, *(getattr(ctx.hosting, "web_worlds", None) or ()))}))
+
+            def held(why):
+                entry.finish(False)
+                ctx.toast(f"{world.title} wasn’t deleted", why, "warning")
+
+            once_free(self, lambda: delete_blocked_reason(ctx, world, False), go, held)
+
+        # A world that stays in the account stays in the list too, so nothing is taken off the page before it is done.
+        later(ctx).add([("copy", world.key)] if account else [world_ref(world.key)],
+                       f"{world.title} removed from this PC" if account else f"{world.title} deleted",
+                       "It stays in your Worlds list." if account else "You can bring it back from Recently deleted.",
+                       send)
+        if not account:
+            self.show_worlds()
+
+    def when_done(self, then):
+        """``then()`` once the hosting step under way is over."""
+        if self.ctx.hosting.busy:
+            QTimer.singleShot(200, self, lambda: self.when_done(then))
+        else:
+            self.deleted_signature = None
+            then()
 
     def bring_back(self, world):
         ctx = self.ctx
@@ -3175,26 +3223,80 @@ class WorldsView(QWidget):
             ctx.toast(f"Bringing back {world.title}", "Connect puts back its newest backup. This usually takes "
                                                       "under a minute.", "info")
 
+    def bring_back_account(self, row, world):
+        """Back in the account first, then its save on this PC, when there is one."""
+        ctx, name = self.ctx, row.get("name") or (world.title if world is not None else "World")
+
+        def back(error):
+            if error:
+                ctx.toast(f"Couldn’t bring back {name}", error, "error")
+                return
+            self.web.loaded_at = 0.0
+            self.web.refresh(load=True)
+            if world is None:
+                ctx.toast(f"{name} is back", "Players you invited one by one may need a new invite.", "success")
+                return
+            hosting = ctx.hosting
+            if hosting is not None and hosting.restore_deleted(world):
+                ctx.toast(f"Bringing back {name}", "It’s in your account again. Connect puts back its newest save now.",
+                          "info")
+            else:   # a hosting step runs: its row stays for the save
+                ctx.toast(f"{name} is back in your account", "Its save is still under Recently deleted: choose Bring "
+                          "back there once Connect isn’t busy.", "warning")
+
+        self.trash.restore(row, back)
+
+    def purge_account(self, row, world):
+        ctx, name = self.ctx, row.get("name") or (world.title if world is not None else "World")
+        if not confirm(self.window(), f"Delete {name} for good?",
+                       "It goes from your account" + (" and its backups from this PC" if world is not None else "")
+                       + ". You can’t bring it back afterwards.", "Delete forever", destructive=True,
+                       picture=world_picture(row.get("mapId") or getattr(world, "map", ""))):
+            return
+
+        def gone(error):
+            if error:
+                ctx.toast(f"{name} wasn’t deleted for good", error, "error")
+            elif world is not None and ctx.hosting is not None:
+                ctx.hosting.purge_deleted(world)
+
+        self.trash.purge(row, gone)
+
     def delete_forever(self, world):
         ctx = self.ctx
         if ctx.hosting is None or ctx.hosting.busy or ctx.hosting.active() is not False:
             return
-        if not confirm(self.window(), f"Delete {world.title} for good?",
-                       f"This deletes the backups of {world.title} from this PC. You can’t bring it back here "
-                       "afterwards. Copies on other PCs and on sharever.app stay as they are.",
-                       "Delete forever", destructive=True):
+        if not confirm(self.window(), f"Delete {world.title} for good?", self.forever_words(world),
+                       "Delete forever", destructive=True, picture=world_picture(world.map)):
             return
         self.problem.hide()
         if ctx.hosting.purge_deleted(world):
             ctx.toast(f"Deleting {world.title}", "Connect removes its backups from this PC.", "info")
+
+    def forever_words(self, world):
+        """What Delete forever asks. When this PC made the world's newest save and no other PC confirmed having it, it
+        says that this is the last copy (25 Dec review: it said "Copies on other PCs stay" without looking)."""
+        last = False
+        if world.studio:
+            from .save_menu import only_newest_here
+            try:
+                last = only_newest_here(getattr(self.ctx, "crew", None), web_world_id(world)) is True
+            except Exception:   # noqa: BLE001 - not known: the words as before
+                last = False
+        if last:
+            return (f"No other PC has the newest save of {world.title}. This deletes its last copy, and it can’t be "
+                    "brought back.")
+        return (f"You can’t bring {world.title} back from this PC afterwards. Copies on other PCs stay.")
 
     def refresh_deleted(self, keys, reason):
         hosting = self.ctx.hosting
         if hosting is None or not hasattr(hosting, "deleted_worlds"):
             self.deleted_card.hide()
             return
+        if self.isVisible():
+            self.trash.read()
         busy = bool(hosting.busy or hosting.active() is not False)
-        signature = (keys, busy)
+        signature = (keys, busy, self.trash.rows())
         if signature == self.deleted_signature:
             return
         self.deleted_signature = signature
@@ -3205,45 +3307,45 @@ class WorldsView(QWidget):
                    lambda found, busy=busy: self.show_deleted(found, busy))
 
     def show_deleted(self, found, busy):
-        shown = [(world.key, at, seq) for world, at, seq in found]
+        site = {trash_key(row.get("worldId")): row for row in self.trash.rows()}
+        shown = [(world.key, at, seq) for world, at, seq in found], tuple(site.values())
         if shown == getattr(self, "_deleted_shown", None) and busy == getattr(self, "_deleted_busy", None) \
-                and self.deleted_card.isVisible() == bool(found):
+                and self.deleted_card.isVisible() == bool(found or site):
             return
         self._deleted_shown, self._deleted_busy = shown, busy
         hosting = self.ctx.hosting
         self.deleted = found
-        while self.deleted_rows.count():
-            item = self.deleted_rows.takeAt(0)
-            if item.widget():
-                item.widget().hide()   # gone at once, not after the next paint
-                item.widget().deleteLater()
-        for world, at, seq in self.deleted:
-            line = QWidget()
-            row_layout = QHBoxLayout(line)
-            row_layout.setContentsMargins(0, 8, 0, 0)
-            row_layout.setSpacing(12)
-            row_layout.addWidget(label(f"{world.title} · {map_name(world.map)}"
-                                       + ("" if seq is not None else " · no saves"), "small"), 1)
-            back = button("Bring back", lambda checked=False, w=world: self.bring_back(w), "secondary")
-            back.setAccessibleName(f"Bring back {world.title}")
-            back.setEnabled(not busy)
-            back.setToolTip("Stop the running world first." if busy else "Put this world back with its newest backup")
-            row_layout.addWidget(back)
-            if hasattr(hosting, "purge_deleted"):
-                gone = button("Delete forever", lambda checked=False, w=world: self.delete_forever(w), "ghost")
-                gone.setAccessibleName(f"Delete {world.title} forever")
-                gone.setEnabled(not busy)
-                gone.setToolTip("Stop the running world first." if busy else
-                                "Delete its backups from this PC. This can’t be undone.")
-                row_layout.addWidget(gone)
-            self.deleted_rows.addWidget(line)
-        self.deleted_card.setVisible(bool(self.deleted))
+        here = {world.key: world for world, _at, _seq in found}
+        tiles = [self.account_tile(row, here.get(key), busy) for key, row in site.items()]   # they go on their own: first
+        for world, _at, seq in found:
+            if world.key not in site:
+                place = map_name(world.map)
+                tiles.append(deleted_tile(
+                    world.title, place, busy,
+                    lambda w=world: self.bring_back(w),
+                    (lambda w=world: self.delete_forever(w)) if hasattr(hosting, "purge_deleted") else None,
+                    saved=seq is not None))
+        if tiles:
+            self.deleted_card.fill(tiles, DELETED_ACCOUNT_TEXT if self.trash.live else DELETED_TEXT)
+        self.deleted_card.setVisible(bool(tiles))
+
+    def account_tile(self, listed, world, busy):
+        """A world sharever.app still keeps: how long, back, or gone now. ``world``: its copy deleted here, if any."""
+        place = map_name(listed.get("map") or (world.map if world is not None else ""))
+        return deleted_tile(listed.get("name") or "World", place,
+                            busy and world is not None,   # without a copy here nothing on this PC has to wait
+                            lambda: self.bring_back_account(listed, world), lambda: self.purge_account(listed, world),
+                            days=days_left(listed))
 
     def request_start(self, world):
         social = getattr(self.ctx, "social", None)
         if not web_requests(self.ctx) or world.key in self.requested:
             return
         key, title = world.key, world.title
+        here = (self.web.by_id().get(str(web_world_id(world) or "").lower()) or {}).get("hostIsThisDevice")
+        from .start_guard import allow_start
+        if here and not allow_start(self.ctx, self.window(), web_world_id(world), title):
+            return
 
         def done(_, error):
             self.requested.discard(key)
@@ -3254,8 +3356,9 @@ class WorldsView(QWidget):
                 # "Starting… · Asking" beside "Couldn’t start" for two minutes).
                 phase = getattr(getattr(getattr(self.ctx.hosting, "evidence", None), "phase", None), "name", "")
                 self.web.started_here = (title, time.monotonic(), phase, key)
-                self.ctx.toast(f"Starting {title}", "sharever.app is getting its host PC ready. If that’s this "
-                               "PC, you’ll see it on Hosting once it’s running.", "info")
+                if not on_world_page(self.ctx):
+                    self.ctx.toast(f"Starting {title}", "Sharever is getting this PC ready. The world’s page shows "
+                                   "each step.", "info")
             self.refresh()
 
         if social.request_world(web_world_id(world), "start", done):
@@ -3290,26 +3393,52 @@ class WorldsView(QWidget):
             style = hosting.play_style(world) if hasattr(hosting, "play_style") else None
         except (OSError, ValueError):
             style = None
-        limit = web_limit(hosting, world)
+        limit = self.truth(world).players if world.studio else None
         dialog = AccessDialog(self.window(), world, access, running, style, limit, owner=self.owns(world))
         if dialog.exec() != Dialog.DialogCode.Accepted:
             return
-        chosen = dialog.access()
+        self.keep_access(world, access, dialog.access())
+
+    def password_row(self, world, **look):
+        """The server password's row for a world's Settings tab, or None when this PC can't host the world. ``world``: a
+        World, also the one a world of sharever.app becomes here (web_world)."""
+        from .server_password import PasswordRow
+        hosting = self.ctx.hosting
+        if world is None or hosting is None or not hasattr(hosting, "world_access"):
+            return None
+
+        def protected():
+            return self.truth(world).password
+
+        def keep(chosen):
+            try:
+                kept = hosting.world_access(world)
+            except ValueError:
+                kept = Access()
+            return self.keep_access(world, kept, chosen)
+
+        return PasswordRow(lambda: hosting.world_access(world), keep, protected, lambda: self.owns(world), **look)
+
+    def keep_access(self, world, access, chosen):
+        """Save who may join and how the world plays, and say when it counts. False when it couldn't be saved."""
+        hosting, evidence = self.ctx.hosting, self.ctx.hosting.evidence
+        running = bool(evidence is not None and evidence.process_running and evidence.world == world.key)
         try:
             hosting.set_world_access(world, chosen)
         except (OSError, ValueError):
             self.ctx.toast("Couldn’t save the settings", "Check that your drive is available and try again.",
                            "warning")
-            return
+            return False
         self.signature = None      # the row shows PvE and gamma
         self.refresh()
         from dataclasses import replace
         if running and replace(access, crash_protection=chosen.crash_protection) == chosen:
             # Only Crash protection changed: it applies to the running world within a minute.
             self.ctx.toast("Saved", f"Crash protection is {'on' if chosen.crash_protection else 'off'}.", "info")
-            return
+            return True
         self.ctx.toast("Saved", ACCESS_RUNNING if running else "The change applies the next time the world "
                                                                "starts.", "info")
+        return True
 
     def owns(self, world):
         """True when this player may set the world's server password: any world made on this PC, and a web

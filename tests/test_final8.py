@@ -27,9 +27,10 @@ from sharever_connect.views.handover_panel import plan
 from tests.test_handover import KEY, WORLD_ID, write_saves
 
 try:
-    from tests.test_handover_e2e import TwoPcHandoverTest, run_now
+    from tests import test_handover_e2e   # by its module: a test class imported by name runs again here
+    from tests.test_handover_e2e import run_now
 except ImportError:   # pragma: no cover
-    TwoPcHandoverTest = None
+    test_handover_e2e = None
 
 
 def states(rows):
@@ -90,7 +91,7 @@ class FakeSupervisor:
         self.looks += 1
         return self.looks > self.ready_after
 
-    def start(self, world, role, ports=(), port_map=None):
+    def start(self, world, role, ports=(), port_map=None, purpose=None):
         self.started.append(world)
 
     def stop(self, world=None, wait=False):
@@ -185,14 +186,14 @@ class OnlineWordsTests(unittest.TestCase):
 
 
 def _two_pcs():
-    return unittest.skipUnless(os.name == "nt" and TwoPcHandoverTest is not None, "the hosting engine is Windows-only")
+    return unittest.skipUnless(os.name == "nt" and test_handover_e2e is not None, "the hosting engine is Windows-only")
 
 
-if TwoPcHandoverTest is not None:
-    class _Base(TwoPcHandoverTest):
+if test_handover_e2e is not None:
+    class _Base(test_handover_e2e.TwoPcHandoverTest):
         pass
 
-    for _name in [n for n in dir(TwoPcHandoverTest) if n.startswith("test_")]:
+    for _name in [n for n in dir(test_handover_e2e.TwoPcHandoverTest) if n.startswith("test_")]:
         setattr(_Base, _name, None)
 else:   # pragma: no cover
     _Base = unittest.TestCase
@@ -356,7 +357,7 @@ class TransferTests(_Base):
         self.assertIsNone(crew.starting)
         self.assertEqual(crew.cancelled, set())
 
-    def damaging(self, times, *, by_netd=False):
+    def damaging(self, times, *, by_netd=False, why="checksum mismatch; the partial file was discarded"):
         """The PC's transport: the first ``times`` copies arrive damaged. ``by_netd``: netd itself finds the
         mismatch, throws the part away and reports the transfer failed (as runFetch does)."""
         inner, fetched = self.pc_transport, []
@@ -373,7 +374,7 @@ class TransferTests(_Base):
                     if by_netd:
                         Damaging.transfers = [{"sha256": sha256, "worldId": world_id, "direction": "receive",
                                                "bytes": 0, "size": size, "state": "failed",
-                                               "error": "checksum mismatch; the partial file was discarded"}]
+                                               "error": why}]
                         return Path(dest_dir) / sha256
                     inner.corrupt = True
                 try:
@@ -411,6 +412,17 @@ class TransferTests(_Base):
                 for item in self.pc_store.copies(WORLD_ID):                         # start again from nothing
                     (self.pc_store.folder / WORLD_ID / item["file"]).unlink()
                 (self.pc_store.folder / WORLD_ID / "replica.json").unlink()
+
+    def test_a_full_drive_is_said_as_this_pcs_own_and_changes_nothing(self):
+        latest = self.stop_with_final_save()
+        self.sender.seed_tick()
+        self.pc_crew.remember(WORLD_ID, latest, "Laptop", online=True)
+        before = self.store_files()
+        self.damaging(5, by_netd=True, why="disk write failed: There is not enough space on the disk.")
+        got = []
+        self.pc_crew.fetch_latest(WORLD_ID, latest, lambda *a: got.append(a))
+        self.assertIn("this PC’s drive. Check free space", got[0][0])   # it said the other PC didn't answer
+        self.assertEqual(self.store_files(), before)
 
     def test_damaged_twice_stops_with_a_plain_reason_and_keeps_the_old_save(self):
         latest = self.stop_with_final_save()
@@ -812,7 +824,7 @@ class ListNeverStopsTests(unittest.TestCase):
         model.ctx = NS(social=NS(available=True, parity=True,
                                  call=lambda path, body, done, what: calls.append(done) or True))
         model.loading, model.loaded_at, model.worlds, model.starting = False, 0.0, [], set()
-        model.changed = NS(emit=lambda: None)
+        model.changed, model.learned, model.made = NS(emit=lambda: None), {}, {}
         now = [1000.0]
         with mock.patch.object(ww.time, "monotonic", lambda: now[0]):
             self.assertTrue(model.load())
@@ -921,9 +933,9 @@ class TruthfulResetTests(unittest.TestCase):
             path.write_text("\n".join(json.dumps(line) for line in lines), encoding="utf-8")
             texts = [text for _, text, _ in recent_events(path, 20)]
         self.assertEqual(texts[0], "Connect noted something (details in the logs folder)")
-        self.assertEqual(texts[1], "Reset Connect state: done (code X10)")
-        self.assertEqual(texts[2], "Sharever Network: connected to sharever.app")
-        self.assertEqual(texts[3], "Sharever Network: couldn’t reach sharever.app (code network) ×4")
+        self.assertEqual(texts[1], "Reset Connect: done (code X10)")
+        self.assertEqual(texts[2], "Sharever Network: connected to Sharever")
+        self.assertEqual(texts[3], "Sharever Network: couldn’t reach Sharever (code network) ×4")
         self.assertFalse(any("_" in text for text in texts))
 
     def test_a_reset_records_itself(self):
@@ -937,7 +949,7 @@ class TruthfulResetTests(unittest.TestCase):
             log.sink.flush()
             texts = [text for _, text, _ in recent_events(Path(log.sink.baseFilename))]
             log.sink.close()
-        self.assertEqual(texts, ["Reset Connect state: done (code X10)"])
+        self.assertEqual(texts, ["Reset Connect: done (code X10)"])
 
     def test_after_a_reset_an_offered_save_still_shows(self):
         import tempfile
@@ -1059,8 +1071,8 @@ class RefreshFeedbackTests(unittest.TestCase):
         feedback = self.make()
         feedback.start(lambda: True)
         self.now[0] = 1.0
-        feedback.finish("Couldn’t reach sharever.app.")
-        self.assertEqual(self.button.text(), "Couldn’t refresh: Couldn’t reach sharever.app (code L01)")
+        feedback.finish("Couldn’t reach Sharever.")
+        self.assertEqual(self.button.text(), "Couldn’t refresh: Couldn’t reach Sharever (code L01)")
 
     def test_no_answer_ends_with_a_reason(self):
         feedback = self.make()
@@ -1245,7 +1257,7 @@ class MemoryPrecheckTests(unittest.TestCase):
         title, words = memory_precheck(NS(total=8 * gib, available=int(1.2 * gib)))
         self.assertEqual(title, "Little free memory for ARK")
         self.assertIn("1.2 GB of memory free (of 8 GB)", words)
-        self.assertIn("about 6 GB free", words)
+        self.assertIn("about 6 GB", words)
         self.assertIsNone(memory_precheck(NS(total=32 * gib, available=20 * gib)))
 
     def test_start_here_waits_when_the_player_says_so(self):
@@ -1362,26 +1374,48 @@ class JoinNeverDeadTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         QApplication.instance() or QApplication([])
 
-    def make(self, guest_world=None, joining=False, crew=None, ark_open=False):
+    def make(self, guest_world=None, joining=False, crew=None, ark_open=False, stage=None):
         from types import SimpleNamespace as NS
         from unittest import mock
         from sharever_connect.views import web_worlds
         web = web_worlds.WebWorlds.__new__(web_worlds.WebWorlds)
-        web.ctx = NS(hosting=NS(joining=joining, network=NS(guest_world=guest_world), ark_client_open=ark_open),
+        web.ctx = NS(hosting=NS(joining=joining, join_stage=stage, join_target=None, ark_client_open=ark_open,
+                                network=NS(guest_world=guest_world)),
                      crew_worlds=None)
         self.enterContext(mock.patch.object(web_worlds, "joinable", return_value=crew))
         self.enterContext(mock.patch.object(web_worlds, "appearing_offline", return_value=False))
         return web
 
-    def test_already_in_this_world_join_stays_join_and_works(self):
+    def test_in_this_world_or_joining_it_the_button_is_leave(self):
+        """25 Dec: "why could I press Join once more?" A try that failed, or ARK closed, brings Join back."""
         from types import SimpleNamespace as NS
+        from unittest import mock
+        from sharever_connect.ark_join import JoinStage
         crew = NS(target=lambda: object(), world_id="W1", name="test5")
-        web = self.make(guest_world="W1", joining=True, crew=crew)
-        with self.assertLogs("sharever_connect.worlds", "INFO") as logs:
-            action = web.join_button({"worldId": "w1", "name": "test5", "role": "owner", "status": "running"})
-        self.assertEqual(action.text(), "Join")
-        self.assertTrue(action.isEnabled())
-        self.assertIn("J01", logs.output[0])
+        world = {"worldId": "w1", "name": "test5", "role": "owner", "status": "running"}
+        for held, words in (
+                (dict(guest_world="W1", joining=True), "Leave"),
+                (dict(guest_world="W1", ark_open=True, stage=JoinStage.CONNECTED), "Leave"),
+                (dict(guest_world="W1", ark_open=True, stage=JoinStage.IN_OPEN_ARK), "Leave"),
+                (dict(guest_world="W1", stage=JoinStage.CONNECTED), "Join"),                  # ARK was closed
+                (dict(guest_world="W1", ark_open=True, stage=JoinStage.CANCELLED), "Join"),
+                (dict(guest_world="W1", ark_open=True), "Join"),
+                (dict(guest_world="W2", joining=True), "Join"),
+                (dict(), "Join")):
+            with self.subTest(held={k: str(v) for k, v in held.items()}):
+                web = self.make(crew=crew, **held)
+                action = web.join_button(world)
+                self.assertEqual((action.text(), web.can_join(world)),
+                                 (words, words == "Join" and action.isEnabled()))
+                self.assertTrue(action.isEnabled() or held.get("guest_world") == "W2")
+                self.doCleanups()
+        web = self.make(crew=crew, joining=True)       # not reached yet: Leave ends the join
+        web.window = lambda: None
+        web.ctx.hosting.network, web.ctx.network = None, NS(guest=None)
+        web.ctx.hosting.join_target = NS(remote=True, world="w1")
+        web.ctx.hosting.cancel_join = mock.Mock()
+        web.join_button(world).click()
+        web.ctx.hosting.cancel_join.assert_called_once_with()
 
     def test_join_again_reuses_the_network_session_and_runs_the_same_steps(self):
         from types import SimpleNamespace as NS
@@ -1394,7 +1428,7 @@ class JoinNeverDeadTests(unittest.TestCase):
         from sharever_connect.ark_join import JoinStage
         jobs.join_stage = JoinStage.IN_GAME            # already joining/in this world
         jobs._join_status = lambda stage: setattr(jobs, "join_stage", stage)
-        jobs.worker = NS(submit=lambda fn: None)
+        jobs.game_worker = NS(submit=lambda fn: None)
         target = NS(remote=True, world="w1")
         with self.assertLogs("sharever_connect", "INFO") as logs:
             self.assertTrue(HostingJobs.request_join_friend(jobs, target))
@@ -1410,15 +1444,15 @@ class JoinNeverDeadTests(unittest.TestCase):
         from types import SimpleNamespace as NS
         crew = NS(target=lambda: object(), world_id="W1", name="test5")
         world = {"worldId": "w1", "name": "test5", "role": "owner", "status": "running"}
-        with self.assertLogs("sharever_connect.worlds", "INFO") as logs:
-            here = self.make(guest_world="W1", joining=True, crew=crew, ark_open=True).join_button(world)
+        with self.assertLogs("sharever_connect.worlds", "INFO") as logs:   # connected, but ARK never got in
+            here = self.make(guest_world="W1", crew=crew, ark_open=True).join_button(world)
         self.assertEqual(here.text(), "Join")
         self.assertTrue(here.isEnabled())
         self.assertIn("J08", logs.output[0])
         self.doCleanups()
         fresh = self.make(crew=crew, ark_open=True).join_button(world)
         self.assertTrue(fresh.isEnabled())
-        self.assertIn("ARK stays open", fresh.toolTip())
+        self.assertIn("already open and stays open", fresh.toolTip())
         self.doCleanups()
         self.assertTrue(self.make(crew=crew).join_button(world).isEnabled())
         self.doCleanups()
@@ -1455,7 +1489,7 @@ class JoinNeverDeadTests(unittest.TestCase):
             action = web.join_button({"worldId": "w1", "name": "test5", "role": "owner", "status": "running",
                                       "canJoin": False})
         self.assertFalse(action.isEnabled())
-        self.assertIn("isn’t reachable through Sharever Network yet", action.property("why"))
+        self.assertIn("isn’t reachable yet", action.property("why"))
         self.assertIn("J05", logs.output[0])
 
     def test_the_save_line_says_which_save_while_another_pc_runs_it(self):
@@ -1588,26 +1622,25 @@ class ModsPanelTests(unittest.TestCase):
         model.server = lambda world: None
         model.is_fresh = lambda world: True
         model.available = lambda: True
-        model.leftovers = lambda world: [(n, size, "Old mod") for n, size, _ in model.inventory]
         model.calls = []
         model.check_now = lambda world: model.calls.append(("check", world))
         model.download_mod = lambda world, number, kind: model.calls.append(("again", number))
         panel = ModsPanel(NS(client_mods=model), "w1", "test5")
         return panel, model, Job
 
-    def test_header_states_and_leftovers(self):
+    def test_header_and_states_of_the_worlds_own_mods_only(self):
         from sharever_connect.client_mods import ModState
         panel, model, _ = self.make((ModState("111111", "Structures+", 2**20, "ready"),
                                      ModState("222222", "Dino Storage", None, "missing")),
                                     inventory=[("333333", 5 * 2**20, "connect")])
         self.assertEqual(panel.header.text(), "1 of 2 mods ready on this PC")
-        self.assertEqual(panel.rows[("111111", False)][1].text(), "Installed and up to date")
-        self.assertEqual(panel.rows[("222222", False)][1].text(), "Needs download")
-        self.assertTrue(panel.rows[("222222", False)][3].isVisibleTo(panel))
-        self.assertFalse(panel.rows[("111111", False)][3].isVisibleTo(panel))
-        self.assertEqual(panel.rows[("333333", True)][1].text(), "Not used by this world")
+        self.assertEqual(panel.rows["111111"][1].text(), "Installed and up to date")
+        self.assertEqual(panel.rows["222222"][1].text(), "Needs download")
+        self.assertTrue(panel.rows["222222"][3].isVisibleTo(panel))
+        self.assertFalse(panel.rows["111111"][3].isVisibleTo(panel))
+        self.assertEqual(list(panel.rows), ["111111", "222222"], "in load order, and no other mod on this PC")
         self.assertIn("Last checked", panel.checked.text())
-        panel.rows[("222222", False)][3].click()
+        panel.rows["222222"][3].click()
         panel.check.click()
         self.assertEqual(model.calls, [("again", "222222"), ("check", "w1")])
 
@@ -1616,26 +1649,24 @@ class ModsPanelTests(unittest.TestCase):
         from sharever_connect.client_mods_qt import WorldMods
         states = (ModState("222222", "Dino Storage", 100, "missing"),)
         panel, model, Job = self.make(states)
-        widgets = panel.rows[("222222", False)]
+        widgets = panel.rows["222222"]
         job = Job("w1", ("222222",), total=100)
         job.done = 40
         model.mods = WorldMods(states, job)
         model.changed.emit()
-        self.assertIs(panel.rows[("222222", False)], widgets)             # same widgets: no rebuild, no flicker
+        self.assertIs(panel.rows["222222"], widgets)             # same widgets: no rebuild, no flicker
         self.assertEqual(widgets[1].text(), "Downloading 40%")
         model.mods = WorldMods(states, None, "Steam couldn’t download mod 222222.")
         model.changed.emit()
         self.assertEqual(widgets[1].text(), "Failed (code M20) – Steam couldn’t download mod 222222.")
-        self.assertIs(panel.rows[("222222", False)], widgets)
+        self.assertIs(panel.rows["222222"], widgets)
 
-    def test_model_leftovers_and_download_again(self):
+    def test_download_again_opens_the_mod_in_steam(self):
         from types import SimpleNamespace as NS
         from sharever_connect.client_mods_qt import ClientModsModel
         model = ClientModsModel(NS(parity=True, call=lambda *a: None), "tools")
         self.addCleanup(lambda: (model.quick.shutdown(wait=False), model.slow.shutdown(wait=False)))
         model.lists = {"w1": (("111111",), 0.0)}
-        model.inventory = [("111111", 1, "connect"), ("333333", 2, "connect"), ("444444", 3, "game")]
-        self.assertEqual([n for n, _, _ in model.leftovers("w1")], ["333333"])
         started = []
         model.engine = object()
         model._start = lambda world, numbers, kind="game": started.append(numbers)
@@ -1671,11 +1702,11 @@ class MapAccessTests(unittest.TestCase):
         from sharever_connect.map_access import check_map
         with self.assertLogs("sharever_connect.map_access", "INFO") as logs:
             state, words = check_map("Extinction", "test5", (self.root, {"stateflags": "4"}))
-        self.assertEqual(words, "test5 uses Extinction, a paid ARK DLC. This PC’s ARK doesn’t have it, so you "
-                                "can’t join. Buy it on Steam, or pick a free map. Hosting works without it.")
+        self.assertEqual(words, "test5 uses Extinction, a paid ARK map this PC doesn’t have. Buy it on Steam to "
+                                "join. Hosting works without it.")
         self.assertIn("M31", logs.output[0])
         state, words = check_map("Ragnarok", "test5", (self.root, {"stateflags": "4"}))
-        self.assertIn("free ARK DLC", words)
+        self.assertIn("free ARK map", words)
         with self.assertLogs("sharever_connect.map_access", "INFO") as logs:
             self.assertEqual(check_map("Extinction", "test5"), ("unknown", ""))    # can't check: says nothing
         self.assertIn("M32", logs.output[0])
@@ -1705,8 +1736,8 @@ class WelcomeCardTests(unittest.TestCase):
         self.assertIn("message me on Discord (someone)", card.text.text())
         self.assertFalse(card.isHidden())
         self.assertFalse(hasattr(card, "copy"))   # Mossort review: just the × (the words stay selectable)
-        self.assertEqual(card.close.accessibleName(), "Close the welcome message")
-        card.close.click()
+        self.assertEqual(card.close_button.accessibleName(), "Close the welcome message")
+        card.close_button.click()
         self.assertEqual(ui.holiday_dismissed, (welcome.welcome_key(),))
         self.assertTrue(welcome.WelcomeCard(NS(ui=ui)).isHidden())
         self.assertNotEqual(welcome.welcome_key("0.4.10"), welcome.welcome_key())   # an update shows it again

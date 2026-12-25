@@ -40,7 +40,7 @@ class FakeBackend:
 
     ticket = None
 
-    def announce(self, world_id, role, public_key, endpoints, ports):
+    def announce(self, world_id, role, public_key, endpoints, ports, purpose=None):
         self._log("announce", world_id, role, public_key, tuple(endpoints), tuple(ports))
         return {"ok": True, "relayTicket": self.ticket} if self.ticket else {"ok": True}
 
@@ -537,10 +537,17 @@ class SupervisorTests(unittest.TestCase):
             with self.assertRaises(BackendError) as cm:
                 hb.announce("copied", "host", "K" * 43 + "=", [], [7777])
             assert cm.exception.code == "key_in_use" and cm.exception.status == 409
+            # "play" or "sync" and only for a guest, else no key at all: the site refuses any other value, null too
+            for role, purpose in (("guest", "sync"), ("guest", "play"), ("guest", "other"), ("guest", None),
+                                  ("host", "play")):
+                hb.announce(WORLD, role, "K" * 43 + "=", [], [7777], purpose)
+            said = [body.get("purpose", "no key") for path, _auth, body in seen if path.endswith("announce")][-5:]
+            assert said == ["sync", "play", "no key", "no key", "no key"], said
             del seen[3:]
             path, auth, body = seen[0]
             assert path == "/api/public/connect/v1/network/announce" and auth == "Device shvd_" + "0" * 64
             assert body["ports"] == []  # guests never send ports
+            assert "purpose" not in body
             assert [p for p, _, _ in seen[1:3]] == ["/api/public/connect/v1/network/peers", "/api/public/connect/v1/network/leave"]
         finally:
             srv.shutdown()
@@ -550,6 +557,37 @@ class SupervisorTests(unittest.TestCase):
         assert cm.exception.code == "unauthorized"
 
 
+class PurposeTests(unittest.TestCase):
+    """Why a guest is there goes with every announce, also the second one after not_announced."""
+
+    setUp = SupervisorTests.setUp
+    tearDown = SupervisorTests.tearDown
+
+    def test_the_purpose_goes_with_each_announce(self):
+        said = []
+
+        class Site(FakeBackend):
+            def announce(self, *args, **more):
+                said.append(more.get("purpose"))
+                return super().announce(*args, **more)
+
+            def peers(self, world_id):
+                if len(said) == 1:
+                    raise BackendError("not_announced", 409)
+                return super().peers(world_id)
+
+        s = make(self.tmp, Site())
+        try:
+            s.start(WORLD, "guest", purpose="sync")
+            wait_for(lambda: len(said) >= 2, timeout=8)
+            count = len(said)
+            s.start(WORLD, "guest", purpose="play")
+            wait_for(lambda: said[count:].count("play") >= 1, timeout=8)
+        finally:
+            s.close()
+        assert set(said[:2]) == {"sync"}, said
+
+
 class AnnounceAnswers(FakeBackend):
     """A fake sharever.app whose announce answers come from a list (then ok)."""
 
@@ -557,7 +595,7 @@ class AnnounceAnswers(FakeBackend):
         super().__init__(**kw)
         self.answers = list(answers)
 
-    def announce(self, world_id, role, public_key, endpoints, ports):
+    def announce(self, world_id, role, public_key, endpoints, ports, purpose=None):
         self._log("announce", world_id, role, public_key, tuple(endpoints), tuple(ports))
         with self.lock:
             answer = self.answers.pop(0) if self.answers else None

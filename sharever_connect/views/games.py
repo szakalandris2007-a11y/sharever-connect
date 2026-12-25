@@ -6,50 +6,45 @@ No future game is named here."""
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QVBoxLayout, QWidget
 
-from ..components import Emblem, FoldCard, OneLine, Pill, SpillRow, button, label
+from ..components import Emblem, FoldCard, OneLine, Pill, SpillRow, button, hint, label
 from ..pages import header, page
 from .common import HOME, SETTINGS
 
 TITLE = "Games"
-SUBTITLE = "The games Sharever can host on your PCs."
 GAME = "ARK: Survival Evolved"
-GAME_LINE = "Survive, tame dinosaurs and build together in one world that lives on your PCs."
-DOES = ("Starts the world on whichever PC of your crew can host it best.",
-        "Saves often and keeps backups, so nobody loses progress.",
-        "Gets your friends in with one invite, no ports or IP addresses.")
-NEEDS = ("ARK: Survival Evolved on Steam, on every PC that plays.",
-         "About 36 GB free on the PC that hosts, for the server files.",
-         "8 GB of memory works on the hosting PC; with 16 GB or more the world starts much faster.")
+DOES = ("Runs the world on your PC or a crew member’s", "Saves often and keeps backups", "Lets friends in with one invite")
+NEEDS = ("ARK on Steam, on every PC that plays", "About 36 GB free on the PC that hosts",
+         "8 GB of memory there; 16 GB starts much faster")
 PICK = "Pick the next game."
 VOTE = "Vote for the next game"
 MORE = "Other ideas: uborka.a on Discord"   # small, after the vote, with a Copy (the name, never a link)
 # the owner (12-17): if it only works with Steam and that can't be fixed yet, say so big. The Epic Games Store
 # version can't be found, joined or listed by Connect today (build13 step 7).
-STEAM_ONLY = "Steam version only for now. The Epic Games Store version doesn't work with Sharever yet."
+STEAM_ONLY = "The Epic Games Store version doesn’t work yet."
 ONE_ROW = 860   # the card's two lists sit side by side from this width
 # More about ARK on Sharever, folded under the card (the owner, 20 Dec: "more informative, with things to open").
 # Each is (icon, title, summary, lines); every line says what Connect really does today.
 DETAILS = (
-    ("globe", "Maps", "Every official map, free and paid",
+    ("globe", "Maps", "",
      ("Free maps: The Island, The Center, Ragnarok, Valguero, Crystal Isles, Lost Island and Fjordur.",
       "Paid maps: Scorched Earth, Aberration, Extinction and Genesis Part 1 and 2.",
       "Hosting never needs a map's DLC. Each player needs the map in their own ARK to join.")),
-    ("puzzle", "Mods", "Steam Workshop mods, found by name",
+    ("puzzle", "Mods", "",
      ("Search the Workshop by name in New world, or paste a link or ID.",
       "The hosting PC downloads the mods before the world starts.",
       "Players get the same mods when they join from Connect.")),
-    ("save", "Saves and backups", "Saved often, with backups you can restore",
-     ("Connect saves the world on a timer and keeps verified backups.",
+    ("save", "Saves and backups", "",
+     ("Connect saves the world on a timer and keeps checked backups.",
       "Restore a backup from the world's page in Worlds.",
       "The newest save goes to your crew, so another PC can carry on the world.")),
-    ("pc", "Hosting on your PC", "What a running world uses",
+    ("pc", "Hosting on your PC", "",
      ("A running world uses memory and some upload while friends play.",
       "Connect can save and stop it when nobody has played for a while.",
       "Only one world runs on a PC at a time.")),
-    ("users", "Playing together", "No ports, no IP addresses",
+    ("users", "Playing together", "",
      ("Sharever Network connects your friends to your world from anywhere.",
       "Invite friends from Friends, or share the world with your crew.",
-      "Bans and in-game admins move with the world when another PC hosts it.")),
+      "Bans and admins in ARK move with the world when another PC hosts it.")),
 )
 
 
@@ -61,7 +56,7 @@ class GamesView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(widget)
-        self.heading, self.subtitle, _ = header(layout, TITLE, SUBTITLE)
+        self.heading, self.subtitle, _ = header(layout, TITLE)
 
         # The game's card folds like every other card (the owner, 21 Dec): a click anywhere on its header opens or
         # closes it, and what Sharever does and needs, Maps, Mods, saves, hosting and playing together live
@@ -84,16 +79,18 @@ class GamesView(QWidget):
         title_row.addWidget(self.status)
         self.steam_pill = Pill("Steam only", "warning")
         title_row.addWidget(self.steam_pill)
-        words.addLayout(title_row)
-        self.line = label(GAME_LINE, "muted", wrap=True)
-        words.addWidget(self.line)
-        self.steam_only = label(STEAM_ONLY, "row-title", wrap=True)
-        words.addWidget(self.steam_only)
+        self.steam_only = hint(STEAM_ONLY)
+        title_row.addWidget(self.steam_only)
+        # The button beside the name only: the lines under them have the whole width (a small window squeezed them)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(18)
+        name_row.addLayout(title_row, 1)
+        self.settings_button = button("Game settings", lambda: self.open_settings(), "secondary")
+        name_row.addWidget(self.settings_button, 0, Qt.AlignmentFlag.AlignTop)
+        words.addLayout(name_row)
         self.found = label("", "small", wrap=True)
         words.addWidget(self.found)
         top.addLayout(words, 1)
-        self.settings_button = button("Game settings", lambda: self.open_settings(), "secondary")
-        top.addWidget(self.settings_button, 0, Qt.AlignmentFlag.AlignTop)
 
         lists_box = QWidget()
         lists_box.setProperty("subrow", True)
@@ -117,6 +114,7 @@ class GamesView(QWidget):
             details.addWidget(fold)
         self.card = FoldCard("game", GAME, rows=(lists_box, details_box), expanded=self.game_open(),
                              head=head, head_margins=(28, 24, 28, 24), body_margins=(28, 0, 28, 24))
+        self.card.chevron.setFixedHeight(self.settings_button.sizeHint().height())   # in line with the button
         self.card.toggled.connect(self.remember_fold)
         layout.addWidget(self.card)
 
@@ -182,8 +180,8 @@ class GamesView(QWidget):
         elif found:
             ready = bool(getattr(prep, "ready", False))
             self.status.set("Ready", "success") if ready else self.status.set("Found in Steam", "success")
-            self.found.setText("Found in Steam. The server files are ready on this PC." if ready else
-                               "Found in Steam. Connect downloads the server files the first time you host.")
+            self.found.setText("" if ready else
+                               "The server files download the first time you host.")
         else:
             self.status.set("Not found", "warning")
             self.found.setText("Install it in Steam, or show Connect where it is in Settings.")

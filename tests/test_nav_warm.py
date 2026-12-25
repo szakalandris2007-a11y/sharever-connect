@@ -27,15 +27,15 @@ class NavWarmTests(test_shell_motion.ShellMotionTests):
             before = len(theme._filled)
             picture = real(name, tone, size, ratio)
             if len(theme._filled) != before:
-                drawn.append(name)
+                drawn.append((name, size))   # a page's own small icon may have the same name
             return picture
 
         with patch.object(theme, "filled_pixmap", spy):
             window.open_view(WORLDS)
             self.app.processEvents()
-        nav = {button.icon_name for button in window.findChildren(components.NavButton)}
+        nav = {(button.icon_name, button.ICON) for button in window.findChildren(components.NavButton)}
         self.assertTrue(nav)
-        self.assertEqual([name for name in drawn if name in nav], [])
+        self.assertEqual([each for each in drawn if each in nav], [])
 
     def test_a_hover_draws_at_most_nine_tones_of_an_icon(self):
         self.assertEqual(components.HOVER_STEPS, 8)

@@ -7,8 +7,9 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
 
-from sharever_connect.components import Hint, IconButton
+from sharever_connect.components import IconButton
 from sharever_connect.views.common import HOME, HOSTING, SETTINGS, SUPPORT, WORLDS
+from sharever_connect.views.setting_rows import Row
 from sharever_connect.views import worlds as worlds_module
 from tests import test_ui
 
@@ -118,40 +119,29 @@ class ReviewTests(test_ui.ScreenTests):
         self.settle()
         self.assertEqual(page.eyebrow.text(), "ARK: SURVIVAL EVOLVED")
         self.assertNotIn("Unknown", page.meta.text())
-        values = [w for w in page.overview.findChildren(QLabel) if w.property("role") == "fact-value"]
-        names = [w for w in page.overview.findChildren(QLabel) if w.property("role") == "fact-label"]
-        self.assertTrue(values)
+        values = [w for w in page.overview.findChildren(QLabel) if w.property("quickFact")]
+        self.assertEqual(len(values), 4)   # 0.5.6: four tiles, no folds
         self.assertFalse([w.text() for w in values if w.text() in ("Unknown", "—", "")])
-        self.assertEqual(len(names), len(values))   # round 2: About this world's grid, a label over each value
-        from sharever_connect.components import FoldCard
-        folds = page.overview.findChildren(FoldCard)
-        self.assertEqual([f.title.text() for f in folds], ["About this world", "This world on this PC"])   # mods: the Mods tab (build13)
-        self.assertEqual([f.expanded for f in folds], [True, False])
-        # "Right now" is the first quick-fact tile since Worlds step 1 (plan rev35), never a card of its own.
-        self.assertFalse([w for f in folds for w in f.findChildren(QLabel) if w.text() == "Right now"])
         # Another world runs: Start can't, and one muted line says why.
         self.assertFalse(page.main.isEnabled())
         self.assertEqual(page.main.property("scale"), "large")
         self.assertFalse(page.why.isHidden())
         self.assertTrue(page.why.text())
 
-    def test_known_drops_every_fact_connect_does_not_have(self):
-        self.assertEqual(worlds_module.known([("Map", "The Island"), ("Created", "Unknown"), ("Size", "—"),
-                                              ("Password", "")]), [("Map", "The Island")])
-
     # Settings ---------------------------------------------------------------------------------
-    def test_settings_rows_with_a_help_line_have_no_question_mark(self):
+    def test_settings_rows_have_a_question_mark_or_a_line_never_both(self):
+        """0.5.6: a "?" stands beside a name that doesn't say it all; what it says isn't on the page as well."""
         window = self.window()
         settings = window.views[SETTINGS]
-        hints = settings.findChildren(Hint)
-        # 21 Dec design: a row's line says what On does and the default; its why may sit behind an (i).
-        # Still never a "?" next to a help line: only Server storage's, whose row has no help line.
-        self.assertLessEqual(len([h for h in hints if h.text() == "?"]), 1)
-        whys = [h for h in hints if h.text() == "i"]
-        self.assertGreaterEqual(len(whys), 5)
-        for why in whys:
-            self.assertTrue(why.tip_text and why.tip_text != "?")
-        self.assertIn("Off by default", settings.auto_stop.toolTip())
+        rows = [row for row in settings.findChildren(Row) if row.why_text]
+        self.assertGreaterEqual(len(rows), 5)
+        for row in rows:
+            self.assertEqual(row.mark.text(), "?")
+            self.assertTrue(row.mark.tip_text)
+            shown = row.detail.text() if row.detail.isVisibleTo(row) else ""
+            self.assertNotEqual(shown, row.why_text, row.title.text())
+        auto_stop = next(row for row in rows if row.title.text().startswith("Stop when nobody"))
+        self.assertIn("Off by default", auto_stop.mark.tip_text)
 
     # Support Sharever ---------------------------------------------------------------------------
     def test_support_shows_its_promise_and_the_ways_to_help_in_a_normal_window(self):
@@ -174,10 +164,9 @@ class ReviewTests(test_ui.ScreenTests):
         for part in (page.hero, page.report_card, page.help_card):
             bottom = part.mapTo(scroll.viewport(), part.rect().bottomLeft()).y()
             self.assertLessEqual(bottom, visible, f"{part.objectName() or type(part).__name__} shows whole")
-        # One crimson button (the first way to chip in), the other quiet; both on one line.
-        buttons = [page.options[key].button for key in ("patreon", "coffee")]
-        self.assertEqual([b.property("kind") for b in buttons], ["primary", "secondary"])
-        self.assertEqual(len({b.y() for b in buttons}), 1, "the two ways to chip in on one line")
+        ways = [page.options[key] for key in ("patreon", "coffee")]
+        self.assertEqual([way.first for way in ways], [True, False], "one crimson way, the other quiet")
+        self.assertEqual(len({way.y() for way in ways}), 1, "the two ways to chip in on one line")
 
 for _name in dir(test_ui.ScreenTests):
     if _name.startswith("test_") and _name not in ReviewTests.__dict__:

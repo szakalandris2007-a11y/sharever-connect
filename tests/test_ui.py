@@ -25,6 +25,7 @@ from sharever_connect.server_preparation import RECEIPT, Progress
 from sharever_connect.views import diagnostics as diagnostics_view
 from sharever_connect.views.common import HOME, HOSTING, WORLDS
 from sharever_connect.window import MainWindow
+from tests import isolation
 
 
 def NAVIGATION_PAGES(window):
@@ -46,6 +47,7 @@ class Preparation(QObject):
     discovered = Signal(int, object)
     updated = Signal(object)
     finished = Signal(object, str)
+    stored = Signal(bool, str)
     availability_changed = Signal()
 
     def __init__(self, root, ready):
@@ -78,6 +80,7 @@ class Hosting(QObject):
         self.evidence = evidence
         self.worlds = worlds
         self.busy = False
+        self.ended_start = False
         self.joining = False
         self.join_stage = None
         self.join_target = None
@@ -168,11 +171,10 @@ class ScreenTests(unittest.TestCase):
         apply_theme(cls.app)
 
     def tearDown(self):
-        # Widgets a test dropped are collected here, between tests, not by a garbage collection that
-        # happens to run inside Qt's event loop while one of them is getting an event: about one full run
-        # in four ended in an access violation that way (0.4.9).
-        import gc
-        gc.collect()
+        # Widgets a test dropped are collected between tests (once its windows are closed: isolation.collect_after),
+        # not by a garbage collection that happens to run inside Qt's event loop while one of them is getting an
+        # event: about one full run in four ended in an access violation that way (0.4.9).
+        isolation.collect_after()
         super().tearDown()
 
     def make(self, evidence, ready=True, state=ConnectionState.CONNECTED, account=None, folder=None, worlds=WORLD_LIST,
@@ -195,17 +197,18 @@ class ScreenTests(unittest.TestCase):
         window = MainWindow(PreferencesStore(paths.state / "p.json"), self.log, device_session=Session(state, account),
                             preparation=self.prep, hosting=self.hosting, social=social)
         window._tops_before = tops_before
-        self.addCleanup(self.retire, window)
+        self.addCleanup(self.retire, window, last=True)
         window.show()
         self.app.processEvents()
         self.notes = []
         window.ctx.notifier.noted.connect(self.notes.append)
         return window
 
-    def retire(self, window):
+    def retire(self, window, last=False):
         """Hide the window and its tray icon, then delete it (dispose). Runs once per window, at the test's end,
         or earlier when a test that makes many windows is done with one: a window kept until the end kept
-        its timers, pages and models alive for nothing while the next ones were made and measured."""
+        its timers, pages and models alive for nothing while the next ones were made and measured. ``last``: at
+        the test's end, where one collection after all its clean-up frees everything (isolation.collect_after)."""
         import shiboken6
         if getattr(window, "_retired", False) or not shiboken6.isValid(window):
             return
@@ -213,6 +216,10 @@ class ScreenTests(unittest.TestCase):
         window.hide()
         window.tray.hide()
         self.dispose(window)
+        if last:
+            isolation.collect_after()
+        else:
+            isolation.give_back_heap()
 
     def dispose(self, window):
         """Delete the window, not only hide it: a full run made hundreds of windows whose timers kept firing
@@ -238,16 +245,6 @@ class ScreenTests(unittest.TestCase):
         window.deleteLater()
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         self.app.processEvents()
-        # Connect moves its heap into the permanent generation once, after its first window is built
-        # (frame_clock.settle_heap). The collector never looks there again, so in a run that makes thousands of
-        # windows, the first one and every closed window tied to it stayed for good, and every later test's
-        # collection walked them. A closed window gives its heap back: the frozen part is collected with it,
-        # and what still lives is frozen again, as the app keeps it (no full pass over it inside a motion).
-        import gc
-        if gc.get_freeze_count():
-            gc.unfreeze()
-            gc.collect()
-            gc.freeze()
 
     def kinds(self):
         return [note.kind for note in self.notes]
@@ -289,13 +286,13 @@ class ScreenTests(unittest.TestCase):
             return True
 
         self.hosting.admin = admin
+        self.hosting.engine.worlds = {world.key: world for world in WORLD_LIST}   # a world of this PC's own
         self.observe(LIVE)
         card = window.views[HOSTING].roster
         window.open_view(HOSTING)
         self.app.processEvents()
         self.assertTrue(card.isVisibleTo(window.views[HOSTING]))
-        card.show_button.click()
-        self.assertEqual(card.note.text(), "1 playing now.")
+        self.assertEqual([player["name"] for player in card.players], ["Anna"], "who plays comes by itself")
         kick, = self.buttons(card, "Kick")
         with patch.object(Dialog, "exec", return_value=Dialog.DialogCode.Accepted):
             kick.click()
@@ -304,7 +301,11 @@ class ScreenTests(unittest.TestCase):
         card.send.click()
         self.assertEqual(sent[-1], (AdminAction.BROADCAST, "Server restarts in 5 minutes"))
         self.observe(IDLE)
-        self.assertFalse(card.isVisibleTo(window.views[HOSTING]))
+        self.assertEqual(card.players, [])
+        until = time.monotonic() + 3
+        while card.isVisibleTo(window.views[HOSTING]) and time.monotonic() < until:
+            self.app.processEvents()
+        self.assertFalse(card.isVisibleTo(window.views[HOSTING]), "it folds away")
 
     def test_an_update_waits_until_the_world_is_stopped(self):
         from sharever_connect.components import Dialog
@@ -312,7 +313,7 @@ class ScreenTests(unittest.TestCase):
         window = self.make(LIVE)
         updates = self.offer_update(window)
         settings = window.views[3]
-        self.assertIn("Update available (9.0.0)", settings.groups["App and updates"].summary.text())
+        self.assertIn("Update available (9.0.0)", settings.version.detail.text())
         update = self.buttons(settings, "Update now")
         self.assertEqual(len(update), 1)
         with patch.object(Dialog, "exec") as shown, patch.object(updates, "start_download") as download:
@@ -321,25 +322,41 @@ class ScreenTests(unittest.TestCase):
         shown.assert_called_once()
         self.assertIn("Save and stop your world first", window.update_blocked())
 
+    def test_an_updates_news_are_never_cut_in_a_small_window(self):
+        """24 Dec walk: "Sharever Connect 0.5.3 · Update avail…" beside Update now and Check for updates."""
+        window = self.make(IDLE)
+        window.setMinimumSize(700, 350)
+        window.resize(966, 527)
+        window.open_view(3)
+        settings = window.views[3]
+        line = settings.version.detail
+        for state in ("available", "downloading", "failed", "ready"):
+            with self.subTest(state):
+                self.offer_update(window, state)
+                self.app.processEvents()
+                self.app.processEvents()
+                self.assertTrue(line.isVisible())
+                self.assertIn("9.0.0", line.text())
+                self.assertGreaterEqual(line.width(), line.fontMetrics().horizontalAdvance(line.text()))
+
     def test_settings_always_offer_check_for_updates(self):
         window = self.make(IDLE)
         settings = window.views[3]
         updates = window.ctx.updates
         check = self.buttons(settings, "Check for updates")
         self.assertEqual(len(check), 1)
-        settings.open_section("general")   # build13 plan: on the General page, on its group's header
         self.assertTrue(check[0].isVisibleTo(settings))
         with patch.object(updates, "check", return_value=True) as asked:
             check[0].click()
         asked.assert_called_once()
         updates._checked_as("current")
-        self.assertTrue(settings.groups["App and updates"].summary.text().endswith(" · Up to date"))
+        self.assertEqual(settings.version.detail.text(), "Up to date")
         updates._checked_as("checking")
         self.assertFalse(check[0].isEnabled())
         updates._checked_as("unpublished")
         self.assertTrue(check[0].isEnabled())
         self.offer_update(window)
-        self.assertTrue(check[0].isVisibleTo(settings))   # round 2: it stays on the group's header row
+        self.assertTrue(check[0].isVisibleTo(settings))   # round 2: it stays
 
     def test_an_update_closes_connect_and_installs(self):
         window = self.make(IDLE)
@@ -374,7 +391,7 @@ class ScreenTests(unittest.TestCase):
             QApplication.processEvents()
         self.assertEqual(len(shown), 1)
         self.assertEqual(shown[0][0], "Sharever Connect 9.0.0 is ready")
-        self.assertIn("Nothing will be lost", shown[0][1])
+        self.assertIn("settings stay", shown[0][1])
         self.assertEqual(window.preferences.update_later, "9.0.0")     # "Later": not asked again
         window.update_told = None
         with patch.object(Dialog, "exec", answer(None, Dialog.DialogCode.Accepted)):
@@ -399,11 +416,11 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(window.nav[WORLDS].tag_text(), "Live")   # Worlds wears "Live" (no Hosting item: Mossort plan)
         self.assertNotIn(HOSTING, window.nav)
         hosting = window.views[HOSTING]
-        self.assertEqual(hosting.players.text(), "3")
+        self.assertRegex(hosting.glance.players.value.text(), r"^3( of \d+)? playing$")
         self.assertEqual(hosting.detail_values["Game port"].text(), "7777 UDP")
         self.assertEqual(hosting.detail_values["Listening on"].text().replace("\u00a0", " "),
                          "This PC ✓ · Home network ✓")   # no third-party network names
-        self.assertIn("may still not reach it", hosting.detail_values["Listening on"].toolTip())
+        self.assertIn("may still block them", hosting.detail_values["Listening on"].toolTip())
         host = self.buttons(window.views[WORLDS], "Start")
         self.assertEqual(len(host), 1)
         self.assertFalse(host[0].isEnabled())
@@ -517,7 +534,7 @@ class ScreenTests(unittest.TestCase):
         shown = sorted((control.mapTo(window, QPoint(0, 0)).y(), NAV_NAMES[page])
                        for page, control in window.nav.items() if control.isVisible() and page in NAV_NAMES)
         # where you play first (the 0.5.0 design note), then Settings in the lower group
-        self.assertEqual([name for _y, name in shown], ["Home", "Worlds", "Mods", "Friends", "Games", "Settings"])
+        self.assertEqual([name for _y, name in shown], ["Home", "Worlds", "Mods", "Friends", "Settings"])
 
     def test_a_clicked_button_never_keeps_focus(self):
         from PySide6.QtTest import QTest
@@ -548,8 +565,11 @@ class ScreenTests(unittest.TestCase):
         QApplication.processEvents()
         marks = [mark for view in window.views for mark in view.findChildren(Hint)]
         self.assertTrue(marks)
+        waiting = [mark for mark in marks if not mark.tip_text.strip()]      # filled when their part has something to say
+        shown = [(mark.parentWidget().objectName(), type(mark.parentWidget()).__name__, getattr(mark.parentWidget(), "words", "")) for mark in waiting if not mark.isHidden()]
+        self.assertEqual(shown, [], "a ? without words is never shown")
+        marks = [mark for mark in marks if mark not in waiting]
         for mark in marks:
-            self.assertTrue(mark.tip_text.strip(), mark.accessibleDescription())
             tip = mark.open_tip(popup=True)
             self.assertEqual(tip.words.text(), mark.tip_text)
             self.assertLessEqual(tip.words.maximumWidth(), 280)
@@ -571,7 +591,7 @@ class ScreenTests(unittest.TestCase):
         self.assertTrue(events[0][1].startswith("This PC connected to Sharever"))   # repeats collapse to ×N
         view = window.views[4]
         view.refresh()
-        self.assertIn("This PC connected to Sharever", view.events.text())
+        self.assertIn("This PC connected to Sharever", " ".join(row.words.text() for row in view.event_rows))
         view.copy_report()
         report = QApplication.clipboard().text()
         self.assertIn("Sharever Connect", report)
@@ -585,8 +605,16 @@ class ScreenTests(unittest.TestCase):
         self.app.processEvents()
         hosting = window.views[HOSTING]
         hosting.refresh()
+        self.assertEqual(hosting.message.text(), "", "the steps above say it")
+        self.no_steps_above(hosting)
         self.assertNotIn("couldn’t confirm", hosting.message.text())
         self.assertIn("Loading", hosting.message.text())
+
+    def no_steps_above(self, hosting):
+        """Live on its own: while a start's steps stand above it, they say how it goes."""
+        self.assertTrue(hosting.bar_above)
+        self.assertFalse(hosting.activity.isVisible() or hosting.eta.text())
+        hosting.set_bar_above(False)
 
     def test_with_windows_animations_off_the_bar_stands_still(self):
         from unittest.mock import patch
@@ -594,7 +622,9 @@ class ScreenTests(unittest.TestCase):
         with patch("sharever_connect.platform.system_reduces_motion", return_value=True):
             window.open_view(HOSTING)
             self.app.processEvents()
-        hosting = window.views[HOSTING]
+            hosting = window.views[HOSTING]
+            self.no_steps_above(hosting)
+            self.app.processEvents()
         self.assertTrue(hosting.activity.isVisible())
         self.assertFalse(hosting.activity.timer.isActive())   # reduced motion: no animation timer
         self.assertIn("Usually ready in 1–2 min", hosting.eta.text())
@@ -604,6 +634,7 @@ class ScreenTests(unittest.TestCase):
         window.open_view(HOSTING)
         self.app.processEvents()
         hosting = window.views[HOSTING]
+        self.no_steps_above(hosting)
         text = hosting.eta.text()
         self.assertIn("Usually ready in 1–2 min", text)
         self.assertRegex(text, r"0:4[456] elapsed")
@@ -632,14 +663,14 @@ class ScreenTests(unittest.TestCase):
         self.hosting.changed.emit()
         self.app.processEvents()
         hosting = window.views[HOSTING]
-        self.assertIn("Island Crew", hosting.join_text.text())
+        self.assertTrue(hosting.way.isVisible(), "what to press in ARK, on pictures")
         self.assertRegex(hosting.join_elapsed.text(), r"0:(29|30|31) since you pressed Join world")
-        self.assertTrue(hosting.activity.isVisible())
+        self.assertFalse(hosting.activity.isVisible(), "the step under way moves by itself")
 
     def test_open_ark_is_now_join_world(self):
         window = self.make(LIVE)
         self.assertEqual(window.views[HOME].primary.text(), "Join world")
-        self.assertIn("server list already filtered", window.views[HOME].primary.toolTip())
+        self.assertIn("Opens ARK", window.views[HOME].primary.toolTip())
         self.assertEqual(len(self.buttons(window.views[HOSTING], "Join world")), 1)
         self.assertFalse(self.buttons(window, "Open ARK"))
 
@@ -650,8 +681,8 @@ class ScreenTests(unittest.TestCase):
         with patch("sharever_connect.views.state._hardware", (16 * 2**30, 8)):
             home.first_start = None
             home.refresh()
-        self.assertEqual(home.hint.text(), "A world usually starts in 1–3 min on this PC. The first start of a "
-                                           "world takes longer while its mods download.")
+        self.assertEqual(home.hint.text(), "Usually 1–3 min on this PC. The first start takes longer while its mods "
+                                           "download.")
 
     def test_download_shows_speed_or_a_moving_bar(self):
         window = self.make(IDLE, ready=False)
@@ -663,27 +694,25 @@ class ScreenTests(unittest.TestCase):
         model.changed.emit()
         self.app.processEvents()
         card = window.views[HOSTING].prepare
-        self.assertEqual(card.amount.text(), "2.0 of 8.0 GB · 25% · 12.4 MB/s · about 8–10 min left")
-        self.assertEqual(card.bar.toolTip(), card.amount.text(), "the amount sits on the bar")
-        self.assertFalse(card.amount.isVisible())
-        # 21 Dec: the step's name as the title, "Step N of 5 · % · time", the why behind an (i).
+        # The ring says the part, the track the step, the line the rest; the why is behind an (i).
         self.assertEqual(card.title.text(), "Downloading server files")
-        self.assertEqual(card.text.text(), "25% · about 8–10 min")
+        self.assertEqual(card.text.text(), "2.0 of 8.0 GB · 12.4 MB/s · about 8–10 min left")
+        self.assertAlmostEqual(card.ring.share, 0.25)
         self.assertTrue(card.why.isVisible())
         model.progress = Progress("Downloading the ARK server", 5 * 2**30, 8 * 2**30)
         model.changed.emit()
         self.app.processEvents()
         self.assertEqual(card.title.text(), "Downloading the ARK server")
-        self.assertEqual(card.text.text(), "Step 2 of 5 · 62% · about 8–10 min")
-        self.assertTrue(card.bar.isVisible())
-        self.assertFalse(card.activity.isVisible())
+        self.assertEqual(card.text.text(), "5.0 of 8.0 GB · 12.4 MB/s · about 8–10 min left")
+        self.assertEqual(card.track.at(), 1)
+        self.assertFalse(card.bar.isHidden())
         self.assertIn("12.4 MB/s", window.views[HOME].files.detail.text())
         model.progress = Progress("Checking storage")
         model.transfer = None
         model.changed.emit()
         self.app.processEvents()
-        self.assertFalse(card.bar.isVisible())
-        self.assertTrue(card.activity.isVisible())
+        self.assertTrue(card.bar.isHidden())
+        self.assertIsNone(card.ring.share, "no part is drawn while it isn't known")
         self.assertEqual(card.text.text(), "Step 1 of 5", "no time shown that isn't measured")
         self.prep.busy = False
 
@@ -939,8 +968,8 @@ class ScreenTests(unittest.TestCase):
         window = self.make(IDLE)
         page = window.views[5]
         with patch("sharever_connect.views.support.QDesktopServices.openUrl", return_value=True) as opened:
-            page.options["patreon"].button.click()
-            page.options["coffee"].button.click()
+            page.options["patreon"].click()
+            page.options["coffee"].click()
         self.assertEqual([call.args[0].toString() for call in opened.call_args_list],
                          ["https://www.patreon.com/cw/sharever", "https://buymeacoffee.com/sharever"])
         self.assertFalse(hasattr(page, "source_button"))   # the open-source line is in ☰ → About now
@@ -1007,6 +1036,48 @@ class ScreenTests(unittest.TestCase):
         self.observe(replace(LIVE, players=0))
         self.assertEqual(again.idle_seconds(), 900)
 
+    def test_an_older_runs_wait_never_counts(self):
+        began = 1_700_000_000.0
+        window, tracker, clock = self.tracker(replace(LIVE, players=0, started_at=began - 60))
+        self.assertIsNotNone(window.ui.idle_since)
+        clock["mono"] += 800
+        clock["wall"] += 800
+        self.observe(replace(LIVE, players=0, started_at=clock["wall"]))   # started again, the stop wasn't seen
+        self.assertEqual(tracker.idle_seconds(), 0)
+
+    def test_nothing_counts_while_ark_is_open_here_or_a_friend_is_joining(self):
+        for name in ("ark_may_be_open", "friend_here"):
+            with self.subTest(name):
+                window, tracker, clock = self.tracker(replace(LIVE, players=0))
+                window.ui.set(auto_stop=True, auto_stop_minutes=15, auto_shutdown_pc=True)
+                clock["mono"] += 10 * 60
+                setattr(self.hosting, name, True)
+                window.auto_stop.tick()
+                self.assertIsNone(tracker.idle_seconds())
+                self.assertIsNone(window.ui.idle_since)
+                clock["mono"] += 3600
+                window.auto_stop.tick()
+                self.hosting.save.assert_not_called()
+                setattr(self.hosting, name, False)
+                window.auto_stop.tick()                  # the full time again
+                clock["mono"] += 14 * 60
+                window.auto_stop.tick()
+                self.hosting.save.assert_not_called()
+                clock["mono"] += 60
+                window.auto_stop.tick()
+                self.hosting.save.assert_called_once_with(stop=True)
+
+    def test_a_game_that_loads_longer_than_the_wait_keeps_its_world(self):
+        """24 Dec: ready, ARK opened 3.5 minutes later and still loading 21 mods when the 15 minutes were over."""
+        window, tracker, clock = self.tracker(replace(LIVE, players=0))
+        window.ui.set(auto_stop=True, auto_stop_minutes=15, auto_shutdown_pc=True)
+        for second in range(0, 30 * 60, 15):
+            self.hosting.ark_may_be_open = second >= 210
+            clock["mono"] += 15
+            window.auto_stop.tick()
+        self.hosting.save.assert_not_called()
+        self.assertNotIn("idle_warning", self.kinds())
+
     # Auto-stop -------------------------------------------------------------------------------
     def test_auto_stop_is_off_by_default(self):
         window, tracker, clock = self.tracker(replace(LIVE, players=0))
@@ -1048,7 +1119,7 @@ class ScreenTests(unittest.TestCase):
         clock["mono"] += 16 * 60
         window.auto_stop.check()
         self.hosting.save.assert_called_once_with(stop=True)
-        self.hosting.completed.emit(WORLD_LIST, "ARK didn’t confirm a full save.", True)
+        self.hosting.completed.emit(WORLD_LIST, "ARK didn’t confirm the save.", True)
         self.assertEqual(self.notes[-1].kind, "stop_failed")
         self.assertIn("keeps running", self.notes[-1].body)
         self.assertEqual(tracker.idle_seconds(), 0)  # waits a full period before trying again
@@ -1107,7 +1178,7 @@ class ScreenTests(unittest.TestCase):
                     effects = [w for w in section.findChildren(QGraphicsOpacityEffect)]
                     self.assertEqual(effects, [], section.header.text())
                 checked += 1
-        self.assertGreaterEqual(checked, 4)
+        self.assertGreaterEqual(checked, 2)   # Diagnostics' two are cards that fold now (test_fold_close)
 
     # Shut down after auto-stop ---------------------------------------------------------------
     def test_shutdown_switch_waits_for_the_auto_stop(self):
@@ -1118,7 +1189,7 @@ class ScreenTests(unittest.TestCase):
         self.assertTrue(settings.shutdown_row.property("dimmed"))
         self.assertIsNone(settings.shutdown_row.graphicsEffect())    # no opacity effect inside a section
         self.assertEqual(settings.shutdown_row.toolTip(), "Turn on “Stop when nobody’s playing” first.")
-        self.assertIn("60-second warning and can cancel it", settings.shutdown_row.why_hint.tip_text)   # behind (i)
+        self.assertIn("60-second warning you can cancel", settings.shutdown_row.mark.tip_text)   # behind "?"
         settings.auto_stop.click()
         self.assertTrue(settings.shutdown_row.isEnabled())
         self.assertFalse(settings.shutdown_row.property("dimmed"))
@@ -1139,6 +1210,20 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(f"{note.title}. {note.body}",
                          "Stopping in 2 minutes, then this PC shuts down. Nobody is playing.")
         self.assertEqual(note.action, "Keep running")
+
+    def test_why_the_pc_stayed_on_is_in_the_bell_and_said_again_in_the_window(self):
+        from PySide6.QtCore import QEvent
+        window = self.make(IDLE)
+        why = "This PC stays on because something was running full screen."
+        with patch.object(window, "in_front", return_value=False), \
+                patch.object(window, "tray_available", return_value=False):
+            window.shutdown_ui.adapter.shutdown_skipped.emit(why)
+        note, saved = self.notes[-1], "Your world is saved and stopped"
+        self.assertEqual((note.kind, note.title, note.body), ("shutdown_skipped", saved, why))
+        self.assertEqual(len(window.toasts.toasts), 0)
+        for _ in range(2):                                       # back at Connect: said once
+            self.app.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
+            self.assertEqual([toast.title.text() for toast in window.toasts.toasts], [saved])
 
     def test_auto_stop_leaves_the_shutdown_to_the_engine(self):
         window, tracker, clock = self.tracker(replace(LIVE, players=0))
@@ -1266,21 +1351,26 @@ class ScreenTests(unittest.TestCase):
         settle_reads(self.app)   # Recently deleted is read on a thread
         return view
 
-    def test_a_stopped_world_is_deleted_from_its_menu_after_confirming(self):
-        from sharever_connect.components import Dialog
+    def test_a_stopped_world_is_deleted_from_its_menu_with_undo(self):
+        from sharever_connect.views.undo import later
         from sharever_connect.views.worlds import DeleteWorldDialog
 
         window = self.make(IDLE)
         view = self.worlds_with(window, delete_world=MagicMock(return_value=True),
                                 deleted_worlds=MagicMock(return_value=[]), restore_deleted=MagicMock())
         menu = self.buttons(view, "More")[1].popup_menu
-        delete = next(action for action in menu.actions() if action.text() == "Remove from this PC…")
+        delete = next(action for action in menu.actions() if action.text() == "Delete world")
         self.assertTrue(delete.isEnabled())
-        with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Rejected):
+        waiting = later(window.ctx)
+        name, names = WORLD_LIST[1].title, lambda: [w.text() for w in view.findChildren(QLabel) if w.isVisibleTo(view)]
+        with patch.object(DeleteWorldDialog, "exec", side_effect=AssertionError("asked")):
             delete.trigger()
-        self.hosting.delete_world.assert_not_called()
-        with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Accepted):
-            delete.trigger()
+            self.assertNotIn(name, names(), "off the page at once")
+            waiting.undo(waiting.entries[0])
+            self.assertIn(name, names())
+            self.hosting.delete_world.assert_not_called()
+            view.delete_world(WORLD_LIST[1])
+        waiting.go(waiting.entries[0])
         self.hosting.delete_world.assert_called_once_with("duo")
         dialog = DeleteWorldDialog(window, WORLD_LIST[1])
         self.addCleanup(dialog.deleteLater)
@@ -1291,9 +1381,9 @@ class ScreenTests(unittest.TestCase):
         window = self.make(LIVE)
         view = self.worlds_with(window, delete_world=MagicMock(), deleted_worlds=MagicMock(return_value=[]))
         menu = self.buttons(view, "More")[0].popup_menu
-        delete = next(action for action in menu.actions() if action.text() == "Remove from this PC…")
+        delete = next(action for action in menu.actions() if action.text() == "Delete world")
         self.assertFalse(delete.isEnabled())
-        self.assertIn("Stop this world first", delete.toolTip())
+        self.assertIn("Stop this world first", delete.property("why"))   # on the line under its words (0.5.3)
 
     def test_deleting_a_web_world_explains_what_happens_on_sharever(self):
         from sharever_connect.views.worlds import DeleteWorldDialog
@@ -1302,15 +1392,16 @@ class ScreenTests(unittest.TestCase):
         web = World("d" * 32, "Ragnarok", "Crew Ragnarok", "x", studio=True, managed_epoch=2)
         dialog = DeleteWorldDialog(window, web)
         self.addCleanup(dialog.deleteLater)
-        self.assertIn("stays on sharever.app", dialog.web.text())
+        self.assertIn("stays on Sharever", dialog.web.text())
         # 21 Dec: one line and two rows; "the world in your account", never "Website world".
         self.assertEqual(dialog.heading.text(), "Delete Crew Ragnarok from this PC?")
         self.assertEqual((dialog.here.words.text(), dialog.here.pill.text.text()), ("This PC’s copy", "Deleted"))
         self.assertEqual((dialog.web.words.text(), dialog.web.pill.text.text()), ("The world in your account", "Stays"))
         self.assertEqual(dialog.confirm_button.text(), "Delete")
 
-    def test_the_only_newest_save_is_never_deleted(self):
-        # One PC must never lose a world's only newest save: Delete isn't offered, Send the save first is.
+    def test_the_only_newest_save_gets_a_safe_way_and_delete_is_never_blocked(self):
+        # build27 (the owner): deleting is never refused over the newest save. The dialog says this PC has it and
+        # offers the safe way first (Send the save first, or Keep a copy on this PC) beside Delete anyway.
         from types import SimpleNamespace
         from sharever_connect.components import Dialog
         from sharever_connect.views import save_menu
@@ -1318,14 +1409,17 @@ class ScreenTests(unittest.TestCase):
 
         window = self.make(IDLE)
         web = World("d" * 32, "Ragnarok", "Crew Ragnarok", "x", studio=True, managed_epoch=2)
-        dialog = DeleteWorldDialog(window, web, only_here=True)
+        dialog = DeleteWorldDialog(window, web, only_here=True, ctx=SimpleNamespace(crew=None))
         self.addCleanup(dialog.deleteLater)
-        self.assertEqual(dialog.heading.text(), "The newest save is only on this PC")
-        self.assertEqual(dialog.confirm_button.text(), "Send the save first")
-        self.assertEqual(dialog.here.pill.text.text(), "Newest save")
-        self.assertEqual(dialog.others.pill.text.text(), "Older or none")
+        self.assertEqual(dialog.heading.text(), "Delete Crew Ragnarok from this PC?")
+        self.assertEqual(dialog.confirm_button.text(), "Delete anyway")
+        self.assertEqual(dialog.guard.warning.text(), "This PC has the newest save of Crew Ragnarok.")
+        self.assertEqual(dialog.here.pill.text.text(), "Deleted")
+        self.assertIn("Recently deleted", dialog.detail.text())
+        self.app.processEvents()   # nobody is online (no crew here): Keep a copy on this PC
         texts = [b.text() for b in dialog.findChildren(QPushButton)]
-        self.assertNotIn("Delete", texts)
+        self.assertIn("Keep a copy on this PC", texts)
+        self.assertIn("Delete anyway", texts)
 
         world_id = "dddddddd-dddd-dddd-dddd-dddddddddddd"
         sha = "a" * 64
@@ -1346,13 +1440,12 @@ class ScreenTests(unittest.TestCase):
         view = self.worlds_with(window, web_worlds=(web,), delete_world=MagicMock(return_value=True),
                                 world_mods=MagicMock(return_value=[]), deleted_worlds=MagicMock(return_value=[]))
         window.ctx.crew = SimpleNamespace(sender=sender, log=Log(False))
-        sent = []
-        with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Accepted), \
-                patch("sharever_connect.views.send_save.SendSaveDialog") as send:
-            send.return_value.exec.side_effect = lambda: sent.append(True)
+        with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Rejected):
             view.delete_world(web)
         self.hosting.delete_world.assert_not_called()
-        self.assertEqual(sent, [True], "Send the save first opened the send dialog")
+        with patch.object(DeleteWorldDialog, "exec", return_value=Dialog.DialogCode.Accepted):
+            view.delete_world(web)   # Delete anyway: a backup is still kept under Recently deleted
+        self.hosting.delete_world.assert_called_once_with(web.key)
         del window.ctx.crew
 
     def test_web_worlds_show_before_their_first_start_with_their_mods(self):
@@ -1363,12 +1456,11 @@ class ScreenTests(unittest.TestCase):
                                 deleted_worlds=MagicMock(return_value=[]))
         texts = [item.text() for item in view.findChildren(QLabel)]
         self.assertIn("Crew Ragnarok", texts)
-        line = next(text for text in texts if "Not started yet" in text)
-        self.assertNotIn("From sharever.app", line)   # two short lines (0.4.8 feedback): that is in Details
-        self.assertIn("2 mods", line)
-        info = next(item for item in view.findChildren(QLabel) if item.text() == line)
-        self.assertIn("Structures Plus (731604991)", info.toolTip())
-        self.assertIn("Workshop item 123456", info.toolTip())
+        from sharever_connect.views.card_facts import INFO, CardLine
+        row = view.rows_by_key()[("local", fresh.key)]
+        said = row.line.findChild(CardLine)
+        self.assertEqual(said.said[INFO][0][0], "Ragnarok")
+        self.assertEqual(row.line.facts.said(), ("No save yet", "2 mods"))   # said once, on the picture (0.5.6)
         self.assertEqual(self.buttons(view, "Start on website"), [])
         starts = self.buttons(view, "Start")
         self.assertEqual(len(starts), 3)
@@ -1382,8 +1474,8 @@ class ScreenTests(unittest.TestCase):
         view = self.worlds_with(window, web_worlds=(gone,), world_mods=MagicMock(return_value=[]),
                                 deleted_worlds=MagicMock(return_value=[]),
                                 web_deleted=lambda world: world.key == gone.key)
-        line = next(item.text() for item in view.findChildren(QLabel) if "Deleted on sharever.app" in item.text())
-        self.assertNotIn("From sharever.app", line)
+        line = next(item.text() for item in view.findChildren(QLabel) if "deleted on Sharever" in item.text())
+        self.assertNotIn("From Sharever", line)
         self.assertEqual(self.buttons(view, "Start on website"), [])
         self.assertEqual(len(self.buttons(view, "Backups")), 1)
         menu = self.buttons(view, "More")[-1].popup_menu
@@ -1413,19 +1505,37 @@ class ScreenTests(unittest.TestCase):
         with patch("sharever_connect.views.worlds.confirm", return_value=False) as asked:
             forever.click()
         self.hosting.purge_deleted.assert_not_called()
-        self.assertIn("can’t bring it back", asked.call_args.args[2])
+        self.assertIn("You can’t bring Old Island back", asked.call_args.args[2])
         self.assertTrue(asked.call_args.kwargs["destructive"])
         with patch("sharever_connect.views.worlds.confirm", return_value=True):
             forever.click()
         self.hosting.purge_deleted.assert_called_once_with(gone)
+
+    def test_delete_forever_says_when_it_is_the_last_copy(self):
+        """25 Dec review: "Copies on other PCs stay as they are" was said without looking."""
+        window = self.make(IDLE)
+        gone = World("e" * 32, "TheIsland", "Old Island", "x", studio=True)
+        view = self.worlds_with(window, deleted_worlds=MagicMock(return_value=[(gone, "2026-12-07T10:00:00Z", 4)]),
+                                restore_deleted=MagicMock(), purge_deleted=MagicMock(return_value=True))
+        with patch("sharever_connect.views.save_menu.only_newest_here", return_value=True) as looked:
+            words = view.forever_words(gone)
+        self.assertEqual(looked.call_args.args[1], "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee")
+        self.assertEqual(words, "No other PC has the newest save of Old Island. This deletes its last copy, and it "
+                                "can’t be brought back.")
+        for known in (False, RuntimeError("unreadable")):
+            with patch("sharever_connect.views.save_menu.only_newest_here", side_effect=[known]):
+                self.assertIn("Copies on other PCs stay.", view.forever_words(gone))
+        with patch("sharever_connect.views.save_menu.only_newest_here", return_value=True) as looked:
+            self.assertIn("Copies on other PCs", view.forever_words(World("f" * 32, "TheIsland", "Mine", "x")))
+        looked.assert_not_called()   # a world only this PC has
 
     def test_host_page_names_the_server_process_and_opens_its_log(self):
         window = self.make(LIVE)
         self.hosting.server_log = MagicMock(return_value="LogInit: ServerAdminPassword=••••\nLoading map")
         page = window.views[HOSTING]
         page.refresh()
-        self.assertIn("ShooterGameServer.exe", page.process_name.text())
-        self.assertEqual(page.console.text(), "Open server log")
+        self.assertIn("ShooterGameServer.exe", page.detail_values["In Task Manager"].text())
+        self.assertEqual(page.console.text(), "Server log")
         with patch("sharever_connect.views.hosting.ServerLogDialog.exec", return_value=0):
             page.console.click()
         self.hosting.server_log.assert_called()
@@ -1441,7 +1551,7 @@ class ScreenTests(unittest.TestCase):
         self.assertFalse(page.stop.isVisibleTo(page))
         with patch("sharever_connect.views.hosting.confirm", return_value=True) as asked:
             page.stop_start.click()
-        self.assertIn("last save stays exactly as it is", asked.call_args.args[2])
+        self.assertIn("last save stays as it is", asked.call_args.args[2])
         self.hosting.stop_starting.assert_called_once_with()
 
     def test_the_server_log_dialog_shows_the_log_and_any_reason_it_cant(self):
@@ -1468,7 +1578,7 @@ class ScreenTests(unittest.TestCase):
         from PySide6.QtCore import Qt
 
         window = self.make(IDLE)
-        control = self.buttons(window.views[WORLDS], "Refresh")[0]
+        control = self.buttons(window.views[WORLDS], "New world")[0]
         control.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
         control.hide()
         self.app.processEvents()
@@ -1510,13 +1620,13 @@ class ScreenTests(unittest.TestCase):
         self.hosting.allow_network_firewall.assert_called_once_with()
         self.assertFalse(dialog.waiting.isHidden())
         self.assertEqual(dialog.waiting.text(), "Waiting for you to answer the Windows prompt…")
-        self.assertFalse(dialog.activity.isHidden())
+        self.assertEqual(dialog.ring.tone, "warning", "the ring turns while Windows asks")
         self.assertFalse(dialog.confirm_button.isEnabled())
         self.observe(with_network(LIVE, network(firewall="asking")))
         self.assertTrue(dialog.isVisible())
         self.observe(with_network(LIVE, network(firewall="declined")))
         self.assertFalse(dialog.declined.isHidden())
-        self.assertIn("only through the Sharever Relay", dialog.declined_text.text())
+        self.assertIn("slightly higher ping", dialog.declined_text.text())
         self.assertTrue(dialog.waiting.isHidden())
         self.assertIn("permission is off", window.views[HOSTING].firewall_row.text.text())
         dialog.retry.click()
@@ -1542,7 +1652,7 @@ class ScreenTests(unittest.TestCase):
         window = self.make(with_network(LIVE, network(hosted(ANNA, BEN, CARA, sessions=3))))
         crew = window.views[HOSTING].crew
         self.assertFalse(crew.isHidden())
-        self.assertEqual(crew.summary.text(), "3 connected")
+        self.assertEqual(crew.summary.text(), "", "everybody is in: nothing to say")
         self.assertTrue(crew.empty.isHidden())
         anna, ben, cara = crew.members
         self.assertEqual((anna.name.text(), anna.path.text.text(), anna.ping.text()), ("Anna", "Direct", "38 ms"))
@@ -1564,7 +1674,7 @@ class ScreenTests(unittest.TestCase):
         crew = window.views[HOSTING].crew
         self.assertFalse(crew.empty.isHidden())
         self.assertIn("No one’s here yet", crew.empty.text())
-        self.assertEqual(crew.summary.text(), "0 connected")
+        self.assertTrue(crew.fold.expanded, "it opens by itself when something is wrong")
         self.assertFalse(crew.problem_box.isHidden())
         self.assertIn("Can’t reach Sharever", crew.problem.text())
         self.observe(LIVE)
@@ -1575,20 +1685,24 @@ class ScreenTests(unittest.TestCase):
         self.hosting.join_target = FRIEND
         self.observe(with_network(LIVE, network(hosted(ANNA), visited(BEN))))
         home = window.views[HOME]
-        self.assertFalse(home.hero.isHidden())
-        self.assertFalse(home.visit.isHidden())
-        self.assertLess(home.cards.indexOf(home.hero), home.cards.indexOf(home.visit))
-        self.assertEqual(home.visit.title.text(), "Visiting Bob's Ragnarok")
-        self.assertEqual(home.visit.path.text.text(), "Relay")
-        self.assertEqual(home.visit.ping.text(), "92 ms")
-        self.assertEqual(home.visit.pill.text.text(), "Playing")
+        self.assertFalse(home.again.isHidden(), "the world that runs here, on its own big card")
+        self.assertEqual(home.again.card.title.text(), "Island Crew")
+        self.assertTrue(home.hero.isHidden(), "said once")
+        line = home.again.visit
+        self.assertFalse(line.isHidden())
+        self.assertTrue(home.now_box.isHidden(), "no big card on Home (the owner, 25 Dec)")
+        self.assertEqual(line.title.text(), "Bob's Ragnarok")
+        self.assertEqual(line.pill.text.text(), "Playing")
+        self.assertEqual(line.meta.text(), "1 PC connected")
         self.assertIn("also visiting Bob's Ragnarok", home.summary.text())
         self.assertEqual(window.tray_status.text(), "Hosting Island Crew · Visiting Bob's Ragnarok")
         page = window.views[HOSTING]
         self.assertFalse(page.visit.isHidden())
+        self.assertEqual(page.visit.title.text(), "Visiting Bob's Ragnarok")
+        self.assertEqual((page.visit.path.text.text(), page.visit.ping.text()), ("Relay", "92 ms"))
         self.assertFalse(page.crew.isHidden())
         with patch("sharever_connect.views.network.confirm", return_value=False) as asked:
-            home.visit.leave.click()
+            line.go.click()
         self.assertEqual(asked.call_args[0][1:3], ("Leave Bob's Ragnarok?", "Your own world keeps running."))
         self.hosting.leave_friend.assert_not_called()
         with patch("sharever_connect.views.network.confirm", return_value=True):
@@ -1601,16 +1715,17 @@ class ScreenTests(unittest.TestCase):
         self.hosting.join_target = FRIEND
         self.observe(with_network(IDLE, network(visited(ANNA, traffic="waiting_for_host", sessions=0))))
         home = window.views[HOME]
-        self.assertLess(home.cards.indexOf(home.visit), home.cards.indexOf(home.hero))
-        self.assertEqual(home.visit.pill.text.text(), "Connected")
+        self.assertEqual(home.again.visit.pill.text.text(), "Connected")
+        self.assertTrue(home.again.card.isHidden(), "one line: where he is now")
         self.assertEqual(home.summary.text(), "You’re visiting Bob's Ragnarok.")
         self.assertEqual(window.tray_status.text(), "Visiting Bob's Ragnarok")
         with patch("sharever_connect.views.network.confirm") as asked:
-            home.visit.leave.click()
+            home.again.visit.go.click()
         asked.assert_not_called()
         self.hosting.leave_friend.assert_called_once_with()
         self.observe(with_network(IDLE, network()))
-        self.assertTrue(home.visit.isHidden())
+        self.assertTrue(home.again.visit.isHidden())
+        self.assertFalse(home.again.card.isHidden())
         self.assertEqual(window.tray_status.text(), "No world running")
 
     def test_network_notices_speak_once_per_transition(self):
@@ -1622,11 +1737,11 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.notes, [])
         self.observe(with_network(LIVE, network(hosted(ANNA, CARA))), times=3)
         self.assertEqual(self.kinds(), ["crew_joined"])
-        self.assertEqual(self.notes[0].title, "Cara connected to your world")
+        self.assertEqual((self.notes[0].title, self.notes[0].body), ("A friend is in your world", "Cara"))
         self.notes.clear()
         relay = replace(ANNA, path="relay")
         self.observe(with_network(LIVE, network(hosted(relay, CARA))), times=3)
-        self.assertEqual([n.title for n in self.notes], ["Anna is connected through the Sharever Relay, a backup route through Sharever’s servers. Ping may be a bit higher."])
+        self.assertEqual([n.title for n in self.notes], ["Connected through the Sharever Relay"])
         self.notes.clear()
         self.observe(with_network(LIVE, network(hosted(replace(relay, state="reconnecting"), CARA))))
         self.observe(with_network(LIVE, network(hosted(relay, CARA))))
@@ -1634,7 +1749,7 @@ class ScreenTests(unittest.TestCase):
         self.observe(with_network(LIVE, network(hosted(relay))), times=1)
         self.assertEqual(self.notes, [])   # one read without Cara isn't enough
         self.observe(with_network(LIVE, network(hosted(relay))), times=1)
-        self.assertEqual([n.title for n in self.notes], ["Cara left your world"])
+        self.assertEqual([(n.title, n.body) for n in self.notes], [("A friend left your world", "Cara")])
         self.notes.clear()
         clock[0] += 1000   # long after the world started
         broken = with_network(LIVE, network(hosted(relay), problem="Sharever Network stopped. Reconnecting, "
@@ -1718,11 +1833,40 @@ class ScreenTests(unittest.TestCase):
         self.observe(with_network(LIVE, network(hosted(replace(ANNA, path="relay"), BEN), problem="Oops")))
         self.assertEqual(self.notes, [])
 
+    def test_home_says_a_visit_on_one_line_and_its_page_has_the_steps(self):
+        """The owner, 25 Dec, of the big card with the steps, the ping and the technical details on Home: "ezt a home
+        page-en nem kéne írnia"."""
+        from sharever_connect.views.network import VisitCard
+        window = self.make(IDLE)
+        home, line = window.views[HOME], window.views[HOME].again.visit
+        self.assertEqual(home.findChildren(VisitCard), [])
+        self.assertTrue(line.isHidden())
+        height = None
+        self.hosting.join_target = FRIEND
+        for stage, joining, state in ((JoinStage.CHECKING, True, IDLE),
+                                      (JoinStage.IN_GAME, True, with_network(IDLE, network(visited(BEN, sessions=1)))),
+                                      (JoinStage.CONNECTED, False, with_network(IDLE, network(visited(BEN, sessions=1))))):
+            self.hosting.join_stage, self.hosting.joining = stage, joining
+            self.observe(state)
+            self.assertEqual((line.isHidden(), line.title.text()), (False, "Bob's Ragnarok"))
+            self.assertIn(line.sizeHint().height(), (height, line.sizeHint().height()) if height is None else (height,))
+            height = line.sizeHint().height()
+            if stage is JoinStage.CHECKING:
+                self.assertEqual((line.pill.text.text(), line.go.text()), ("Joining…", "Cancel"))
+            elif stage is JoinStage.IN_GAME:
+                self.assertEqual(line.meta.text(), "In ARK: Join ARK › Bob's Ragnarok [Sharever]")
+            else:
+                self.assertEqual((line.pill.text.text(), line.go.text()), ("Playing", "Leave world"))
+        window.open_view(HOME)
+        line.click()
+        self.assertEqual(window.stack.currentIndex(), HOSTING)
+        self.assertFalse(window.views[HOSTING].visit.isHidden(), "the steps and the connection")
+
     def test_leave_is_coming_soon_without_an_engine_method(self):
         window = self.make(IDLE)
         del self.hosting.leave_friend
         self.observe(with_network(IDLE, network(visited(ANNA))))
-        leave = window.views[HOME].visit.leave
+        leave = window.views[HOSTING].visit.leave
         self.assertFalse(leave.isEnabled())
         self.assertEqual(leave.toolTip(), "Coming soon")
 
@@ -1776,7 +1920,8 @@ class ScreenTests(unittest.TestCase):
         self.app.processEvents()
         target = self.hosting.request_join_friend.call_args[0][0]
         self.assertEqual((target.world, target.session, target.remote), (FRIEND_WORLD, "Bob's Ragnarok", True))
-        visit = window.views[HOME].visit
+        self.assertEqual(window.stack.currentIndex(), HOSTING, "what to pick in ARK is in sight at once")
+        visit = window.views[HOSTING].visit
         self.assertFalse(visit.isHidden())
         self.assertEqual(visit.title.text(), "Joining Bob's Ragnarok")
         self.assertEqual(visit.leave.text(), "Cancel")
@@ -1821,7 +1966,9 @@ class ScreenTests(unittest.TestCase):
         self.hosting.evidence = with_network(IDLE, network(visited(BEN, sessions=1)))
         stage(JoinStage.IN_OPEN_ARK)
         self.assertEqual(dialog.heading.text(), "Bob's Ragnarok is ready in ARK")
-        self.assertIn("press Refresh and pick “Bob's Ragnarok [Sharever]”", dialog.detail.text())
+        self.assertEqual(dialog.presses.shown, ("Main menu", "Join ARK", "Session Filter: LAN", "Refresh",
+                                                "Bob's Ragnarok [Sharever]"))
+        self.assertFalse(dialog.presses.isHidden())
         with patch("sharever_connect.views.network.show_ark", return_value=False):
             dialog.confirm_button.click()
         self.assertTrue(dialog.isVisible())
@@ -1830,13 +1977,46 @@ class ScreenTests(unittest.TestCase):
             dialog.confirm_button.click()
         shown.assert_called_once_with()
         self.assertFalse(dialog.isVisible())
-        visit = window.views[HOME].visit   # the steps stay on the card until the player is in
+        visit = window.views[HOSTING].visit   # the steps stay on the card until the player is in
         self.assertFalse(visit.steps.isHidden())
-        self.assertIn("Set Session Filter to LAN", visit.steps.text())
+        self.assertIn("Session Filter: LAN", visit.steps.presses.shown)
         self.assertEqual(visit.pill.text.text(), "Connected")   # a Refresh opens a session too: not "Playing" yet
         stage(JoinStage.CONNECTED)
         self.assertTrue(visit.steps.isHidden())
         self.assertEqual(visit.pill.text.text(), "Playing")
+
+    def test_the_visit_card_keeps_the_way_in_until_the_player_is_in(self):
+        """23 Dec: once the friend's world showed up on the network, the card dropped what to pick in ARK and said
+        "Playing" after one Refresh of ARK's list."""
+        from sharever_connect.views import way_in
+        window = self.make(IDLE)
+        visit = window.views[HOSTING].visit
+        self.hosting.join_target = FRIEND
+        self.hosting.evidence = with_network(IDLE, network(visited(BEN, sessions=1)))
+        for stage in (JoinStage.IN_GAME, JoinStage.STILL_LOADING):
+            self.hosting.join_stage, self.hosting.joining = stage, True
+            self.observe(self.hosting.evidence)
+            self.assertFalse(visit.steps.isHidden())
+            self.assertEqual(visit.steps.presses.text(), "Join ARK › Bob's Ragnarok [Sharever]")
+            self.assertEqual(visit.steps.track.at(), way_in.PICK)
+            self.assertEqual(visit.pill.text.text(), "Connected")
+        self.hosting.join_stage, self.hosting.joining = JoinStage.CONNECTED, False
+        self.observe(self.hosting.evidence)
+        self.assertTrue(visit.steps.isHidden())
+        self.assertEqual(visit.pill.text.text(), "Playing")
+
+    def test_a_friends_join_that_ends_is_said_on_a_pc_that_hosts_nothing(self):
+        from unittest.mock import patch
+        window = self.make(IDLE)
+        self.hosting.join_target, self.hosting.join_stage = FRIEND, JoinStage.IN_GAME
+        self.observe(IDLE)
+        with patch.object(type(window), "in_front", return_value=True), \
+                patch.object(window.toasts, "show") as shown:
+            self.hosting.join_stage = JoinStage.GAME_CLOSED
+            self.observe(IDLE)
+        shown.assert_called_once()
+        self.assertEqual(shown.call_args[0][:2], ("Couldn’t join",
+                                                   f"Bob's Ragnarok: {JoinStage.GAME_CLOSED.message}"))
 
     def test_the_open_ark_window_says_why_when_it_cant_work_and_goes_when_the_join_ends(self):
         from sharever_connect.views.network import OpenArkDialog, guide_open_ark
@@ -1923,7 +2103,7 @@ class ScreenTests(unittest.TestCase):
         guest = replace(visited(ANNA, replace(BEN, path="relay", ping_ms=90)), world_name="Ragnarok Nights",
                         host_name="Bob", self_path="direct", self_ping_ms=24)
         self.observe(with_network(IDLE, network(guest)))
-        visit = window.views[HOME].visit
+        visit = window.views[HOSTING].visit
         self.assertEqual(visit.title.text(), "Visiting Ragnarok Nights")
         self.assertIn("Hosted by Bob", visit.meta.text())
         self.assertEqual((visit.path.text.text(), visit.ping.text()), ("Direct", "24 ms"))
@@ -2117,7 +2297,7 @@ class ScreenTests(unittest.TestCase):
     def test_transfer_rows_word_every_state(self):
         window = self.make(LIVE)
         page = window.views[HOSTING]
-        page.technical.header.setChecked(True)
+        page.technical.set_expanded(True, animate=False)
         clock = [100.0]
         window.ctx.transfers.clock = lambda: clock[0]
         self.assertTrue(page.copy_list.isHidden())
@@ -2192,7 +2372,7 @@ class ScreenTests(unittest.TestCase):
         self.copies(copy(state="running", bytes=SIZE // 4, seconds_left=200))
         self.assertFalse(page.copying.isHidden())
         self.assertEqual(page.copying.text(), "Sending world copy · 25% · about 3 min left")
-        page.technical.header.setChecked(True)
+        page.technical.set_expanded(True, animate=False)
         self.assertFalse(page.copies.isHidden())
         [row] = page.copy_list.rows.values()
         self.assertAlmostEqual(row.meter.value, 0.25)
@@ -2227,7 +2407,7 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(page.handoff.detail.text(), "25% · Sending your world to its new host…")
         self.observe(replace(LIVE, handovers=(), transfers=(copy(world=OWN_WORLD, state="running"),)))
         self.assertTrue(page.handoff.isHidden())
-        page.technical.header.setChecked(True)
+        page.technical.set_expanded(True, animate=False)
         self.assertFalse(page.copies.isHidden())
 
     def test_copy_toasts_fire_once_and_respect_the_switch(self):
@@ -2268,7 +2448,7 @@ class ScreenTests(unittest.TestCase):
         self.hosting.join_target = FRIEND
         guest = replace(visited(BEN), local_ports=((17777, 7777), (37015, 27015)))
         self.observe(with_network(IDLE, network(guest)))
-        visit = window.views[HOME].visit
+        visit = window.views[HOSTING].visit
         self.assertFalse(visit.technical.isHidden())
         self.assertEqual(visit.ports.text(), "Game port 17777 → 7777\nQuery port 37015 → 27015")
         self.assertEqual(port_lines(replace(guest, local_ports=((7787, 7787),))), ["Port 7787 → 7787"])

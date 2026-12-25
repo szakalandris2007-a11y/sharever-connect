@@ -10,7 +10,7 @@ import uuid
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import QDialog
 
-from .command_execution import ALREADY_STOPPED, INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome
+from .command_execution import ALREADY_STOPPED, INTERRUPTED, SAFE_TO_FAIL, Execution, Outcome, for_start, saves_folder
 from .command_journal import CommandJournal
 from .ark_hosting import Phase
 from .command_worker import NEEDS_REVIEW, CommandWorker
@@ -22,6 +22,10 @@ STARTED = "The world is running and ready to join."
 UNSTARTED = "Connect closed before the world finished starting. Nothing was lost: start it again."
 UNSTARTED_CRASHED = "The server closed before the world finished starting. Your saves are safe: start it again."
 SETTLE_AFTER = 45
+SAVE_ELSEWHERE = ("The world wasn’t started: its save is in another server folder on this PC. Press Start again, "
+                  "then Use the folder with this save.")
+DRIVE_AWAY = ("The world wasn’t started: the drive with its save isn’t connected. Connect it, then press Start "
+              "again.")
 PROMPT_LIMIT = 10 * 60   # seconds the "Download the ARK server files?" question waits for an answer      # seconds after launch before an unconfirmed start is judged (the server is found by then)
 # What the heartbeat says about the web world running on this PC, by hosting phase.
 PROCESS = {Phase.STARTING: "starting", Phase.RUNNING: "starting", Phase.READY: "running", Phase.PLAYING: "running",
@@ -29,6 +33,7 @@ PROCESS = {Phase.STARTING: "starting", Phase.RUNNING: "starting", Phase.READY: "
 # After a web world stops here, heartbeats say "stopped" for this long (then the site knows; and
 # the world may be hosted elsewhere by then, which only that PC reports).
 STOPPED_REPORT_SECONDS = 600
+PLAYERS_MOST = 255
 from . import uninstall
 from .handover import HandoverWorker, thread_runner
 from .crew_hosting import CrewHosting
@@ -36,16 +41,22 @@ from .replication import ReplicaSender, ReplicaStore, reported_replicas
 from .save_reports import SaveReports
 from .handover_log import HandoverLog
 from .preparation_io import PrepareError
-from .server_preparation import GIB, MIN_FREE, RECEIPT, windows_supported
+from .server_preparation import RECEIPT, windows_supported
 
 log = logging.getLogger("sharever_connect.commands")
 
 
-def start_failure(kind, outcome):
-    """{"step", "reason", "at"} when a step of a start (prepare, apply, start) didn't succeed, else None."""
+def start_failure(kind, outcome, changed=False):
+    """{"step", "reason", "at"} when a step of a start (prepare, apply, start) didn't succeed, else None. ``changed``:
+    sharever.app ended the start meanwhile, so a step that did succeed has no next one."""
     from .views.start_steps import KIND_STEPS
-    if kind not in KIND_STEPS or outcome.state == "succeeded":
+    if kind not in KIND_STEPS:
         return None
+    if outcome.state == "succeeded":
+        if not changed or kind == "world.start":
+            return None
+        from .command_execution import WORLD_CHANGED
+        return {"step": KIND_STEPS[kind], "reason": WORLD_CHANGED, "at": time.time()}
     return {"step": KIND_STEPS[kind], "reason": outcome.detail or "", "at": time.time()}
 
 
@@ -69,7 +80,7 @@ class CommandJobs(QObject):
         self.next_fence_attempt = 0
         self.settled = None
         self.last_web = None        # (world id, revision, stopped at or None) of the web world this PC last ran
-        self.reported = None        # what reported_worlds() said at the last tick
+        self.reported = None        # what reported_worlds() and reported_playing() said at the last tick
         try:
             if not windows_supported():
                 return
@@ -128,6 +139,32 @@ class CommandJobs(QObject):
         self.replication.log = self.crew.log = self.reports.log = self.handover_log
         if getattr(window, "ctx", None) is not None:
             window.ctx.crew = self.crew
+        # Leaves that wait until this PC's newest save is back with the crew (build27): kept beside the journal,
+        # sent when a PC that can take the save is online, and only then told to sharever.app.
+        from .save_guard import PendingLeaves, worlds_gone
+        self.leaving = PendingLeaves(path.parent / "pending-leaves.json", lambda: self.crew, self._leave_call,
+                                     on_change=self._leaving_changed, on_left=self._left,
+                                     on_dropped=self._leave_dropped, account=self._account, crews=self._crews,
+                                     spawn=thread_runner(self.handover_done.emit),
+                                     gone=lambda ids: worlds_gone(self.crew.social, ids),
+                                     on_forgotten=self._leave_forgotten)
+        if getattr(window, "ctx", None) is not None:
+            window.ctx.leaving = self.leaving
+        # Worlds being deleted everywhere (0.5.4): backup, account, this PC, also across a restart.
+        from .deleting import Deletions, look_up
+        from .views.crew_delete import starts_here
+        self.deleting = Deletions(path.parent / "pending-deletes.json", hosting.engine, self._delete_job,
+                                  self._delete_call, lambda world_id: look_up(self.crew.social.client, world_id),
+                                  thread_runner(self.handover_done.emit), self._account, self._world_deleted,
+                                  self._say, known=self._worlds_read, idle=lambda: hosting.active() is False,
+                                  starts=lambda world_id: starts_here(self.crew, world_id))
+        if getattr(window, "ctx", None) is not None:
+            window.ctx.deleting = self.deleting
+            window.ctx.world_back = self.world_back
+        # A world that is gone for this account: its save isn't offered, and sharever.app isn't asked about it.
+        self.replication.listed = self._listed_world
+        if self.crew.social is not None:
+            self.crew.social.deleted_world = hosting.engine.web_deleted
         # Nothing stays stuck: a self-check every 30 s (and at the first tick) sets right what it finds.
         from .watchdog import Watchdog, busy_check, crew_check, network_check, visit_check
         self.watchdog = Watchdog()
@@ -158,6 +195,7 @@ class CommandJobs(QObject):
         self.timer.start()
         device.on_heartbeat = self.heartbeat
         device.reported_worlds = self.reported_worlds
+        device.reported_playing = self.reported_playing
         device.reported_replicas = lambda: reported_replicas(self.replicas, self.replication)
         device.command_worker_enabled = True
         device.extra_features = self.handovers.features
@@ -197,7 +235,9 @@ class CommandJobs(QObject):
                 result, error = None, failure
             self.handover_done.emit(done, result, error)
 
-        return self.hosting.submit(run, action=True)
+        # Start here brings the world's save in first: that is part of the start (a mod download gives way to it)
+        starting = getattr(getattr(self, "crew", None), "starting", None) is not None
+        return self.hosting.submit(run, action=True, start=starting)
 
     def heartbeat(self, data):
         self.worker.heartbeat(data)
@@ -276,7 +316,7 @@ class CommandJobs(QObject):
         if self.worker.closed:
             return
         try:
-            reported = self.reported_worlds()
+            reported = self.reported_worlds(), self.reported_playing()
         except Exception:  # noqa: BLE001  the next heartbeat asks again
             return
         if reported != self.reported:
@@ -284,6 +324,11 @@ class CommandJobs(QObject):
             report = getattr(self.worker.device, "report_now", None)
             if not first and callable(report):
                 report()
+
+    def reported_playing(self):
+        """The friend's world this PC plays in now, or None: sharever.app shows friends "Playing" only from it."""
+        there = getattr(self.hosting, "playing_there", "")
+        return there if isinstance(there, str) and there else None
 
     def reported_worlds(self):
         """Heartbeat ``reported.worlds``: fenced worlds as stopped, and the web world running here."""
@@ -334,6 +379,8 @@ class CommandJobs(QObject):
             process = PROCESS.get(evidence.phase)
             if process is not None and not self.hosting.engine.web_deleted(scope.world_id):
                 worlds[scope.world_id] = {"process": process, "appliedRevision": scope.revision}
+                if process == "running" and type(evidence.players) is int:   # what ARK answered; left out when it didn't
+                    worlds[scope.world_id]["players"] = min(evidence.players, PLAYERS_MOST)
                 self._latest_save(worlds[scope.world_id], scope.world_id, scope.epoch)
                 run = self.hosting.engine.run
                 minor = self.worker.device.site_minor   # the site's own minor: server_minor stops at what Connect speaks
@@ -378,6 +425,140 @@ class CommandJobs(QObject):
         latest = self.replication.latest_save(world_id, epoch)
         if latest is not None:
             entry["latestSave"] = latest
+
+    # Leaves that wait for a save (save_guard.PendingLeaves)
+    def _account(self):
+        """The key of the account this PC is signed in to, or None. It stays in the local file of waiting leaves."""
+        from .seen_store import account_key
+        return account_key(getattr(self.worker.device, "device_id", None))
+
+    def _crews(self):
+        """The account's crews as sharever.app lists them now, or None while that isn't known (then they are asked
+        for, at most as often as the Friends page does)."""
+        social = getattr(getattr(self.window, "ctx", None), "social", None)
+        known = getattr(social, "known_crews", None)
+        crews = known() if callable(known) else None
+        if crews is None and callable(getattr(social, "refresh", None)):
+            social.refresh()
+        return crews
+
+    def _listed_world(self, world_id, since=None):
+        """SocialModel.listed_world. Not known while a leave waits for this world's save to go back: that goes on."""
+        look = getattr(self.crew.social, "listed_world", None)
+        if not callable(look) or self.leaving.for_world(world_id)[0] is not None:
+            return None
+        return look(world_id, since)
+
+    # Worlds being deleted everywhere (deleting.Deletions)
+    def _say(self, title, body="", tone="info"):
+        toast = getattr(getattr(self.window, "ctx", None), "toast", None)
+        if callable(toast):
+            toast(title, body, tone)
+
+    def _worlds_read(self):
+        """Whether the worlds on this PC are read from its disk (HostingJobs.initialize)."""
+        return self.hosting.engine.storage_available and self.hosting.active() is not None \
+            and self.hosting.evidence.process_running is not None
+
+    def _delete_job(self, work, done):
+        """One step on this PC as a hosting step, so it never overlaps a start, a stop or a save."""
+        if self.worker.closed or self.hosting.active() is not False:
+            return False
+
+        def run():
+            try:
+                result, error = work(), None
+            except Exception as failure:   # noqa: BLE001 - said on the UI thread
+                result, error = None, failure
+            self.handover_done.emit(done, result, error)
+
+        return self.hosting.submit(run, action=True)
+
+    def _delete_call(self, world_id, name, then):
+        account = self._account()
+        social = getattr(getattr(self.window, "ctx", None), "social", None)
+        if account is None or not getattr(social, "available", False) or not callable(getattr(social, "call", None)):
+            return False
+        return social.call("worlds/delete", {"worldId": world_id, "confirmName": name}, then, "delete this world",
+                           only_if=lambda: self._account() == account)
+
+    def _world_deleted(self, world_id):
+        """It just left the account: every page drops it now, not at the next list or heartbeat."""
+        from datetime import datetime, timezone
+        self.hosting.engine.mark_web_deleted({world_id: datetime.now(timezone.utc).isoformat()})
+        for view in self._views():
+            web = getattr(view, "web", None)
+            if callable(getattr(web, "forget", None)):
+                web.forget(world_id)
+        self.hosting.changed.emit()
+
+    def world_back(self, worlds, asked_at=None):
+        """sharever.app has these worlds: one that was deleted there came back, so it can be hosted here again."""
+        back = self.hosting.engine.unmark_web_deleted([str(world).lower() for world in worlds], asked_at)
+        if not back:
+            return
+        try:
+            self.journal.forget_deleted(back)
+        except sqlite3.Error:
+            log.exception("A world that came back couldn't be noted: the next list tries again")
+            self.hosting.engine.mark_web_deleted(self.journal.deleted())
+            return
+        log.info("%s deleted world(s) came back", len(back))
+        self.hosting.changed.emit()
+
+    def _leave_dropped(self, entry, why):
+        toast = getattr(getattr(self.window, "ctx", None), "toast", None)
+        if callable(toast):
+            toast(f"Leaving {entry.get('name') or 'it'} ended", why, "warning")
+
+    def _leave_forgotten(self):
+        """No names: another person may be signed in now."""
+        toast = getattr(getattr(self.window, "ctx", None), "toast", None)
+        if callable(toast):
+            toast("A waiting leave was stopped", "Someone was still leaving a world or a crew when this PC was "
+                                                 "signed out, so the leave was stopped. If that was you, choose "
+                                                 "Leave again.", "info")
+
+    def _leave_call(self, path, body, then):
+        """worlds/leave or crews/leave, asked only once the save is confirmed back, and only while the account that
+        asked for it is still signed in. False when it can't be asked now (signed out, offline): the leave stays and
+        is tried again."""
+        account = self._account()
+        if account is None:
+            return False
+        social = getattr(getattr(self.window, "ctx", None), "social", None)
+        if social is None or not getattr(social, "available", True) or not callable(getattr(social, "call", None)):
+            return False
+        return social.call(path, body, then, "leave", only_if=lambda: self._account() == account)
+
+    def _views(self):
+        views = getattr(self.window, "views", None) or ()
+        return list(views.values()) if isinstance(views, dict) else list(views)
+
+    def _leaving_changed(self):
+        self._tell_pages()
+        for view in self._views():
+            changed = getattr(view, "leaving_changed", None)
+            if callable(changed):
+                try:
+                    changed()
+                except Exception:   # noqa: BLE001  a page that can't redraw never stops a leave
+                    log.exception("A page couldn’t show a waiting leave")
+
+    def _left(self, entry):
+        ctx = getattr(self.window, "ctx", None)
+        toast = getattr(ctx, "toast", None)
+        if callable(toast):
+            what = "the crew" if entry.get("kind") == "crew" else "the world"
+            save = "without its newest save, as you chose." if entry.get("without") else "the save is back."
+            toast(f"You left {what}", f"{entry.get('name') or ''} · {save}".lstrip(" ·"), "success")
+        refresh = getattr(getattr(ctx, "social", None), "refresh", None)
+        if callable(refresh):
+            refresh(force=True)
+        for view in self._views():
+            web = getattr(view, "web", None)
+            if web is not None and callable(getattr(web, "refresh", None)):
+                web.refresh(load=True)
 
     def _tell_pages(self):
         """The pages refresh from ``hosting.changed``: through its motion gate when it has one."""
@@ -486,6 +667,12 @@ class CommandJobs(QObject):
             run = getattr(self.hosting.engine, "run", None)
             self.replication.seed_tick(getattr(run, "world", None) if evidence.process_running else None)
             self.reports.tick()
+            leaving = getattr(self, "leaving", None)
+            if leaving is not None:
+                leaving.tick()   # a waiting leave: its save goes back first, then sharever.app hears of it
+            deleting = getattr(self, "deleting", None)
+            if deleting is not None:
+                deleting.tick()   # a delete that Connect closed on, or one whose copy here has to wait
             link = getattr(getattr(self.replication, "transport", None), "link", None)
             if link is not None and callable(getattr(link, "tick", None)):
                 link.tick()   # held saves take turns when there are more than free slots
@@ -536,13 +723,14 @@ class CommandJobs(QObject):
             return
         self.hosting.web_progress = None
         self.hosting.web_kind = self.hosting.web_world = None
-        failure = start_failure(work.claim.kind, outcome)
+        failure = start_failure(work.claim.kind, outcome, getattr(work.lease, "changed", False))
         if failure is not None:
             failure["worldId"] = getattr(work.claim.scope, "world_id", None)
             self.hosting.start_failure = failure   # the start card shows where it stopped (views.worlds)
         self.warning(outcome.detail)
         self.worker.complete(work, outcome)
-        if work.claim.kind == "world.prepare" and outcome.state == "succeeded":
+        moved, self.folder_changed = getattr(self, "folder_changed", False), False
+        if moved or work.claim.kind == "world.prepare" and outcome.state == "succeeded":
             self.preparation.refresh()
 
     def available(self):
@@ -562,23 +750,26 @@ class CommandJobs(QObject):
 
     def dispatch(self, work):
         if not self.available():
+            if for_start(work.claim):
+                self.hosting.start_waits()
             return False
         self.hosting.engine.mark_superseded(self.journal.superseded())
         root, manual = self.preparation.root, tuple(self.preparation.manual)
         self.warning("")
-        if work.claim.kind == "world.prepare" and not (root / RECEIPT).is_file():
+        saves_in = (saves_folder(self.hosting.engine, work.claim.scope.world_id)
+                    if work.claim.kind == "world.prepare" else None)
+        elsewhere = saves_in is not None and saves_in != root and self.hosting.active() is False
+        if work.claim.kind == "world.prepare" and (elsewhere or not (root / RECEIPT).is_file()):
             if self.hosting.active() is not False:
                 return False
             self.window.restore_window()
             self.window.open_view(2)
-            work.lease.progress("Waiting for you to approve the ARK server download in Connect")
+            work.lease.progress("Waiting for you to choose the server folder in Connect" if elsewhere else
+                                "Waiting for you to approve the ARK server download in Connect")
             # Styled like every other dialog (redesign phase 5); Enter doesn't start a 36 GB download.
-            from .components import Dialog
-            prompt = Dialog(
-                self.window, "Download the ARK server files?",
-                f"Connect needs to download the official ARK server files from Steam. This usually takes 10–15 "
-                f"minutes and needs at least {MIN_FREE // GIB} GB of free space. Your Steam games and saves aren’t "
-                f"touched.", confirm="Download", cancel="Not now")
+            from .views.state import DownloadQuestion
+            model = self.window.ctx.preparation
+            prompt = DownloadQuestion(self.window, model, model.free_bytes(), saves_in=saves_in)
             prompt.confirm_button.setDefault(False)
             prompt.confirm_button.setAutoDefault(False)
             prompt.cancel_button.setDefault(True)
@@ -600,18 +791,33 @@ class CommandJobs(QObject):
                                                    "again."))
         elif answer != QDialog.DialogCode.Accepted.value:
             late = time.monotonic() - getattr(self, "prompt_opened", time.monotonic()) > PROMPT_LIMIT
+            home = getattr(prompt, "saves_in", None)
+            if isinstance(home, Path) and (home != root or getattr(prompt, "there", "") == "away"):
+                return self._finish(work, Outcome("rejected", DRIVE_AWAY if getattr(prompt, "there", "") == "away" else
+                                                  SAVE_ELSEWHERE))
             self._finish(work, Outcome("rejected", "Nobody approved the ARK server download on this PC in time. "
-                                                   "Press Start again when you’re at it." if late else
+                                                   "Press Start again." if late else
                                        "The ARK server download wasn’t approved on this PC."))
-        elif not self._execute(work, root, manual, allow_install=True):
+        elif not self._execute(work, self._chosen_folder(prompt, root), manual, allow_install=True):
             self._finish(work, Outcome("rejected", "Connect is busy with another server task. Try again in a "
                                                    "moment."))
+
+    def _chosen_folder(self, prompt, root):
+        """The folder picked in the download question, kept from now on; its files are read again once this ends."""
+        folder = getattr(prompt, "folder", None)
+        if folder is None or folder == root:
+            return root
+        self.preparation.root = folder
+        self.folder_changed = True
+        log.info("Server files: the player chose another folder (code P02)")
+        self.window.ctx.preparation.save_settings(self.window)
+        return folder
 
     def _execute(self, work, root, manual, *, allow_install):
         if not self.available():
             return False
         work.lease.progress("Checking the server files" if work.claim.kind == "world.prepare"
-                            else "Starting the request from sharever.app")
+                            else "Starting the request from Sharever")
         execution = Execution(self.hosting.engine, root, manual)
 
         def run():
@@ -623,11 +829,12 @@ class CommandJobs(QObject):
                     log.info("%s ended: %s", work.claim.kind, outcome.state or "uncertain")
             except Exception:
                 log.exception("%s couldn’t finish", work.claim.kind)
-                outcome = Outcome(None, "Connect couldn’t confirm whether that worked. Check the world’s status on "
-                                        "sharever.app.")
+                outcome = Outcome("failed", INTERRUPTED) if work.claim.kind in SAFE_TO_FAIL else Outcome(
+                                        None, "Connect couldn’t confirm whether that worked. Check the world’s status on "
+                                        "its page.")
             self.finished.emit(work, outcome)
 
-        return self.hosting.submit(run, action=True)
+        return self.hosting.submit(run, action=True, start=for_start(work.claim))
 
     def prepare_removal(self, timeout=10):
         """Remove Sharever Connect is about to delete the command journal (uninstall.run's
@@ -650,6 +857,10 @@ class CommandJobs(QObject):
         if self.worker and not self.shut:
             self.shut = True
             self.timer.stop()
+            deleting = getattr(self, "deleting", None)
+            if deleting is not None:
+                deleting.close()   # what is left goes on at the next start
+            self.leaving.close()   # a choice (Stay) that isn't on disk yet is written now; waits at most 2 s
             self.worker.close()
             self.handovers.close()
             if self.install_prompt is not None:

@@ -133,7 +133,6 @@ class WhatItShows(SheetBase):
         need = self.texts(sheet.need_rows[PRIMAL])
         self.assertIn("Primal Fear", need)
         self.assertIn("Installed", need)
-        self.assertIn("Add with it", need)
         self.assertFalse(sheet.installed_pill.isVisibleTo(sheet))
         self.assertEqual(sheet.lists_pill.text.text(), "In 1 list of yours")
         self.assertEqual([card.issue for card in sheet.issue_cards], ["Only for the Extinction map", "Load order"])
@@ -331,8 +330,11 @@ class ModsPageBase(SheetBase):
                                                           client=SimpleNamespace(mods_post=self.server.post)),
                                    toast=lambda title, body="", *a, **k: self.toasts.append((title, body)))
         model = mods_page.ModsModel(self.ctx, worlds=lambda: [("w1", "Primal Sunday")], world_call=world_call)
-        with mock.patch("sharever_connect.mod_pictures.shared", return_value=self.pictures):
-            self.view = mods_page.ModsView(self.ctx, model)
+        # For the whole test: Browse takes its pictures only when it opens, and then had the app's own (and Steam's).
+        patcher = mock.patch("sharever_connect.mod_pictures.shared", return_value=self.pictures)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.view = mods_page.ModsView(self.ctx, model)
         self.view.search._workshop = ws.ServerWorkshop(self.server.route, Lookup())
         self.view.resize(1180, 820)
         self.view.show()
@@ -492,7 +494,7 @@ class Closing(SheetBase):
 class EntryPoints(ModsPageBase):
     def test_browse_card_details(self):
         self.view.search.show_page(ws.SearchPage("plus", (WorkshopItem("731604991", "Structures Plus (S+)"),), 1))
-        self.view.search.cards[0].more.click()
+        self.view.search.cards[0].opened.emit(self.view.search.cards[0].item)
         self.assertIsInstance(self.view.sheet, mod_sheet.ModSheet)
         self.assertEqual(self.view.sheet.heading.text(), "Structures Plus (S+)")
         self.assertTrue(self.view.back_one(), "the mouse's back button closes the sheet first")
@@ -516,9 +518,7 @@ class EntryPoints(ModsPageBase):
         self.view.show_tab("community")
         from tests.test_ui import settle_reads
         settle_reads(APP, 2.0)
-        card = next(card for card in self.view.community.findChildren(QWidget)
-                    if getattr(card, "buttons", None) and "See mods" in card.buttons)
-        card.buttons["See mods"].click()
+        self.view.community.cards[0].more.click()
         self.assertEqual(self.view.screen.back.text(), "Community")
         self.view.screen.rows[PRIMAL].details.click()
         self.assertEqual(self.view.sheet.item.id, PRIMAL)

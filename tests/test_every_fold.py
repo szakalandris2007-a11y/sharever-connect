@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QApplication, QFrame
+from PySide6.QtWidgets import QApplication, QWidget
 
 from sharever_connect.components import Collapsible, FoldCard, reveal
 from sharever_connect.views import common as V
@@ -91,14 +91,15 @@ class EveryFoldTests(fold_frames.FoldFrameTests):
 
     def support(self, window):
         view = self.open_page(window, V.SUPPORT)
-        return [(f"Support · {f.title.text()}", f) for f in (view.costs, view.supporters, view.why)]
+        return [(f"Support · {f.title.text()}", f) for f in (view.costs, view.supporters)]
 
     def settings(self, window):
         view = self.open_page(window, V.SETTINGS)
-        key = next(iter(view.section_pages))
-        view.open_section(key)   # its groups open with it; each folds on its own
+        key = "more"   # the first page's cards are always open
+        view.open_section(key)
         wait(400)
-        groups = [g for g in view.section_pages[key].findChildren(FoldCard) if g.isVisible()][:2]
+        groups = [g for g in view.section_pages[key].findChildren(FoldCard)
+                  if g.header.isVisible()][:2]
         return [(f"Settings › {key} · {g.title.text()}", g) for g in groups]
 
     def new_world(self, window):
@@ -143,6 +144,8 @@ class EveryFoldTests(fold_frames.FoldFrameTests):
         self.enterContext(mock.patch.object(page.world_menu, "call", site.call))
         page.show_tab("settings")
         wait(400)
+        page.settings_tab.show_view("all")
+        wait(400)
         name, (fold, *_) = next(iter(page.settings_tab.folds.items()))
         return [(f"World · Settings · {name}", fold)]
 
@@ -158,14 +161,11 @@ class EveryFoldTests(fold_frames.FoldFrameTests):
 
     def visit_technical(self, window):
         folds = []
-        home = self.open_page(window, V.HOME)
-        visit = getattr(home, "visit", None)
-        if visit is not None:
-            home.now_box.show()
-            visit.show()
-            visit.technical.show()   # Home's card while playing on a friend's world
-            wait(250)
-            folds.append(("Home › Visiting · Technical details", visit.technical))
+        visit = self.open_page(window, V.HOSTING).visit
+        visit.show()
+        visit.technical.show()   # Live's card while playing on a friend's world
+        wait(250)
+        folds.append(("World › Visiting · Technical details", visit.technical))
         return folds
 
     def setup_card(self, window):
@@ -184,17 +184,23 @@ class EveryFoldTests(fold_frames.FoldFrameTests):
             wait(60)
         view.show_tab("crews")
         wait(350)
-        cards = [w for w in view.crews_panel.findChildren(QFrame) if hasattr(w, "crew_members") and w.isVisible()]
-        return [("Friends › Crews · a crew", cards[0].crew_chevron.click, below_of(cards[0]), "fold")] if cards else []
+        cards = [w for w in view.crews_panel.findChildren(QWidget) if hasattr(w, "crew_members") and w.isVisible()]
+        return [("Friends · a crew", cards[0].crew_chevron.click, below_of(cards[0]), "fold")] if cards else []
 
     PLACES = ("diagnostics", "help", "support", "settings", "new_world", "worlds", "world_page", "world_settings",
               "technical", "visit_technical", "setup_card", "crews")
+    # One window for the places named together, in the order of PLACES. Each of the first six is a page of its
+    # own and leaves the others as it found them, and the sidebar folds the same on any page's window: a window
+    # for each of them cost 14 of this test's 150 seconds (23 Dec). The places that change what a page shows (a
+    # world chosen, its settings read from a fake site, cards shown for the test) keep a window of their own.
+    WINDOWS = (("diagnostics", "help", "support", "settings", "new_world", "worlds"), ("world_page",),
+               ("world_settings",), ("technical",), ("visit_technical",), ("setup_card",), ("crews", "sidebar"))
     EXPECTED = ("Diagnostics · All checks", "Diagnostics · Activity log", "Help · ", "Support · Where the money goes",
-                "Support · Supporters", "Support · Why free forever?", "Settings › ",
-                "New world · Adjust", "New world · Mods", "Worlds · Recently deleted", "World · About this world",
-                "World · This world on this PC", "World · Mods", "World · Settings · ",
-                "World › Live · Technical details", "Home › Visiting · Technical details",
-                "Home · Get ready to play (dismiss)", "Friends › Crews · a crew", "Sidebar")
+                "Support · Supporters", "Settings › ",
+                "New world · Adjust", "New world · Mods", "Worlds · Recently deleted",
+                "World · Mods", "World · Settings · ",
+                "World › Live · Technical details", "World › Visiting · Technical details",
+                "Home · Get ready to play (dismiss)", "Friends · a crew", "Sidebar")
 
     def make_window(self, size):
         from tests.test_friends import FakeSocialClient, session
@@ -229,49 +235,50 @@ class EveryFoldTests(fold_frames.FoldFrameTests):
     def test_every_fold_by_name(self):
         report = os.environ.get("FOLD_REPORT")
         lines, failures, found = [], [], set()
+        self.assertEqual([place for places in self.WINDOWS for place in places], [*self.PLACES, "sidebar"])
         for size in ((1360, 900), (2560, 1440)):
-            for place in self.PLACES:
+            for places in self.WINDOWS:
                 window = self.make_window(size)
-                for entry in getattr(self, place)(window):
-                    name, fold = entry[0], entry[1]
-                    if len(entry) == 4:
-                        toggle, below, kind = fold, entry[2], entry[3]
-                    else:
-                        toggle, below, kind = toggle_of(fold), below_of(fold), "fold"
-                        scroll_to(fold)
-                    found.add(name)
-                    runs = ("first",) if kind == "away" else ("first", "back", "rapid")
-                    for run in runs:
-                        pictured = []
+                for place in places:
+                    if place == "sidebar":
+                        self.open_page(window, V.HOME)
+                        for run in ("fold", "unfold", "rapid"):
+                            stale, _ = self.step(window, window.toggle_sidebar, rapid=run == "rapid")
+                            lines.append({"fold": "Sidebar", "size": f"{size[0]}x{size[1]}", "run": run,
+                                          "frames": len(stale), "stale": sum(1 for s in stale if s),
+                                          "worst": max(stale, default=0), "ok": bool(stale) and max(stale) == 0})
+                            if not stale or max(stale):
+                                failures.append(f"{size} Sidebar {run}: stale {stale}")
+                        found.add("Sidebar")
+                        continue
+                    for entry in getattr(self, place)(window):
+                        name, fold = entry[0], entry[1]
+                        if len(entry) == 4:
+                            toggle, below, kind = fold, entry[2], entry[3]
+                        else:
+                            toggle, below, kind = toggle_of(fold), below_of(fold), "fold"
+                            scroll_to(fold)
+                        found.add(name)
+                        runs = ("first",) if kind == "away" else ("first", "back", "rapid")
+                        for run in runs:
+                            pictured = []
 
-                        def turn(toggle=toggle, fold=fold):
-                            toggle()
-                            pictured.append(getattr(fold, "_shot", None) is not None)
+                            def turn(toggle=toggle, fold=fold):
+                                toggle()
+                                pictured.append(getattr(fold, "_shot", None) is not None)
 
-                        stale, ys = self.step(window, turn, below, rapid=run == "rapid")
-                        problem = self.verdict(stale, [] if pictured and pictured[0] else ys, run == "rapid")
-                        lines.append({"fold": name, "size": f"{size[0]}x{size[1]}", "run": run, "frames": len(stale),
-                                      "stale": sum(1 for s in stale if s), "worst": max(stale, default=0),
-                                      "ok": problem is None})
-                        if problem:
-                            failures.append(f"{size} {name} {run}: {problem}")
-                    if len(entry) == 3 and callable(entry[2]):
-                        entry[2]()   # leave a sub-page
-                        wait(250)
+                            stale, ys = self.step(window, turn, below, rapid=run == "rapid")
+                            problem = self.verdict(stale, [] if pictured and pictured[0] else ys, run == "rapid")
+                            lines.append({"fold": name, "size": f"{size[0]}x{size[1]}", "run": run,
+                                          "frames": len(stale), "stale": sum(1 for s in stale if s),
+                                          "worst": max(stale, default=0), "ok": problem is None})
+                            if problem:
+                                failures.append(f"{size} {name} {run}: {problem}")
+                        if len(entry) == 3 and callable(entry[2]):
+                            entry[2]()   # leave a sub-page
+                            wait(250)
                 window.close()
                 self.retire(window)   # deleted now: the next window doesn't run alongside it
-            window = self.make_window(size)
-            self.open_page(window, V.HOME)
-            for run in ("fold", "unfold", "rapid"):
-                stale, _ = self.step(window, window.toggle_sidebar, rapid=run == "rapid")
-                lines.append({"fold": "Sidebar", "size": f"{size[0]}x{size[1]}", "run": run, "frames": len(stale),
-                              "stale": sum(1 for s in stale if s), "worst": max(stale, default=0),
-                              "ok": bool(stale) and max(stale) == 0})
-                if not stale or max(stale):
-                    failures.append(f"{size} Sidebar {run}: stale {stale}")
-            found.add("Sidebar")
-            window.close()
-            self.retire(window)   # deleted now: the next window doesn't run alongside it
         if report:
             with open(report, "w", encoding="utf-8") as out:
                 json.dump(lines, out, indent=1)
@@ -287,6 +294,8 @@ class EveryFoldTests(fold_frames.FoldFrameTests):
         from sharever_connect import frame_clock
         window = self.make_window((1360, 900))
         name, fold = self.world_settings(window)[0]
+        # Live, the way it folds at 150 %: its steps show on the page.
+        self.enterContext(mock.patch("sharever_connect.components.FOLD_SNAPSHOT", False))
         scroll_to(fold)
         clock = frame_clock.clock()
         # What an earlier test left: page fades at this size that cost 40 ms a frame.

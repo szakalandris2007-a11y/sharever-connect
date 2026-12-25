@@ -18,6 +18,28 @@ _PATTERN = re.compile(
     re.IGNORECASE)
 
 
+# 0.5.7: and what the maker's own words under the title say of this very mod. Only a plain "this mod is …": a sentence
+# about another mod, or about something the mod no longer does, is not one.
+STOPPED = "Not updated any more"
+STOPPED_HINT = "Its maker says they no longer update this mod. It may still work."
+_STOPPED = re.compile(
+    r"\bthis mod (?:is|has been|will be)(?: now| officially)? (?:(?:no longer|not) (?:being |going to be |be )?"
+    r"(?:actively )?(?:supported|updated|maintained|developed|worked on)|discontinued|abandoned|deprecated|retired)\b"
+    r"|\bdevelopment (?:is |has been |has )?(?:halted|stopped|ended|discontinued)\b", re.IGNORECASE)
+
+
+def warning_for(item):
+    """(label, hint) of what a mod's own maker says about whether it still works, or None: Steam itself has no such
+    answer, so Connect never says that a mod works."""
+    title = getattr(item, "title", "")
+    if isinstance(title, str) and _STOPPED.search(title):
+        return STOPPED, STOPPED_HINT
+    if title_warning(title):
+        return LABEL, HINT
+    words = " ".join(str(getattr(item, name, "") or "") for name in ("summary", "description"))
+    return (STOPPED, STOPPED_HINT) if _STOPPED.search(words) else None
+
+
 def title_warning(title):
     """True when ``title`` carries one of WORDS as a whole word."""
     return isinstance(title, str) and _PATTERN.search(title) is not None

@@ -326,7 +326,7 @@ class SafeStopTests(Base):
 
     def test_save_that_never_reaches_disk_times_out_without_exit(self):
         self.on_save = lambda: None
-        with self.assertRaisesRegex(PrepareError, "didn’t confirm a full save"):
+        with self.assertRaisesRegex(PrepareError, "didn’t confirm the save"):
             self.stop()
         self.assertNotIn(LocalOperation.EXIT, self.commands)
         self.assert_not_saved_and_stopped()
@@ -334,7 +334,7 @@ class SafeStopTests(Base):
 
     def test_save_that_never_settles_times_out_without_exit(self):
         self.keep_writing = True
-        with self.assertRaisesRegex(PrepareError, "didn’t confirm a full save"):
+        with self.assertRaisesRegex(PrepareError, "didn’t confirm the save"):
             self.stop()
         self.assertNotIn(LocalOperation.EXIT, self.commands)
         self.assert_not_saved_and_stopped()

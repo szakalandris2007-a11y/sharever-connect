@@ -24,9 +24,9 @@ import base64
 import hashlib
 import os
 import subprocess
-from threading import Event
+from threading import Event, Lock
 
-from .preparation_io import PrepareError, run_setup, SCRIPT_LIMIT, system_tool
+from .preparation_io import PrepareError, PromptMissed, run_setup, SCRIPT_LIMIT, system_tool
 
 PREFIX = "Sharever Connect ARK "
 LEGACY_PREFIX = "Sharever Connect Local ARK "
@@ -115,12 +115,19 @@ def _status(executable, ports):
     return result.returncode
 
 
-def protected(executable, ports):
-    """True when exactly Connect's two rules for these ports are active and the firewall is on."""
+def check(executable, ports):
+    """True when exactly Connect's two rules for these ports are active and the firewall is on, False when Windows
+    says they aren't, None when it didn't say (a busy PC: the check timed out, or PowerShell couldn't run)."""
     try:
-        return _status(executable, ports) == 0
+        status = _status(executable, ports)
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
+    return True if status == 0 else False if status in (2, 3) else None
+
+
+def protected(executable, ports):
+    """True only when the protection is proven (check)."""
+    return check(executable, ports) is True
 
 
 def apply_script(executable, ports):
@@ -133,21 +140,39 @@ def apply_script(executable, ports):
     return header + "\n" + _APPLY
 
 
-def ensure_rules(executable, ports):
-    """Make the two rules match this run's ports, with at most one Windows prompt."""
-    try:
-        status = _status(executable, ports)
-        if status == 0:
-            return
-        if status == 2:
-            script = apply_script(executable, ports)
-            encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-            outcome = run_setup(_powershell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                                "-EncodedCommand", encoded], Event(), show=0,
-                                limit=SCRIPT_LIMIT, stop_on_limit=True)
-            if outcome == 0 and protected(executable, ports):
+ASKING = "Windows asks for permission now. Press Yes in its window."
+MISSED = ("Windows asked for permission and didn’t get a Yes. Press Try again, stay at this PC, and press Yes when "
+          "Windows asks. (code F01)")
+FIREWALL_OFF = ("Windows Firewall is off, or another program manages it. It keeps strangers out of your world. Turn "
+                "it on for all networks, then try again. (code F02)")
+UNREAD = "Windows didn’t say whether this PC protects the world. Try again in a moment. (code F03)"
+NOT_APPLIED = ("Windows Firewall didn’t take the rules that keep this world private. Restart the PC, then try again. "
+               "(code F04)")
+
+_one_prompt = Lock()   # the question at the press of Start and the start itself never ask Windows side by side
+
+
+def ensure_rules(executable, ports, asking=lambda: None):
+    """Make the two rules match this run's ports, with at most one Windows prompt; ``asking()`` runs right before it.
+    Raises PrepareError with what is in the way (PromptMissed: nobody pressed Yes): without the rules nothing starts."""
+    with _one_prompt:
+        try:
+            status = _status(executable, ports)
+            if status == 0:
                 return
-    except (OSError, subprocess.SubprocessError, PrepareError):
-        pass
-    raise PrepareError("Windows couldn’t apply the firewall rules for this world. Turn on Windows Firewall "
-                       "for all networks and approve its prompt, then start again.")
+            if status == 2:
+                asking()
+                script = apply_script(executable, ports)
+                encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+                outcome = run_setup(_powershell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                                    "-EncodedCommand", encoded], Event(), show=0,
+                                    limit=SCRIPT_LIMIT, stop_on_limit=True)
+                if outcome == 0 and protected(executable, ports):
+                    return
+        except PromptMissed:
+            raise PromptMissed(MISSED) from None
+        except (OSError, subprocess.SubprocessError):
+            raise PrepareError(UNREAD) from None
+        except PrepareError:
+            raise PrepareError(NOT_APPLIED) from None
+    raise PrepareError(NOT_APPLIED if status == 2 else FIREWALL_OFF if status == 3 else UNREAD)

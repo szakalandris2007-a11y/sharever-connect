@@ -1,33 +1,38 @@
 """Report a problem, in Connect (build13 plan, step 6; hidden behind SHAREVER_REPORTS=1).
 
-ReportComposer: what happened, what you expected (optional), up to five pictures (drop, paste, a file, or a
-picture of Connect's own window) and Attach diagnostics, on by default, with a preview of exactly what goes.
+ReportComposer: what happened, up to five pictures (drop, paste, a file, or a picture of Connect's own window; F8
+brings one along, quick_report) and technical details, on by default, with a look at exactly what goes. A picture
+alone shows big, so it can be read before it is sent; a click shows any of them larger.
 ReportsList: My reports, and for an admin every player's reports. Esc or Close leaves at any step, and nothing
 is sent until Send is pressed."""
 
 import time
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
-from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+from PySide6.QtGui import QBrush, QGuiApplication, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QVBoxLayout, QWidget)
 
 from .. import reports
-from ..components import COLORS, Dialog, Pill, button, divider, icon, label
+from ..quick_report import picture_of
+from ..components import MEDIUM, COLORS, Dialog, Pill, button, divider, icon, label
+from ..painting import ends_painters
+from ..plain_buttons import QCheckBox, QPushButton
 
 TITLE = "Report a problem"
 INTRO = "Say what went wrong. Pictures help a lot."
 DISCORD_LINE = "For quicker help, message me on Discord."   # on every report (the owner, 20 Dec)
 WHAT_HINT = "What happened?"   # 21 Dec, less text: one field, a picture zone, Discord alone
 EXPECTED_HINT = "What did you expect to happen? (optional)"
-DIAGNOSTICS = "Attach diagnostics"
-DIAGNOSTICS_TIP = ("On by default. Adds Connect's own checks of this PC. Passwords, keys, email addresses, IP "
-                   "addresses and Steam IDs are removed first.")
-PREVIEW = "Preview"
-PICTURES_LINE = "Drop pictures here, paste one, or add a picture of Connect · up to 5"   # the zone's tooltip
+DIAGNOSTICS = "Add technical details"
+DIAGNOSTICS_TIP = ("On by default. Passwords, keys, e-mail and IP addresses and Steam IDs are removed first.")
+PREVIEW = "See what’s in it"
+PICTURES_LINE = "Drop pictures here, paste one, or choose some · up to 5"   # the zone's tooltip
 ADD_PICTURES = "Add pictures"
 UP_TO = "up to 5"
 THUMB = 72
+BIG = (330, 206)         # the only picture
+BIG_LOW = (250, 156)     # and in a low window
 REMOVE_SIZE = 22
 SENT_TITLE = "Thanks, it’s on its way"
 SAVED_TITLE = "Saved on this PC"
@@ -37,35 +42,62 @@ EVERYONE = "Reports from everyone"
 NONE_YET = "No reports yet."
 
 
-def png_bytes(image):
-    """A QImage or QPixmap as PNG bytes (empty when it can't be)."""
-    if isinstance(image, QPixmap):
-        image = image.toImage()
-    if not isinstance(image, QImage) or image.isNull():
-        return b""
+def _bytes(image, kind, quality=-1):
     data = QByteArray()
     buffer = QBuffer(data)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.save(buffer, "PNG")
+    image.save(buffer, kind, quality)
     buffer.close()
     return bytes(data)
 
 
+def png_bytes(image):
+    """A QImage or QPixmap as bytes a report takes (empty when it can't be): PNG, or for one that is too big for a
+    report (a 4K window, a game's screenshot) JPEG, made smaller only when that isn't enough either."""
+    if isinstance(image, QPixmap):
+        image = image.toImage()
+    if not isinstance(image, QImage) or image.isNull():
+        return b""
+    data = _bytes(image, "PNG")
+    while len(data) > reports.MAX_IMAGE_BYTES:
+        data = _bytes(image, "JPEG", 90)
+        image = image.scaled(image.size() * 0.75, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+    return data
+
+
+@ends_painters
+def rounded(pixmap, radius, ratio):
+    """``pixmap`` with round corners, for a screen of ``ratio``."""
+    if pixmap.isNull():
+        return pixmap
+    made = QPixmap(pixmap.size())
+    made.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(made)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QBrush(pixmap))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawRoundedRect(made.rect(), radius, radius)
+    painter.end()
+    made.setDevicePixelRatio(ratio)
+    return made
+
+
 class Thumb(QWidget):
     """A picture in the report, with a round × on its corner that takes it out (21 Dec, the owner: it could only
-    be taken out from the preview). Going, it narrows away and the pictures after it slide into its place."""
+    be taken out from the preview). Going, it narrows away and the pictures after it slide into its place. A click
+    shows it larger."""
 
-    def __init__(self, data, remove):
+    def __init__(self, data, remove, look=None):
         super().__init__()
         self.data = data
+        self.look = look
         self.going = False
-        self.setFixedSize(THUMB, THUMB)
+        self.image = QImage.fromData(data)
         self.picture = QLabel(self)
-        image = QImage.fromData(data)
-        self.picture.setPixmap(QPixmap.fromImage(image).scaled(THUMB, THUMB, Qt.AspectRatioMode.KeepAspectRatio,
-                                                               Qt.TransformationMode.SmoothTransformation))
-        self.picture.setGeometry(0, 0, THUMB, THUMB)
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("Show this picture larger")
         # the drawn x, not the letter "×": a letter sits on its line, 2 px under the round button's middle
         self.remove = QPushButton(self)
         self.remove.setIcon(icon("Close", "#FFFFFF", 10))
@@ -81,9 +113,32 @@ class Thumb(QWidget):
             f"rgba(255, 255, 255, 60); border-radius: {REMOVE_SIZE // 2}px; padding: 0; min-height: 0; "
             f"font-size: 14px; font-weight: 600; }}"
             f"QPushButton#thumbRemove:hover {{ background: {COLORS['accentAction']}; }}")
-        self.remove.move(THUMB - REMOVE_SIZE - 4, 4)
         self.remove.clicked.connect(lambda: remove(self))
         self.remove.raise_()
+        self.fit(THUMB, THUMB)
+
+    def fit(self, width, height, alone=False):
+        """The whole picture in ``width`` x ``height``, sharp on every screen. ``alone``: no wider than itself."""
+        if alone and not self.image.isNull():
+            size = self.image.size().scaled(width, height, Qt.AspectRatioMode.KeepAspectRatio)
+            width, height = max(THUMB, size.width()), max(THUMB, size.height())
+        if self.size() == QSize(width, height):
+            return
+        ratio = self.devicePixelRatioF()
+        shown = QPixmap.fromImage(self.image.scaled(round(width * ratio), round(height * ratio),
+                                                    Qt.AspectRatioMode.KeepAspectRatio,
+                                                    Qt.TransformationMode.SmoothTransformation))
+        self.picture.setPixmap(rounded(shown, 8 * ratio, ratio))
+        self.picture.setGeometry(0, 0, width, height)
+        self.setFixedSize(width, height)
+        self.remove.move(width - REMOVE_SIZE - 4, 4)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.look is not None and not self.going \
+                and self.rect().contains(event.position().toPoint()):
+            self.look(self.data)
+            return
+        super().mouseReleaseEvent(event)
 
     def go(self, done):
         """Narrow away (the pictures after it slide over), then ``done``."""
@@ -92,7 +147,7 @@ class Thumb(QWidget):
         self.going = True
         self.remove.hide()
         from ..theme import Tween
-        self.width_tween = Tween(self, float(THUMB), "press")
+        self.width_tween = Tween(self, float(self.width()), "press")
         self.width_tween.changed.connect(lambda value: self.setFixedWidth(max(0, round(value))))
         self.width_tween.finished.connect(done)
         self.width_tween.to(0.0, animate=self.isVisible())
@@ -141,11 +196,11 @@ class DropZone(QFrame):
 
 
 class ReportComposer(Dialog):
-    WIDTH = 560
+    WIDTH = MEDIUM
 
-    def __init__(self, parent, model, diagnostics_text=None, window=None, run=None):
+    def __init__(self, parent, model, diagnostics_text=None, window=None, run=None, picture=None):
         """``run(work, done)``: how Send reaches sharever.app off the UI thread (None: here, for tests and
-        for a report kept on this PC)."""
+        for a report kept on this PC). ``picture``: one to start with (F8's when it opened the report)."""
         super().__init__(parent, TITLE, "", confirm="Send", cancel="Cancel", header_icon="bug")
         self.model = model
         self.run = run
@@ -162,7 +217,7 @@ class ReportComposer(Dialog):
         self.actions.insertWidget(0, self.discord)
         self.what = QPlainTextEdit()
         self.what.setPlaceholderText(WHAT_HINT)
-        self.what.setMinimumHeight(84)
+        self.what.setFixedHeight(112)
         self.what.setAccessibleName("What happened")
         self.what.textChanged.connect(self.update_send)
         self.body.addWidget(self.what)
@@ -186,7 +241,7 @@ class ReportComposer(Dialog):
         self.preview_button = button(PREVIEW, self.toggle_preview, "link")
         tick.addWidget(self.preview_button)
         tick.addStretch(1)
-        self.add_window = button("Picture of Connect", self.grab_window, "link")
+        self.add_window = button("Add a picture of Connect", self.grab_window, "secondary", "image")
         self.add_window.setToolTip("A picture of Connect's own window only, never your screen")
         tick.addWidget(self.add_window)
         self.body.addLayout(tick)
@@ -203,6 +258,10 @@ class ReportComposer(Dialog):
         self.confirm_button.clicked.disconnect()
         self.confirm_button.clicked.connect(self.send)
         self.update_send()
+        if picture is None:
+            picture = getattr(getattr(getattr(window, "keys", None), "quick_report", None), "picture", None)
+        if picture is not None:
+            self.add_picture(png_bytes(picture))
 
     # Pictures ------------------------------------------------------------------------------------
     def add_picture(self, data):
@@ -210,7 +269,7 @@ class ReportComposer(Dialog):
             self.show_error("Up to 5 pictures, PNG or JPEG, each under 4 MB." if data else
                             "That picture couldn't be read.")
             return False
-        thumb = Thumb(self.draft.images[-1], self.remove_picture)
+        thumb = Thumb(self.draft.images[-1], self.remove_picture, self.look)
         self.thumbs.insertWidget(self.thumbs.count() - 2, thumb)   # before "+ N more" and the stretch
         thumb.show()   # also when the form is already open
         self.update_pictures()
@@ -229,8 +288,20 @@ class ReportComposer(Dialog):
             thumb.deleteLater()
         thumb.go(gone)
 
+    def look(self, data):
+        from .admin_reports import PictureView
+        PictureView(self, data).exec()
+
+    def big(self):
+        parent = self.parentWidget()
+        return BIG_LOW if parent is not None and parent.window().height() < 760 else BIG
+
     def update_pictures(self):
         count = len(self.draft.images)
+        size = self.big() if count == 1 else (THUMB, THUMB)
+        for thumb in self.thumb_row.findChildren(Thumb, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if not thumb.going and any(data is thumb.data for data in self.draft.images):
+                thumb.fit(*size, alone=count == 1)
         full = count >= reports.MAX_IMAGES
         self.add_file.setEnabled(not full)
         self.add_window.setEnabled(not full)
@@ -239,6 +310,8 @@ class ReportComposer(Dialog):
         self.more.words.setText(f"+ {reports.MAX_IMAGES - count} more")
         self.more.setVisible(0 < count < reports.MAX_IMAGES)
         self.error.hide()
+        if self.isVisible():
+            self.adjustSize()
 
     def choose_file(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "Add pictures", "", "Pictures (*.png *.jpg *.jpeg)")
@@ -249,7 +322,7 @@ class ReportComposer(Dialog):
         """A picture of Connect's own window: never the screen or another app."""
         window = self.window_ or self.parentWidget()
         if window is not None:
-            self.add_picture(png_bytes(window.grab()))
+            self.add_picture(png_bytes(picture_of(window, dialogs=False)))
 
     def paste_picture(self):
         image = QGuiApplication.clipboard().image()
@@ -289,7 +362,7 @@ class ReportComposer(Dialog):
         else:
             self.preview.setPlainText(self.diagnostics() or "Nothing to attach.")
             self.preview.show()
-            self.preview_button.setText("Hide preview")
+            self.preview_button.setText("Hide")
         self.adjustSize()
 
     # Send ------------------------------------------------------------------------------------------
@@ -457,7 +530,7 @@ class ReportsList(QWidget):
 
 class ReportsDialog(Dialog):
     """My reports (and, for an admin, everyone's) after Send, or from ☰ → My reports."""
-    WIDTH = 560
+    WIDTH = MEDIUM
 
     def __init__(self, parent, model, saved_only=False, run=None):
         super().__init__(parent, MY_REPORTS, SAVED_LINE if saved_only else "", confirm="Done", cancel=None)

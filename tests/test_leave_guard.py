@@ -9,17 +9,26 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from sharever_connect import leave_guard, world_saves
+from sharever_connect import save_guard, world_saves
 from sharever_connect.ark_hosting import Phase
 from sharever_connect.handover_log import HandoverLog
-from sharever_connect.leave_guard import FREE, MAYBE, RUNNING, SEND
+from sharever_connect.replication import ReplicaStore
+from sharever_connect.friends_feed import SAVE_HERE
+from sharever_connect.save_guard import BACK, HERE, RUNNING, UNREADABLE, Newest
 from sharever_connect.social import Crew, SocialError
+from sharever_connect.views import save_first
 from tests import test_friends, test_handover   # as modules: their own tests don't run twice
+from tests.test_b27_delete_leave import FakeAccount
 from tests.test_handover import KEY, WORLD_ID, write_saves
-from tests.test_world_menu import FRIENDS, FakePage
 
 OTHER = "7d3f1f0e-55a5-4c1c-9e5e-0d1f2a3b4c5d"
 STOPPED = SimpleNamespace(process_running=False, phase=Phase.STOPPED)
+FREE, SEND, MAYBE = "free", "send", "maybe"   # leaving loses nothing · it is packed here · it may be here only
+
+
+def answer(where):
+    """What save_guard.newest means for a leave."""
+    return FREE if where.safe else SEND if where.state == HERE else RUNNING if where.state == RUNNING else MAYBE
 
 
 @unittest.skipUnless(os.name == "nt", "the hosting engine's install lock is Windows-only")
@@ -30,10 +39,11 @@ class StatusTests(unittest.TestCase):
         test_handover.ReplicationTests.setUp(self)
         self.sender.log = HandoverLog(self.root / "log.json")
         self.crew = SimpleNamespace(engine=self.engine, sender=self.sender, log=self.sender.log,
-                                    install=lambda: self.root / "hosting", spawn=lambda work, done: done(work(), None))
+                                    install=lambda: self.root / "hosting", spawn=lambda work, done: done(work(), None),
+                                    store=ReplicaStore(self.root / "replicas"), social=FakeAccount())
 
     def status(self, world_id=WORLD_ID):
-        return leave_guard.status(self.crew, world_id)
+        return answer(save_guard.newest(self.crew, world_id))
 
     def stop(self, pack=True):
         self.snapshot(b"one", "automatic")
@@ -44,7 +54,9 @@ class StatusTests(unittest.TestCase):
             self.sender.tick(STOPPED)
 
     def confirm(self):
-        self.sender.log.note(WORLD_ID, "confirmed", "", side="host", sha256=self.sender.latest[WORLD_ID]["sha256"])
+        sha256 = self.sender.latest[WORLD_ID]["sha256"]
+        self.crew.social.list_copy(WORLD_ID, sha256)
+        self.sender.confirmed(WORLD_ID, sha256)
 
     def test_a_world_that_never_ran_here_is_free_to_leave(self):
         self.assertEqual(self.status(OTHER), FREE)
@@ -85,7 +97,7 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(self.status(), MAYBE)
         self.crew.sender = None
         self.assertEqual(self.status(), MAYBE)
-        self.assertEqual(leave_guard.status(None, WORLD_ID), MAYBE)
+        self.assertEqual(answer(save_guard.newest(None, WORLD_ID)), MAYBE)
 
     def test_a_damaged_newest_copy_and_a_held_one(self):
         self.stop()
@@ -120,13 +132,24 @@ class StatusTests(unittest.TestCase):
         self.engine.mark_superseded({WORLD_ID: 1})
         self.assertEqual(self.status(), SEND)
         self.engine.mark_superseded({WORLD_ID: 2})
+        self.assertEqual(self.status(), MAYBE, "the other PC went on, but nobody ever confirmed this save")
+        self.confirm()
         self.assertEqual(self.status(), FREE)
+        self.sender.log.keep_confirmed(WORLD_ID, "0" * 64)
+        self.sender.log.begin(WORLD_ID, "host")
+        self.crew.social.rows.clear()
+        self.assertEqual(self.status(), MAYBE)
+        with patch.object(self.engine, "web_deleted", lambda world_id: True):
+            self.assertEqual(self.status(), FREE, "deleted for everyone: nobody plays on")
 
-    def test_a_save_another_pc_sent_is_free_until_it_is_played_here(self):
+    def test_a_save_another_pc_sent_is_free_only_while_someone_else_has_it(self):
         self.engine.run = None
         self.engine.worlds[KEY] = self.world = replace(self.world, managed_epoch=None)
         self.snapshot(b"theirs", "handoff")
-        self.assertEqual(self.status(), FREE)
+        self.assertEqual(self.status(), MAYBE, "this PC may have the last copy of it")
+        self.crew.social.list_copy(WORLD_ID, "a" * 64, role="source", ownedByYou=False)
+        self.crew.__dict__.pop("copies_listed")
+        self.assertEqual(self.status(), FREE, "someone else's PC has the newest save")
         self.snapshot(b"theirs", "pre-delete")   # deleted from this PC: the same save, kept once more
         self.assertEqual(self.status(), FREE)
         self.engine.worlds[KEY] = self.world = replace(self.world, managed_epoch=3)
@@ -141,6 +164,8 @@ class StatusTests(unittest.TestCase):
         self.confirm()
         self.assertEqual(self.status(), FREE)
         (self.root / "hosting" / "worlds" / KEY / "deleted.json").unlink()
+        # The confirmed package has the same save number, but whose saves lie here isn't known anymore: they may be
+        # from another installation, so what was confirmed says nothing about them.
         self.assertEqual(self.status(), MAYBE, "saves of a world Connect doesn't know")
 
     def test_it_never_changes_a_file(self):
@@ -151,75 +176,70 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(files(), before)
 
     # The two ways to leave -----------------------------------------------------------------------------
-    def leave_world(self):
-        from sharever_connect.components import Dialog
-        from sharever_connect.views import world_menu
-        page, said = FakePage(("web", dict(FRIENDS, worldId=WORLD_ID))), []
-        page.ctx.crew = self.crew
-        with patch.object(world_menu.LeaveDialog, "exec", lambda d: Dialog.DialogCode.Accepted), \
-                patch.object(world_menu, "dialog", lambda _parent, title, why: said.append((title, why))):
-            world_menu.WorldMenu(page).run("leave")
-        return page.ctx.social.calls, said
+    def leave_world(self, accepted=None):
+        went = []
+        save_first.leave_or_ask(SimpleNamespace(crew=self.crew), [(WORLD_ID, "Island")], accepted or {},
+                                 lambda: went.append("left"), lambda: went.append("asks"))
+        return went
 
-    def test_leave_world_stops_with_a_message(self):
+    def test_a_save_the_dialog_didnt_tell_of_asks_again(self):
         self.stop()
-        calls, said = self.leave_world()
-        self.assertEqual(calls, [])
-        self.assertEqual(said, [("You’re still in Bence's Island", leave_guard.HOW_SHARED)])
+        self.assertEqual(self.leave_world(), ["asks"])
         self.confirm()
-        calls, said = self.leave_world()
-        self.assertEqual((calls, said), ([("worlds/leave", {"worldId": WORLD_ID})], []))
+        self.assertEqual(self.leave_world(), ["left"])
         self.crew = None
-        self.assertEqual(self.leave_world()[0], [], "nothing known: it stays")
+        self.assertEqual(self.leave_world(), ["asks"], "nothing known: that is said first")
 
 
 class CrewTests(test_friends.Case):
     """Leave crew asks for every world the crew has at that moment."""
 
-    def leave(self, states, worlds=((WORLD_ID, "Island"),), known=((WORLD_ID, "Island"),)):
-        from sharever_connect.views import friends as page
+    def leave(self, states, worlds=((WORLD_ID, "Island"),), known=((WORLD_ID, "Island"),), accepted=None):
         feed = self.make_feed()
         self.fake.crew_list = (Crew(test_friends.CREW, "Friday crew", "member", (), tuple(worlds)),)
-        said, errors = [], []
-        view = SimpleNamespace(ctx=SimpleNamespace(crew=object()), feed=feed, confirm=lambda *a: True,
-                               window=lambda: None, report=lambda error, code=None: errors.append((error, code)))
-        view.stay = lambda crew, found: page.FriendsView.stay(view, crew, found)
-        with patch.object(leave_guard, "status", lambda _crew, world_id: states.get(world_id, FREE)), \
-                patch.object(page, "dialog", lambda _parent, title, why: said.append((title, why))):
-            page.FriendsView.leave(view, Crew(test_friends.CREW, "Friday crew", "member", (), tuple(known)))
+        codes = []
+        with patch.object(save_guard, "newest", lambda _crew, world_id, ask: self.assertEqual(ask, "now")
+                          or states.get(world_id, Newest(BACK))):
+            feed.leave_crew(Crew(test_friends.CREW, "Friday crew", "member", (), tuple(known)),
+                            lambda _result, _error, code: codes.append(code),
+                            save_first.held_back(SimpleNamespace(crew=object()), accepted or {}))
             self.settle()
             self.settle()
-        left = [call for call in self.fake.calls if call[:2] == ("parity", "crews/leave")]
-        return left, said, errors
+        return [call for call in self.fake.calls if call[:2] == ("parity", "crews/leave")], codes
 
     def test_a_crew_with_its_saves_elsewhere_is_left(self):
-        left, said, errors = self.leave({})
-        self.assertEqual((len(left), said, errors), (1, [], [(None, None)]))
+        left, codes = self.leave({})
+        self.assertEqual((len(left), codes), (1, [None]))
 
     def test_the_newest_save_here_keeps_this_pc_in_the_crew(self):
-        for state in (SEND, MAYBE, RUNNING):
+        for state in (HERE, UNREADABLE, RUNNING):
             with self.subTest(state):
-                left, said, errors = self.leave({WORLD_ID: state})
-                self.assertEqual((left, errors), ([], []))
-                self.assertEqual(said, [("You’re still in Friday crew", "Island: " + leave_guard.HOW[state])])
+                self.assertEqual(self.leave({WORLD_ID: Newest(state, mark="7")}), ([], [SAVE_HERE]))
+
+    def test_only_the_very_save_the_player_gave_up_lets_them_go(self):
+        lost = Newest(UNREADABLE, mark="7")
+        self.assertEqual(self.leave({WORLD_ID: Newest(UNREADABLE, mark="8")}, accepted={WORLD_ID: lost}),
+                         ([], [SAVE_HERE]))
+        left, codes = self.leave({WORLD_ID: lost}, accepted={WORLD_ID: lost})
+        self.assertEqual((len(left), codes), (1, [None]))
 
     def test_a_world_the_page_doesnt_know_of_yet_counts_too(self):
-        left, said, _errors = self.leave({OTHER: SEND}, worlds=((WORLD_ID, "Island"), (OTHER, "New one")))
-        self.assertEqual(left, [])
-        self.assertIn("New one: ", said[0][1])
+        self.assertEqual(self.leave({OTHER: Newest(HERE)}, worlds=((WORLD_ID, "Island"), (OTHER, "New one"))),
+                         ([], [SAVE_HERE]))
 
     def test_without_the_crews_worlds_nothing_is_left(self):
         client = self.make_feed() and self.fake
         client.fail["crews"] = SocialError("network")
         with patch.object(self, "make_feed", lambda: self.feed):
-            left, _said, errors = self.leave({})
-        self.assertEqual(left, [])
-        self.assertEqual(errors[0][1], "network")
+            left, codes = self.leave({})
+        self.assertEqual((left, codes), ([], ["network"]))
 
     def test_the_words_keep_to_the_rules(self):
-        for words in (*leave_guard.HOW.values(), leave_guard.HOW_SHARED):
-            self.assertNotRegex(words, r"\b([Ww]e|us|our)\b")
-            self.assertLessEqual(len(words), 260)
+        words = [value for name, value in vars(save_guard).items() if name.isupper() and isinstance(value, str)]
+        self.assertGreater(len(words), 15)
+        for text in words:
+            self.assertNotRegex(text, r"\b([Ww]e|us|our)\b")
+            self.assertLessEqual(len(text), 260)
 
 
 if __name__ == "__main__":

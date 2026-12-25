@@ -1,14 +1,14 @@
-"""Round 2, step 3b: a world's Overview is four quick facts and three folding cards."""
+"""A world's Overview (0.5.6): tiles that open where each thing is changed, and nothing said twice; the header above it."""
 
-import re
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from sharever_connect.components import FoldCard
 from sharever_connect.views.common import HOSTING, WORLDS
-from tests import test_brand_step6, test_ui
+from tests import test_brand_step6, test_look_053, test_ui
 
 
 class OverviewTests(test_brand_step6.BrandTests):
@@ -26,42 +26,71 @@ class OverviewTests(test_brand_step6.BrandTests):
             self.app.processEvents()
         return window, page
 
-    def test_four_quick_facts_with_their_icons(self):
-        _, page = self.overview()
-        tiles = [w for w in page.overview.findChildren(QLabel) if w.property("quickFact")]
-        self.assertEqual([w.property("quickFact") for w in tiles], ["Right now", "Latest save", "People", "Mods"])
-        for value in tiles:
-            self.assertTrue(value.text())
-            self.assertNotIn(value.text(), ("Unknown", "—"))
-        frames = [w.parentWidget() for w in tiles]
-        widths = {f.width() for f in frames}
-        self.assertLessEqual(max(widths) - min(widths), 2, "four equal tiles")
+    def tiles(self, page):
+        from sharever_connect.views.worlds import FactTile
+        return {t.value.property("quickFact"): t for t in page.overview.findChildren(FactTile)}
 
-    def test_about_is_open_and_never_shows_the_password(self):
-        _, page = self.overview()
-        about, here = page.overview.findChildren(FoldCard)
-        self.assertTrue(about.expanded)
-        self.assertTrue(about.summary.text().startswith("Scorched Earth"))
-        names = [w.text() for w in about.findChildren(QLabel) if w.property("role") == "fact-label"]
-        self.assertLessEqual(set(names), {"Map", "Play style", "Password", "Created", "Most players", "Size on disk"})
-        for password in [w for w in about.findChildren(QLabel) if w.accessibleName().startswith("Password: ")]:
-            self.assertIn(password.text(), ("On", "Off"))
-            self.assertIn(f"password {password.text().lower()}", about.summary.text())
-        created = [w.text() for w in about.findChildren(QLabel) if w.accessibleName().startswith("Created: ")]
-        for text in created:
-            self.assertRegex(text, r"\(.+\)$", "the date and how long ago")
+    def test_nobody_playing_is_only_said_when_its_known(self):
+        """25 Dec: Home said a friend plays there while the world's own page said "Nobody playing"."""
+        from types import SimpleNamespace as NS
+        from sharever_connect.views.world_overview import people
+        web = {"worldId": "11111111-1111-4111-8111-111111111111", "status": "running", "hostName": "Anna"}
 
-    def test_this_world_on_this_pc_holds_the_password_only(self):
-        """build13 (Overview with relevant data only): backups are on the Saves tab, mods on the Mods tab."""
+        def said(row, limit=None):
+            return people(NS(friends=None, hosting=None), "web", row, row, limit)[1]
+        self.assertEqual(said(web, 10), "People")
+        self.assertEqual(said({**web, "players": 0}, 10), "Nobody playing")
+        self.assertEqual(said({**web, "status": "stopped"}), "Nobody playing")
+        self.assertEqual(said({**web, "status": "unknown"}), "People")
+        self.assertEqual([said({**web, "players": 3}, limit) for limit in (10, None)], ["3 of 10 playing", "3 playing"])
+
+    def test_tiles_of_one_height_that_each_say_something(self):
+        from sharever_connect.world_access import Access
+        window, page = self.overview()
+        self.hosting.world_access = lambda _world: Access("hunter2", 10)
+        page.fill()
+        for size in ((1360, 900), (900, 640)):
+            window.resize(*size)
+            for _ in range(6):
+                self.app.processEvents()
+            tiles = self.tiles(page)
+            self.assertEqual(list(tiles), ["People", "Saves", "Mods", "Settings"])
+            for tile in tiles.values():
+                self.assertNotIn(tile.value.text(), ("", "Unknown", "—"))
+                self.assertFalse(tile.line.isVisibleTo(tile), "one fact is one line")
+            facts = [tiles[name] for name in ("People", "Saves", "Mods")]
+            self.assertLessEqual(max(t.height() for t in facts) - min(t.height() for t in facts), 2)
+            left = {t.mapTo(page.overview, t.rect().topLeft()).x() for t in facts}
+            self.assertEqual(len(left), 3 if size[0] == 1360 else 2)
+
+    def test_nothing_is_said_twice(self):
+        """The header above says whether it runs; Overview has no folds, no status and no mod list."""
         _, page = self.overview()
-        here = page.overview.findChildren(FoldCard)[1]
-        self.assertFalse(here.expanded)
-        self.assertEqual(here.summary.text(), "Server password and player limit")
-        buttons = {b.accessibleName() for b in here.findChildren(QPushButton)}
-        self.assertIn("Server password and players", buttons)
-        self.assertNotIn("Backups", buttons)
-        self.assertEqual([f.title.text() for f in page.overview.findChildren(FoldCard)],
-                         ["About this world", "This world on this PC"], "no Mods card: the Mods tab has them")
+        texts = [w.text() for w in page.overview.findChildren(QLabel)
+                 if w.text() and w.isVisibleTo(page.overview)]
+        self.assertFalse([t for t in texts if t in ("Not running", "Right now", "About this world")])
+        self.assertEqual([f for f in page.overview.findChildren(FoldCard) if f.isVisibleTo(page.overview)], [])
+        self.assertEqual(len(texts), len(set(texts)))
+
+    def test_the_password_is_named_only_while_it_is_missing_here(self):
+        from sharever_connect.views.world_overview import NO_PASSWORD_HERE, missing_password
+        from sharever_connect.world_access import Access
+        window, page = self.overview()
+        for needs, password, words in ((True, "hunter2", ""), (False, "", ""), (True, "", NO_PASSWORD_HERE)):
+            self.hosting.world_access = lambda _world: replace(Access(password, 10), needs_password=needs)
+            self.assertEqual(missing_password(self.hosting, object()), words)
+            page.fill()
+            self.assertEqual(self.tiles(page)["Settings"].line.text(), words)
+            self.assertFalse([w.text() for w in page.overview.findChildren(QLabel) if "hunter2" in w.text()])
+
+    def test_the_mods_tile_says_how_many_are_ready(self):
+        from sharever_connect.views.world_overview import mods_words, ready_mods
+        def panel(*states):
+            return SimpleNamespace(mods=lambda: SimpleNamespace(states=[SimpleNamespace(state=s) for s in states]))
+        self.assertEqual(ready_mods(panel("ready", "missing")), (1, 2))
+        self.assertEqual(ready_mods(SimpleNamespace(mods=lambda: None)), (0, 0))
+        self.assertEqual([mods_words(*of) for of in ((2, 2), (2, 1), (2,), (0,), (None,))],
+                         ["2 mods ready", "1 of 2 mods ready", "2 mods", "No mods", "Mods"])
 
     def test_check_mods_now_never_folds_the_card(self):
         window, _ = self.overview()
@@ -73,132 +102,172 @@ class OverviewTests(test_brand_step6.BrandTests):
         self.assertFalse(panel.expanded)
         self.assertIs(panel.extra, panel.check)
 
-    def test_no_right_now_card_and_no_loose_mod_list(self):
-        _, page = self.overview()
-        cards = page.overview.findChildren(FoldCard)
-        # "Right now" is the first quick-fact tile since Worlds step 1 (plan rev35, board 17), never a card.
-        for card in cards:
-            self.assertNotIn("Right now", [w.text() for w in card.findChildren(QLabel)])
-        for line in page.overview.findChildren(QLabel):
-            if "Workshop" in line.text() or line.text().startswith("Mods, in load order"):
-                self.assertTrue(any(c.isAncestorOf(line) for c in cards), "mods sit inside the Mods card")
-
-    def test_the_world_running_here_says_so_with_its_players(self):
-        # What the old Right now card guarded: the running state, where it runs and who plays.
-        window = self.make(test_ui.LIVE)
-        window.guide.close_guide()
-        view = window.views[WORLDS]
-        window.open_view(WORLDS)
-        page = window.views[HOSTING]
-        running = page.running_key()
-        self.assertIsNotNone(running)
-        view.select(running)
-        for _ in range(6):
-            self.app.processEvents()
-        tiles = {w.property("quickFact"): w for w in page.overview.findChildren(QLabel) if w.property("quickFact")}
-        self.assertEqual(tiles["Right now"].text(), "Running on this PC")
-        status_line = tiles["Right now"].parentWidget().findChildren(QLabel)[-1].text()
-        self.assertTrue(status_line.startswith("On this PC"), status_line)
-        players = window.ctx.view.evidence.players
-        expected = ("Nobody playing" if players == 0 else f"{players} playing") if players is not None else "Running"
-        self.assertEqual(tiles["People"].text(), expected)
-        # Stopped worlds never claim a host or players.
-        other = next(k for k in view.rows_by_key() if k != running)
-        view.select(other)
-        for _ in range(6):
-            self.app.processEvents()
-        tiles = {w.property("quickFact"): w.text() for w in page.overview.findChildren(QLabel)
-                 if w.property("quickFact")}
-        self.assertEqual((tiles["Right now"], tiles["People"]), ("Not running", "Nobody playing"))
-
-    def test_quick_fact_tiles_have_a_44_px_icon_centred_on_their_lines(self):
-        from sharever_connect.components import IconTile
-        _, page = self.overview()
-        value = next(w for w in page.overview.findChildren(QLabel) if w.property("quickFact") == "Right now")
-        tile = value.parentWidget().findChild(IconTile)
-        self.assertEqual(tile.size().width(), 44)
-
-    def test_the_icons_sit_at_the_top_level_with_the_label(self):
-        """build12 (the owner): the four icons stood at different heights when one tile's words took more lines."""
-        from sharever_connect.components import IconTile
+    def test_the_running_world_counts_its_players(self):
         window, page = self.overview()
-        window.resize(1100, 800)
+        view = window.views[WORLDS]
+        view.select(page.running_key())
         for _ in range(6):
             self.app.processEvents()
-        values = [w for w in page.overview.findChildren(QLabel) if w.property("quickFact")]
-        tops = set()
-        for value in values:
-            tile = value.parentWidget()
-            glyph = tile.findChild(IconTile)
-            name = tile.findChildren(QLabel)[1] if tile.findChildren(QLabel)[0] is glyph else tile.findChildren(QLabel)[0]
-            top = glyph.mapTo(tile, glyph.rect().topLeft()).y()
-            tops.add(top)
-            self.assertLessEqual(abs(top - name.mapTo(tile, name.rect().topLeft()).y()), 4, value.property("quickFact"))
-        self.assertEqual(len(tops), 1, "every icon at the same height")
+        players = window.ctx.view.evidence.players
+        self.assertRegex(self.tiles(page)["People"].value.text(),
+                         rf"^{players}( of \d+)? playing$" if players else "^Nobody playing$")
 
-    def test_the_tiles_are_buttons_to_the_worlds_tabs(self):
-        """build12 (the owner): "these up here could be working buttons": People and Mods open their tabs."""
-        from sharever_connect.views.worlds import FactTile
+    def test_every_tile_opens_its_tab(self):
+        """build12 (the owner): "these up here could be working buttons"."""
         _, page = self.overview()
-        tiles = {t.value.property("quickFact"): t for t in page.overview.findChildren(FactTile)}
-        shown = page.tabs_shown()
-        for name, tab in (("People", "people"), ("Mods", "mods")):
-            if tab not in shown:
-                continue
-            self.assertIsNotNone(tiles[name].run, name)
-            tiles[name].click()
-            self.assertEqual(page.tab, tab)
+        for name, tab in (("People", "people"), ("Mods", "mods"), ("Saves", "saves"), ("Settings", "settings")):
             page.show_tab("overview")
-            tiles = {t.value.property("quickFact"): t for t in page.overview.findChildren(FactTile)}
-        self.assertIsNone(tiles["Right now"].run, "a world that isn't running here has no Live to open")
+            self.tiles(page)[name].click()
+            self.assertEqual(page.tab, tab)
+
+    def test_what_the_mods_need_shows_only_while_they_need_something(self):
+        from PySide6.QtCore import QObject, Signal
+        from sharever_connect.client_mods import MISSING, READY, ModState
+        from sharever_connect.client_mods_qt import WorldMods
+        from sharever_connect.views.world_overview import ModsNeeds
+
+        class Model(QObject):
+            changed = Signal()
+
+        model, state = Model(), [MISSING]
+        model.sync = None
+        model.server_files_ready = lambda: True
+        model.should_offer = model.queued = lambda *_: False
+        model.world = lambda _world: WorldMods((ModState("1404697612", "Awesome SpyGlass!", 7_000_000, state[0], None),))
+        page = QWidget()
+        self.addCleanup(page.deleteLater)
+        needs = ModsNeeds(SimpleNamespace(client_mods=model), "w1", "Ragnarok", lambda: None, False)
+        QVBoxLayout(page).addWidget(needs)
+        page.show()
+        self.assertFalse(needs.isHidden())
+        state[0] = READY
+        model.changed.emit()
+        self.assertTrue(needs.isHidden(), "the tile says they are ready")
+
+    def test_the_header_has_no_picture_behind_its_buttons(self):
+        """The owner, 25 Dec: "inkább ne legyen ott kép csak szép desinged holder"."""
+        window, page = self.overview()
+        window.show()
+        self.addCleanup(window.hide)
+        for size in ((1360, 900), (900, 640), (760, 640)):
+            window.resize(*size)
+            for _ in range(8):
+                self.app.processEvents()
+            self.assertIs(page.main.parentWidget(), page.actions)
+            self.assertTrue(page.actions.isVisible())
+            picture = page.tile.geometry()
+            holder = page.actions.geometry()
+            self.assertFalse(picture.intersects(holder), size)
+            self.assertLessEqual(holder.right(), page.banner.width() - 18)
+            self.assertLessEqual(page.actions.sizeHint().width(), holder.width(), "every button whole")
+        self.assertTrue(page.tile.band_alone)
+        self.assertEqual(page.tile.map_name, "Scorched Earth", "the picture is the world’s own, at the left")
+
+    def test_the_holder_goes_with_its_last_button(self):
+        from sharever_connect.components import button
+        from sharever_connect.views.world_page import HeaderActions
+        holder, first, second = HeaderActions(), button("Start", print), button("Save", print)
+        self.addCleanup(holder.deleteLater)
+        for control in (first, second):
+            holder.add(control)
+        page = QWidget()
+        self.addCleanup(page.deleteLater)
+        holder.setParent(page)
+        page.show()
+        holder.show()
+        first.hide()
+        self.assertFalse(holder.isHidden())
+        second.hide()
+        self.assertTrue(holder.isHidden())
+        second.show()
+        self.assertFalse(holder.isHidden())
 
     def test_a_tile_without_a_place_to_go_is_only_words(self):
-        from sharever_connect.views.worlds import FactTile, fact_tile
-        tile = fact_tile("users", "People", "Nobody playing", "Up to 10 at once")
-        self.assertIsInstance(tile, FactTile)
-        self.assertIsNone(tile.run)
-        self.assertEqual(tile.objectName(), "card")
+        from sharever_connect.views.world_overview import tile
+        words = tile("People", "users", "Nobody playing", "Up to 10 at once")
+        self.addCleanup(words.deleteLater)
+        self.assertIsNone(words.run)
+        self.assertEqual(words.objectName(), "card")
         pressed = []
-        tile = fact_tile("users", "People", "2 playing", "", pressed.append, "See who can play")
-        self.assertEqual(tile.accessibleName(), "People: 2 playing")
-        self.assertEqual(tile.toolTip(), "See who can play")
-        tile.click()
-        self.assertEqual(pressed, [tile])
-
-    def test_latest_save_opens_the_save_actions_at_the_tile(self):
-        """build12 (the owner): the Latest save tile gets the save, downloads it if it didn't come, or checks it."""
-        from types import SimpleNamespace
-        from sharever_connect.views import save_menu
-        from sharever_connect.views.worlds import fact_tile, save_tile
-        window, page = self.overview()
-        view = window.views[WORLDS]
-        added = []
-
-        def actions(menu, worlds_view, world, name):
-            added.append((worlds_view, world, name))
-            menu.addSeparator()
-            menu.addAction("Get newest save")
-            menu.addAction("Check save")
-
-        with patch.object(view, "ctx", SimpleNamespace(crew=object())):
-            run, hint = save_tile(view, page, "w-1", "Ragnarok")
-        self.assertEqual(hint, "Get the newest save, check it or send it")
-        tile = fact_tile("save", "Latest save", "2 hours ago", "On Anna’s PC", run, hint)
-        page.overview_layout.addWidget(tile)
-        for _ in range(4):
-            self.app.processEvents()
-        with patch.object(save_menu, "add_save_actions", actions):
-            tile.click()
-        self.assertEqual(added, [(view, {"worldId": "w-1", "name": "Ragnarok"}, "Ragnarok")])
-        menu = tile.save_menu
-        texts = [a.text() for a in menu.actions() if not a.isSeparator()]
-        self.assertEqual(texts, ["All saves", "Get newest save", "Check save"])
-        self.assertTrue(menu.state in ("opening", "open"), menu.state)
-        self.assertIs(menu.trigger, tile, "the menu opens at the tile, not in the middle of the window")
+        pressable = tile("People", "users", "2 playing", "", pressed.append, "See who can play")
+        self.addCleanup(pressable.deleteLater)
+        self.assertEqual((pressable.accessibleName(), pressable.toolTip()), ("People: 2 playing", "See who can play"))
+        pressable.click()
+        self.assertEqual(pressed, [pressable])
 
     def test_a_button_that_opens_something_never_shows_a_spinner(self):
         from sharever_connect.components import is_busy_text
-        for text in ("Change…", "All backups…", "Stop starting…", "Locate…", "Remove Sharever Connect…"):
+        for text in ("Change…", "All backups…", "Stop starting…", "Locate…", "Remove…"):
             self.assertFalse(is_busy_text(text), text)
         for text in ("Starting…", "Saving…", "Downloading ARK server files…", "Asking the server…", "Checking…"):
             self.assertTrue(is_busy_text(text), text)
+
+
+class CreaturesTile(test_look_053.Window):
+    locals().update({n: None for n in dir(test_look_053.Window) if n.startswith("test_")})
+
+    def test_the_creatures_are_one_press_away(self):
+        """The owner, 25 Dec: "a choose creatures nagyon el van dugva". The files of the world's mods are read once
+        the world's own list of them is here: the Mods tab need not be open."""
+        from sharever_connect.views import world_creatures
+        from sharever_connect.views.worlds import FactTile
+        row = test_look_053.listed(1, "Tiny")
+        window = self.open(listed=(row,), kept=False)
+        self.hosting.worlds = ()
+        view, page = window.views[WORLDS], window.views[HOSTING]
+        view.signature = None
+        view.refresh()
+        view.select(("web", row["worldId"]))
+        page.show_tab("overview")
+        tiles = {t.value.property("quickFact"): t for t in page.overview.findChildren(FactTile)}
+        self.assertEqual(list(tiles)[2:4], ["Mods", "Creatures"])
+        opened, asked = [], []
+        with patch.object(world_creatures, "ask", opened.append), \
+                patch.object(world_creatures, "reader", lambda _page, _world, mods: lambda then: asked.append(mods())), \
+                patch.object(page.world_menu, "call", lambda *a: asked.append(a) or True):
+            tiles["Creatures"].click()
+        sheet, = opened
+        self.addCleanup(sheet.deleteLater)
+        self.assertEqual((sheet.world_id, page.tab), (row["worldId"], "overview"))
+        (path, _body, then, _what), = asked
+        self.assertEqual(path, "worlds/get")
+        then({"revision": 3, "role": "owner", "canEdit": True, "settings": {}, "gameIniOverrides": "",
+              "mods": [{"id": "839162288", "label": "Primal Fear", "enabled": True}]}, None)
+        self.assertEqual(asked[1:], [[("839162288", "Primal Fear", True)]])
+        then({"revision": 4, "settings": {}, "mods": []}, None)
+        self.assertEqual(len(asked), 2, "read once")
+
+    def test_a_world_that_cant_be_read_still_shows_what_lives_here(self):
+        from sharever_connect.views.world_creatures import CreaturesSheet
+        read = []
+        sheet = CreaturesSheet(None, "w", "Ragnarok", lambda *_a: False, print, read.append, mods=[])
+        self.addCleanup(sheet.deleteLater)
+        self.assertEqual(len(read), 1, "never left waiting")
+
+    def test_a_join_opens_the_page_of_that_world_with_its_steps(self):
+        """Home and Worlds say a visit in a few words, so what to pick in ARK has to be in sight at once."""
+        from dataclasses import replace
+        from sharever_connect.ark_join import JoinStage
+        from sharever_connect.views import network
+        row = test_look_053.listed(1, "Tiny", status="running", hostName="Bence")
+        window = self.open(listed=(row,), kept=False)
+        self.hosting.worlds = ()
+        view, page = window.views[WORLDS], window.views[HOSTING]
+        view.signature = None
+        view.refresh()
+        target = replace(test_ui.FRIEND, world=row["worldId"], session="Tiny")
+
+        def join(wanted):
+            self.hosting.join_target, self.hosting.joining, self.hosting.join_stage = wanted, True, JoinStage.IN_GAME
+            return True
+
+        self.hosting.request_join_friend = join
+        # The network's own list may not say the map (25 Dec): the world's entry on Worlds does, so the check knows it.
+        world = SimpleNamespace(world_id=row["worldId"].upper(), name="Tiny", map="", target=lambda: target)
+        with patch("sharever_connect.views.mods.check_before_join", return_value=True), \
+                patch("sharever_connect.map_access.check_map", return_value=("", "")) as checked:
+            self.assertTrue(network.join_friend(window.ctx, world))
+        checked.assert_called_once_with(row["mapId"], "Tiny")
+        self.assertEqual((window.stack.currentIndex(), page.key), (HOSTING, ("web", row["worldId"])))
+        self.assertFalse(page.way_in_box.isHidden())
+        self.assertEqual(page.way_in.steps.presses.text(), "Join ARK › Tiny [Sharever]")

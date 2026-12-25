@@ -33,9 +33,11 @@ def column_width(page_width, max_width, roomy):
     """The content column of a page ``page_width`` wide."""
     if max_width != CONTENT_COLUMN:
         return max_width
+    reading = min(READING_MAX, CONTENT_COLUMN + max(0, page_width - READING_FROM) * 3 // 4)
     if not roomy:
-        return min(READING_MAX, CONTENT_COLUMN + max(0, page_width - READING_FROM) * 3 // 4)
-    return min(ROOMY_MAX, CONTENT_COLUMN + max(0, page_width - ROOMY_FROM))
+        return reading
+    # Never narrower than a reading page: in a maximized 1080p window every page starts at the same line.
+    return max(reading, min(ROOMY_MAX, CONTENT_COLUMN + max(0, page_width - ROOMY_FROM)))
 
 
 class Page(QWidget):
@@ -59,7 +61,10 @@ class Page(QWidget):
         hint = super().minimumSizeHint()
         if self.layout() is None or self.flush:
             return hint
-        return QSize(self.content_minimum() + 2 * NARROW_SIDE, hint.height())
+        # Its height is what it needs at the width it gets (height for width). The minimum of a card that wraps is its
+        # height at its narrowest: counted here, New world ended in 60 to 100 px of nothing (25 Dec).
+        return QSize(self.content_minimum() + 2 * NARROW_SIDE,
+                     0 if self.layout().hasHeightForWidth() else hint.height())
 
     def sides_for(self, width):
         """(left, right) margins of the page at ``width``: the content column centred, never narrower than its
@@ -93,30 +98,38 @@ def page(max_width=None, roomy=False):
 
 
 def header(layout, title, subtitle="", eyebrow=""):
-    """A small spaced-out eyebrow, a large title and a one-line summary on the left (Mossort's page header);
-    returns the title, the summary and the right-hand action row."""
+    """A large title with a small spaced-out eyebrow after it and a one-line summary on the left (Mossort's page
+    header); returns the title, the summary and the right-hand action row. The eyebrow stood above the title: it
+    pushed the title lower on some pages than on others."""
     bar = QHBoxLayout()
     bar.setSpacing(10)
     words = QVBoxLayout()
     words.setSpacing(6)
-    top = None
-    if eyebrow:
-        top = label(eyebrow.upper(), "eyebrow")
-        top.setObjectName("eyebrow")
-        words.addWidget(top)
-        words.addSpacing(2)
     heading = label(title, "title")
-    heading.eyebrow = top
-    words.addWidget(heading)
-    summary = label(subtitle, "page-subtitle", wrap=True)
-    show_if(summary, bool(subtitle))
-    words.addWidget(summary)
+    heading.eyebrow = None
+    if eyebrow:
+        line = QHBoxLayout()
+        line.setSpacing(16)
+        line.addWidget(heading)
+        heading.eyebrow = label(eyebrow.upper(), "eyebrow")
+        heading.eyebrow.setObjectName("eyebrow")
+        line.addWidget(heading.eyebrow, 0, Qt.AlignmentFlag.AlignVCenter)
+        line.addStretch(1)
+        words.addLayout(line)
+    else:
+        words.addWidget(heading)
     bar.addLayout(words, 1)
     actions = QHBoxLayout()
     actions.setSpacing(10)
     bar.addLayout(actions)
     bar.setAlignment(actions, Qt.AlignmentFlag.AlignTop)
-    layout.addLayout(bar)
+    block = QVBoxLayout()
+    block.setSpacing(6)
+    block.addLayout(bar)
+    summary = label(subtitle, "page-subtitle", wrap=True)   # under the buttons too: the whole row's width is its own
+    show_if(summary, bool(subtitle))
+    block.addWidget(summary)
+    layout.addLayout(block)
     layout.addSpacing(8)
     return heading, summary, actions
 

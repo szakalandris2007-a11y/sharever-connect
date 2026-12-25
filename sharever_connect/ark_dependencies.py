@@ -27,8 +27,7 @@ def direct_imports(executable):
                 raise ValueError
             return names
     except (OSError, ValueError, AttributeError, pefile.PEFormatError) as error:
-        raise PrepareError("Windows couldn’t check the extra files the ARK server needs. Restart your PC, then try "
-                           "again.") from error
+        raise PrepareError("Windows couldn’t check the files the ARK server needs. Restart your PC, then try again.") from error
 
 
 def missing_imports(executable, names):
@@ -42,12 +41,11 @@ def _install_vc(url, name, directory, cancel, progress):
     require_publisher(package, _MICROSOFT)
     code = run_setup(package, ["/install", "/quiet", "/norestart"], cancel)
     if code in (1641, 3010):
-        raise PrepareError("A Microsoft component Connect installed needs a Windows restart. Restart your PC, then "
-                           "press "
-                           "Get this PC ready on Home again.")
+        raise PrepareError("Windows needs a restart to finish installing a Microsoft component. Then press Get this "
+                           "PC ready on Worlds again.")
     if code not in (0, 1638):
-        raise PrepareError(f"A Microsoft component didn’t install (code {code}). Approve the Windows prompt if one "
-                           "appears, then try again.")
+        raise PrepareError(f"A Microsoft component didn’t install (code {code}). If Windows asks, choose Yes, then "
+                           "try again.")
 
 
 def _install_directx(directory, cancel, progress):
@@ -65,8 +63,8 @@ def _install_directx(directory, cancel, progress):
     require_publisher(setup, _MICROSOFT)
     code = run_setup(setup, ["/silent"], cancel)
     if code:
-        raise PrepareError(f"Microsoft DirectX setup didn’t finish (code {code}). Approve the Windows prompt if one "
-                           "appears, then try again.")
+        raise PrepareError(f"Microsoft DirectX didn’t install (code {code}). If Windows asks, choose Yes, then try "
+                           "again.")
 
 
 def ensure_dependencies(executable, managed_tools, cancel, stage, progress):

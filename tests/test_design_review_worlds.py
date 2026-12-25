@@ -19,10 +19,10 @@ class WorldsReviewTests(test_ui.ScreenTests):
         self.app.processEvents()
         return view, [w for w in view.findChildren(QLabel) if w.isVisibleTo(view)]
 
-    def test_the_eyebrow_counts_the_worlds(self):
+    def test_the_first_tab_counts_the_worlds(self):
         window = self.make(IDLE)
         view, _ = self.cards(window)
-        self.assertEqual(view.eyebrow.text(), "2 WORLDS")
+        self.assertEqual(view.group_buttons["all"].text(), "All · 2")
 
     def test_a_card_shows_its_map_and_play_style_on_one_line(self):
         window = self.make(IDLE)

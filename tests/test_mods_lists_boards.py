@@ -12,7 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
 from sharever_connect import mod_sync, mods_api
@@ -104,7 +105,7 @@ class ListSizes(unittest.TestCase):
         self.assertEqual(read(self.doc(sizeBytes=0)).size_bytes, 0)
         for odd in (None, -5, "12", 1.5, True):
             self.assertIsNone(read(self.doc(sizeBytes=odd)).size_bytes, odd)
-        self.assertIsNone(read(self.doc()).size_bytes, "absent until sharever.app's next Publish")
+        self.assertIsNone(read(self.doc()).size_bytes, "absent until Sharever's next Publish")
 
     def test_the_card_line_shows_a_size_only_above_zero(self):
         item = mods_api.ListSummary.read(self.doc(sizeBytes=int(6.3 * GB), mine=True, modCount=11, followers=4))
@@ -176,11 +177,11 @@ class MyListsBoard(Boards):
         self.view.show_tab("mine")
         card, = self.cards("mine")
         self.assertEqual(card.line.text(),
-                         "Mod list · 2 mods · 6.3 GB · 1 follower · used in Primal Sunday · saved 21\u00a0Dec")
+                         "2 mods · 6.3 GB · used in Primal Sunday · saved 21\u00a0Dec")
         calls = len(self.server.calls)
-        self.view.render()
+        self.view.redraw()
         self.view.render_scope("mine")
-        self.assertEqual(self.server.calls[calls:], [], "a card asks sharever.app nothing")
+        self.assertEqual(self.server.calls[calls:], [], "a card asks Sharever nothing")
 
     def test_worlds_from_the_hosts_reports_count_too(self):
         made = self.api.save(name="Pack", mods=[S_PLUS])
@@ -193,35 +194,17 @@ class MyListsBoard(Boards):
         self.view.model.changed.emit()
         self.assertIn("used in Primal Sunday", self.cards("mine")[0].line.text())
 
-    def test_profiles_sit_behind_their_row_when_there_are_mod_lists(self):
+    def test_each_kind_has_its_own_part_and_nothing_folds(self):
         self.api.save(name="Pack", mods=[S_PLUS])
         self.api.save(name="Rates", kind="settings", settings=Settings(ini="[ServerSettings]\nXPMultiplier=2\n"))
         self.api.save(name="Whole", kind="world", mods=[S_PLUS], settings=Settings(ini="", map_id="TheIsland"))
         self.view.show_tab("mine")
-        row = self.view.profiles_row
-        self.assertTrue(row.isVisibleTo(self.view))
-        self.assertEqual(row.title.text(), "Settings and world profiles")
-        self.assertEqual(row.line.text(), "2 profiles. They are shared and followed the same way.")
-        self.assertEqual([card.item.name for card in self.cards("mine")], ["Pack"])
-        row.button.click()
         self.assertEqual(sorted(card.item.name for card in self.cards("mine")), ["Pack", "Rates", "Whole"])
-        self.assertEqual(row.button.text(), "Hide")
-        row.button.click()
-        self.assertEqual([card.item.name for card in self.cards("mine")], ["Pack"])
+        self.assertTrue(all(card.isVisibleTo(self.view) for card in self.cards("mine")))
+        heads = [words.text() for words in self.view.panels["mine"].findChildren(QLabel)
+                 if words.property("role") == "section" and words.isVisibleTo(self.view)]
+        self.assertEqual(heads, ["Mod lists · 1", "World profiles · 1", "Settings profiles · 1"])
 
-    def test_profiles_alone_show_without_the_row(self):
-        self.api.save(name="Rates", kind="settings", settings=Settings(ini="[ServerSettings]\nXPMultiplier=2\n"))
-        self.view.show_tab("mine")
-        self.assertFalse(self.view.profiles_row.isVisibleTo(self.view))
-        self.assertEqual([card.item.name for card in self.cards("mine")], ["Rates"])
-
-    def test_import_has_its_button_beside_new_list(self):
-        self.view.show_tab("mine")
-        self.assertTrue(self.view.import_list.isVisibleTo(self.view))
-        self.assertEqual(self.view.import_list.text(), "Import")
-        self.features.live = False
-        self.view.render()
-        self.assertFalse(self.view.import_list.isVisibleTo(self.view))
 
 
 class Import(Boards):
@@ -320,25 +303,6 @@ class Import(Boards):
         dialog.confirm_button.click()
         self.assertEqual((opened, dialog.status.text.text()), ([], "Connect couldn’t read that file."))
 
-    def test_the_page_opens_the_imported_list(self):
-        provider = Provider({S_PLUS.id: "Structures Plus (S+)"})
-        made = []
-        real = mods_dialogs.ImportDialog
-
-        def make(*args, **kwargs):
-            dialog = real(*args, provider=provider, **kwargs)
-            made.append(dialog)
-            return dialog
-        with mock.patch.object(mods_dialogs, "ImportDialog", make):
-            self.view.show_tab("mine")
-            self.view.import_list.click()
-        dialog, = made
-        dialog.text.setPlainText(S_PLUS.id)
-        dialog.confirm_button.click()
-        self.assertIsNotNone(self.view.screen)
-        self.assertEqual([entry.id for entry in self.view.screen.draft], [S_PLUS.id])
-
-
 # M04 a list's screen ----------------------------------------------------------------------------------------------
 class ListTools(Boards):
     def test_own_list_has_publish_and_check_list(self):
@@ -346,6 +310,25 @@ class ListTools(Boards):
         self.assertIn("Publish", screen.tool_buttons)
         self.assertIn("Check list", screen.tool_buttons)
         self.assertNotIn("Unpublish", screen.tool_buttons)
+
+    def test_delete_and_unfollow_come_after_every_other_tool(self):
+        _made, screen = self.open_mine()
+        self.assertEqual([words for words, _control, _glyph in screen.rare],
+                         ["History", "Rename", "Publish", "Delete"], "under More, Delete last")
+        self.assertIs(screen.tools.itemAt(screen.tools.count() - 1).widget(), screen.more)
+        self.assertEqual([words for words, control in screen.tool_buttons.items() if control.isVisibleTo(self.view)],
+                         ["Use in a world", "Share", "Check list", "More"])
+        asked = []
+        with mock.patch.object(screen, "delete", lambda: asked.append(True)):
+            screen.render_tools()
+            screen.show_more()
+            screen.menu.trigger_text("Delete")
+        self.assertEqual(asked, [True])
+        _made, code = self.friends_list()
+        self.api.follow(share_code=code)
+        self.view.show_tab("following")
+        self.cards("following")[0].more("Open")
+        self.assertEqual([words for words, *_ in self.view.screen.rare], ["Unfollow"])
 
     def test_publish_opens_communitys_flow_for_this_list_then_it_says_unpublish(self):
         made, screen = self.open_mine(mods=(S_PLUS, PRIMAL))
@@ -383,47 +366,18 @@ class ListTools(Boards):
 
 
 class InfoStrip(Boards):
-    def cells(self, screen):
-        return {caption: (value, detail) for caption, value, detail in screen.fact_words}
-
     def test_the_world_that_uses_an_older_revision_says_see_what_changed(self):
         made, screen = self.open_mine(mods=(S_PLUS,))
         self.link(made, revision=1)
         self.api.save(name="Starter", mods=[S_PLUS, PRIMAL], list_id=made.id, expected_revision=1)
         screen.load()
-        self.assertEqual(self.cells(screen)["In Primal Sunday"], ("An older version", "See what changed"))
+        self.assertTrue(screen.behind.isVisibleTo(self.view))
+        self.assertEqual(screen.behind_words.text.text(), "Primal Sunday uses an older version of this list.")
         screen.fact_links["See what changed"].click()
         dialog = self.last(mods_list.WhatChanged)
         self.assertEqual((dialog.old, dialog.new), (1, 2))
         self.assertEqual(dialog.confirm_button.text(), "Apply to Primal Sunday")
 
-    def test_see_what_changed_is_a_link_on_the_sub_line_of_its_cell(self):
-        """22 Dec (shot 05): "See what changed" was bigger than the other cells' sub-lines, 4 px lower and 2 px
-        further right, and didn't look like a link. Now it is the sub-line's font and place, in the link's look."""
-        from sharever_connect.components import LinkLine
-        made, screen = self.open_mine(mods=(S_PLUS,))
-        self.link(made, revision=1)
-        self.api.save(name="Starter", mods=[S_PLUS, PRIMAL], list_id=made.id, expected_revision=1)
-        screen.load()
-        self.view.resize(1100, 900)
-        self.view.show()
-        self.addCleanup(self.view.hide)
-        for _ in range(3):
-            QApplication.processEvents()
-        link = screen.fact_links["See what changed"]
-        self.assertIsInstance(link, LinkLine, "the app's link look")
-        first = screen.fact_cells[0]
-        saved = next(child for child in first.findChildren(QLabel) if child.text() == "2 saves")   # its sub-line
-        self.assertEqual(link.font().pixelSize(), saved.font().pixelSize())
-        self.assertEqual(link.property("role"), saved.property("role"))
-        cell = link.parentWidget()
-        self.assertEqual(link.geometry().topLeft() - cell.rect().topLeft(),
-                         saved.geometry().topLeft() - first.rect().topLeft(), "the same place in its cell")
-        self.assertEqual(link.contentsMargins(), saved.contentsMargins())
-        clicked = []
-        link.clicked.connect(lambda: clicked.append(True))
-        link.click()
-        self.assertEqual(clicked, [True])
 
     def test_my_lists_card_line_keeps_its_separators_with_the_next_item(self):
         made, _screen = self.open_mine(mods=(S_PLUS,))
@@ -436,12 +390,12 @@ class InfoStrip(Boards):
         made, screen = self.open_mine(mods=(S_PLUS,))
         self.link(made, revision=1)
         screen.render_facts()
-        self.assertEqual(self.cells(screen)["In Primal Sunday"], ("The latest version", ""))
+        self.assertFalse(screen.behind.isVisibleTo(self.view), "nothing to say")
         self.assertNotIn("See what changed", screen.fact_links)
 
     def test_no_world_known_means_no_world_cell(self):
         made, screen = self.open_mine()
-        self.assertFalse([caption for caption in self.cells(screen) if caption.startswith("In ")])
+        self.assertFalse(screen.behind.isVisibleTo(self.view))
 
     def test_this_pc_and_steam_with_sizes_and_newer_badges(self):
         self.client.details = {S_PLUS.id: ModInfo(S_PLUS.id, S_PLUS.label, 50 * MB, "v1", 1766275200)}
@@ -449,30 +403,25 @@ class InfoStrip(Boards):
                                                             1766275200)}
         self.engine.states_by_id = {PRIMAL.id: UPDATE}
         made, screen = self.open_mine(mods=(S_PLUS, PRIMAL))
-        cells = self.cells(screen)
-        self.assertEqual(cells["On this PC"], ("1 of 2 ready", "2.9 GB"))
-        self.assertEqual(cells["On Steam"][0], "1 newer version")
-        self.assertTrue(cells["On Steam"][1].startswith("Primal Fear · "))
-        self.assertEqual(screen.rows[PRIMAL.id].line.text(), "2.9 GB")
-        self.assertEqual(screen.rows[S_PLUS.id].line.text(), "50 MB")
-        self.assertTrue(screen.rows[PRIMAL.id].newer.isVisibleTo(self.view))
-        self.assertFalse(screen.rows[S_PLUS.id].newer.isVisibleTo(self.view))
-        self.assertEqual(screen.count.text(), "2 mods · 2.9 GB")
+        self.assertEqual(screen.rows[PRIMAL.id].toolTip(), "2.9 GB")
+        self.assertEqual(screen.rows[S_PLUS.id].toolTip(), "50 MB")
+        self.assertTrue(screen.rows[PRIMAL.id].newer)
+        self.assertFalse(screen.rows[S_PLUS.id].newer)
+        self.assertEqual(screen.count.text(), "2 mods · 2.9 GB · saved 21\u00a0Dec")
         self.assertIn(PRIMAL.id, self.client.details, "Steam's answer is kept for the next time")
 
-    def test_without_ark_on_this_pc_the_strip_says_nothing_about_this_pc(self):
+    def test_without_ark_on_this_pc_a_card_has_no_size(self):
         self.client.engine = None
         made, screen = self.open_mine(mods=(S_PLUS,))
-        self.assertNotIn("On this PC", self.cells(screen))
-        self.assertIn("Mods", self.cells(screen))
-        self.assertEqual(screen.rows[S_PLUS.id].line.text(), f"ID {S_PLUS.id}", "no size known: its ID")
+        self.assertEqual(screen.count.text(), "1 mod · saved 21\u00a0Dec")
+        self.assertEqual(screen.rows[S_PLUS.id].toolTip().strip(), "", "no size known")
 
     def test_the_list_is_compared_off_the_ui_thread_once_per_set_of_mods(self):
         held = []
         with mock.patch.object(mods_list, "read_later", lambda owner, key, work, done: held.append((work, done))):
             made, screen = self.open_mine(mods=(S_PLUS,))
             self.assertEqual(self.engine.asked, [], "nothing read on the UI thread")
-            screen.render()
+            screen.redraw()
             screen.read_on_pc()
         self.assertEqual(len(held), 1)
         work, done = held[0]
@@ -505,55 +454,92 @@ class OnThisPc(unittest.TestCase):
 
 
 class Drag(Boards):
-    def point(self, screen, mod_id, below=False):
-        row = screen.rows[mod_id]
-        geometry = row.geometry()
-        y = geometry.bottom() - 2 if below else geometry.top() + 2
-        return QPointF(screen.list_card.mapToGlobal(geometry.topLeft()).x() + 20,
-                       screen.list_card.mapToGlobal(geometry.topLeft()).y() + (y - geometry.top()))
+    def shown(self, mods=(S_PLUS, PRIMAL, ETERNAL, SPYGLASS)):
+        made, screen = self.open_mine(mods=mods)
+        self.view.show()
+        self.addCleanup(self.view.hide)
+        for _ in range(3):
+            QApplication.processEvents()
+        return screen
 
-    def test_rows_have_a_handle_and_keep_up_and_down(self):
+    def point(self, card, side):
+        """A global point in the left or right half of ``card``."""
+        area = card.rect()
+        x = area.width() // 4 if side == "left" else area.width() * 3 // 4
+        return card.mapToGlobal(QPoint(x, area.height() // 2))
+
+    def ids(self, screen):
+        return [entry.id for entry in screen.draft]
+
+    def test_more_moves_a_card_too(self):
         made, screen = self.open_mine(mods=(S_PLUS, PRIMAL, ETERNAL))
         row = screen.rows[PRIMAL.id]
-        self.assertTrue(row.handle.isVisibleTo(self.view))
-        self.assertTrue(row.up.isVisibleTo(self.view) and row.down.isVisibleTo(self.view))
-        self.assertEqual(screen.order.text(), mods_list.DRAG_ORDER)
+        row.show_more()
+        words = [action.text() for action in row.menu.actions() if not action.isSeparator()]
+        self.assertEqual(words[-5:], ["Load first", "Load earlier", "Load later", "Load last", "Remove"])
+        row.menu.trigger_text("Load earlier")
+        self.assertEqual(self.ids(screen), [PRIMAL.id, S_PLUS.id, ETERNAL.id])
+        row = screen.rows[PRIMAL.id]
+        row.show_more()
+        row.menu.trigger_text("Load last")
+        self.assertEqual(self.ids(screen), [S_PLUS.id, ETERNAL.id, PRIMAL.id])
 
     def test_a_drag_shows_where_it_lands_and_the_drop_moves_it_once(self):
-        made, screen = self.open_mine(mods=(S_PLUS, PRIMAL, ETERNAL, SPYGLASS))
-        self.view.show()
-        from PySide6.QtWidgets import QApplication
-        QApplication.processEvents()
-        first = screen.rows[S_PLUS.id]
-        screen.dragged("start", first, self.point(screen, S_PLUS.id))
-        renders = []
-        with mock.patch.object(screen, "render_rows", side_effect=lambda: renders.append(1)):
-            screen.dragged("move", first, self.point(screen, ETERNAL.id, below=True))
-            self.assertTrue(screen.drop_line.isVisible())
-            self.assertEqual(renders, [], "a move never lays the rows out again")
-        screen.dragged("drop", first, self.point(screen, ETERNAL.id, below=True))
-        self.assertFalse(screen.drop_line.isVisible())
-        self.assertEqual([entry.id for entry in screen.draft], [PRIMAL.id, ETERNAL.id, S_PLUS.id, SPYGLASS.id])
+        screen = self.shown()
+        board, first, target = screen.board, screen.rows[S_PLUS.id], screen.rows[ETERNAL.id]
+        start, end = self.point(first, "left"), self.point(target, "right")
+        moves = []
+        board.moved = lambda mod_id, place: moves.append((mod_id, place)) or screen.move_to(mod_id, place)
+        places = [card.geometry() for card in board.order]
+        QTest.mousePress(first, Qt.MouseButton.LeftButton, pos=first.mapFromGlobal(start))
+        QTest.mouseMove(first, first.mapFromGlobal(end))
+        self.assertIs(board.held, first)
+        self.assertTrue(board.mark.isVisible())
+        self.assertEqual([card.geometry() for card in board.order], places, "nothing moves until it is dropped")
+        self.assertEqual(moves, [])
+        QTest.mouseRelease(first, Qt.MouseButton.LeftButton, pos=first.mapFromGlobal(end))
+        self.assertFalse(board.mark.isVisible())
+        self.assertIsNone(board.ghost)
+        self.assertEqual(moves, [(S_PLUS.id, 3)])
+        self.assertEqual(self.ids(screen), [PRIMAL.id, ETERNAL.id, S_PLUS.id, SPYGLASS.id])
+        self.assertEqual([card.mod_id for card in board.order], self.ids(screen))
+        self.assertEqual(screen.rows[S_PLUS.id].picture.number, 3)
         self.assertTrue(screen.save.isEnabled())
-        self.view.hide()
+        self.assertIsNone(self.view.sheet, "a drag opens nothing")
+
+    def test_dropped_where_it_was_changes_nothing(self):
+        screen = self.shown()
+        card = screen.rows[PRIMAL.id]
+        start, end = self.point(card, "left"), self.point(card, "right")
+        QTest.mousePress(card, Qt.MouseButton.LeftButton, pos=card.mapFromGlobal(start))
+        QTest.mouseMove(card, card.mapFromGlobal(end))
+        QTest.mouseRelease(card, Qt.MouseButton.LeftButton, pos=card.mapFromGlobal(end))
+        self.assertEqual(self.ids(screen), [S_PLUS.id, PRIMAL.id, ETERNAL.id, SPYGLASS.id])
+        self.assertFalse(screen.save.isEnabled())
 
     def test_move_to_keeps_the_order_rules(self):
         made, screen = self.open_mine(mods=(S_PLUS, PRIMAL, ETERNAL))
         self.assertFalse(screen.move_to(PRIMAL.id, 1), "onto itself")
         self.assertFalse(screen.move_to(PRIMAL.id, 2), "just below itself")
         self.assertTrue(screen.move_to(ETERNAL.id, 0))
-        self.assertEqual([entry.id for entry in screen.draft], [ETERNAL.id, S_PLUS.id, PRIMAL.id])
+        self.assertEqual(self.ids(screen), [ETERNAL.id, S_PLUS.id, PRIMAL.id])
         self.assertTrue(screen.move_to(ETERNAL.id, 3))
-        self.assertEqual([entry.id for entry in screen.draft], [S_PLUS.id, PRIMAL.id, ETERNAL.id])
+        self.assertEqual(self.ids(screen), [S_PLUS.id, PRIMAL.id, ETERNAL.id])
 
-    def test_a_followed_list_has_no_handles(self):
+    def test_a_followed_list_cant_be_dragged(self):
         made, code = self.friends_list()
         self.api.follow(share_code=code)
-        self.view.show_tab("following")
+        self.view.show_tab("mine")
         self.cards("following")[0].more("Open")
-        row = next(iter(self.view.screen.rows.values()))
-        self.assertFalse(row.handle.isVisibleTo(self.view))
-        self.assertIsNone(row.on_drag)
+        self.view.show()
+        self.addCleanup(self.view.hide)
+        QApplication.processEvents()
+        board = self.view.screen.board
+        card = board.order[0]
+        QTest.mousePress(card, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
+        QTest.mouseMove(card, QPoint(120, 60))
+        self.assertIsNone(board.held)
+        self.assertFalse(card.more.isVisibleTo(self.view))
 
 
 class Description(Boards):
@@ -642,7 +628,7 @@ class FakeServerRules(unittest.TestCase):
 class ShareCommunity(Boards):
     def share(self, made):
         self.view.show_tab("mine")
-        next(card for card in self.cards("mine") if card.item.id == made.id).buttons["Share"].click()
+        next(card for card in self.cards("mine") if card.item.id == made.id).more("Share")
         return self.last(mods_dialogs.ShareDialog)
 
     def test_a_private_list_can_be_published_from_share(self):
@@ -770,9 +756,11 @@ class History(Boards):
         # One column per action on every row (22 Dec, shot 06: the newest row's See what changed sat at x 737,
         # the others' at 603)
         self.assertEqual({kind: len(lefts) for kind, lefts in columns.items()}, {"look": 1, "use": 1}, columns)
-        pill = next(pill for pill in history.findChildren(mods_list.Pill) if "Ragnarok" in pill.text.text())
-        self.assertLessEqual(box(pill).right(), min(box(history.buttons[("look", 2)]).left(),
-                                                    box(history.buttons[("use", 2)]).left()), "the pill keeps left")
+        # A world's name too long for a pill there (it was cut: 196 px of words in 140) has the line under the row
+        name = next(line for line in history.findChildren(QLabel) if "Ragnarok" in line.text())
+        self.assertEqual(name.text(), "In Ragnarok Trio of the Friday friends")
+        self.assertGreater(box(name).top(), box(history.buttons[("use", 2)]).bottom(), "under the row, all its width")
+        self.assertGreaterEqual(name.height(), name.heightForWidth(name.width()), "the whole of it")
 
     def test_rows_say_when_with_latest_on_the_newest_and_never_a_number(self):
         """23 Dec: "Revision 8" meant nothing to the owner. A row is named by when it was saved, the newest has a
@@ -782,7 +770,7 @@ class History(Boards):
         self.api.save(name="Starter", mods=[S_PLUS, PRIMAL], list_id=made.id, expected_revision=1)
         self.api.save(name="Starter", mods=[S_PLUS, PRIMAL, ETERNAL], list_id=made.id, expected_revision=2)
         screen.load()
-        self.assertEqual(screen.fact_words[0], ("This list", "Saved 21\u00a0Dec", "3 saves"))
+        self.assertEqual(screen.count.text(), "3 mods · saved 21\u00a0Dec")
         screen.tool_buttons["History"].click()
         history = self.last(mods_list.HistoryDialog)
         self.assertEqual(sorted(history.titles), [1, 2, 3])
@@ -834,7 +822,7 @@ class History(Boards):
 
 
 class LongNames(Boards):
-    def test_a_long_name_stays_on_one_line_with_the_whole_name_on_hover(self):
+    def test_a_long_name_shows_whole_in_a_narrow_page_with_the_badge_under_it(self):
         name = "Primal Sunday with the friends from the Friday server"
         _made, screen = self.open_mine(name=name)
         self.view.resize(420, 600)
@@ -843,17 +831,14 @@ class LongNames(Boards):
         for _ in range(5):
             QApplication.processEvents()
         title = screen.title
+        pill = screen.pill
         self.assertEqual(title.text(), name)
-        self.assertFalse(title.wordWrap())
-        self.assertTrue(title.shown_text().endswith("…"))
-        from sharever_connect.components import plain_tip
-        self.assertEqual(title.toolTip(), plain_tip(name), "the whole name on hover")
-        self.assertGreaterEqual(title.height(), title.sizeHint().height())
+        self.assertGreaterEqual(title.height(), title.heightForWidth(title.width()), "every line of it")
+        self.assertGreaterEqual(pill.geometry().top(), title.geometry().bottom(), "the badge under it, not beside")
         self.view.resize(2000, 600)
         for _ in range(5):
             QApplication.processEvents()
-        self.assertEqual(title.shown_text(), name)
-        pill = screen.pill
+        self.assertLess(title.height(), 2 * title.fontMetrics().height(), "one line when there is room")
         self.assertLess(pill.geometry().left() - title.geometry().right(), 40, "the badge right after the name")
 
 

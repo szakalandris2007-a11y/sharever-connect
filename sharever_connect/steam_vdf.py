@@ -57,3 +57,44 @@ def read_vdf(path):
         raise ValueError("Steam metadata is too large")
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
     return parse_vdf(data.decode(encoding))
+
+
+def without_items(text, sections, item):
+    """``text`` (a KeyValues document) without the blocks ``"<item>" { … }`` directly inside any of ``sections``;
+    every other byte stays. Raises ValueError unless the result reads exactly like the original minus those."""
+    expected = parse_vdf(text)
+    wanted = {name.casefold() for name in sections}
+    cuts, stack, key, key_at, offset = [], [], None, 0, 0
+    while offset < len(text):
+        match = _TOKEN.match(text, offset)
+        token, start, offset = match.group(), offset, match.end()
+        if token.isspace() or token.startswith("//"):
+            continue
+        if token == "{":
+            stack.append((key, key_at))
+            key = None
+        elif token == "}":
+            name, begins = stack.pop()
+            if name == item and stack and stack[-1][0] in wanted:
+                line = text.rfind("\n", 0, begins) + 1
+                begins = line if not text[line:begins].strip() else begins
+                rest = re.match(r"[ \t]*\r?\n", text[offset:])
+                cuts.append((begins, offset + (rest.end() if rest else 0)))
+        elif key is None:
+            key, key_at = (match["quoted"] if match["quoted"] is not None else match["bare"]).casefold(), start
+        else:
+            key = None
+    for begins, ends in reversed(cuts):
+        text = text[:begins] + text[ends:]
+
+    def drop(level):
+        for name, inner in level.items():
+            if isinstance(inner, dict):
+                if name in wanted:
+                    inner.pop(item, None)
+                drop(inner)
+
+    drop(expected)
+    if parse_vdf(text) != expected:
+        raise ValueError("Steam metadata couldn't be changed safely")
+    return text

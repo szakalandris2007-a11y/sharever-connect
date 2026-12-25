@@ -6,187 +6,76 @@ expectedRevision). When the list was saved somewhere else meanwhile, sharever.ap
 revision and the conflict dialog offers the newer one, your edit as a copy, or a look at what changed; nothing is
 lost silently. A list you follow is read only: Save a copy makes one you can change."""
 
-import shiboken6
-from PySide6.QtCore import QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget
+from dataclasses import replace
 
+import shiboken6
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainterPath
+from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
+
+from .. import list_pictures
 from ..background import read_later
-from ..components import (COLORS, Dialog, IconTile, OneLine, Pill, Skeleton, SpillRow, Toggle, button, card, confirm,
-                          label, link_line, set_shown)
-from ..mods_api import MAX_MODS, ModEntry, ini_pairs
-from ..painting import ends_painters
-from .mods_parts import (CHANGE_LOOK, KIND_ICONS, VISIBILITY, EmptyState, ModTile, NoteLine, badge, bytes_words,
-                         change_summary, change_words, changes, count_summary, fill_pictures, ini_changes, mod_name,
+from ..components import (Dialog, IconTile, Pill, Skeleton, SpillRow, button, card, confirm, hint, icon, label, set_shown)
+from ..mod_progress import size_words
+from ..mod_tags import tag_label
+from ..mods_api import MAX_MODS, ModEntry
+from ..popover import PopMenu
+from ..theme import TabStrip, font
+from .docked import DockedStrip
+from .mods_art import RedTile
+from .mods_board import Board, Maker, MemberCard
+from .mods_parts import (CHANGE_LOOK, KIND_ICONS, EmptyState, ModTile, NoteLine, badge, bytes_words, change_summary,
+                         change_words, changes, count_summary, fill_pictures, ini_changes, kind_words, mod_name,
                          no_longer_shared, plural, refusal_words, when)
 
 FULL = f"A list holds {MAX_MODS} mods. Take one off to add another."
-LOAD_ORDER = "Top loads first."
-DRAG_ORDER = "Top loads first. Drag a row to change the order."
+LOAD_ORDER = "Number 1 loads first. When two mods change the same thing, the earlier one wins."
+DRAG_ORDER = "Number 1 loads first. Drag a mod to another place, or use its More."
+CHOOSE_PICTURE, CHANGE_PICTURE, REMOVE_PICTURE = "Choose a picture", "Change picture", "Remove picture"
+NO_PICTURE = "This list can’t have a picture of its own."
+PICTURE = 104           # the list's own picture beside its name
+SEE_CHANGES = "See what changed"
+PARTS = (("mods", "Mods"), ("settings", "Settings"))
 DESCRIPTION_MAX = 600   # modlists/save's description
 NO_LINKS = "Links aren’t allowed in the text of a list in Community. Take the link out, then save."
 HISTORY_READ = 11       # revisions History reads for its one-line summaries (the 10 shown and the one before)
 NOT_KEPT = "That version isn’t kept any more: a list keeps its last 20 versions."
 HISTORY_SHOWN = 10
+LIST_GONE = "Sharever doesn’t have this list any more, or it isn’t yours."
 HIGHLIGHT_MS = 2400     # how long Show in list lights a row
+LEAVE_WAIT_MS = 20_000  # Back waits this long for a save on its way (a call gives up after 15 s), then it asks
+LEAVING = "Saving your changes first. This list closes when they’re saved."
+NEWER_KEPT = ("This list has a newer version now. Your changes here are kept, but not saved yet: press Save changes to "
+              "choose which to use.")
 
 
-class DragHandle(QWidget):
-    """The six dots a row is dragged by (board M04). The mouse only: Up and Down stay for the rest."""
+class ListStrip(DockedStrip):
+    """The docked bar of the Mods page while an open list has changes: Discard and Save changes stay in sight however
+    long the list is. The list's own bar, its last row, is there only where there is no window (a test)."""
 
-    def __init__(self, row):
-        super().__init__()
-        self.row = row
-        self.setFixedSize(16, 28)
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setAccessibleName(f"Drag to move {mod_name(row.entry)}")
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-    @ends_painters
-    def paintEvent(self, _event):   # noqa: N802
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(COLORS.get("muted", "#8C8286")))
-        for column in (5.0, 11.0):
-            for line in (8.0, 14.0, 20.0):
-                painter.drawEllipse(QPointF(column, line), 1.6, 1.6)
-        painter.end()
-
-    def mousePressEvent(self, event):   # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and self.row.on_drag is not None:
-            event.accept()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            self.row.on_drag("start", self.row, event.globalPosition())
-            return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):   # noqa: N802
-        if event.buttons() & Qt.MouseButton.LeftButton and self.row.on_drag is not None:
-            event.accept()
-            self.row.on_drag("move", self.row, event.globalPosition())
-            return
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):   # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and self.row.on_drag is not None:
-            event.accept()
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-            self.row.on_drag("drop", self.row, event.globalPosition())
-            return
-        super().mouseReleaseEvent(event)
-
-
-class ModRow(QFrame):
-    """One mod in a list: its place, picture (or the puzzle tile), name and size (its ID while the size isn't
-    known), "Newer on Steam" when it is, Details (the mod's details sheet), and for your own list a drag handle,
-    a switch, Up, Down and Remove."""
-
-    def __init__(self, entry, editable, picture=None):
-        super().__init__()
-        self.entry = entry
-        self.on_drag = None           # (what, row, global position): the list screen's drag
-        self.setObjectName("modRow")
-        row = QHBoxLayout(self)
-        row.setContentsMargins(14, 8, 14, 8)
-        row.setSpacing(12)
-        self.handle = DragHandle(self)
-        row.addWidget(self.handle, 0, Qt.AlignmentFlag.AlignVCenter)
-        set_shown(self.handle, editable)
-        self.place = label("", "small")
-        self.place.setFixedWidth(26)
-        self.place.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        row.addWidget(self.place)
-        self.tile = ModTile(entry.id, 40)
-        self.tile.show_picture(picture)
-        row.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignVCenter)
-        words = QVBoxLayout()
-        words.setSpacing(1)
-        self.name = OneLine(mod_name(entry), "row-title")
-        self.line = OneLine(f"ID {entry.id}", "small")
-        words.addWidget(self.name)
-        under = QHBoxLayout()
-        under.setSpacing(10)
-        under.addWidget(self.line)
-        # Details sits under the name (a link): the row's buttons keep their room in a small window
-        self.details = button("Details", None, "link", "Info")
-        self.details.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.details.setAccessibleName(f"Details: {mod_name(entry)}")
-        under.addWidget(self.details, 0, Qt.AlignmentFlag.AlignVCenter)
-        # Download all (build26): what the run is doing with this mod, in words, and Try again when it failed
-        self.status = label("", "small")
-        self.retry = button("Try again", None, "link", "Refresh")
-        self.retry.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.retry.setAccessibleName(f"Try again: {mod_name(entry)}")
-        for widget in (self.status, self.retry):
-            widget.hide()
-            under.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
-        under.addStretch()
-        words.addLayout(under)
-        from .mods_list_settings import settings_button
-        self.mod_settings = settings_button(entry, words)   # build26: the mod's form, or asking for one
-        self.tile.on_picture = self.show_name   # its picture came from the lookup that also read its name
-        row.addLayout(words, 1)
-        self.switch = Toggle(f"{mod_name(entry)} on")
-        self.switch.setChecked(entry.enabled)
-        self.switch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.up = button("Up", None, "ghost", "Collapse")
-        self.down = button("Down", None, "ghost", "Expand")
-        self.remove = button("Remove", None, "ghost", "trash")
-        for control in (self.up, self.down, self.remove):
+    def __init__(self, stack, index, page, room=lambda height: None):
+        super().__init__(stack, index, page, room)
+        self.setObjectName("listStrip")
+        self.words = label("", "row-title", wrap=True)
+        self.row.addWidget(self.words, 1)
+        self.discard = button("Discard", lambda: page.screen and page.screen.discard_changes(), "secondary")
+        self.save = button("Save changes", lambda: page.screen and page.screen.save_changes(), "primary", "Save")
+        for control in (self.discard, self.save):
             control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            control.setAccessibleName(f"{control.text()}: {mod_name(entry)}")
-        self.state = label("", "small")
-        self.newer = Pill("Newer on Steam", "warning")
-        self.newer.hide()
-        row.addWidget(self.newer, 0, Qt.AlignmentFlag.AlignVCenter)
-        for widget in (self.state, self.switch, self.up, self.down, self.remove):
-            row.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
-        for widget in (self.switch, self.up, self.down, self.remove):
-            set_shown(widget, editable)
-        set_shown(self.state, not editable and not entry.enabled)
-        self.state.setText("Off")
+            self.row.addWidget(control)
+        page.strip = self
 
-    def show_name(self):
-        """The name again: one saved without a name has it once Connect has read it (a lookup, Steam's details)."""
-        name = mod_name(self.entry)
-        if self.name.text() != name:
-            self.name.setText(name)
-            self.details.setAccessibleName(f"Details: {name}")
-            self.switch.setAccessibleName(f"{name} on")
-
-    def set_place(self, index, count):
-        self.place.setText(str(index + 1))
-        self.up.setEnabled(index > 0)
-        self.down.setEnabled(index < count - 1)
-
-    def set_facts(self, size, newer):
-        """The mod's download size (bytes, or None) and whether Steam has a newer version than this PC's."""
-        words = bytes_words(size)
-        text = words or f"ID {self.entry.id}"
-        if self.line.text() != text:
-            self.line.setText(text)
-        set_shown(self.newer, bool(newer))
-
-    def set_highlight(self, on):
-        """A calm light behind the row for a moment (Mod Doctor's Show in list): the frame only, no motion."""
-        if bool(self.property("lit")) != bool(on):
-            self.setProperty("lit", bool(on))
-            self.setStyleSheet("QFrame#modRow { background: rgba(255, 255, 255, 0.07); border-radius: 10px; }"
-                               if on else "")
-
-    def set_status(self, words, tone="", retry=False):
-        """Download all's word for this mod: Waiting, Downloading 40%, Ready or Failed (with Try again)."""
-        from .mods_get_all import tone_colour
-        if self.status.text() != words:
-            self.status.setText(words)
-            self.status.setAccessibleName(f"{mod_name(self.entry)}: {words}" if words else "")
-        if self.status.property("tone") != tone:
-            self.status.setProperty("tone", tone)
-            colour = tone_colour(tone)
-            self.status.setStyleSheet(f"color: {colour};" if colour else "")
-        set_shown(self.status, bool(words))
-        set_shown(self.retry, bool(retry))
+    def follow(self):
+        screen = self.page.screen if self.here() else None
+        if screen is None or not screen.wants_bar():
+            self.fold(False)
+            return
+        self.words.setText(screen.bar_words.text())
+        self.save.setText(screen.save.text())
+        self.save.setEnabled(screen.save.isEnabled())
+        self.discard.setEnabled(screen.discard.isEnabled())
+        set_shown(self.discard, not screen.discard.isHidden())
+        self.fold(True)
 
 
 class ListScreen(QWidget):
@@ -204,46 +93,69 @@ class ListScreen(QWidget):
         self.name = name or (item.name if item is not None else "")
         self.draft = []               # the mods as shown (ModEntry), your edits included
         self.saving = False
-        self.rows = {}                # mod id -> ModRow
+        self.tag_pills = []
+        self.leaving = False          # Back was pressed while a save is on its way: it closes after the answer
+        self.after_leaving = None     # what the page does once it closed (the tab or list pressed meanwhile)
+        self.leave_timer = QTimer(self)
+        self.leave_timer.setSingleShot(True)
+        self.leave_timer.setInterval(LEAVE_WAIT_MS)
+        self.leave_timer.timeout.connect(self.leave)
+        self.rows = {}                # mod id -> its MemberCard
         self.on_pc = None             # mod_sync.ListOnPc: the list's mods against this PC, once read
         self.on_pc_ids = None         # the mod ids that answer was read for
-        self.drag = None              # (mod id, index it would go to) while a row is dragged
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(16)
-        self.back = button(back_words, self.close_screen, "ghost", "Back")
+        self.back = button(back_words, self.close_screen, "link", "Back")   # as "Worlds" stands: in line with the title
         self.back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         column.addWidget(self.back, 0, Qt.AlignmentFlag.AlignLeft)
-        top = QHBoxLayout()
-        top.setSpacing(12)
-        # The name takes the row's room and stays on one line: a long one ends in "…" with the whole name on
-        # hover (it is shown, only shortened), never folded a word per line beside the badge. Maximum: as wide
-        # as its words, the badge right after it, and it gives way first when the row is short.
-        self.title = OneLine(self.name, "title")
-        self.title.setProperty("elides", True)   # a list's name: the whole of it on hover
-        self.title.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        top.addWidget(self.title, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.pill = Pill("", "neutral")
-        top.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
-        top.addStretch()
-        from .mods_kinds import KindLine
-        self.kind_line = KindLine(self.kind)
-        top.addWidget(self.kind_line, 0, Qt.AlignmentFlag.AlignVCenter)
-        column.addLayout(top)
-        # The tools wrap onto a second line in a narrow window: seven in one row made the page 816 px wide, and
-        # the window, which never scrolls across, cut its right edge (23 Dec, 1024x700: "Check list", "Add mods")
         from .mods_doctor import FlowLayout
+        top = QHBoxLayout()
+        top.setSpacing(18)
+        self.picture = ListPicture(KIND_ICONS.get(self.kind, "Puzzle"), PICTURE)
+        self.picture.pressed.connect(self.choose_picture)
+        top.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
+        words = QVBoxLayout()
+        words.setSpacing(6)
+        # The whole name, always: on one line with the badge right after it, and one too long for that takes the
+        # row's whole width in as many lines as it needs, the badge under it (never a word per line beside it).
+        self.title = label(self.name, "title", wrap=True)
+        self.pill = Pill("", "neutral")
+        named = SpillRow(spacing=12, tight=True, room=lambda: self.title.fontMetrics().horizontalAdvance(
+            self.title.text()) + 2)
+        named.addWidget(self.title)
+        named.addWidget(self.pill)
+        words.addLayout(named)
+        self.count = label("", "muted", wrap=True)   # one line of facts: how many, how big, who made it, when
+        words.addWidget(self.count)
+        self.about_text = label("", "body", wrap=True)   # somebody else's words about their list
+        self.about_text.setTextFormat(Qt.TextFormat.PlainText)
+        words.addWidget(self.about_text)
+        self.tag_row = QWidget()
+        self.tags = FlowLayout(6)
+        self.tag_row.setLayout(self.tags)
+        words.addWidget(self.tag_row)
+        # The tools wrap onto a second line in a narrow window (23 Dec, 1024x700: "Check list", "Add mods" were cut)
         self.tools = FlowLayout(8)
         self.tool_buttons = {}
-        column.addLayout(self.tools)
-        self.facts, facts = card(spacing=0, margins=(0, 0, 0, 0))
-        self.fact_row = QHBoxLayout()
-        self.fact_row.setContentsMargins(0, 0, 0, 0)
-        self.fact_row.setSpacing(0)
-        facts.addLayout(self.fact_row)
-        self.fact_cells = []
-        self.fact_words, self.fact_links = [], {}   # (caption, value, detail) of each cell; its links by words
-        column.addWidget(self.facts)
+        words.addSpacing(8)
+        words.addLayout(self.tools)
+        words.addStretch(1)
+        top.addLayout(words, 1)
+        column.addLayout(top)
+        self.fact_links = {}          # what a world of yours is behind on, and the way to look at it
+        self.behind = QWidget()
+        behind = QHBoxLayout(self.behind)
+        behind.setContentsMargins(0, 0, 0, 0)
+        behind.setSpacing(10)
+        self.behind_words = NoteLine("Info", "")
+        self.behind_words.text.setTextFormat(Qt.TextFormat.PlainText)
+        behind.addWidget(self.behind_words, 1)
+        self.behind_link = button(SEE_CHANGES, self.see_behind, "secondary", "swap")
+        self.behind_link.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        behind.addWidget(self.behind_link)
+        self.behind.hide()
+        column.addWidget(self.behind)
         self.about, about = card(spacing=6, margins=(20, 14, 20, 14))
         about_head = QHBoxLayout()
         about_head.addWidget(label("Description", "row-title"))
@@ -252,63 +164,75 @@ class ListScreen(QWidget):
         about_head.addWidget(self.about_count)
         about.addLayout(about_head)
         self.description = QPlainTextEdit()
-        self.description.setAccessibleName("The list’s description")
-        self.description.setPlaceholderText("What the list is for, in a line or two")
+        what = "list" if self.kind == "mods" else "profile"
+        self.description.setAccessibleName(f"The {what}’s description")
+        self.description.setPlaceholderText(f"What the {what} is for, in a line or two")
         self.description.setFixedHeight(64)
         self.description.setTabChangesFocus(True)
         self.description.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # no focus ring before a click
         self.description.textChanged.connect(self.description_typed)
         about.addWidget(self.description)
-        self.about_text = label("", "body", wrap=True)
-        about.addWidget(self.about_text)
         self.about_note = NoteLine("Alert", "")
         about.addWidget(self.about_note)
-        column.addWidget(self.about)
         self.about.hide()
         self.settings_card = None     # a settings or world profile's settings (mods_kinds.SettingsCard)
-        from .mods_list_settings import settings_link
-        self.settings_link = settings_link(self)   # build26: "Settings for this list", a profile's only
-        column.addWidget(self.settings_link, 0, Qt.AlignmentFlag.AlignLeft)
-        self.settings_holder = QVBoxLayout()
-        column.addLayout(self.settings_holder)
-        from .mods_list_settings import ModSettingsSection
-        self.mod_settings_section = ModSettingsSection(self)   # a settings profile's mods with values, each Edit
-        column.addWidget(self.mod_settings_section)
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        self.count = label("", "section")
-        words.addWidget(self.count)
-        self.order = label(LOAD_ORDER, "small")
-        words.addWidget(self.order)
-        head.addLayout(words, 1)
-        self.add = button("Add mods", self.toggle_search, "secondary", "Plus")
-        self.add.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        head.addWidget(self.add, 0, Qt.AlignmentFlag.AlignBottom)
-        column.addLayout(head)
-        from .mods_get_all import GetAll
-        self.get_all = GetAll(self, getattr(view, "ctx", None))   # Download all: the mods this PC still needs
-        self.get_all.statuses.connect(self.render_statuses)
-        column.addWidget(self.get_all)
-        self.search = None            # the Workshop search, made on first Add mods
-        self.search_holder = QVBoxLayout()
-        column.addLayout(self.search_holder)
+        # A world profile has two sides, each long: its mods and its settings
+        self.parts = TabStrip()
+        for key, words in PARTS:
+            self.parts.add(key, words, lambda k=key: self.show_part(k))
+        self.parts.select("mods")
+        column.addWidget(self.parts, 0, Qt.AlignmentFlag.AlignLeft)
         self.note = NoteLine("Info", "")
         column.addWidget(self.note)
         self.skeleton = Skeleton(4, "Loading the list")
         column.addWidget(self.skeleton)
         self.state = EmptyState()
         self.state.hide()
+        page = column
+        self.settings_part, self.mods_part = QWidget(), QWidget()
+        for part in (self.settings_part, self.mods_part):
+            page.addWidget(part)
+        column = QVBoxLayout(self.settings_part)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(16)
+        self.settings_holder = QVBoxLayout()
+        column.addLayout(self.settings_holder)
+        from .mods_list_settings import ModSettingsSection
+        self.mod_settings_section = ModSettingsSection(self)   # a settings profile's mods with values, each Edit
+        column.addWidget(self.mod_settings_section)
+        column = QVBoxLayout(self.mods_part)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(16)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        from .mods_get_all import GetAll
+        self.get_all = GetAll(self, getattr(view, "ctx", None))   # Download all: the mods this PC still needs
+        self.get_all.statuses.connect(self.render_statuses)
+        holder = QVBoxLayout()   # "All 21 mods ready", or the download, beside Add mods
+        holder.setSpacing(4)
+        holder.addWidget(self.get_all)
+        self.order = QWidget()   # "Load order" and what that is, behind its "?"
+        order = QHBoxLayout(self.order)
+        order.setContentsMargins(0, 0, 0, 0)
+        order.setSpacing(6)
+        order.addWidget(label("Load order", "row-title"))
+        order.addWidget(hint(DRAG_ORDER if self.mine else LOAD_ORDER), 0, Qt.AlignmentFlag.AlignVCenter)
+        order.addStretch(1)
+        holder.addWidget(self.order)
+        head.addLayout(holder, 1)
+        self.add = button("Add mods", self.toggle_search, "secondary", "Plus")
+        self.add.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        head.addWidget(self.add, 0, Qt.AlignmentFlag.AlignTop)
+        column.addLayout(head)
+        self.search = None            # the Workshop search, made on first Add mods
+        self.search_holder = QVBoxLayout()
+        column.addLayout(self.search_holder)
+        self.board = Board(self.move_to)
+        self.maker = Maker(self, self.show_board)
+        column.addWidget(self.board)
+        column = page
         column.addWidget(self.state)
-        self.list_card, self.list_box = card(spacing=0, margins=(6, 6, 6, 6))
-        column.addWidget(self.list_card)
-        self.drop_line = QFrame(self.list_card)   # where a dragged row lands: one line, moved, never a re-layout
-        self.drop_line.setObjectName("dropLine")
-        self.drop_line.setStyleSheet(f"QFrame#dropLine {{ background: {COLORS.get('accentHighlight', '#E5484D')}; "
-                                     "border-radius: 1px; }")
-        self.drop_line.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.drop_line.hide()
+        column.addWidget(self.about)   # after the mods: they are what one comes for
         self.bar, bar = card(kind="card", spacing=0, margins=(18, 12, 18, 12))
         line = QHBoxLayout()
         line.setSpacing(10)
@@ -332,10 +256,14 @@ class ListScreen(QWidget):
     def mine(self):
         return self.item is None or self.item.mine
 
+    def still(self, act):
+        """``act`` for an answer that may come after this screen is gone: then it does nothing."""
+        return lambda *answer: act(*answer) if shiboken6.isValid(self) else None
+
     def load(self, then=None):
         self.skeleton.show()
         self.state.hide()
-        self.list_card.hide()
+        self.board.hide()
 
         def got(full):
             self.loaded_list(full)
@@ -348,7 +276,60 @@ class ListScreen(QWidget):
                            (("Try again", lambda: self.load(then), "primary", "Refresh"),))
             self.state.show()
 
-        self.model.get(self.item.id, got, failed)
+        self.model.get(self.item.id, self.still(got), self.still(failed))
+
+    def read_again(self):
+        """The list as sharever.app has it now (it was published or taken out); what isn't saved here stays."""
+        if shiboken6.isValid(self) and self.item is not None:
+            self.model.get(self.item.id, self.still(self.take), self.still(
+                lambda error: self.note.set("Alert", self.model.words(error), "warning")))
+
+    def content(self):
+        """What Save sends of the list as shown: (mods, settings, description)."""
+        return tuple(self.draft), self.settings_now(), self.description_now()
+
+    def take(self, full, sent=None):
+        """``full`` is the list as sharever.app has it now; what was changed here and isn't saved stays on top of
+        it. Never over somebody else's save: when that changed the same part (the mods, the settings or the
+        description), the version this screen was read at stays, so the next Save is refused and asks which to
+        use. ``sent``: the content this PC itself just saved, which ``full`` is."""
+        from .mods_kinds import same_settings
+        old = self.full
+        if old is not None and full.revision < old.revision:
+            return   # an answer from before a newer save: nothing in it is news
+        same = (lambda one, two: [(e.id, e.enabled) for e in one] == [(e.id, e.enabled) for e in two],
+                same_settings, lambda one, two: (one or "") == (two or ""))
+        if sent is not None:   # the answer to a save may not say which mods Steam no longer has: as it was here
+            gone = {entry.id for entry in self.draft if entry.unavailable}
+            full = replace(full, mods=tuple(replace(entry, unavailable=entry.unavailable or entry.id in gone)
+                                            for entry in full.mods))
+        mine = self.content()
+        base = sent or (tuple(old.mods), old.settings, old.description)
+        newest = (tuple(full.mods), full.settings, full.description)
+        kept = [not equal(own, was) and not equal(own, now)
+                for equal, own, was, now in zip(same, mine, base, newest)] if self.mine else [False] * 3
+        if sent is None and any(keep and not equal(was, now)
+                                for keep, equal, was, now in zip(kept, same, base, newest)):
+            self.full = self.item = replace(old, visibility=full.visibility, share_code=full.share_code,
+                                            followers=full.followers, published_at=full.published_at,
+                                            hidden=full.hidden, picture=full.picture,
+                                            takes_picture=full.takes_picture)
+            self.redraw()
+            self.note.set("Alert", NEWER_KEPT, "warning")
+            return
+        self.loaded_list(full)
+        if not any(kept):
+            return
+        if kept[0]:
+            self.draft = list(mine[0])
+        if kept[1]:
+            self.settings_card.set_settings(mine[1], loaded=False)
+        if kept[2]:
+            self.description.blockSignals(True)
+            self.description.setPlainText(mine[2])
+            self.description.blockSignals(False)
+            self.render_about()
+        self.changed()
 
     def loaded_list(self, full):
         self.full = full
@@ -365,7 +346,7 @@ class ListScreen(QWidget):
         self.about_note.set("Alert", "")
         self.skeleton.hide()
         self.state.hide()
-        self.render()
+        self.redraw()
         self.read_on_pc()
 
     def description_now(self):
@@ -394,7 +375,15 @@ class ListScreen(QWidget):
         self.about_count.setText(f"{len(self.description.toPlainText())} / {DESCRIPTION_MAX}")
         self.about_text.setText(text)
         set_shown(self.about_text, not mine and bool(text))
-        set_shown(self.about, mine or bool(text))
+        set_shown(self.about, mine)
+        for old in self.tag_pills:
+            self.tags.removeWidget(old)
+            old.hide()
+            old.deleteLater()
+        self.tag_pills = [Pill(tag_label(tag), "neutral") for tag in getattr(self.full, "tags", ()) or ()]
+        for pill in self.tag_pills:
+            self.tags.addWidget(pill)
+        set_shown(self.tag_row, bool(self.tag_pills))
 
     # This PC and Steam ------------------------------------------------------------------------------------
     def read_on_pc(self, force=False):
@@ -425,6 +414,9 @@ class ListScreen(QWidget):
                     known.setdefault(number, info)   # asked once per mod, as Settings does
             from ..workshop_search import remember_titles   # the answer that gave the sizes names the mods too
             remember_titles({number: getattr(info, "title", "") for number, info in found.fetched.items()})
+            sizes = getattr(client, "disk", None)
+            if isinstance(sizes, dict):
+                sizes.update(found.disk)
             self.on_pc = found
             self.render_facts()
             self.render_count()
@@ -435,7 +427,13 @@ class ListScreen(QWidget):
     def size_of(self, mod_id):
         if self.on_pc is not None and mod_id in self.on_pc.sizes:
             return self.on_pc.sizes[mod_id]
-        return self.model.mod_size(mod_id) if hasattr(self.model, "mod_size") else None
+        from ..workshop_search import known_size
+        return (self.model.mod_size(mod_id) if hasattr(self.model, "mod_size") else None) or known_size(mod_id)
+
+    def disk_of(self, mod_id):
+        """Its measured size on disk in Steam's current version (ClientModsModel.disk_size), else None."""
+        look = getattr(getattr(getattr(self.view, "ctx", None), "client_mods", None), "disk_size", None)
+        return look(mod_id) if callable(look) else None
 
     def newer_ids(self):
         return {mod_id for mod_id, _title, _when in self.on_pc.newer} if self.on_pc is not None else set()
@@ -449,10 +447,23 @@ class ListScreen(QWidget):
         return sum(sizes) if sizes and all(size for size in sizes) else None
 
     def render_count(self):
-        enabled = sum(1 for entry in self.draft if entry.enabled)
-        size = bytes_words(self.total_size())
-        self.count.setText(plural(len(self.draft), "mod") + (f" · {size}" if size else "")
-                           + (f" · {enabled} on" if enabled != len(self.draft) else ""))
+        """"21 mods · 9.6 GB · 3 followers · saved today 00:21", with the maker's name on somebody else's."""
+        full, count = self.full, len(self.draft)
+        parts = [] if self.kind == "mods" else [kind_words(self.kind)]
+        if self.holds_mods():
+            enabled = sum(1 for entry in self.draft if entry.enabled)
+            parts.append(plural(count, "mod") + (f", {enabled} on" if enabled != count else ""))
+            size = self.total_size()
+            if size:
+                parts.append(size_words(size).removesuffix(" download"))
+        if full is not None:
+            if not full.mine:
+                parts.append(f"by {full.owner or 'a player'}")
+            if full.followers:
+                parts.append(plural(full.followers, "follower"))
+            if when(full.updated_at):
+                parts.append(f"saved {when(full.updated_at)}")
+        self.count.setText(" · ".join(parts))
 
     def settings_now(self):
         """The settings as shown (a settings or world profile), else None."""
@@ -462,24 +473,37 @@ class ListScreen(QWidget):
         return self.kind in ("mods", "world")
 
     # Showing ----------------------------------------------------------------------------------------------
-    def render(self):
+    def redraw(self):
         full = self.full
         self.title.setText(self.name)
         words, tone = badge(full) if full is not None else ("Not saved yet", "accent")
         self.pill.set(words, tone)
         set_shown(self.pill, bool(words))
-        self.kind_line.set_kind(self.kind)
+        self.picture.set_glyph(KIND_ICONS.get(self.kind, "Puzzle"))
+        self.render_picture()
         self.render_tools()
         self.render_facts()
         self.render_about()
         self.render_settings()
         self.render_count()
-        set_shown(self.count, self.holds_mods())
         set_shown(self.add, self.mine and self.holds_mods())
-        self.order.setText(DRAG_ORDER if self.mine and len(self.draft) > 1 else LOAD_ORDER)
-        set_shown(self.order, bool(self.draft))
+        set_shown(self.order, len(self.draft) > 1)
         self.render_rows()
+        self.render_parts()
         self.render_bar()
+
+    def show_part(self, key):
+        """A world profile's Mods or Settings side."""
+        self.parts.select(key)
+        self.render_parts()
+
+    def render_parts(self):
+        two = self.kind == "world"
+        set_shown(self.parts, two)
+        set_shown(self.mods_part, self.kind == "mods" or two and self.parts.current == "mods")
+        set_shown(self.settings_part, self.kind == "settings" or two and self.parts.current == "settings")
+        if not self.holds_mods() or two and self.parts.current == "settings":
+            self.state.hide()
 
     def render_settings(self):
         if self.kind == "mods" or (self.full is None and self.item is not None):
@@ -511,101 +535,85 @@ class ListScreen(QWidget):
                 entries.append(("Use in a world", self.use_in_world, "primary", "Worlds"))
             entries += [("Share", self.share, "secondary", "share"),
                         ("History", self.history, "secondary", "history"),
-                        ("Rename", self.rename, "secondary", "edit"),
-                        ("Delete", self.delete, "ghost", "trash")]
+                        ("Rename", self.rename, "secondary", "edit")]
+            if full.takes_picture:
+                entries.append((CHANGE_PICTURE if full.picture else CHOOSE_PICTURE, self.choose_picture, "secondary", "image"))
+                if full.picture:
+                    entries.append((REMOVE_PICTURE, self.remove_picture, "secondary", "Close"))
+            if full.keeps_collection and full.mods:
+                entries.append(("Steam collection", self.collection_link, "secondary", "Link"))
+            entries.append(("Delete", self.delete, "ghost", "trash"))
         else:
             if full.following and full.changed:
                 entries.append(("See what changed", self.what_changed, "primary", "swap"))
+            from .mods_page import in_community
+            community = None if full.following else in_community(self)
+            if community is not None:   # the same as a press on its card
+                entries.append(("Follow", lambda: community.model.follow(self.full, self.read_again), "primary", "Plus"))
             if usable:
                 entries.append(("Use in a world", self.use_in_world, "secondary", "Worlds"))
             entries.append(("Save a copy", self.save_copy, "secondary", "Copy"))
             if full.following:
                 entries.append(("Unfollow", self.unfollow, "ghost", None))
-        for words, action, kind, glyph in entries:
-            control = button(words, lambda checked=False, a=action: a(), kind, glyph)
+        def add(words, action, kind, glyph):
+            control = button(words, lambda checked=False: action(), kind, glyph)
             control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.tool_buttons[words] = control
             self.tools.addWidget(control)
+        parting = entries.pop() if entries[-1][2] == "ghost" else None   # Delete or Unfollow: after all the others
+        self.rare = []   # (words, button, icon) of what stands under More
+        for entry in entries:
+            add(*entry)
         for make in self.view.list_tools():   # Mods part B hook point (mods_page.list_tools)
             widget = make(self)
             if widget is not None:
                 self.tool_buttons[widget.accessibleName() or widget.objectName() or str(id(widget))] = widget
                 self.tools.addWidget(widget)
+        if parting is not None:
+            add(*parting)
+        glyphs = {"History": "history", "Rename": "edit", CHOOSE_PICTURE: "image", CHANGE_PICTURE: "image",
+                  REMOVE_PICTURE: "Close", "Steam collection": "Link", "Publish": "Upload",
+                  "Unpublish": "Upload", "Delete": "trash", "Report": "Flag",
+                  "Unfollow": "Close"}
+        for words, glyph in glyphs.items():
+            control = self.tool_buttons.get(words)
+            if control is not None:
+                self.tools.removeWidget(control)
+                control.setParent(self)
+                control.hide()
+                self.rare.append((words, control, glyph))
+        self.more = button("More", self.show_more, "secondary", "More")
+        self.more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.more.setAccessibleName(f"More for {self.name}")
+        if self.rare:
+            self.tools.addWidget(self.more)
+            self.tool_buttons["More"] = self.more
+
+    def show_more(self):
+        menu = PopMenu(self.more, name="listMore")
+        self.menu = menu
+        for words, control, glyph in self.rare:
+            if words in ("Delete", "Unfollow") and not menu.isEmpty():
+                menu.addSeparator()
+            menu.addAction(icon(glyph, "secondary", 16), words, control.click)
+        menu.open(align="left")
 
     def render_facts(self):
-        for cell in self.fact_cells:
-            self.fact_row.removeWidget(cell)
-            cell.hide()
-            cell.deleteLater()
-        self.fact_cells = []
-        full = self.full
-        if full is None:
-            set_shown(self.facts, False)
-            return
-        # The list's version number is never shown: when it was saved, and how many times so far
-        saved, saves = when(full.updated_at), plural(full.revision, "save")
-        cells = [("This list", f"Saved {saved}", saves) if saved else ("This list", saves, "")]
-        if full.mine:
-            look = VISIBILITY.get(full.visibility, ("", "", ""))
-            cells.append(("Who sees it", look[0], plural(full.followers or 0, "follower")))
-        else:
-            cells.append(("Made by", full.owner or "Someone", "You follow it" if full.following else ""))
-            if full.following:
-                cells.append(("You saw", "An older version" if full.changed else "The latest version",
-                              "A newer version is available" if full.changed else ""))
+        """The one fact that needs something: a world of yours that still uses an older version of this list."""
+        self.render_count()
         world = self.world_behind()
-        if world is not None:   # board M04: the world that uses this list, and what it is behind on
-            world_id, name, revision, _sync = world
-            behind = revision is not None and revision < full.revision
-            cells.append((f"In {name}" if name else "In a world",
-                          "An older version" if behind else "The latest version" if revision == full.revision
-                          else "Linked",
-                          ("See what changed", lambda w=world: self.what_changed_for(w)) if behind else ""))
-        on = sum(1 for entry in full.mods if entry.enabled)
-        found = self.on_pc
-        if full.kind != "settings" and found is not None and found.ready is not None and found.total:
-            size = bytes_words(self.total_size())
-            cells.append(("On this PC", f"{found.ready} of {found.total} ready", size))
-        elif full.kind != "settings":
-            cells.append(("Mods", plural(len(full.mods), "mod"), f"{on} on" if on != len(full.mods) else "All on"))
-        if found is not None and found.newer:
-            first_id, title, updated = found.newer[0]
-            more = f" and {len(found.newer) - 1} more" if len(found.newer) > 1 else ""
-            stamp = when(updated) if updated else ""
-            name = title or f"Workshop item {first_id}"
-            cells.append(("On Steam", plural(len(found.newer), "newer version"),
-                          (f"{name} · {stamp}" if stamp and not more else f"{name}{more}"), "warning"))
-        if full.kind != "mods":
-            settings = full.settings
-            lines = sum(1 for text in ((settings.ini, settings.game_ini) if settings else ()) for _pair in
-                        ini_pairs(text))
-            cells.append(("Settings", plural(lines, "line"), f"Map {settings.map_id}" if settings and settings.map_id
-                          else ""))
-        self.fact_words, self.fact_links = [], {}
-        for caption, value, detail, *tone in cells:
-            cell = QWidget()
-            box = QVBoxLayout(cell)
-            box.setContentsMargins(20, 14, 20, 14)
-            box.setSpacing(2)
-            box.addWidget(label(caption, "small"))
-            box.addWidget(OneLine(value, "row-title"))
-            if isinstance(detail, tuple):   # a link to act on (See what changed)
-                # The sub-line's own font and place, in the link's look (22 Dec, shot 05: a button there was bigger,
-                # lower and further right than the other cells' sub-lines)
-                link = link_line(detail[0], lambda act=detail[1]: act(), role="small")
-                link.setAccessibleName(f"{detail[0]}: {caption}")
-                box.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
-                self.fact_links[detail[0]] = link
-            elif detail:
-                line = OneLine(detail, "small")
-                if tone:
-                    line.setProperty("tone", tone[0])
-                box.addWidget(line)
-            box.addStretch()
-            self.fact_row.addWidget(cell, 1)
-            self.fact_cells.append(cell)
-            self.fact_words.append((caption, value, detail[0] if isinstance(detail, tuple) else detail))
-        set_shown(self.facts, True)
+        behind = world is not None and world[2] is not None and world[2] < self.full.revision
+        name = world[1] if world is not None else ""
+        self.behind_words.set("Info", f"{name or 'A world of yours'} uses an older version of this list." if behind
+                              else "", "warning")
+        self.behind_link.setAccessibleName(f"{SEE_CHANGES} since the version {name or 'your world'} uses")
+        self.fact_links = {SEE_CHANGES: self.behind_link} if behind else {}
+        set_shown(self.behind, behind)
+
+    def see_behind(self):
+        world = self.world_behind()
+        if world is not None:
+            self.what_changed_for(world)
 
     def world_behind(self):
         """(world id, name, revision, sync) of a world known to use this list, the one furthest behind first;
@@ -628,53 +636,16 @@ class ListScreen(QWidget):
                     world_id=world_id, after=lambda: self.render_facts()).exec()
 
     def render_rows(self):
-        editable = self.mine and self.holds_mods()
-        wanted = [entry.id for entry in self.draft]
+        wanted = {entry.id for entry in self.draft}
         for mod_id in [mod_id for mod_id in self.rows if mod_id not in wanted]:
-            row = self.rows.pop(mod_id)
-            self.list_box.removeWidget(row)
-            row.hide()
-            row.deleteLater()
+            del self.rows[mod_id]   # the board takes the card away
         pictures = getattr(self.view, "pictures", None)
-        newer = self.newer_ids()
-        for index, entry in enumerate(self.draft):
-            row = self.rows.get(entry.id)
-            if row is None or row.entry.label != entry.label:
-                if row is not None:
-                    self.list_box.removeWidget(row)
-                    row.hide()
-                    row.deleteLater()
-                held = pictures.cached(entry.id, 40, self.devicePixelRatioF()) if pictures is not None else None
-                row = ModRow(entry, editable, held)
-                row.on_drag = self.dragged if editable else None
-                row.switch.toggled.connect(lambda on, mod_id=entry.id: self.switch(mod_id, on))
-                row.up.clicked.connect(lambda checked=False, mod_id=entry.id: self.move(mod_id, -1))
-                row.down.clicked.connect(lambda checked=False, mod_id=entry.id: self.move(mod_id, 1))
-                row.remove.clicked.connect(lambda checked=False, mod_id=entry.id: self.remove_mod(mod_id))
-                row.details.clicked.connect(lambda checked=False, row=row: self.open_details(row.entry))
-                from .mods_parts import RowClick   # a click anywhere on the row: its Details too
-                row.row_click = RowClick(row, lambda row=row: self.open_details(row.entry))
-                row.retry.clicked.connect(lambda checked=False, mod_id=entry.id: self.get_all.retry(mod_id))
-                if row.mod_settings is not None:
-                    from .mods_list_settings import open_mod_settings
-                    row.mod_settings.clicked.connect(lambda checked=False, row=row: open_mod_settings(self, row.entry))
-                self.rows[entry.id] = row
-            if self.list_box.indexOf(row) != index:
-                self.list_box.removeWidget(row)
-                self.list_box.insertWidget(index, row)
-            if row.switch.isChecked() != entry.enabled:
-                row.switch.blockSignals(True)
-                row.switch.setChecked(entry.enabled)
-                row.switch.blockSignals(False)
-            row.entry = entry
-            row.set_place(index, len(self.draft))
-            row.show_name()
-            row.set_facts(self.size_of(entry.id), entry.id in newer)
-            set_shown(row, True)
+        self.maker.start([lambda entry=entry: self.make_card(entry, pictures) for entry in self.draft
+                          if entry.id not in self.rows])
+        self.show_board()
         self.get_all.refresh()
         self.render_statuses()
-        fill_pictures(self, pictures, [row.tile for row in self.rows.values() if not row.tile.has_picture])
-        set_shown(self.list_card, bool(self.draft))
+        set_shown(self.board, bool(self.draft))
         if not self.holds_mods():
             self.state.hide()
         elif not self.draft and (self.full is not None or self.item is None):
@@ -682,20 +653,62 @@ class ListScreen(QWidget):
                 detail = "Add mods from the Workshop, or keep it settings and a map only." if self.mine else ""
             else:
                 detail = "Add mods from the Workshop. A list needs at least one mod to be saved." if self.mine else ""
-            self.state.set("Puzzle", "No mods in this list yet", detail,
+            what = "list" if self.kind == "mods" else "profile"
+            self.state.set("Puzzle", f"No mods in this {what} yet", detail,
                            (("Add mods", self.toggle_search, "primary", "Plus"),) if self.mine else ())
-            set_shown(self.state, self.search is None or self.search.isHidden())
+            set_shown(self.state, (self.search is None or self.search.isHidden()) and self.parts.current == "mods")
         elif self.draft:
             self.state.hide()
 
+    def make_card(self, entry, pictures):
+        from .mods_list_settings import info_for, open_mod_settings
+        editable = self.mine and self.holds_mods()
+        act = {"details": self.open_details, "settings": lambda mod_id: open_mod_settings(self, self.entry(mod_id)),
+               "retry": self.get_all.retry}
+        if editable:
+            act.update(switch=self.switch, move=self.shift, remove=self.remove_mod)
+        info = info_for(entry.id)
+        held = pictures.cached(entry.id, MemberCard.side, self.devicePixelRatioF()) if pictures is not None else None
+        made = self.rows[entry.id] = MemberCard(entry.id, mod_name(entry), act, info is not None and bool(info.fields),
+                                                held)
+        made.on_picture = lambda: self.say_mod(made)   # the lookup that found its picture read its name and size too
+
+    def say_mod(self, card_):
+        entry, size = self.entry(card_.mod_id), self.size_of(card_.mod_id)
+        card_.show_name(mod_name(entry))
+        card_.set_facts(size_words(size).removesuffix(" download") if size else "", entry.id in self.newer_ids(),
+                        entry.unavailable)
+
+    def entry(self, mod_id):
+        return next((entry for entry in self.draft if entry.id == mod_id), None) or ModEntry(mod_id, "")
+
+    def show_board(self):
+        """Every card there is, as the list stands now."""
+        cards = []
+        for index, entry in enumerate(self.draft):
+            card_ = self.rows.get(entry.id)
+            if card_ is None:
+                break   # a long list's next cards come between two frames
+            self.say_mod(card_)
+            card_.set_on(entry.enabled)
+            card_.set_place(index, len(self.draft))
+            cards.append(card_)
+        self.board.show_cards(cards)
+        if not self.maker.left:   # one lookup for the whole list, once every card is there
+            fill_pictures(self, getattr(self.view, "pictures", None), [card_ for card_ in cards if not card_.has_picture])
+        self.render_statuses()
+
     def highlight_row(self, mod_id):
         """Mod Doctor's Show in list: scroll to ``mod_id``'s row and light it for a moment. Nothing moves."""
+        while mod_id not in self.rows and self.maker.left:   # a long list still being made
+            self.maker.next()
         row = self.rows.get(mod_id)
         if row is None:
             return False
         for other in self.rows.values():
             other.set_highlight(other is row)
         self.lit = mod_id
+        self.show_part("mods")
         QTimer.singleShot(0, self, lambda: self.reveal_row(mod_id))
         QTimer.singleShot(HIGHLIGHT_MS, self, lambda: self.dim_row(mod_id))
         return True
@@ -715,7 +728,7 @@ class ListScreen(QWidget):
         if row is not None and shiboken6.isValid(row):
             row.set_highlight(False)
 
-    lit = None   # the mod id of the row lit just now
+    lit = None   # the mod id of the card lit just now
 
     def render_statuses(self):
         """Each row's Download all word (Waiting, Downloading 40%, Ready, Failed): a light pass, no re-layout
@@ -741,7 +754,6 @@ class ListScreen(QWidget):
     def render_bar(self):
         dirty = self.dirty()
         new = self.full is None
-        set_shown(self.bar, self.mine and (dirty or new))
         if new:
             first = ("A new list. Add at least one mod, then save it." if self.kind == "mods" else
                      "A new profile. Fill in its settings, then save it.")
@@ -753,6 +765,13 @@ class ListScreen(QWidget):
         self.save.setEnabled(self.can_save() and dirty and not self.saving)
         self.discard.setEnabled(dirty and not self.saving)
         set_shown(self.discard, not new)
+        strip = getattr(self.view, "strip", None)
+        set_shown(self.bar, strip is None and self.wants_bar())
+        if strip is not None:
+            strip.follow()
+
+    def wants_bar(self):
+        return self.mine and (self.full is None or self.dirty())
 
     # Editing ----------------------------------------------------------------------------------------------
     def index_of(self, mod_id):
@@ -762,15 +781,15 @@ class ListScreen(QWidget):
         index = self.index_of(mod_id)
         if index is not None and self.draft[index].enabled != on:
             entry = self.draft[index]
-            self.draft[index] = ModEntry(entry.id, entry.label, on)
+            self.draft[index] = replace(entry, enabled=on)
             self.changed()
 
-    def move(self, mod_id, step):
+    def shift(self, mod_id, where):
+        """More: a step earlier or later, or "first" and "last"."""
         index = self.index_of(mod_id)
-        if index is None or not 0 <= index + step < len(self.draft):
-            return
-        self.draft[index], self.draft[index + step] = self.draft[index + step], self.draft[index]
-        self.changed()
+        if index is not None:
+            self.move_to(mod_id, {"first": 0, "last": len(self.draft)}.get(where) if isinstance(where, str)
+                         else index + (where if where < 0 else where + 1))
 
     def move_to(self, mod_id, target):
         """Put ``mod_id`` at place ``target`` (0-based, in the order before the move): a drag's drop."""
@@ -785,57 +804,15 @@ class ListScreen(QWidget):
         self.changed()
         return True
 
-    # Dragging a row (board M04): the row stays put, one line shows where it lands, the drop moves it once.
-    def drop_index(self, global_point):
-        """The place (0 … count) a row dropped at ``global_point`` goes to: before the first row whose middle
-        is below the pointer."""
-        y = self.list_card.mapFromGlobal(global_point.toPoint()).y()
-        for index, entry in enumerate(self.draft):
-            row = self.rows.get(entry.id)
-            if row is not None and y < row.geometry().center().y():
-                return index
-        return len(self.draft)
-
-    def show_drop_line(self, index):
-        rows = [self.rows.get(entry.id) for entry in self.draft]
-        if not rows or any(row is None for row in rows):
-            return
-        if index < len(rows):
-            y = rows[index].geometry().top()
-        else:
-            y = rows[-1].geometry().bottom() + 1
-        first = rows[0].geometry()
-        self.drop_line.setGeometry(first.left() + 8, max(0, y - 1), max(0, first.width() - 16), 2)
-        self.drop_line.raise_()
-        self.drop_line.show()
-
-    def dragged(self, what, row, global_point):
-        mod_id = row.entry.id
-        if what == "start":
-            self.drag = (mod_id, self.index_of(mod_id))
-            row.setProperty("dragging", True)
-            return
-        if self.drag is None or self.drag[0] != mod_id:
-            return
-        index = self.drop_index(global_point)
-        if what == "move":
-            if index != self.drag[1]:
-                self.drag = (mod_id, index)
-                self.show_drop_line(index)
-            return
-        self.drag = None
-        row.setProperty("dragging", False)
-        self.drop_line.hide()
-        self.move_to(mod_id, index)
-
     def remove_mod(self, mod_id):
         index = self.index_of(mod_id)
         if index is not None:
             del self.draft[index]
             self.changed()
 
-    def open_details(self, entry):
-        """A row's Details: the mod's details sheet over the page (views/mod_sheet.py)."""
+    def open_details(self, mod_id):
+        """A card's Details: the mod's details sheet over the page (views/mod_sheet.py)."""
+        entry = self.entry(mod_id)
         open_mod = getattr(self.view, "open_mod", None)
         if callable(open_mod):
             from ..workshop_search import WorkshopItem
@@ -871,8 +848,7 @@ class ListScreen(QWidget):
         self.note.set("Info", "")
         self.read_on_pc()   # an added mod: its size and whether it is here (off the UI thread)
         self.render_count()
-        self.order.setText(DRAG_ORDER if self.mine and len(self.draft) > 1 else LOAD_ORDER)
-        set_shown(self.order, bool(self.draft))
+        set_shown(self.order, len(self.draft) > 1)
         self.render_rows()
         self.render_bar()
         if self.search is not None:
@@ -913,24 +889,37 @@ class ListScreen(QWidget):
             return
         self.saving = True
         self.render_bar()
+        new, sent = self.full is None, self.content()
 
         def saved(full):
-            self.saving = False
-            new = self.full is None
-            self.loaded_list(full)
+            here = shiboken6.isValid(self)   # left meanwhile: the save is still said
+            if here:
+                self.saving = False
+                self.take(full, sent=sent)   # what was changed since Save was pressed stays, not saved yet
             self.view.toast("List saved" if new else "Changes saved", full.name)
             self.view.lists_changed(("mine",))
+            if here and self.leaving:
+                self.leave()
 
         def failed(error):
+            if not shiboken6.isValid(self):
+                self.view.toast("Your changes weren’t saved", refusal_words(error) or self.model.words(error), "error")
+                return
             self.saving = False
             self.render_bar()
+            leaving, self.leaving = self.leaving, False
+            self.leave_timer.stop()
             if error.code == "conflict":
+                self.after_leaving = None
                 self.conflict(error.revision)
-            elif "no_links" in (error.code, error.reason):
+                return
+            if "no_links" in (error.code, error.reason):
                 # A list in Community takes no links in its text (sharever.app's rule; private lists may)
                 self.about_note.set("Alert", NO_LINKS, "warning")
             else:
                 self.note.set("Alert", refusal_words(error) or self.model.words(error), "warning")
+            if leaving:
+                self.leave()   # the usual question
 
         settings = self.settings_now()
         if self.full is None:
@@ -947,20 +936,45 @@ class ListScreen(QWidget):
             self.load()
         elif dialog.choice == "copy":
             mine = tuple(self.draft)
-            self.model.create_list(f"{self.name} (my copy)"[:80], mine,
-                                   lambda full: (self.view.toast("Copy saved", full.name),
-                                                 self.view.lists_changed(("mine",)), self.load()),
-                                   lambda error: self.note.set("Alert", refusal_words(error) or self.model.words(error),
-                                                               "warning"),
-                                   forked_from=self.full.id, kind=self.kind, settings=self.settings_now())
+
+            def copied(full):
+                self.view.toast("Copy saved", full.name)
+                self.view.lists_changed(("mine",))
+                if shiboken6.isValid(self):
+                    self.load()
+
+            self.model.create_list(f"{self.name} (my copy)"[:80], mine, copied,
+                                   self.still(lambda error: self.note.set(
+                                       "Alert", refusal_words(error) or self.model.words(error), "warning")),
+                                   forked_from=self.full.id, kind=self.kind, settings=self.settings_now(),
+                                   description=self.description_now())
 
     # Actions ----------------------------------------------------------------------------------------------
-    def close_screen(self):
-        if self.mine and self.dirty() and not self.saving and not confirm(
+    def close_screen(self, _checked=False, then=None):
+        """Back: asks first when something isn't saved. While a save is on its way it waits for the answer, then
+        closes and does ``then`` (or asks, when the save failed or takes too long)."""
+        if self.saving:
+            self.after_leaving = then
+            if not self.leaving:
+                self.leaving = True
+                self.leave_timer.start()
+            self.note.set("Info", LEAVING)
+            return False
+        self.after_leaving = None
+        return self.leave()
+
+    def leave(self):
+        then, self.after_leaving, self.leaving = self.after_leaving, None, False
+        self.leave_timer.stop()
+        if self.note.text.text() == LEAVING:
+            self.note.set("Info", "")
+        if self.mine and self.dirty() and not confirm(
                 self.window(), "Leave without saving?", "Your changes to this list aren’t saved yet.",
                 "Leave", destructive=True):
             return False
         self.closed.emit()
+        if then is not None:
+            then()
         return True
 
     def use_in_world(self):
@@ -973,15 +987,107 @@ class ListScreen(QWidget):
             ShareDialog(self.window(), self.model, self.full, self.view.toast, saved=self.shared).exec()
 
     def shared(self, full):
-        if full.revision != self.full.revision or full.visibility != self.full.visibility:
-            self.full = full if isinstance(full, type(self.full)) else self.full
-            self.item = self.full
-        self.render()
+        if not shiboken6.isValid(self):
+            return
+        if isinstance(full, type(self.full)) and full != self.full:
+            self.take(full)   # it may be newer than the version read here (a publish reads the list again)
+        else:
+            self.redraw()
+        self.view.lists_changed(("mine",))
+
+    def doctor_saved(self, full, sent=None):
+        """Mod Doctor saved this list (``sent``: what the save was made from, as for ``take``) or read its newest
+        version: this page shows that one, not the order from before the fix."""
+        if shiboken6.isValid(self):
+            self.take(full, sent=sent)
         self.view.lists_changed(("mine",))
 
     def history(self):
         if self.full is not None:
             HistoryDialog(self.window(), self).exec()
+
+    def collection_link(self):
+        from ..social import collection_refused
+        from ..workshop_search import provider
+        from .collection_link import CollectionLink
+        full = self.full
+        if full is None or not full.mine:
+            return
+
+        def send(number, done):
+            def refused(error):
+                done(collection_refused(error) or (LIST_GONE if error.code == "not_found" else self.model.words(error)))
+
+            self.model.act("collection", lambda api: api.set_collection(full.id, number), lambda _ok: done(),
+                           on_error=refused)
+
+        def saved(number):
+            if (shiboken6.isValid(self) and self.full is not None
+                    and self.full.id == full.id):   # no new revision: your unsaved edits stay
+                self.full = self.item = replace(self.full, collection_id=number)
+                self.get_all.refresh()
+            self.view.toast("Link saved" if number else "Link removed",
+                            "" if number else "The mods are opened in Steam one by one again.", "success")
+
+        CollectionLink(self.window(), [(entry.id, entry.label) for entry in full.mods], full.collection_id,
+                       provider(), send, saved).exec()
+
+    # Its own picture --------------------------------------------------------------------------------------
+    def render_picture(self):
+        full = self.full
+        self.picture.offer("" if full is None or not (full.mine and full.takes_picture)
+                           else CHANGE_PICTURE if full.picture else CHOOSE_PICTURE)
+        if full is not None and full.picture == self.picture.wanted and self.picture.source is not None:
+            return
+        if not list_pictures.shared().want(self.picture, self.model.api, full):
+            self.picture.set_picture(None)
+
+    def choose_picture(self):
+        full = self.full
+        if full is None or not full.mine or not full.takes_picture:
+            return
+        path = list_pictures.choose(self.window())
+        if path:
+            self.send_picture(full, lambda: list_pictures.prepare(path), full.picture)
+
+    def remove_picture(self):
+        if self.full is not None and self.full.picture:
+            self.send_picture(self.full, lambda: None, self.full.picture)
+
+    def send_picture(self, full, make, before, undone=False):
+        """``make()``: the new picture's bytes, or None for none. ``before``: the one it had, for Undo."""
+        store = list_pictures.shared()
+
+        def call(api):
+            try:
+                data = make()
+            except ValueError as error:
+                return None, None, str(error)
+            now = api.set_picture(full.id, data)
+            if data is not None:
+                store.save(now.picture or "", data)
+            return now, list_pictures.decoded(data), ""
+
+        def done(answer):
+            now, image, problem = answer
+            if problem:
+                self.view.toast("The picture wasn’t changed", problem, "warning")
+                return
+            if now.picture and image is not None:
+                store.put(now.picture, image)
+            if shiboken6.isValid(self) and self.full is not None and self.full.id == full.id:   # unsaved edits stay
+                self.full = self.item = replace(self.full, picture=now.picture)
+                self.redraw()
+            if not undone:
+                back = ("Undo", lambda: self.send_picture(full, lambda: store.kept_before(before), None, True))
+                self.view.toast("Picture changed" if now.picture else "Picture removed", full.name, "success", back)
+
+        def refused(error):
+            words = NO_PICTURE if error.code == "forbidden" else (
+                LIST_GONE if error.code == "not_found" else self.model.words(error))
+            self.view.toast("The picture wasn’t changed", words, "warning")
+
+        self.model.act("picture", call, done, on_error=refused)
 
     def rename(self):
         from .mods_dialogs import NameDialog
@@ -992,22 +1098,14 @@ class ListScreen(QWidget):
         if not name or name == self.full.name:
             return
 
+        old = self.full
+
         def done(full):
-            self.loaded_list(full) if not self.dirty() else self.renamed(full)
+            if shiboken6.isValid(self):   # unsaved mods, settings and description stay
+                self.take(full, sent=(tuple(old.mods), old.settings, old.description))
             self.view.lists_changed(("mine",))
 
-        self.model.save_list(self.full, done, lambda error: self.failed_action(error), name=name)
-
-    def renamed(self, full):
-        draft, settings, about = self.draft, self.settings_now(), self.description_now()
-        self.loaded_list(full)
-        self.draft = draft
-        if settings is not None:
-            self.settings_card.set_settings(settings, loaded=False)   # unsaved settings stay, like unsaved mods
-        self.description.blockSignals(True)
-        self.description.setPlainText(about)            # and so does an unsaved description
-        self.description.blockSignals(False)
-        self.changed()
+        self.model.save_list(old, done, self.still(self.failed_action), name=name)
 
     def failed_action(self, error):
         if error.code == "conflict":
@@ -1018,12 +1116,11 @@ class ListScreen(QWidget):
     def delete(self):
         if self.full is None:
             return
-        followers = self.full.followers or 0
-        detail = ("It’s gone for good. Worlds that use it keep their mods."
-                  + (f" Its {plural(followers, 'follower')} see “No longer shared”." if followers else ""))
-        if confirm(self.window(), f"Delete {self.full.name}?", detail, "Delete", destructive=True):
+        from .mods_page import delete_words
+        if confirm(self.window(), f"Delete {self.full.name}?", delete_words(self.full), "Delete", destructive=True):
             name = self.full.name
-            self.model.delete(self.full, lambda: (self.view.toast("List deleted", name), self.closed.emit()))
+            gone = self.still(lambda: self.closed.emit())
+            self.model.delete(self.full, lambda: (self.view.toast("List deleted", name), gone()))
 
     def save_copy(self):
         if self.full is not None:
@@ -1033,7 +1130,7 @@ class ListScreen(QWidget):
         if self.full is not None and confirm(self.window(), f"Unfollow {self.full.name}?",
                                              "You stop seeing its new versions. Worlds that use it keep their mods.",
                                              "Unfollow"):
-            self.model.unfollow(self.full, then=self.closed.emit)
+            self.model.unfollow(self.full, then=self.still(lambda: self.closed.emit()))
 
     def what_changed(self):
         full = self.full
@@ -1044,6 +1141,52 @@ class ListScreen(QWidget):
                     use_in_world=self.view.use_in_world,
                     after=lambda: (self.view.lists_changed(("following",)), self.load()),
                     pictures=getattr(self.view, "pictures", None)).exec()
+
+
+class ListPicture(RedTile):
+    """The list's picture on its own page. On a list of yours a press changes it, and it says so."""
+
+    pressed = Signal()
+
+    def __init__(self, glyph, side):
+        super().__init__(glyph, side)
+        self.words = ""
+        self.lit = False
+
+    def offer(self, words):
+        """``words``: what a press does, "" for nothing (somebody else's list)."""
+        if words != self.words:
+            self.words = words
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not words)
+            self.setCursor(Qt.CursorShape.PointingHandCursor if words else Qt.CursorShape.ArrowCursor)
+            self.setAccessibleName(words)
+            self.update()
+
+    def enterEvent(self, event):   # noqa: N802
+        super().enterEvent(event)
+        self.lit = True
+        self.update()
+
+    def leaveEvent(self, event):   # noqa: N802
+        super().leaveEvent(event)
+        self.lit = False
+        self.update()
+
+    def mouseReleaseEvent(self, event):   # noqa: N802
+        if self.words and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.pressed.emit()
+
+    def paint_over(self, painter):
+        if self.words and (self.lit or self.source is None):   # More says it too
+            whole, foot = QPainterPath(), QPainterPath()
+            whole.addRoundedRect(QRectF(self.rect()), 18, 18)
+            strip = QRectF(0, self.height() - 27, self.width(), 27)
+            foot.addRect(strip)
+            painter.fillPath(whole.intersected(foot), QColor(9, 9, 11, 200))
+            painter.setFont(font("small", self.font()))
+            painter.setPen(QColor("#F5F5F7"))
+            painter.drawText(strip.adjusted(0, 0, 0, -1), Qt.AlignmentFlag.AlignCenter,
+                             "Change" if self.source is not None else "Add picture")
 
 
 class WhatChanged(Dialog):
@@ -1162,7 +1305,7 @@ class WhatChanged(Dialog):
             return ""
         return "saved" + (f" by {who}" if who else "") + (f" {stamp}" if stamp else "")
 
-    def size(self, mod_id):
+    def size_for(self, mod_id):
         size = self.model.mod_size(mod_id) if hasattr(self.model, "mod_size") else None
         return size if isinstance(size, int) and size > 0 else None
 
@@ -1182,8 +1325,8 @@ class WhatChanged(Dialog):
         self.row_words = []
         for index, (kind, entry, words) in enumerate(found[:40]):
             glyph, tone = CHANGE_LOOK[kind]
-            if kind == "added" and self.size(entry.id):
-                words = f"{words} · {bytes_words(self.size(entry.id))}"
+            if kind == "added" and self.size_for(entry.id):
+                words = f"{words} · {bytes_words(self.size_for(entry.id))}"
             line = QWidget()
             row = QHBoxLayout(line)
             row.setContentsMargins(2, 8, 2, 8)
@@ -1196,7 +1339,7 @@ class WhatChanged(Dialog):
             tile = ModTile(entry.id, 32)
             tiles.append(tile)
             row.addWidget(tile)
-            row.addWidget(OneLine(mod_name(entry), "row-title"), 1)
+            row.addWidget(label(mod_name(entry), "row-title", wrap=True), 1)
             row.addWidget(label(words, "small"))
             line.setAccessibleName(f"{mod_name(entry)}: {words}")
             self.row_words.append(words)
@@ -1214,7 +1357,7 @@ class WhatChanged(Dialog):
             mark.setPixmap(icon("Settings", "secondary", 16).pixmap(16, 16))
             mark.setFixedWidth(18)
             row.addWidget(mark)
-            row.addWidget(OneLine(words, "row-title"), 1)
+            row.addWidget(label(words, "row-title", wrap=True), 1)
             row.addWidget(label(f"{what} · {file_name}", "small"))
             line.setAccessibleName(f"{file_name}, {words}: {what}")
             self.rows.addWidget(line)
@@ -1225,11 +1368,14 @@ class WhatChanged(Dialog):
             self.world.setEnabled(True)
         if self.target is not None:
             added = [entry.id for kind, entry, _words in found if kind == "added"]
-            sizes = [self.size(mod_id) for mod_id in added]
+            sizes = [self.size_for(mod_id) for mod_id in added]
             download = bytes_words(sum(sizes)) if added and all(sizes) else ""
             when_words = "at its next start" if newer.kind != "settings" else "from its next start"
-            self.world_line.setText(f"Apply moves it to the newer version {when_words}."
-                                    + (f" {download} to download." if download else ""))
+            if newer.kind == "world" and not newer.mods:
+                self.world_line.setText("Apply puts its settings in. The world keeps its mods.")
+            else:
+                self.world_line.setText(f"Apply moves it to the newer version {when_words}."
+                                        + (f" {download} to download." if download else ""))
             self.confirm_button.setEnabled(True)
         self.fit_later()
 
@@ -1317,6 +1463,9 @@ def keep_room(control, shown):
     control.setVisible(shown)
 
 
+PILL_ROOM = 140   # px a world's pill gets in History, beside the row's two buttons
+
+
 class HistoryDialog(Dialog):
     """A list's last versions (board M06): each with when it was saved ("Today 11:59", "20 Dec 18:02"; never a
     version number), a "Latest" pill on the newest, who saved it and what it changed ("+2 mods, 1 moved"), the
@@ -1327,9 +1476,9 @@ class HistoryDialog(Dialog):
 
     def __init__(self, parent, screen):
         full = screen.full
-        super().__init__(parent, f"History of {full.name}", confirm="Close", cancel=None, header_icon="history")
+        super().__init__(parent, f"History of {full.name}", confirm="Close", cancel=None, header_icon="history",
+                         why="A list keeps its last 20 versions.")
         self.list_screen, self.full = screen, full
-        self.detail.setText("A list keeps its last 20 versions.")
         self.detail.show()
         self.buttons = {}
         self.summaries = {}           # revision -> its summary line
@@ -1355,10 +1504,16 @@ class HistoryDialog(Dialog):
             top.set_words(title)
             if revision == full.revision:
                 top.addWidget(Pill("Latest", "neutral"))
+            long_names = []           # a world's name too long for a pill beside the buttons: a line of its own
             for name in used.get(revision, ()):
-                top.addWidget(Pill(f"In {name}" if name else "In a world", "success"))
+                pill = Pill(f"In {name}" if name else "In a world", "success")
+                if pill.sizeHint().width() > PILL_ROOM:
+                    long_names.append(name)
+                    pill.deleteLater()
+                else:
+                    top.addWidget(pill)
             words.addLayout(top)
-            summary = OneLine("", "small")
+            summary = label("", "small", wrap=True)
             summary.hide()
             words.addWidget(summary)
             self.summaries[revision] = summary
@@ -1383,6 +1538,8 @@ class HistoryDialog(Dialog):
                 if revision != full.revision:
                     self.buttons[("use", revision)] = back
             self.body.addWidget(line)
+            if long_names:
+                self.body.addWidget(label("In " + ", ".join(long_names), "small", wrap=True))
         self.status = NoteLine("Info", "")
         self.body.addWidget(self.status)
         self.summarise(first)
@@ -1501,22 +1658,28 @@ class HistoryDialog(Dialog):
         full = self.full
         stamp = when(self.saved_at(revision), clock=True)
         if not confirm(self, f"Go back to the version from {stamp}?" if stamp else "Go back to this version?",
-                       "Its mods are saved as a new version. The current one stays in History.", "Use this one"):
+                       "Its mods are saved as a new version. The current one stays in History."
+                       + (" Your changes that aren’t saved yet are lost." if self.list_screen.dirty() else ""),
+                       "Use this one"):
             return
         model = self.list_screen.model
 
         def got(old):
             def saved(newer):
-                self.list_screen.loaded_list(newer)
+                if shiboken6.isValid(self.list_screen):   # History or the list may be closed by now
+                    self.list_screen.loaded_list(newer)
                 self.list_screen.view.toast("Earlier version back", newer.name)
                 self.list_screen.view.lists_changed(("mine",))
-                self.accept()
+                if shiboken6.isValid(self):
+                    self.accept()
 
             model.save_list(full, saved, self.failed, mods=old.mods, settings=old.settings)
 
         model.get(full.id, got, self.failed, revision=revision)
 
     def failed(self, error):
+        if not shiboken6.isValid(self):
+            return
         self.status.set("Alert", NOT_KEPT if error.code == "not_found" else
                         "This list changed meanwhile. Close History and open the list again." if
                         error.code == "conflict" else self.list_screen.model.words(error), "warning")
@@ -1524,4 +1687,4 @@ class HistoryDialog(Dialog):
             self.fit()
 
 
-__all__ = ["ConflictDialog", "HistoryDialog", "KIND_ICONS", "ListScreen", "ModRow", "WhatChanged"]
+__all__ = ["ConflictDialog", "HistoryDialog", "KIND_ICONS", "ListScreen", "WhatChanged"]

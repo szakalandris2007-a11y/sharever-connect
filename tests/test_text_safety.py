@@ -65,13 +65,14 @@ class TextSafetyTests(Base):
     def test_no_page_grows_past_its_window_with_long_text(self):
         for size in SIZES:
             for text in (SENTENCE, WORD):
+                # One window for the seven pages: each page gets the text once, and only its own labels change.
+                window = self.window()
+                window.resize(*size)
+                self.pump(4)
                 for index in PAGES:
                     with self.subTest(size=size, page=index, text=text[:8]):
-                        window = self.window()
-                        window.resize(*size)
-                        self.pump(4)
                         self.check_page(window, index, text)
-                        self.retire(window)   # hidden and deleted now, not kept with the 41 others to the end
+                self.retire(window)   # hidden and deleted now, not kept with the others to the end
 
 
 if __name__ == "__main__":

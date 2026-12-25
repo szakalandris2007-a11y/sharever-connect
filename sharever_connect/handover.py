@@ -46,12 +46,11 @@ RETRY_SECONDS = 30
 REPORT_RETRY_SECONDS = 10
 _TRANSIENT = {"connection_lost", "rate_limited", "protocol_error"}
 _REPORT_ERRORS = {
-    "conflict": "Sharever didn’t accept this world copy for the host change. Start the host change again on "
-                "sharever.app.",
-    "not_found": "This host change is no longer open on sharever.app.",
-    "expired": "This host change expired. Start the world again in Connect.",
+    "conflict": "Sharever didn’t accept this copy of the world. Start the world again.",
+    "not_found": "This host change has ended.",
+    "expired": "This host change took too long. Start the world again.",
     "forbidden": "This PC can’t take part in this host change.",
-    "invalid_request": "Sharever didn’t accept this world copy for the host change. Try again.",
+    "invalid_request": "Sharever didn’t accept this copy of the world. Try again.",
 }
 
 # What the UI shows. Source: waiting_for_stop, packing, reporting, sending, delivered, superseded, failed.
@@ -62,7 +61,7 @@ MESSAGES = {
     "reporting": "Telling Sharever about the world copy…",
     "sending": "Sending your world to its new host…",
     "delivered": "Your world is with its new host. It’s safe to turn off your PC.",
-    "superseded": "Your world moved to another PC. It can’t start here anymore.",
+    "superseded": "Your world moved to another PC. It can’t start here any more.",
     "waiting_for_source": "Waiting for the current host to send the world…",
     "fetching": "Downloading the world from its current host…",
     "importing": "Checking and importing the world…",
@@ -145,7 +144,7 @@ class MemoryTransport:
 
     def offer_file(self, world_id, path, to=None):
         if self.fail:
-            raise TransferError("Sharever Network couldn’t share the world file.")
+            raise TransferError("Sharever Network couldn’t share the world.")
         data = Path(path).read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         self.files[world_id] = (data, digest, len(data))
@@ -168,7 +167,7 @@ class MemoryTransport:
     def probe(self, world_id, sha256, request=False):
         """"source" when a PC offers ``sha256`` of the world to this PC; ``request`` asks for it."""
         if self.fail:
-            raise TransferError("Sharever Network couldn’t ask the world’s PCs.")
+            raise TransferError("Sharever Network couldn’t reach the world’s PCs.")
         item = self.files.get(world_id)
         to = self.shared["to"].get(world_id)
         if item is not None and item[1] == sha256 and (to is None or self.device in to):
@@ -257,7 +256,7 @@ def wait_for_file(transport, world_id, path, sha256, size, now=time.monotonic, s
                     cancel(sha256)
                 except Exception:   # noqa: BLE001
                     pass
-            raise TransferError("The world stopped arriving from its current host. Connect tries again.")
+            raise TransferError("The world stopped arriving. Connect tries again.")
         sleep(1)
 
 
@@ -425,9 +424,9 @@ class HandoverWorker:
             def offered(result, error):
                 self.running = None
                 if error is not None:
-                    self._later(row, _message(error, "Sharever Network couldn’t share the world file."))
+                    self._later(row, _message(error, "Sharever Network couldn’t share the world."))
                 elif not isinstance(result, dict) or result.get("sha256") != row["sha256"] or result.get("size") != row["size"]:
-                    self._later(row, "The shared world file didn’t match its copy. Connect tries again.")
+                    self._later(row, "The shared copy didn’t match the world. Connect tries again.")
                 else:
                     self.journal.update_handover(self.identity, handover, self.clock(), expect="reported",
                                                  stage="offered")
@@ -578,7 +577,7 @@ class HandoverWorker:
                 self._later(row, "Can’t reach Sharever right now. Connect keeps trying.",
                             max(REPORT_RETRY_SECONDS, reply.retry_after))
             elif reply.error:
-                self._fail(row, _REPORT_ERRORS.get(reply.error, "Sharever didn’t accept this world copy."))
+                self._fail(row, _REPORT_ERRORS.get(reply.error, "Sharever didn’t accept this copy of the world."))
             else:
                 self.journal.update_handover(self.identity, handover, self.clock(), expect=expect, stage=stage,
                                              snapshot=str(reply.body["snapshotId"]))

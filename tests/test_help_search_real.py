@@ -74,13 +74,13 @@ class HelpSearchRealTests(test_ui.ScreenTests):
             self.assertGreater(row.title.width(), 20)
             self.assertTrue(row.isVisibleTo(page))
 
-    def test_typing_friend_shows_rows_with_words_and_they_stay(self):
+    def test_typing_shows_rows_with_words_and_they_stay(self):
         engine = SlowEngine()
         _window, page = self.page(engine)
         page.search.setFocus()
-        QTest.keyClicks(page.search, "friend")
+        QTest.keyClicks(page.search, "zzzqqq")
         self.wait(1.2)   # debounce + the site's answer
-        self.assertEqual(engine.asked[-1], "friend")
+        self.assertEqual(engine.asked[-1], "zzzqqq")
         self.assert_real_rows(page)
         titles = self.shown_titles(page)
         self.assertIn("Play with friends", titles)
@@ -91,7 +91,7 @@ class HelpSearchRealTests(test_ui.ScreenTests):
         engine = SlowEngine()
         _window, page = self.page(engine)
         page.search.setFocus()
-        QTest.keyClicks(page.search, "friend")
+        QTest.keyClicks(page.search, "zzzqqq")
         self.wait(1.2)
         before = self.shown_titles(page)
         self.assertIn("Play with friends", before)
@@ -106,10 +106,10 @@ class HelpSearchRealTests(test_ui.ScreenTests):
         engine = SlowEngine()
         _window, page = self.page(engine)
         page.search.setFocus()
-        QTest.keyClicks(page.search, "friend")
+        QTest.keyClicks(page.search, "zzzqqq")
         QTest.keyClick(page.search, Qt.Key.Key_Return)
         self.wait(1.2)
-        self.assertEqual(engine.asked, ["friend"], "one search, not two")
+        self.assertEqual(engine.asked, ["zzzqqq"], "one search, not two")
         self.assertIn("Play with friends", self.shown_titles(page))
 
     def test_a_site_that_never_answers_still_shows_connects_own_answer(self):
@@ -119,7 +119,8 @@ class HelpSearchRealTests(test_ui.ScreenTests):
         QTest.keyClicks(page.search, "friend")
         self.wait(0.9)
         self.assert_real_rows(page)
-        self.assertIn("Friends and invites", self.shown_titles(page))
+        self.assertIn("Invite friends", self.shown_titles(page))
+        self.assertEqual(engine.asked, [], "Connect knows it itself")
 
     def test_a_site_answer_with_nothing_says_so_and_keeps_connects_own(self):
         engine = SlowEngine(reply={"results": []})

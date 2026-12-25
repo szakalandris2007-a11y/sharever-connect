@@ -200,10 +200,10 @@ class SaveReports:
             if error in ("conflict", "forbidden", "not_found", "invalid_request", "protocol_error", "bad_answer"):
                 # sharever.app won't ever take this one: another PC hosts the world now, or the save is old.
                 log.info("A save report was refused (%s)", error)
-                self.problem = {"conflict": "sharever.app has a newer host or save of this world.",
-                                "forbidden": "This PC can’t report saves of this world anymore.",
-                                "not_found": "sharever.app doesn’t know the save this copy came from.",
-                                }.get(error, "sharever.app couldn’t read the report.")
+                self.problem = {"conflict": "Sharever has a newer host or save of this world.",
+                                "forbidden": "This PC can’t report saves of this world any more.",
+                                "not_found": "Sharever doesn’t know the save this copy came from.",
+                                }.get(error, "Sharever couldn’t read the report.")
                 if error == "protocol_error":   # Connect's own check refused it: trying again never helps
                     log.warning("A save report didn’t fit the contract and was dropped")
                 self._drop(item)
@@ -256,8 +256,8 @@ class SaveReports:
         self.next_try = self.now() + max(after, BACKOFF[min(self.failures, len(BACKOFF)) - 1])
         if error == "rate_limited":
             self.next_try = max(self.next_try, self.now() + 600)
-        self.problem = "sharever.app couldn’t be reached. Connect tries again." if error != "rate_limited" else (
-            "sharever.app asked Connect to wait a few minutes.")
+        self.problem = "Sharever couldn’t be reached. Connect tries again." if error != "rate_limited" else (
+            "Sharever is busy. Connect tries again in a few minutes.")
         self._changed()
 
     def _trim(self):

@@ -287,9 +287,9 @@ class WordsTests(unittest.TestCase):
     def test_progress_line(self):
         job = Job(WORLD, (S_PLUS, SPYGLASS), index=1, done=25, total=100, finished=25)
         busy = WorldMods((ModState(S_PLUS, "", 25, READY), ModState(SPYGLASS, "", 75, MISSING)), job)
-        self.assertEqual(busy.status(), "Downloading mods… 50% · mod 2 of 2")
+        self.assertEqual(busy.status(), "Downloading · 2 of 2 · 50 of 100 B · Estimating…")
         job.total = None
-        self.assertEqual(busy.status(), "Downloading mods… mod 2 of 2")
+        self.assertEqual(busy.status(), "Downloading · 2 of 2")
 
     def test_progress_never_goes_back_and_shows_the_speed(self):
         mb = 1024**2
@@ -298,7 +298,7 @@ class WordsTests(unittest.TestCase):
         job.next_mod(0, "Plus")
         job.advance(20 * mb, 50 * mb, now=0.0)
         job.advance(50 * mb, 50 * mb, now=5.0)
-        self.assertEqual(busy.status(), "Downloading mods… 50% · mod 1 of 2 · 6.0 MB/s")
+        self.assertEqual(busy.status(), "Downloading · 1 of 2 · 50 of 100 MB · 6.0 MB/s · Estimating…")
         job.advance(49 * mb, 50 * mb, now=6.0)   # Steam's folder shrank while it unpacked
         self.assertEqual(job.fraction, 0.5)
         job.complete(50 * mb)
@@ -591,46 +591,34 @@ class ViewTests(QtCase):
 
     def test_join_asks_first_when_mods_are_missing(self):
         from sharever_connect.views import mods as view
+        from sharever_connect.views import mods_ready
         self.model.track([(WORLD, "TesztiMeszti")])
         self.settle(lambda: self.model.world(WORLD) is not None)
         texts = []
 
-        class Box:
-            DialogCode = SimpleNamespace(Accepted=1)
+        def ask(_parent, title, detail, first, _kind, _count):
+            texts.append((title, detail, first))
+            return "first"
 
-            def __init__(self, parent, title, detail, confirm, cancel):
-                texts.append((title, detail, confirm, cancel))
-
-            def exec(self):
-                return 1 if self.answer else 0
-
-        with patch.object(view, "Dialog", Box):
-            Box.answer = True
+        with patch.object(mods_ready, "ask_to_join", ask):
             self.assertFalse(view.check_before_join(self.ctx, WORLD, "TesztiMeszti", None))
             self.assertEqual(texts[0][0], "TesztiMeszti needs 1 mod (under 1 MB) you don’t have yet")
-            self.assertEqual(texts[0][2:], ("Download first", "Join anyway"))
+            self.assertEqual(texts[0][2], "Download first")
             self.settle(lambda: self.model.job is None and self.model.world(WORLD).ready)
             self.assertTrue(view.check_before_join(self.ctx, WORLD, "TesztiMeszti", None))
             self.assertEqual(len(texts), 1)   # ready: no question
         self.assertTrue(view.check_before_join(SimpleNamespace(), WORLD, "W", None))
 
-    def test_join_anyway_goes_ahead(self):
+    def test_join_anyway_goes_ahead_and_closing_the_question_does_nothing(self):
         from sharever_connect.views import mods as view
+        from sharever_connect.views import mods_ready
         self.model.track([(WORLD, "W")])
         self.settle(lambda: self.model.world(WORLD) is not None)
 
-        class Box:
-            DialogCode = SimpleNamespace(Accepted=1)
-
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def exec(self):
-                return 0
-
-        with patch.object(view, "Dialog", Box):
-            self.assertTrue(view.check_before_join(self.ctx, WORLD, "W", None))
-        self.assertIsNone(self.model.job)
+        for answer in ("join", ""):
+            with patch.object(mods_ready, "ask_to_join", lambda *_: answer):
+                self.assertEqual(view.check_before_join(self.ctx, WORLD, "W", None), answer == "join")
+            self.assertIsNone(self.model.job)
 
     def test_settings_section_lists_mods(self):
         from sharever_connect.views.mods import ModsSection
@@ -821,7 +809,8 @@ class HostModelTests(QtCase):
         line.refresh()
         self.assertFalse(line.isHidden())
         self.assertEqual(line.status.text(), "Server: 1 mod to download · 400 MB")
-        self.assertTrue(line.offer.text().startswith("Get ready now: download 1 mod (400 MB"))
+        self.assertTrue(line.offer.isHidden(), "said once: the line above has the number and the size")
+        self.assertTrue(line.ready.toolTip().startswith("Get ready now: download 1 mod (400 MB"))
         self.assertEqual(line.tip.toolTip() or SERVER_TIP, SERVER_TIP)
         self.root[0] = None
         line.ready.click()

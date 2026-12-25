@@ -49,8 +49,8 @@ class HolidayCard(QWidget):
         font.setFamilies([*font.families(), "Segoe UI Emoji"])
         self.text.setFont(font)
         line.addWidget(self.text, 1)
-        self.close = IconButton("Close", "Close the holiday message", self.dismiss)
-        line.addWidget(self.close, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.close_button = IconButton("Close", "Close the holiday message", self.dismiss)
+        line.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(line)
         self.key = None
         self.refresh()

@@ -15,7 +15,7 @@ import math
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
 
@@ -24,7 +24,7 @@ PASSWORD_RULE = "4 to 32 letters, numbers, dots, dashes or underscores."
 MAX_PLAYERS = (1, 70)          # what ARK SE and Game Studio allow
 DEFAULT_LOCAL_PLAYERS = 4      # what local worlds always started with
 FILE_NAME = "world-access.dpapi"
-UNREADABLE = "Connect couldn’t read this PC’s world passwords. Set the password again in Worlds → More."
+UNREADABLE = "Connect couldn’t read this PC’s world passwords. Set the password again on the world’s Settings tab."
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,9 @@ class Access:
     # Crash protection (ark_hosting.PROTECTED_SAVE_SECONDS): a save every 5 minutes while people play. On unless
     # the owner turned it off; records and packages from before it read as on. Moves with the world ("play").
     crash_protection: bool = True
+    # A sharever.app world's password was added or removed on this PC since it last ran here: sharever.app still says
+    # what it was before (world_truth). No setting of its own, so two Access with the same ones stay equal.
+    password_unsent: bool = field(default=False, compare=False)
 
     @property
     def protected(self):
@@ -100,8 +103,8 @@ def ini_max_players(ini_text):
     return None
 
 
-NEEDS_PASSWORD = ("This world had a server password on its last host, and it didn’t come along. Enter it in "
-                  "Worlds → More → Server password and players… before starting.")
+NEEDS_PASSWORD = ("This world had a server password on its last host, and it didn’t come along. Enter it on "
+                  "the world’s Settings tab before starting.")
 
 
 def secret(access):
@@ -187,8 +190,8 @@ class WorldAccess:
             return {}
         document = json.loads(self.protection.unprotect(data).decode("utf-8"))
         if not isinstance(document, dict) or document.get("version") != 1 or not isinstance(document.get("worlds"), dict):
-            raise ValueError("Connect couldn’t read this PC’s world passwords file. Set the password again in "
-                             "Worlds → More.")
+            raise ValueError("Connect couldn’t read this PC’s world passwords file. Set the password again on "
+                             "the world’s Settings tab.")
         self.recovered = document.get("recovered") is True
         worlds = {}
         for key, item in document["worlds"].items():
@@ -205,7 +208,8 @@ class WorldAccess:
                     or type(protection) is not bool):
                 continue
             worlds[key] = Access(password or "", players, *switches, needs_password=waiting,
-                                 password_set_at=float(set_at), crash_protection=protection)
+                                 password_set_at=float(set_at), crash_protection=protection,
+                                 password_unsent=item.get("passwordUnsent") is True)
         return worlds
 
     def get(self, key):
@@ -245,14 +249,15 @@ class WorldAccess:
                     self.path.replace(self.path.with_name(self.path.name + ".unreadable"))
                 except OSError:
                     pass
-            if access == Access() and not recovered:
+            if access == Access() and not access.password_unsent and not recovered:
                 worlds.pop(key, None)
             else:
                 worlds[key] = access
             document = {"version": 1, "recovered": recovered, "worlds": {
                 key: {"password": item.password, "maxPlayers": item.max_players, "pve": item.pve, "gamma": item.gamma,
                       "damage": item.damage, "needsPassword": item.needs_password,
-                      "passwordSetAt": item.password_set_at, "crashProtection": item.crash_protection}
+                      "passwordSetAt": item.password_set_at, "crashProtection": item.crash_protection,
+                      "passwordUnsent": item.password_unsent}
                 for key, item in worlds.items()}}
             data = self.protection.protect(json.dumps(document).encode("utf-8"))
             staged = self.path.with_name(self.path.name + ".tmp")

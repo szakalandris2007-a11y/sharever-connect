@@ -1,32 +1,53 @@
 """The window's two overlays from the Mossort plan (step 3): the bell's notification panel and Ctrl+K search.
 
 Both only read what Connect already has: the notes its toasts and Windows notices said, the diagnostics
-log, the worlds list, the Settings sections, Help's in-app places and problem codes. Nothing new is
-asked from sharever.app; a search for help articles opens Help, which asks as it always did.
+log, the worlds list, the Settings sections, your friends, the mods on this PC and in your lists, Help's
+in-app places and problem codes. Nothing new is asked from sharever.app but where the pictures of the mods
+found are (mod_pictures, once the typing rests); a search for help articles opens Help, which asks as it
+always did. What matches, and how well, is matching.py's one rule.
 """
 
+import logging
 import re
 import time
 
+import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
+from .plain_buttons import QPushButton
 from .popover import Popover
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
     QWidgetAction,
 )
 
-from .components import Dot, TONES, button, divider, icon_pixmap, label
-from .theme import Tween, blit, color, duration as duration_of, glyph_pixmap, styled_menu
-from .views.common import SETTINGS, WORLDS
+from . import matching
+from .components import Dot, TONES, button, divider, icon_pixmap, label, lay_out_now
+from .theme import Scrim, Tween, blit, color, duration as duration_of, glyph_pixmap, styled_menu
+from .views.common import FRIENDS, GAMES, HELP, HOME, HOSTING, MODS, SETTINGS, SUPPORT, WORLDS
+from .views.note_pictures import NotePicture
+from .views.picture_tiles import ScenePicture
 from .painting import ends_painters
+from .layouts import widget_at
+
+log = logging.getLogger(__name__)
 
 PANEL_WIDTH = 400
-SEARCH_WIDTH = 420
+SEARCH_WIDTH = 640
+EDGE = 22          # the search from the window's top, and at least from its sides
+FIELD = 58         # its field and the line under it
+PALETTE_ROW = 46   # one result
+HEADING = 32
 GROUP_MAX = 4
-# What each kind of result is listed under, and the tag on its right.
-GROUPS = {"Code": ("Help", "Answer"), "Place": ("Help", "Answer"), "Help": ("Help", "Guide"),
-          "World": ("Worlds", "World"), "Setting": ("Settings", "Setting")}
+ANSWERS = 2        # of Help's own answers
+WORLD_SETTINGS = "World settings"   # its heading names the world
+# What each kind of result is listed under.
+GROUPS = {"Do": "Do", "Report": "Help", "Code": "Help", "Place": "Help", "Answer": "Help", "Help": "Help", "Page": "Pages",
+          "World": "Worlds", "Setting": "Settings", "ArkSetting": WORLD_SETTINGS, "Friend": "Friends", "Mod": "Mods",
+          "List": "Mods"}
+OWN = ("Page", "Setting", "ArkSetting", "Place")   # Connect's own things: their names are Connect's words
+GUESS = matching.SPREAD + 0.5   # the likeliest world setting when only its longer text has the words
+PICTURES_AFTER_MS = 250   # the found mods' pictures are asked for this long after the last key
 CODE = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)+")
 
 
@@ -42,14 +63,9 @@ def ago(when, now=None):
 
 
 # The bell -----------------------------------------------------------------------------------------
-NOTE_ICONS = {"success": "Check", "warning": "Alert", "error": "Alert", "info": "Bell"}
-
-
 class NoteRow(QWidget):
-    """One notification (Mossort review): a 36 px icon tile by kind, the title and line, the time top right with
+    """One notification: its picture (a face, the world's map or a sign), the title and line, the time top right with
     the crimson unread dot under it, and the notice's own small button if it has one."""
-
-    TILE = 36
 
     def __init__(self, note, unread, panel):
         super().__init__()
@@ -61,15 +77,8 @@ class NoteRow(QWidget):
         row.setContentsMargins(10, 10, 10, 10)
         row.setSpacing(12)
         self.unread = unread
-        tile = QLabel()
-        tile.setObjectName("toastTile")
-        tile.setProperty("tone", tone if tone in ("success", "warning", "error") else "")
-        tile.setFixedSize(self.TILE, self.TILE)
-        tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        kind = tone if tone in NOTE_ICONS else "info"
-        tint = {"success": "success", "warning": "warning", "error": "error"}.get(kind, "accent")
-        tile.setPixmap(icon_pixmap(NOTE_ICONS[kind], tint, 18))
-        row.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+        self.picture = NotePicture(note[7] if len(note) > 7 else None, tone, note[5] if len(note) > 5 else "")
+        row.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
         words = QVBoxLayout()
         words.setSpacing(3)
         self.title = label(title, "row-title", wrap=True)
@@ -137,12 +146,16 @@ class NotesPanel:
         head.addWidget(self.mark)
         column.addLayout(head)
         if not notes:
-            empty = label("Nothing yet. When a world is ready, saved or has a problem, Connect tells you here too.",
-                          "small", wrap=True)
-            empty.setContentsMargins(10, 4, 10, 8)
-            column.addWidget(empty)
+            quiet = ScenePicture("notes-quiet", "Bell", 132, corners="all")
+            quiet.say("All quiet")
+            quiet.setAccessibleName("No notifications yet")
+            column.addWidget(quiet)
         self.rows = [NoteRow(note, index < unread, self) for index, note in enumerate(notes[:6])]
-        for note_row in self.rows:
+        for index, note_row in enumerate(self.rows):
+            if index == unread and index:   # what is new stands apart from what was seen
+                earlier = label("Earlier", "small")
+                earlier.setContentsMargins(10, 8, 0, 2)
+                column.addWidget(earlier)
             column.addWidget(note_row)
         column.addSpacing(6)
         column.addWidget(divider())
@@ -191,55 +204,96 @@ class ElidedLabel(QLabel):
 
 
 class Result(QPushButton):
-    """One search result: a glyph, the title, one line, and what kind of thing it is."""
+    """One search result on one line: its picture, its name, and in grey on the right what helps to tell it apart (a
+    world's map, a setting's value). The name comes first where both don't fit."""
 
-    def __init__(self, glyph_name, title, line, kind, run, tag=None):
+    def __init__(self, glyph_name, title, line, kind, run):
         super().__init__()
         self.title_text, self.line_text, self.kind = title, line, kind
-        self.tag_text = kind if tag is None else tag
         self.run = run
-        self.setObjectName("result")   # its 52 px minimum comes from the style sheet (QPushButton#result)
+        self.setObjectName("paletteRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCheckable(True)
-        self.setAccessibleName(f"{title}. {line}")
+        self.setAccessibleName(f"{title}. {line}" if line else title)
         row = QHBoxLayout(self)
-        row.setContentsMargins(12, 8, 12, 8)
+        row.setContentsMargins(12, 0, 14, 0)
         row.setSpacing(12)
         if glyph_name.startswith("world:"):   # a world: its own picture (round 2, step 9)
             from .components import Emblem
             mark = Emblem("", radius=8)
             mark.setFixedSize(32, 32)
             mark.show_world(glyph_name.split(":", 1)[1])
+        elif glyph_name.startswith("mod:"):   # a mod: its Workshop picture, as in the lists
+            from .views.mods_parts import ModTile
+            mark = ModTile(glyph_name.split(":", 1)[1], 32)
         else:
             mark = QLabel()
-            mark.setObjectName("resultTile")
             mark.setFixedSize(32, 32)
             mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            pixmap = glyph_pixmap(glyph_name, "accentText", 16)
-            mark.setPixmap(pixmap if pixmap is not None else icon_pixmap(glyph_name, "accentHighlight", 16))
+            pixmap = glyph_pixmap(glyph_name, "text", 18)
+            mark.setPixmap(pixmap if pixmap is not None else icon_pixmap(glyph_name, "text", 18))
         self.mark = mark
-        mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.name, self.side = ElidedLabel(title, "body"), ElidedLabel(line, "small")
+        self.side.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.side.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         row.addWidget(mark)
-        words = QVBoxLayout()
-        words.setSpacing(1)
-        for text, role in ((title, "row-title"), (line, "small")):
-            item = ElidedLabel(text, role)
-            item.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            words.addWidget(item)
-        row.addLayout(words, 1)
-        if self.tag_text:
-            tag = label(self.tag_text, "tag")
-            tag.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            row.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.setMinimumHeight(52)
+        row.addWidget(self.name, 1)
+        row.addWidget(self.side)
+        for part in (mark, self.name, self.side):
+            part.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.side.setVisible(bool(line))
+        self.setFixedHeight(PALETTE_ROW)
+
+    def share(self, width):
+        """The room of the two texts in a row ``width`` px wide: known before the row is ever laid out."""
+        room = width - 12 - 32 - 12 - 14
+        if self.line_text:
+            room -= 12
+            name = self.name.fontMetrics().horizontalAdvance(self.title_text) + 4
+            side = self.side.fontMetrics().horizontalAdvance(self.line_text) + 4
+            side = min(side, max(room - name, room // 3))
+            self.side.setFixedWidth(max(0, side))
+
+
+class Shade(Scrim):
+    """The dark over the window behind the search. A press on it closes the search and presses nothing under it."""
+
+    def __init__(self, host, close):
+        super().__init__(host)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.close_search = close
+
+    def mousePressEvent(self, event):   # noqa: N802 - Qt's name
+        event.accept()
+        self.close_search()
+
+    def wheelEvent(self, event):   # noqa: N802
+        event.accept()   # the page under it stays where it is
+
+
+PALETTE = """
+QWidget#searchDrop { background: #1A1718; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 16px; }
+QLineEdit#paletteField, QLineEdit#paletteField:hover, QLineEdit#paletteField:focus { background: transparent;
+  border: 0; padding: 0; font-size: 16px; min-height: 56px; max-height: 56px; }
+QFrame#paletteLine { background: rgba(255, 255, 255, 0.10); border: 0; }
+QLabel#searchGroup { color: #A9A2A4; font-size: 13px; font-weight: 400; letter-spacing: 0; padding: 8px 12px 4px 12px; }
+QWidget#searchList, QScrollArea#searchScroll, QScrollArea#searchScroll > QWidget > QWidget#searchList { background: transparent; border: 0; }
+QPushButton#paletteRow { background: transparent; border: 0; border-radius: 10px; padding: 0; text-align: left;
+  min-height: 46px; max-height: 46px; }
+QPushButton#paletteRow:hover { background: rgba(255, 255, 255, 0.05); }
+QPushButton#paletteRow:checked { background: rgba(255, 255, 255, 0.10); }
+"""
 
 
 class SearchDrop(QWidget):
-    """The top bar's search (round 2): a real field top right, and as you type, results drop down under it,
-    420 wide, grouped Help / Worlds / Settings with a small tag on the right (Guide, Answer, World, Setting) and
-    a last row "Can't find it? Report a problem". Enter opens the first result; Esc, choosing a result or a
-    click outside closes it. Nothing is pre-selected and no keyboard hints show."""
+    """Ctrl+K, or a press on the top bar's Search: one field over the darkened window that finds everything in Connect.
+    Before anything is typed it offers what you do most (start or join a world, add a friend, make a world) and your
+    worlds. Results come in groups, the one with the best match first, one line each. The first is lit, and Enter opens
+    it; the arrow keys move the light. A group that has more than fits has Show all, which shows that group alone. Results on screen follow
+    what Connect reads meanwhile (worlds, friends, lists). Esc, choosing a result or a press outside closes it.
+
+    ``field`` is the top bar's Search: words put into it open the search with them."""
 
     closed = Signal()
 
@@ -247,26 +301,60 @@ class SearchDrop(QWidget):
         super().__init__(window.centralWidget() or window)
         self.window_ = window
         self.field = field
+        self.shade = None
         self.setObjectName("searchDrop")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(PALETTE)
         column = QVBoxLayout(self)
-        column.setContentsMargins(8, 8, 8, 8)
-        column.setSpacing(2)
+        column.setContentsMargins(1, 1, 1, 8)
+        column.setSpacing(0)
+        top = QHBoxLayout()
+        top.setContentsMargins(19, 0, 19, 0)
+        top.setSpacing(14)
+        glass = QLabel()
+        glass.setFixedSize(18, 18)
+        glass.setPixmap(icon_pixmap("Search", "text", 18))
+        top.addWidget(glass)
+        self.typed = QLineEdit()
+        self.typed.setObjectName("paletteField")
+        self.typed.setPlaceholderText("Worlds, friends, mods, settings, help")
+        self.typed.setAccessibleName("Search Connect and help")
+        top.addWidget(self.typed, 1)
+        column.addLayout(top)
+        line = QFrame()
+        line.setObjectName("paletteLine")
+        line.setFixedHeight(1)
+        column.addWidget(line)
         self.list = QWidget()
+        self.list.setObjectName("searchList")
         self.rows = QVBoxLayout(self.list)
-        self.rows.setContentsMargins(0, 0, 0, 0)
-        self.rows.setSpacing(2)
-        column.addWidget(self.list)
+        self.rows.setContentsMargins(8, 4, 8, 0)
+        self.rows.setSpacing(0)
+        self.scroll = QScrollArea()   # scrolls only for one group's whole list (Show all)
+        self.scroll.setObjectName("searchScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(self.list)
+        column.addWidget(self.scroll)
+        self.only = None      # the group shown alone, whole
         self.results = []
-        self.kept = {}        # (glyph, title, line, tag) -> its Result row, kept while it stays in the results
+        self.kept = {}        # (glyph, title, line, kind) -> its Result row, kept while it stays in the results
         self.shown_keys = None
         self.current = -1
+        self.followed = []    # the signals that bring new things to find, joined at the first search
+        self.pictures_soon = QTimer(self)   # the mods' pictures are asked for once the typing rests
+        self.pictures_soon.setSingleShot(True)
+        self.pictures_soon.setInterval(PICTURES_AFTER_MS)
+        self.pictures_soon.timeout.connect(self.ask_pictures)
         self.hide()
-        field.textChanged.connect(self.update_results)
+        self.typed.textChanged.connect(self.typed_changed)
+        self.typed.installEventFilter(self)
+        field.textChanged.connect(self.words_in_the_bar)
         field.installEventFilter(self)
         self.parentWidget().installEventFilter(self)
 
-    # The whole app's clicks are watched only while the results show (a click outside closes them).
+    # The whole app's clicks are watched only while the search is open (a click outside closes it).
     def showEvent(self, event):
         super().showEvent(event)
         QApplication.instance().installEventFilter(self)
@@ -276,136 +364,250 @@ class SearchDrop(QWidget):
         super().hideEvent(event)
 
     # Opening and closing ----------------------------------------------------------------------
-    def open(self):
-        """Ctrl+K: the field takes the typing; the results show once there is something to look for."""
-        self.field.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        self.field.selectAll()
-        if self.field.text().strip():
-            self.update_results(self.field.text())
+    def open(self, words=""):
+        """Ctrl+K, or a press on the top bar's Search. Open already: the words are marked, to type over them."""
+        if self.isHidden():
+            self.only = None
+            blocked = self.typed.blockSignals(True)
+            self.typed.setText(words)
+            self.typed.blockSignals(blocked)
+            self.shade = Shade(self.parentWidget(), self.close_panel)
+            self.stand_in(True)
+            self.update_results(words)
+        elif words:
+            self.typed.setText(words)
+        self.typed.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        if not words:
+            self.typed.selectAll()
 
-    def close_panel(self, clear=False):
+    def words_in_the_bar(self, words):
+        """The top bar's field got words by itself (typed there, or put there): the search opens with them."""
+        if words.strip():
+            self.open(words)
+        elif self.isVisible() and self.typed.text().strip():
+            self.typed.clear()
+
+    def typed_changed(self, words):
+        if self.isVisible():
+            self.only = None
+            self.update_results(words)
+
+    def stand_in(self, on):
+        """The top bar's Search isn't drawn while this one is open: half of it stuck out behind the panel."""
+        away = getattr(self.field, "set_away", None)
+        if away is not None:
+            away(on)
+
+    def show_only(self, group):
+        """One group's results, all of them (Show all); None: every group again, the best of each."""
+        self.only = group
+        self.update_results(self.typed.text())
+        self.scroll.verticalScrollBar().setValue(0)
+        self.typed.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def close_panel(self, clear=True, at_once=False):
+        """``at_once``: the dark goes without its fade, because another page is about to show."""
         was_open = self.isVisible()
         self.hide()
-        if clear:
-            self.field.clear()
+        shade, self.shade = self.shade, None
+        if shade is not None and shiboken6.isValid(shade):
+            if at_once:
+                shade.hide()
+                shade.deleteLater()
+            else:
+                shade.leave()
+        for field in (self.field, self.typed):
+            blocked = field.blockSignals(True)
+            field.clear()
+            field.blockSignals(blocked)
+            field.clearFocus()
+        self.stand_in(False)
+        self.field.update()   # its "Ctrl+K" is back
         if was_open:
             self.closed.emit()
 
     def place(self):
-        top_left = self.field.mapTo(self.parentWidget(), QPoint(0, 0))
-        width = min(SEARCH_WIDTH, self.parentWidget().width() - 24)
-        x = min(top_left.x() + self.field.width() - width, self.parentWidget().width() - width - 12)
+        host = self.parentWidget()
+        width = min(SEARCH_WIDTH, host.width() - 2 * EDGE)
+        for result in self.results:
+            result.share(width - 18)
         self.setFixedWidth(width)
         self.setFixedHeight(self.drop_height(width))
-        self.move(max(12, x), top_left.y() + self.field.height() + 8)
+        self.move((host.width() - width) // 2, EDGE)
 
     def drop_height(self, width):
         """Added up from the rows (a button's own layout never reaches its size hint)."""
-        margins = self.layout().contentsMargins()
-        inner = width - margins.left() - margins.right()
-        rows = [self.rows.itemAt(i).widget() for i in range(self.rows.count())]
-        rows = [row for row in rows if row is not None]
+        margins = self.rows.contentsMargins()
+        rows = [widget_at(self.rows, i) for i in range(self.rows.count())]
         total = 0
         for row in rows:
-            height = row.heightForWidth(inner) if row.hasHeightForWidth() else -1
-            total += max(row.minimumHeight(), row.sizeHint().height(), height)
-        total += self.rows.spacing() * max(0, len(rows) - 1)
-        return margins.top() + margins.bottom() + total
+            if row is not None:
+                inner = width - 2 - margins.left() - margins.right()
+                height = row.heightForWidth(inner) if row.hasHeightForWidth() else -1
+                total += max(row.minimumHeight(), row.sizeHint().height(), height)
+        whole = FIELD + margins.top() + total + self.layout().contentsMargins().bottom()
+        return min(whole, self.parentWidget().height() - 2 * EDGE) if self.only else whole
 
     def eventFilter(self, watched, event):
         kind = event.type()
-        if watched is self.field and kind == QEvent.Type.KeyPress:
+        if kind == QEvent.Type.KeyPress and watched in (self.typed, self.field) and (
+                self.isVisible() or event.key() == Qt.Key.Key_Escape):
             key = event.key()
             if key == Qt.Key.Key_Escape:
-                self.close_panel(clear=True)
-                self.field.clearFocus()
+                self.close_panel()
                 return True
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.results:
                 self.choose(self.results[max(0, self.current)])
                 return True
-        elif watched is self.field and kind == QEvent.Type.FocusIn and self.field.text().strip():
-            self.update_results(self.field.text())
+            if key in (Qt.Key.Key_Down, Qt.Key.Key_Up) and self.results:
+                step = 1 if key == Qt.Key.Key_Down else -1
+                self.highlight((self.current + step) % len(self.results))
+                return True
+        elif watched is self.field and kind == QEvent.Type.MouseButtonPress:
+            if not hasattr(self.field, "on_pill") or self.field.on_pill(event.position()):
+                self.open()
+                return True
         elif watched is self.parentWidget() and kind == QEvent.Type.Resize and self.isVisible():
-            self.place()
+            self.shown_keys = None   # another height has room for more or fewer
+            self.update_results(self.typed.text())
         elif kind == QEvent.Type.MouseButtonPress and self.isVisible() and hasattr(event, "globalPosition"):
             point = event.globalPosition().toPoint()
-            inside = any(QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()).contains(point)
-                         for widget in (self, self.field))
-            if not inside:
+            if not QRect(self.mapToGlobal(QPoint(0, 0)), self.size()).contains(point):
                 self.close_panel()
+                return True   # it only closes: what lies under the dark isn't pressed
         return False
 
     # Results ----------------------------------------------------------------------------------
-    def update_results(self, query):
+    def follow(self):
+        """Results on screen follow the worlds, friends and lists as they are read (joined once the pages exist)."""
+        window = self.window_
+        if self.followed or not hasattr(window, "views"):
+            return
+        ctx = window.ctx
+        for source in (getattr(window.views[WORLDS], "web", None), ctx.hosting, getattr(ctx, "friends", None),
+                       getattr(window.views[MODS], "model", None), getattr(ctx, "client_mods", None)):
+            changed = getattr(source, "changed", None)
+            if hasattr(changed, "connect"):
+                changed.connect(self.look_again)
+                self.followed.append(changed)
+        # Your own lists are read when Mods opens; a search before that reads them itself and shows them then.
+        mods = getattr(window.views[MODS], "model", None)
+        if getattr(mods, "lists", {}).get("mine", ()) is None:
+            mods.load("mine")
+
+    def look_again(self, *_):
+        if not self.isVisible():
+            return
+        from .frame_clock import when_idle   # a burst of news is one look, never inside a motion
+        when_idle(("search results", id(self)), lambda: shiboken6.isValid(self) and self.isVisible() and
+                  self.update_results(self.typed.text(), keep=True))
+
+    def rows_that_fit(self, groups):
+        """How many results the window has room for, headings kept."""
+        room = self.parentWidget().height() - 2 * EDGE - FIELD - 12
+        return max(4, int((room - HEADING * groups) // PALETTE_ROW))
+
+    def grouped(self, query):
+        """{group: ([its rows, best first], how many there are in all)}, the group with the best match first. When
+        they don't all fit, the weakest go first; no group loses its best row."""
+        groups = {}
+        for result in find(self.window_, query):
+            groups.setdefault(GROUPS.get(result[3], "Help"), []).append(result)
+        count = {group: len(items) for group, items in groups.items()}
+        if self.only in groups:
+            return {self.only: (groups[self.only], count[self.only])}
+        self.only = None
+        shown = {group: items[:GROUP_MAX] if group != "Help" else items[:GROUP_MAX - 1] + items[-1:]
+                 if len(items) >= GROUP_MAX else items for group, items in groups.items()}
+        while sum(map(len, shown.values())) > self.rows_that_fit(len(shown)):
+            longest = max(reversed(shown), key=lambda group: len(shown[group]))
+            if len(shown[longest]) <= 1:
+                break
+            shown[longest] = shown[longest][:-1] if longest != "Help" else shown[longest][:-2] + shown[longest][-1:]
+        return {group: (items, count[group]) for group, items in shown.items()}
+
+    def heading(self, group, shown, count):
+        """A group's name, and at the right "Show all 9" when it has more than shows, or the way back from there."""
+        world = settings_world(self.window_) if group == WORLD_SETTINGS else None
+        words = ElidedLabel(f"Settings of {world[1]}" if world else group, "small")
+        words.setObjectName("searchGroup")
+        words.setFixedHeight(HEADING)
+        if group != self.only and (shown >= count or group in ("Help", "Do")):
+            return words
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 14, 0)
+        row.addWidget(words, 1)
+        more = button("Back to all results" if group == self.only else f"Show all {count}",
+                      lambda checked=False, to=None if group == self.only else group: self.show_only(to), "link")
+        more.setObjectName("searchMore")
+        more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        row.addWidget(more, 0, Qt.AlignmentFlag.AlignVCenter)
+        holder.setFixedHeight(HEADING)
+        return holder
+
+    def update_results(self, query, keep=False):
         """The results for ``query``. Rows that stay in the list are the same widgets, so the row under a
-        resting pointer keeps its hover while you type; only what changed is built, and the drop repaints
+        resting pointer keeps its hover while you type; only what changed is built, and the search repaints
         once, with every row laid out (build13, the owner's video: typing "join" with the pointer on the first
         result made that row flicker between its normal look and a broken, washed-out one, every row being
-        built again under the pointer at each key)."""
-        if not query.strip():
-            self.clear_rows()
-            self.close_panel()
-            return
-        groups = {"Help": [], "Worlds": [], "Settings": []}
-        for glyph_name, title, line, kind, run in find(self.window_, query):
-            group, tag = GROUPS.get(kind, ("Help", "Answer"))
-            if kind == "Page":
-                group, tag = ("Worlds", "World") if title == "Worlds" else ("Settings", "Setting")
-            if len(groups[group]) < GROUP_MAX:
-                groups[group].append((glyph_name, title, line, kind, run, tag))
-        keys = tuple((group, tuple((g, t, l, tag) for g, t, l, _k, _r, tag in items))
-                     for group, items in groups.items() if items)
+        built again under the pointer at each key). ``keep``: the lit row stays lit (news came in, nothing was typed)."""
+        self.follow()
+        groups = self.grouped(query)
+        nothing = bool(query.strip()) and all(kind in ("Help", "Report") for items, _count in groups.values()
+                                              for _g, _t, _l, kind, _r in items)
+        keys = (self.only, nothing and " ".join(query.split()), tuple(
+            (group, count, tuple(result[:4] for result in items)) for group, (items, count) in groups.items()))
         if keys == self.shown_keys and self.isVisible():
-            for group, items in groups.items():   # the same rows: only what they run may differ
-                for glyph_name, title, line, kind, run, tag in items:
-                    self.kept[(glyph_name, title, line, tag)].run = run
+            for items, _count in groups.values():   # the same rows: only what they run may differ
+                for *key, run in items:
+                    self.kept[tuple(key)].run = run
             return
+        lit = self.results[self.current] if keep and 0 <= self.current < len(self.results) else None
         self.setUpdatesEnabled(False)
         try:
             old = self.kept
             self.kept = {}
             while self.rows.count():
-                item = self.rows.takeAt(0)
-                widget = item.widget()
-                if widget is not None and widget not in old.values() and widget is not getattr(self, "report_row", None):
+                widget = widget_at(self.rows, 0)
+                if widget is not None:
+                    self.rows.removeWidget(widget)   # not takeAt: a kept row would keep its old item's height
+                else:
+                    self.rows.takeAt(0)
+                if widget is not None and widget not in old.values():
                     widget.hide()   # gone now, not when Qt gets round to deleting it
                     widget.deleteLater()
             self.results = []
-            for group, items in groups.items():
-                if not items:
-                    continue
-                heading = label(group.upper(), "eyebrow-small")
-                heading.setObjectName("searchGroup")
-                self.rows.addWidget(heading)
-                for glyph_name, title, line, kind, run, tag in items:
-                    key = (glyph_name, title, line, tag)
+            if nothing:
+                none = ElidedLabel(f"Nothing found for “{' '.join(query.split())}”", "body")
+                none.setObjectName("searchNone")
+                none.setContentsMargins(12, 0, 12, 0)
+                none.setFixedHeight(PALETTE_ROW)
+                self.rows.addWidget(none)
+            for group, (items, count) in groups.items():
+                if not nothing:
+                    self.rows.addWidget(self.heading(group, len(items), count))
+                for *key, run in items:
+                    key = tuple(key)
                     result = old.pop(key, None)
                     if result is None:
-                        result = Result(glyph_name, title, line, kind, run, tag)
+                        result = Result(*key, run)
                         result.clicked.connect(lambda checked=False, r=result: self.choose(r))
                     result.run = run
                     self.kept[key] = result
                     self.rows.addWidget(result)
                     self.results.append(result)
+            self.show_pictures()
             for result in old.values():   # rows that left the list
                 result.hide()
                 result.deleteLater()
-            self.rows.addWidget(divider())
-            report = getattr(self, "report_row", None)
-            if report is None:
-                report = Result("Alert", "Can’t find it? Report a problem", "Say what you were looking for",
-                                "Report", lambda: self.window_.report_problem(), "")
-                report.setObjectName("result")
-                report.clicked.connect(lambda checked=False, r=report: self.choose(r))
-                self.report_row = report
-            self.rows.addWidget(report)
             self.shown_keys = keys
-            self.highlight(-1)   # nothing pre-selected
+            self.highlight(self.results.index(lit) if lit in self.results else 0)
             self.place()
             self.layout().activate()
             self.rows.activate()
             for index in range(self.rows.count()):
-                widget = self.rows.itemAt(index).widget()
+                widget = widget_at(self.rows, index)
                 if widget is not None:
                     widget.show()
             if self.isHidden():
@@ -414,24 +616,41 @@ class SearchDrop(QWidget):
         finally:
             self.setUpdatesEnabled(True)
 
-    def clear_rows(self):
-        while self.rows.count():
-            item = self.rows.takeAt(0)
-            if item.widget() is not None:
-                item.widget().hide()
-                item.widget().deleteLater()
-        self.kept, self.results, self.shown_keys = {}, [], None
-        self.report_row = None
+    def mod_tiles(self):
+        """The mods' tiles that show no picture yet."""
+        return [result.mark for result in self.results if result.kind == "Mod" and not result.mark.has_picture]
+
+    def show_pictures(self):
+        """The pictures already in memory, before the rows show; the others once the typing rests, so a word typed
+        letter by letter is one lookup."""
+        from . import mod_pictures
+        for tile in self.mod_tiles():
+            tile.show_picture(mod_pictures.shared().cached(tile.mod_id, tile.side, self.devicePixelRatioF()))
+        if self.mod_tiles():
+            self.pictures_soon.start()
+        else:
+            self.pictures_soon.stop()
+
+    def ask_pictures(self):
+        tiles = self.mod_tiles() if self.isVisible() else ()
+        if tiles:
+            from . import mod_pictures
+            from .views.mods_parts import fill_pictures, learn_pictures
+            pictures = mod_pictures.shared()
+            learn_pictures(pictures, getattr(self.window_.ctx, "client_mods", None), [tile.mod_id for tile in tiles])
+            fill_pictures(self, pictures, tiles)
 
     def highlight(self, index):
         self.current = index
         for position, result in enumerate(self.results):
             result.setChecked(position == index)
+        if self.only and 0 <= index < len(self.results):
+            self.scroll.ensureWidgetVisible(self.results[index], 0, HEADING)
 
     def choose(self, result):
-        self.close_panel(clear=True)
-        self.field.clearFocus()
-        QTimer.singleShot(0, result.run)
+        run = result.run
+        self.close_panel(at_once=True)
+        QTimer.singleShot(0, run)
 
 
 class TopSearch(QLineEdit):
@@ -463,6 +682,13 @@ class TopSearch(QLineEdit):
         self.watching = False
 
     KEYS = "Ctrl+K"
+    away = False   # the open search stands in its place
+
+    def set_away(self, away):
+        self.away = away
+        for glass in self.actions():   # the magnifier
+            glass.setVisible(not away)
+        self.update()
 
     def shows_keys(self):
         """"Ctrl+K" shows while the field is empty and not in use."""
@@ -470,6 +696,8 @@ class TopSearch(QLineEdit):
 
     @ends_painters
     def paintEvent(self, event):
+        if self.away:
+            return
         super().paintEvent(event)
         if not self.shows_keys():
             return
@@ -539,64 +767,432 @@ class TopSearch(QLineEdit):
 
 
 def find(window, query):
-    """What Ctrl+K offers for ``query``: [(glyph, title, line, kind, run)], best first."""
-    words = " ".join(query.lower().split())
-    found = []
-    ctx = window.ctx
-    if not words:
-        for page, name, line in ((WORLDS, "Worlds", "Start, stop and join worlds"),
-                                 (SETTINGS, "Settings", "How Connect runs on this PC")):
-            found.append(("Worlds" if page == WORLDS else "Settings", name, line, "Page",
-                          lambda p=page: window.open_view(p)))
-        return found
-    # Problem codes (the warning bars' "Code: …"): look the code up in Help.
-    if CODE.fullmatch(words.replace(" ", "_")) and "_" in words:
-        code = words.replace(" ", "_")
-        found.append(("Alert", code, "Look this problem code up in Help", "Code",
-                      lambda c=code: window.open_help(c.replace("_", " "), c, "search")))
-    # Worlds this PC keeps, and the site's.
-    hosting = ctx.hosting
-    titles = []
-    for world in tuple(getattr(hosting, "worlds", ()) or ()) + tuple(getattr(hosting, "web_worlds", ()) or ()):
-        titles.append((getattr(world, "title", "") or "", getattr(world, "map", "") or "", getattr(world, "key", None)))
-    web = getattr(window.views[WORLDS], "web", None) if hasattr(window, "views") else None
-    for world in getattr(web, "worlds", ()) or ():
-        titles.append((world.get("name") or world.get("title") or "", world.get("map") or "", world.get("worldId")))
-    seen = set()
-    for title, game_map, key in titles:
-        if title and words in title.lower() and title not in seen:
-            seen.add(title)
-            found.append((f"world:{key}" if key else "Worlds", title, f"World · {game_map}" if game_map else "World",
-                          "World",
-                          lambda t=title: open_world(window, t)))
-    # Settings sections.
-    if hasattr(window, "views"):
-        from .components import SettingRow
-        for row in window.views[SETTINGS].findChildren(SettingRow):
-            if not shown_in_page(row, window.views[SETTINGS]):
-                continue
-            title, detail = row.title.text(), row.detail.text()
-            if words in title.lower() or words in detail.lower():
-                found.append(("Settings", title, detail, "Setting", lambda r=row: open_setting(window, r)))
-    # Connect's own places (Help's in-app answers).
-    from .views.help import in_app
-    for title, line, page in in_app(query, limit=4):
-        found.append(("Info", title, line, "Place", lambda p=page: window.open_view(p)))
-    found.append(("Help", f"Search Help for “{query.strip()}”", "Articles and answers from Sharever Help",
-                  "Help", lambda q=query.strip(): window.open_help(q, None, "search")))
+    """What Ctrl+K offers for ``query``: [(glyph, title, line, kind, run)], best first (matching.rank). Without words:
+    what you do most, and your worlds."""
+    typed = " ".join(query.split())
+    if not typed:
+        return [*first_actions(window), *first_worlds(window)]
+    ranked = []   # (how well, result): equals stay in the order of the sources below
+    # Problem codes (the warning bars' "Code: …"): look the code up in Help. Only as they are written, with their
+    # "_": any two words ("scorched duo") used to count as a code and stood above the world of that name.
+    code = typed.lower().replace(" ", "_")
+    if CODE.fullmatch(code) and "_" in typed:
+        ranked.append((-1, ("Alert", code, "Problem code", "Code",
+                            lambda: window.open_help(code.replace("_", " "), code, "search"))))
+    for source in (find_actions, find_worlds, find_pages, find_settings, find_ark_settings, find_friends, find_mods,
+                   find_places, find_answers):
+        try:
+            ranked.extend(source(window, typed))
+        except Exception:   # noqa: BLE001 - one page that can't be read never empties the search
+            log.exception("The search couldn't look through %s", source.__name__)
+    if any(place <= matching.SPREAD and result[3] in OWN for place, result in ranked):
+        # "world" is in the text of settings that have nothing to do with it (Crosshair, Notifications): once a name
+        # has the words, what only its longer text has is left out.
+        ranked = [(place, result) for place, result in ranked if place not in (GUESS, matching.ANYWHERE)]
+    found = [result for _place, result in sorted(ranked, key=lambda pair: pair[0])]
+    found.append(("Help", f"Search Help for “{typed}”", "", "Help", lambda: window.open_help(typed, None, "search")))
+    if len(found) == 1:   # nothing in Connect answers it: say so to the maker
+        found.append(("Alert", "Report a problem", "", "Report", window.report_problem))
     return found
 
 
-def open_world(window, title):
+# What you can do ----------------------------------------------------------------------------------
+def world_presses(window):
+    """[(the words of its button, its name, what it does)]: every world Worlds shows that can be started or joined now,
+    the one played last first. It is the card's own press, with every check and question of it."""
+    if not hasattr(window, "views"):
+        return []
+    from .views import world_card
+    view = window.views[WORLDS]
+    if not hasattr(view, "rows_by_key"):
+        return []
+    rows, found = view.rows_by_key(), []
+    for world_id, _picture, title, _map, _summary in in_order(window):
+        key = card_key(view, world_id)
+        words = world_card.words(window.ctx, getattr(rows.get(key), "action", None))
+        if words.startswith(("Start", "Join")):
+            words = "Join" if words.startswith("Join") else words.replace(" here", "")
+            found.append((words, title, lambda k=key: world_card.go(view, k)))
+    return found
+
+
+def other_actions(window):
+    """[(glyph, title, the words it is known under, what it does)]"""
+    if not hasattr(window, "views"):
+        return []
+
+    def on(page, name):
+        def run():
+            window.open_view(page)
+            getattr(window.views[page], name)()
+        return run
+    return [("UserPlus", "Add a friend", ("invite", "new friend"), on(FRIENDS, "open_add_friend")),
+            ("Plus", "Make a new world", ("create a world", "new world", "add a world"), on(WORLDS, "open_create")),
+            ("Alert", "Report a problem", ("bug", "broken", "feedback", "contact"), window.report_problem)]
+
+
+def first_actions(window):
+    for words, name, run in world_presses(window)[:GROUP_MAX - 1]:
+        yield "Play", f"{words} {name}", "", "Do", run
+    for glyph_name, title, _known, run in other_actions(window)[:2]:
+        yield glyph_name, title, "", "Do", run
+
+
+def first_worlds(window):
+    from .views.state import map_name
+    for world_id, picture, title, game_map, _summary in in_order(window):
+        yield (f"world:{picture}", title, map_name(game_map) if game_map else "", "World",
+               lambda w=world_id: open_world(window, w))
+
+
+def find_actions(window, typed):
+    for words, name, run in world_presses(window):
+        title = f"{words} {name}"
+        place = matching.rank(typed, title)
+        if place is not None:
+            if any(matching.fold(word).startswith(matching.fold(typed.split()[0])) for word in ("start", "join")):
+                place = min(place, matching.STARTS)   # "join": what it does before what is called so
+            yield place, ("Play", title, "", "Do", run)
+    for glyph_name, title, known, run in other_actions(window):
+        place = matching.rank(typed, title, known)
+        if place is not None:
+            yield place, (glyph_name, title, "", "Do", run)
+
+
+# The pages of the sidebar: (page, name, glyph, other words)
+PAGES = ((HOME, "Home", "Home", ()), (WORLDS, "Worlds", "Worlds", ("servers",)), (MODS, "Mods", "Puzzle", ("workshop",)),
+         (FRIENDS, "Friends", "Users", ("crews", "requests")), (GAMES, "Games", "Games", ("roadmap", "vote")),
+         (HELP, "Help", "Help", ()), (SETTINGS, "Settings", "Settings", ("options", "preferences")),
+         (SUPPORT, "Support Sharever", "Heart", ("donate",)))
+
+
+def find_pages(window, typed):
+    for page, name, glyph_name, known in PAGES:
+        place = matching.rank(typed, name, known)
+        if place is not None and page in getattr(window, "nav", {}):
+            yield place, (glyph_name, name, "", "Page", lambda p=page: window.open_view(p))
+
+
+# A world's own settings ---------------------------------------------------------------------------
+def settings_world(window):
+    """(id, name, map, whether its server password can be set here) of the world whose settings the search looks
+    through: the one whose page is open, else the one running or played last. Only a world of sharever.app: one kept
+    on this PC alone has no settings to change in Connect. None without one."""
+    from .views.worlds import uuid_key
+    worlds = [entry for entry in in_order(window) if entry[4]]
+    if worlds and window.stack.currentIndex() == HOSTING:
+        here = uuid_key((getattr(window.views[HOSTING], "key", None) or ("", ""))[1])
+        worlds.sort(key=lambda entry: uuid_key(entry[0]) != here)
+    if not worlds:
+        return None
+    world_id, _picture, name, game_map, summary = worlds[0]
+    return world_id, name, game_map, summary.get("role") == "owner" and hasattr(window.ctx.hosting, "world_access")
+
+
+def find_ark_settings(window, typed):
+    """ARK's settings, for one world; the value too, when its settings have been read."""
+    world = settings_world(window)
+    if world is None or len(typed) < 3:
+        return
+    from .settings_search import find_settings as search, other_words
+    from .simple_settings import name_of
+    from .views.world_settings import SECRET_KEYS, shared_catalog
+    from .views.worlds import uuid_key
+    items = [item for item in shared_catalog().form(world[2]) if item.key not in SECRET_KEYS]
+    tab = getattr(window.views[HOSTING], "settings_tab", None)
+    here = tab if tab is not None and uuid_key(getattr(tab, "world_id", None)) == uuid_key(
+        world[0]) else None
+    values = {**here.base, **here.edits} if here is not None and here.base else None
+    from .views.server_password import KNOWN, TITLE
+    place = matching.rank(typed, TITLE, KNOWN) if world[3] else None
+    if place is not None:
+        yield place, ("Lock", TITLE, "", "ArkSetting", lambda w=world[0]: open_server_password(window, w))
+    known, hits = other_words(typed), []
+    for index, item in enumerate(search(items, typed)):
+        said = "" if values is None else setting_value(item, values)
+        place = matching.rank(typed, name_of(item), (item.key,), item.help or "")
+        # In the order the settings' own search gives; what it knows by another word is as good as a word in a name.
+        text_only = place == matching.ANYWHERE and item.key not in known
+        best = (GUESS if text_only else matching.SPREAD) if index == 0 else matching.OTHER
+        place = best if place is None else min(place, best) if index == 0 or not text_only else place
+        hits.append((place if place == matching.EXACT else max(place, matching.WORD), (
+            "Settings", name_of(item), said, "ArkSetting", lambda k=item.key, w=world[0]: open_ark_setting(window, w, k))))
+    if hits and hits[0][0] != GUESS:   # the likeliest one stands first ("tame": Taming speed), above names that begin so
+        hits[0] = (min(place for place, _hit in hits), hits[0][1])
+    yield from hits
+
+
+def setting_value(item, values):
+    """What a setting stands at, as its row shows it; "" where it is more than a word."""
+    from .simple_settings import flipped
+    from .views.settings_editor import start_value
+    value = start_value(item, values)
+    if item.type == "boolean":
+        return "On" if bool(value) != flipped(item.key) else "Off"
+    if isinstance(value, float):
+        return f"{value:g}"
+    return str(value) if isinstance(value, (int, str)) and len(str(value)) < 16 else ""
+
+
+def settings_tab(window, world_id):
+    """The Settings tab of this world, on screen; None when its page couldn't be opened."""
+    key = open_world(window, world_id)
+    page = window.views[HOSTING]
+    if key is None or getattr(page, "key", None) != key or window.stack.currentIndex() != HOSTING:
+        return None
+    page.show_tab("settings")
+    return getattr(page, "settings_tab", None)
+
+
+def open_ark_setting(window, world_id, setting):
+    """The world's page with this one setting lit on its Settings tab."""
+    tab = settings_tab(window, world_id)
+    if tab is not None and hasattr(tab, "highlight_settings"):
+        tab.highlight_settings((setting,))
+
+
+def open_server_password(window, world_id):
+    tab = settings_tab(window, world_id)
+    if tab is not None and hasattr(tab, "show_password"):
+        tab.show_password()
+
+
+def find_places(window, typed):
+    """Connect's own places (Help's in-app answers), as well as their own title answers; a place found only by the
+    words it is known under comes after everything found by name."""
+    from .views.help import in_app, take_me_there
+    for title, line, page in in_app(typed, limit=GROUP_MAX - 1):
+        place = matching.rank(typed, title)
+        where = line.split(":")[0] if ":" in line else ""
+        yield (matching.OTHER if place is None else place), (
+            "Info", title, where if len(where) <= 48 else "", "Place",
+            lambda t=title, p=page: take_me_there(window.ctx, t, p))
+
+
+def find_answers(window, typed):
+    """Help's own answers, without the internet. They stand after everything found by name, and one whose place in
+    Connect is already listed is left out. A press opens Help with that answer open."""
+    from .views.help import in_app
+    from .views.help_answers import COVERED, find as answers
+    listed = {COVERED.get(title) for title, *_ in in_app(typed, limit=GROUP_MAX - 1)}
+    found = [article for article in answers(typed, limit=ANSWERS + len(listed)) if article.slug not in listed]
+    for article in found[:ANSWERS]:
+        yield matching.OTHER, ("Info", article.title, "", "Answer",
+                               lambda article=article: open_answer(window, article))
+
+
+def open_answer(window, article):
+    """Help with ``article`` found and open."""
+    window.open_help(article.title, None, "search")
+    for row in window.views[HELP].result_rows:
+        if getattr(row, "article", None) == article:
+            row.set_expanded(True, animate=False)
+
+
+def known_worlds(window):
+    """Every world Worlds lists: [(id, picture key, title, map id, sharever.app's summary or None)]. One world is
+    one entry (this PC's copy and sharever.app's row have the same id); two worlds with one name are two."""
+    from .views.undo import hidden, world_ref
+    from .views.worlds import uuid_key
+    from .world_truth import named, shown_map
+    hosting = window.ctx.hosting
+    view = window.views[WORLDS] if hasattr(window, "views") else None
+    web = getattr(view, "web", None)
+    summaries = {uuid_key(world.get("worldId")): world for world in getattr(web, "worlds", ()) or ()}
+    found, here = [], set()
+    for world in tuple(getattr(hosting, "worlds", ()) or ()) + tuple(getattr(hosting, "web_worlds", ()) or ()):
+        key = getattr(world, "key", None)
+        if key in here:
+            continue
+        here.add(key)
+        summary = summaries.get(uuid_key(key))
+        found.append((key, key, getattr(named(world, summary), "title", "") or "",
+                      shown_map(summary, getattr(world, "map", "") or ""), summary))
+    for world in view.web_rows(here) if web is not None and hasattr(view, "web_rows") else ():
+        found.append((uuid_key(world.get("worldId")), world.get("worldId"),
+                      world.get("name") or world.get("title") or "", world.get("mapId") or world.get("map") or "", world))
+    return [entry for entry in found if entry[0] and entry[2]
+            and not hidden(window.ctx, world_ref(entry[0]))]   # one waiting for its Undo is off every list
+
+
+def in_order(window):
+    """known_worlds, the one running or starting here first, then the one played last, then the rest."""
+    from .views.worlds import uuid_key
+    if not hasattr(window, "views"):
+        return []
+    ctx, page = window.ctx, window.views[WORLDS]
+    view = getattr(ctx, "view", None)
+    running = getattr(getattr(view, "evidence", None), "world", None) if getattr(view, "running", False) else None
+    starting = page.starting_key() if hasattr(page, "starting_key") else None
+    now = {uuid_key(key) or key for key in (running, starting) if key}
+    last = getattr(getattr(ctx, "ui", None), "last_world", None)
+    return sorted(known_worlds(window), key=lambda entry: 0 if (uuid_key(entry[0]) or entry[0]) in now
+                  else 1 if last and entry[2] == last else 2)
+
+
+def card_key(view, world_id):
+    """The key Worlds keeps this world's card under, or None while the card isn't shown."""
+    from .views.worlds import uuid_key
+    return next((key for key in view.rows_by_key()
+                 if key[1] == world_id or uuid_key(key[1]) == (uuid_key(world_id) or None)), None)
+
+
+def world_whose(summary):
+    """What tells two worlds with one name apart: whose it is, and the PC that hosts it."""
+    from .views.worlds import world_group
+    if not summary:
+        return "On this PC"
+    whose = {"yours": "Yours", "friends": "A friend’s"}.get(world_group(summary)) or (
+        f"Crew {summary['crewName']}" if summary.get("crewName") else "A crew’s")
+    host = "on this PC" if summary.get("hostIsThisDevice") else f"on {summary['hostName']}" if summary.get(
+        "hostName") else ""
+    return " · ".join(part for part in (whose, host) if part)
+
+
+def find_worlds(window, typed):
+    from .views.state import map_name
+    hits = []
+    for world_id, picture, title, game_map, summary in known_worlds(window):
+        crew = (summary or {}).get("crewName") or ""
+        place = matching.rank(typed, title, (map_name(game_map) if game_map else "", game_map, crew))
+        if place is not None:
+            hits.append((place, world_id, picture, title, map_name(game_map) if game_map else "", summary))
+    names = [matching.fold(hit[3]) for hit in hits]
+    for place, world_id, picture, title, map_words, summary in hits:
+        parts = [map_words]
+        if names.count(matching.fold(title)) > 1:
+            parts.append(world_whose(summary))
+        yield place, (f"world:{picture}", title, " · ".join(part for part in parts if part), "World",
+                      lambda w=world_id: open_world(window, w))
+
+
+def find_settings(window, typed):
+    if not hasattr(window, "views"):
+        return
+    from .components import SettingRow
+    for row in window.views[SETTINGS].findChildren(SettingRow):
+        if not shown_in_page(row, window.views[SETTINGS]):
+            continue
+        title, detail = row.title.text(), row.detail.text()
+        place = matching.rank(typed, title, (), detail)
+        if place is not None:
+            yield place, ("Settings", title, "", "Setting", lambda r=row: open_setting(window, r))
+    for words, line, page, widget in getattr(window.views[SETTINGS], "finds", ()):
+        place = matching.rank(typed, words, (), line)
+        if place is not None:
+            yield place, ("Settings", words, "", "Setting", lambda p=page, w=widget: open_find(window, p, w))
+
+
+def open_find(window, page, widget):
+    """A choice on a page another part added to Settings (SettingsView.add_page), scrolled to and lit."""
+    window.open_view(SETTINGS)
+    window.views[SETTINGS].open_section(page)
+    scroll = window.stack.currentWidget()
+    if isinstance(scroll, QScrollArea):
+        lay_out_now()
+        scroll.ensureWidgetVisible(widget, 0, 120)
+    window.light_up(widget)
+
+
+def find_friends(window, typed):
+    """Your friends and the requests waiting for you, by name or username, as last read."""
+    feed = getattr(window.ctx, "friends", None)
+    if feed is None or not hasattr(window, "views") or feed.gate():
+        return
+    from .views.friends import status_text
+    for people, asks in ((feed.friends.friends, False), (feed.friends.incoming, True)):
+        for person in people:
+            place = matching.rank(typed.removeprefix("@"), person.name, (person.handle,))
+            if place is None:
+                continue
+            line = " · ".join(part for part in (person.tag, "Wants to be your friend" if asks else
+                                                status_text(person)) if part)
+            yield place, ("Users", person.label, line, "Friend",
+                          lambda p=person, tab="requests" if asks else "friends": open_friend(window, p, tab))
+
+
+def find_mods(window, typed):
+    """The mods this PC knows by name (in ARK's folder, in your worlds, in your lists) and the lists themselves."""
+    if not hasattr(window, "views"):
+        return
+    from .workshop_search import WorkshopItem, known_title
+    view, here = window.views[MODS], getattr(window.ctx, "client_mods", None)
+    model = getattr(view, "model", None)
+    names, where = {}, {}
+    details = getattr(here, "details", None) or {}
+
+    def add(mod_id, words, name=""):
+        name = name or getattr(details.get(mod_id), "title", "") or known_title(mod_id)
+        if name and mod_id not in names:
+            names[mod_id], where[mod_id] = name, words
+
+    for entry in getattr(here, "inventory", None) or ():
+        add(entry[0], "On this PC")
+    worlds = getattr(here, "names", None) or {}
+    for world_id, (numbers, _at) in (getattr(here, "lists", None) or {}).items():
+        for mod_id in numbers or ():
+            add(str(mod_id), f"In {worlds[world_id]}" if worlds.get(world_id) else "In one of your worlds")
+    for item in (getattr(model, "known", None) or {}).values():
+        for mod in getattr(item, "mods", ()) or ():
+            add(mod.id, f"In {item.name}", mod.label)
+    for mod_id, name in names.items():
+        place = matching.rank(typed, name, (mod_id,))
+        if place is not None:
+            yield place, (f"mod:{mod_id}", name, where[mod_id], "Mod",
+                          lambda i=mod_id, n=name: open_mod(window, WorkshopItem(i, n)))
+    pages = getattr(model, "lists", None) or {}
+    for scope, words in (("mine", "Your list"), ("following", "A list you follow")):
+        for item in getattr(pages.get(scope), "lists", ()) or ():
+            place = matching.rank(typed, item.name)
+            if place is not None:
+                yield place, ("Puzzle", item.name, f"{words} · {item.mod_count} mod"
+                              f"{'' if item.mod_count == 1 else 's'}", "List",
+                              lambda i=item: open_mod_list(window, i))
+
+
+def open_world(window, world_id):
+    """The page of the world with this id: this PC's key for it, or sharever.app's."""
     window.open_view(WORLDS)
     view = window.views[WORLDS]
-    for key, row in view.rows_by_key().items():
-        if title in (row.accessibleName() or "") or any(title == item.text() for item in row.findChildren(QLabel)):
-            view.select(key)
-            scroll = window.stack.currentWidget()
-            if hasattr(scroll, "ensureWidgetVisible"):
-                scroll.ensureWidgetVisible(row, 0, 48)
+    key = card_key(view, world_id)
+    if key is None:   # the list shows one kind of world only (Your worlds, Crew worlds …)
+        view.show_group("all")
+        key = card_key(view, world_id)
+    if key is not None:
+        view.select(key)
+    return key
+
+
+def open_friend(window, person, tab="friends"):
+    """Friends, with this friend's card in view and lit for a moment."""
+    window.open_view(FRIENDS)
+    view = window.views[FRIENDS]
+    if view.filter.text():
+        view.filter.clear()   # the friend found here must not be hidden by an older search there
+    view.show_tab(tab)
+    if tab != "friends":
+        return
+
+    def show():
+        found = view.board.cards.get(person.user_id)
+        if found is None:
             return
+        scroll = window.stack.currentWidget()
+        if hasattr(scroll, "ensureWidgetVisible"):
+            scroll.ensureWidgetVisible(found, 0, 48)
+        window.light_up(found)
+
+    QTimer.singleShot(0, view, show)   # once the page has laid its cards out
+
+
+def open_mod(window, item):
+    window.open_view(MODS)
+    window.views[MODS].open_mod(item)
+
+
+def open_mod_list(window, item):
+    window.open_view(MODS)
+    window.views[MODS].open_list(item)
 
 
 def fold_of(widget):
@@ -633,10 +1229,9 @@ def open_setting(window, row):
         fold.set_expanded(True, animate=False)   # open at once, so the scroll can find the row
     scroll = window.stack.currentWidget()
     if isinstance(scroll, QScrollArea):
-        content = scroll.widget()
-        if content is not None and content.layout() is not None:
-            content.layout().activate()
+        lay_out_now()   # the page just opened, as tall as it stays: a shorter one scrolls short of the row
         scroll.ensureWidgetVisible(row, 0, 48)
+    window.light_up(row)
 
 
 # Check for updates --------------------------------------------------------------------------------
@@ -646,15 +1241,14 @@ MB = 1024 * 1024
 # What went wrong, by the update model's own words: (code, what to tell the user). The code is what Help
 # and support look up, written like the warning bars' codes.
 CHECK_PROBLEMS = {
-    "no connection to sharever.app": (
+    "no connection to Sharever": (
         "update_offline", "Connect can’t reach the update server. Check your internet connection and try again."),
-    "sharever.app didn’t answer in time": (
+    "Sharever didn’t answer in time": (
         "update_timeout", "The update server didn’t answer in time. Check your internet connection and try again."),
-    "sharever.app answered with an error": (
+    "Sharever answered with an error": (
         "update_server", "The update server answered with an error. Try again in a few minutes."),
     "the update information wasn’t signed by Sharever": (
-        "update_signature", "The update information wasn’t signed by Sharever, so Connect didn’t use it. Try "
-                            "again later."),
+        "update_signature", "The update wasn’t signed by Sharever, so Connect didn’t use it. Try again later."),
 }
 
 
@@ -668,8 +1262,8 @@ def download_problem(updates):
     if "free space" in problem:
         return "update_disk", "Connect couldn’t save the update. Check that your drive has free space, then try again."
     if "didn’t match" in problem:
-        return "update_signature", ("The downloaded update didn’t match what Sharever published, so Connect didn’t "
-                                    "keep it. Try again in a moment.")
+        return "update_signature", ("The download didn’t match what Sharever published, so Connect didn’t keep it. "
+                                    "Try again in a moment.")
     return "update_download", "The download stopped. Check your internet connection and try again."
 
 

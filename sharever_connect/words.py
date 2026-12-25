@@ -16,6 +16,17 @@ def short_day(moment):
     return f"{moment.day}{NBSP}{moment.strftime('%b')}"
 
 
+def saved_together(sentence):
+    """A world's " · " sentence whose "saved 4 min ago" stays on one line when it wraps."""
+    return " · ".join(part.replace(" ", NBSP) if part.startswith("saved ") else part for part in sentence.split(" · "))
+
+
+def unbroken(text):
+    """``text`` as a label that wraps shows it: a line never ends inside a name such as "ALEX-PC". Only for what is
+    shown, never for a name that is stored or compared."""
+    return (text or "").replace("-", "\u2011")
+
+
 def pc_words(name, fallback="another PC"):
     """Whose PC, in words: "Anna’s PC" for a person, the name itself for a PC's own name ("Laptop", not
     "Laptop’s PC"; 0.4.8), or ``fallback`` without a name."""

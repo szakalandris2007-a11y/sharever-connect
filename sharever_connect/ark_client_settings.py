@@ -9,12 +9,14 @@ rewrites the file when it exits), never creates the file, and keeps a copy of
 the original next to Connect's own state the first time it changes it.
 """
 
+import codecs
 import hashlib
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .game_discovery import ASE_CLIENT
+from .ini_safety import whole_lines
 
 SECTION = "[/Script/ShooterGame.ShooterGameUserSettings]"
 KEY = "LastServerSearchType"
@@ -29,9 +31,18 @@ def settings_path(installation):
     return Path(installation.root) / "ShooterGame/Saved/Config/WindowsNoEditor/GameUserSettings.ini"
 
 
+def decoded(data):
+    """(text, encoding with its mark). ARK writes UTF-16 when a value has a letter outside plain English."""
+    for mark, name in ((codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"),
+                       (codecs.BOM_UTF8, "utf-8")):
+        if data.startswith(mark):
+            return data[len(mark):].decode(name), (mark, name)
+    return data.decode("utf-8"), (b"", "utf-8")
+
+
 def with_search_type(text, search_type):
     """The ini text with ARK's filter set, or None when the file has no ARK user-settings section."""
-    lines = text.splitlines(keepends=True)
+    lines = whole_lines(text)
     newline = "\r\n" if "\r\n" in text else "\n"
     start = next((index for index, line in enumerate(lines) if line.strip() == SECTION), None)
     if start is None:
@@ -62,21 +73,21 @@ def preset_filter(installations, search_type, backup_dir):
             if path.is_symlink() or not path.is_file() or path.stat().st_size > SIZE_LIMIT:
                 continue
             original = path.read_bytes()
-            text = original.decode("utf-8")
+            text, (mark, name) = decoded(original)
         except (OSError, UnicodeDecodeError):
             continue
         updated = with_search_type(text, search_type)
         if updated is None or updated == text:
             continue
-        name = hashlib.sha256(os.path.normcase(str(path)).encode("utf-8")).hexdigest()[:16]
-        backup = Path(backup_dir) / f"ark-client-settings-{name}.ini"
+        copy = hashlib.sha256(os.path.normcase(str(path)).encode("utf-8")).hexdigest()[:16]
+        backup = Path(backup_dir) / f"ark-client-settings-{copy}.ini"
         staged = None
         try:
             if not backup.exists():
                 backup.write_bytes(original)
             with NamedTemporaryFile(dir=path.parent, delete=False, prefix=".sharever-") as file:
                 staged = Path(file.name)
-                file.write(updated.encode("utf-8"))
+                file.write(mark + updated.encode(name))
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(staged, path)

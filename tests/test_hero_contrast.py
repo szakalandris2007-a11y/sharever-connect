@@ -111,7 +111,7 @@ class HeroContrastTests(unittest.TestCase):
                 self.app.processEvents()
                 card = view.hero
                 margins = card.layout().contentsMargins()
-                labels = [w for w in card.findChildren(QLabel) if w.text()]
+                labels = [w for w in card.findChildren(QLabel) if w.text() and w.objectName() != "hint"]   # it has a ground
                 self.check(card, labels, "support", margins.left() + card.text.width())
         finally:
             holder.hide()

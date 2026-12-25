@@ -1,16 +1,18 @@
-"""Settings > Account and PCs (main-7, C2-C8): the rows, and the dialogs they open. What the rows do lives in
-account_settings.AccountSettings; this file only draws it. Every dialog opens without blocking (``open``), so the
-app keeps running behind it, and every one keeps the keyboard path: Enter is the main button, Esc closes."""
+"""Settings > Account and PCs: the rows (name, backup, PCs, sign out, delete) and the dialogs they open. What the rows
+do lives in account_settings.AccountSettings; this file only draws it. Every dialog opens without blocking (``open``),
+so the app keeps running behind it; Enter is the main button, Esc closes."""
 
 import shiboken6
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from .. import ACCOUNT_PATH, error_registry
-from ..account_settings import MOVING, PASSWORD_TIP, RUNNING, SIGN_OUT_WORDS
+from .. import error_registry
+from ..account_service import CHANGE, DELETE
+from ..account_settings import LAST, MOVING, RUNNING, SIGN_OUT_WORDS, UNKNOWN
 from ..components import Dialog, SettingRow, button, icon_pixmap, label
-from .signin import keep_code
+from .signin import NameField, keep_code
+from ..layouts import widget_at
+from ..signin_flow import CODE_DIGITS, tidy_name
 
 ERROR_COLOR = "#F87171"
 # A change refused before it went (the same one still on its way, or not signed in any more).
@@ -58,14 +60,29 @@ def field_box(title, widget, helper=""):
     return box
 
 
-def line(name, text="", password=False):
-    if password:
-        from .signin import PasswordField
-        widget = PasswordField()
-        widget.setProperty("signin", False)
-    else:
-        widget = QLineEdit(text)
+def line(name, hint=""):
+    widget = QLineEdit()
     widget.setAccessibleName(name)
+    widget.setPlaceholderText(hint)
+    widget.setMinimumHeight(40)
+    return widget
+
+
+def code_line(name):
+    """The code from an e-mail."""
+    widget = line(name, f"{CODE_DIGITS} digits")
+    widget.setMaxLength(CODE_DIGITS + 4)   # "1234 5678" pasted from the e-mail fits; only its digits are sent
+    return widget
+
+
+def digits(words):
+    return "".join(ch for ch in words if ch.isdigit())
+
+
+def name_line(text=""):
+    widget = NameField(on_page=False)
+    widget.setPlaceholderText("")
+    widget.setText(text)
     widget.setMinimumHeight(40)
     return widget
 
@@ -74,8 +91,8 @@ class FormDialog(Dialog):
     """A dialog with fields: the main button sends once (it waits while sending), an error lands under its field
     and puts the focus there, success closes the dialog (or shows its words)."""
 
-    def __init__(self, parent, title, detail, confirm, icon_name):
-        super().__init__(parent, title, detail, confirm=confirm, header_icon=icon_name)
+    def __init__(self, parent, title, detail, confirm, icon_name, why=""):
+        super().__init__(parent, title, detail, confirm=confirm, header_icon=icon_name, why=why)
         self.fields = {}
         self.confirm_words = confirm
         self.confirm_button.clicked.disconnect()
@@ -111,9 +128,8 @@ class FormDialog(Dialog):
         self.busy(False)
         if error is None:
             return
-        target = self.fields.get(error.field) or self.fields.get({"current_password": "current",
-                                                                  "new_password": "new"}.get(error.field, ""))
-        if target is not None:
+        target = self.fields.get(error.field)
+        if target is not None and not target[1].isHidden():
             widget, box = target
             show_error(box.error, error)
             box.helper.hide()   # the error says it; the helper doesn't repeat it
@@ -121,6 +137,24 @@ class FormDialog(Dialog):
             widget.selectAll()
         else:
             show_error(self.note, error)
+
+    def show_fields(self, *keys):
+        """Only these fields: a dialog with steps asks one thing at a time."""
+        for key, (widget, box) in self.fields.items():
+            box.setVisible(key in keys)
+        if keys:
+            self.fields[keys[0]][0].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def step(self, confirm, *keys, detail=None):
+        """The next step: its button, its fields and its line."""
+        self.busy(False)
+        self.confirm_button.setText(confirm)
+        show_error(self.note, None)
+        self.show_fields(*keys)
+        if detail is not None:
+            self.detail.setText(detail)
+            self.detail.setVisible(bool(detail))
+        self.fit()
 
     def said(self, words):
         self.line.setText(words)
@@ -146,24 +180,17 @@ class FormDialog(Dialog):
             return
         super().keyPressEvent(event)
 
-    def done(self, result):
-        for widget, _ in self.fields.values():
-            if widget.echoMode() == QLineEdit.EchoMode.Password:
-                widget.clear()   # a password never outlives its dialog
-        super().done(result)
-
 
 class NameDialog(FormDialog):
     def __init__(self, parent, settings):
-        super().__init__(parent, "Change your display name", "What your friends see.", "Save", "User")
+        super().__init__(parent, "Change your name", "", "Save", "User")
         self.settings = settings
-        self.add("name", "Display name", line("Display name", settings.display_name()), "1 to 40 characters.")
-        self.fields["name"][0].setMaxLength(40)
+        self.add("name", "Name", name_line(tidy_name(settings.display_name())))
         self.finish_body()
 
     def send(self):
         self.busy(True)
-        self.sent(self.settings.save_display_name(self.text("name"), self.answered))
+        self.sent(self.settings.save_name(self.text("name"), self.answered))
 
     def answered(self, error):
         if error is None:
@@ -172,108 +199,150 @@ class NameDialog(FormDialog):
             self.failed(error)
 
 
-class UsernameDialog(FormDialog):
-    def __init__(self, parent, settings):
-        super().__init__(parent, "Change your username", "Friends find you by this name.", "Save", "User")
-        self.settings = settings
-        widget = line("Username", settings.handle())
-        widget.setMaxLength(20)
-        widget.textEdited.connect(self.lower)
-        self.add("username", "Username", widget, "3 to 20 characters: lowercase letters, numbers and _")
+class BackupDialog(FormDialog):
+    """The backup e-mail: the address, then the code sent to it. An address that is there already says yes first, with
+    a code of its own, so nobody at an open PC can quietly take the account over."""
+
+    def __init__(self, parent, settings, saved=lambda: None):
+        self.changing = (settings.backup or {}).get("kind") == "email"
+        hint = (settings.backup or {}).get("hint") or "your e-mail"
+        super().__init__(parent, "Change your backup e-mail" if self.changing else "Add a backup e-mail",
+                         f"First, a code goes to {hint}." if self.changing else "", "Send code", "Mail",
+                         why="" if self.changing else
+                         "It opens your account if this PC is lost. Used for nothing else.")
+        self.settings, self.saved = settings, saved
+        self.add("old", f"Code sent to {hint}", code_line("Code sent to the e-mail you have now"))
+        self.add("email", "New e-mail" if self.changing else "E-mail", line("E-mail", "you@example.com"))
+        self.add("code", "Code", code_line("Code"))
+        self.finish_body()
+        self.at = "ask" if self.changing else "email"
+        self.show_fields(*(() if self.changing else ("email",)))
+
+    def send(self):
+        self.busy(True)
+        if self.at == "ask":
+            went = self.settings.send_code(CHANGE, self.answered)
+        elif self.at == "email":
+            went = self.settings.backup_start(self.text("email"), digits(self.text("old")) or None, self.answered)
+        else:
+            went = self.settings.backup_confirm(digits(self.text("code")), self.answered)
+        self.sent(went)
+
+    def answered(self, error):
+        if not shiboken6.isValid(self):
+            return
+        if error is not None:
+            self.failed(error)
+            if self.at == "email" and error.field == "code" and self.changing:   # the old address's code
+                box = self.fields["old"]
+                show_error(self.note, None)
+                show_error(box[1].error, error)
+                box[0].setFocus(Qt.FocusReason.OtherFocusReason)
+            return
+        if self.at == "ask":
+            self.at = "email"
+            self.step("Send code", "old", "email", detail="")
+        elif self.at == "email":
+            self.at = "code"
+            self.step("Save", "code", detail=f"Type the code sent to {self.text('email').strip()}.")
+        else:
+            self.accept()
+            self.saved()
+
+
+class AddPcDialog(FormDialog):
+    """Let another PC in: the code it shows, then its name and a plain yes. The code opens the whole account, so the
+    second step says so."""
+
+    def __init__(self, parent, settings, added=lambda name: None):
+        super().__init__(parent, "Add a PC", "On the other PC: Already have an account? › Use your other PC.",
+                         "Continue", "Pcs")
+        self.settings, self.added, self.name = settings, added, ""
+        code = line("The code on the other PC", "K7QM-3XWP")
+        code.textEdited.connect(lambda words: self.upper(code, words))
+        self.add("code", "The code it shows", code)
         self.finish_body()
 
-    def lower(self, words):
-        widget = self.fields["username"][0]
-        if words != words.lower():
+    @staticmethod
+    def upper(widget, words):
+        if words != words.upper():
             at = widget.cursorPosition()
-            widget.setText(words.lower())
+            widget.setText(words.upper())
             widget.setCursorPosition(at)
 
     def send(self):
         self.busy(True)
-        self.sent(self.settings.save_username(self.text("username"), self.answered))
+        if self.name:
+            self.sent(self.settings.add_pc(self.text("code"), self.approved))
+        else:
+            self.sent(self.settings.find_pc(self.text("code"), self.found))
 
-    def answered(self, error):
+    def found(self, name, error):
+        if not shiboken6.isValid(self):
+            return
+        if error is not None:
+            self.failed(error)
+            return
+        self.name = name
+        self.heading.setText(f"Add {name}?")
+        self.step("Add this PC", detail="It gets your whole account. Only add a PC that is yours and shows this "
+                                        "code. Nobody from Sharever ever asks for it.")
+
+    def approved(self, error):
+        if not shiboken6.isValid(self):
+            return
         if error is None:
             self.accept()
-        else:
-            self.failed(error)
+            self.added(self.name)
+            return
+        self.name = ""   # the code ran out meanwhile: from the start, with the error under it
+        self.heading.setText("Add a PC")
+        self.step("Continue", "code", detail="On the other PC: Already have an account? › Use your other PC.")
+        self.failed(error)
 
 
-class PasswordDialog(FormDialog):
-    """C2. In round 1 Connect doesn't know the account's e-mail, so it asks for it (typed once, kept in memory)."""
+class DeleteDialog(FormDialog):
+    """The account's end: its name typed out, and a code from its e-mail when it has one."""
 
     def __init__(self, parent, settings):
-        super().__init__(parent, "Change your password", "", "Change password", "Key")
+        name = settings.handle()
+        super().__init__(parent, "Delete your account?", "Your worlds, crews and friends on Sharever go for good. "
+                                                         "Saves on your PCs stay.", "Delete account", "Alert")
         self.settings = settings
-        self.add("email", "E-mail", line("E-mail", settings.email))
-        current = self.add("current", "Current password", line("Current password", password=True))
-        self.forgot = button("Forgot password?", self.forgot_password, "link")
-        self.forgot.setStyleSheet("color: #FF5A5F; font-weight: 600;")
-        current.head.addWidget(self.forgot)
-        self.add("new", "New password", line("New password", password=True), "At least 8 characters.")
-        tip = label(PASSWORD_TIP, "small", wrap=True)
-        self.body.addWidget(tip)
+        self.coded = not settings.needs_code()
+        self.add("name", f"Type {name} to delete it", name_line())
+        self.add("code", "Code from your e-mail", code_line("Code from your e-mail"))
         self.finish_body()
-        self.fields["current_password"] = self.fields["current"]
-        self.fields["new_password"] = self.fields["new"]
-
-    def forgot_password(self):
-        self.settings.send_reset(self.text("email"), self.reset_answered)
-
-    def reset_answered(self, error, words):
-        if error is not None:
-            self.failed(error)
-        else:
-            self.said(words)
+        self.confirm_button.setProperty("kind", "danger")
+        self.confirm_button.setText("Delete account" if self.coded else "Send code")
+        self.show_fields("name")
 
     def send(self):
+        if tidy_name(self.text("name")).lower() != self.settings.handle():
+            self.settings.delete_account(self.text("name"), None, self.failed)   # says what is wrong, sends nothing
+            return
         self.busy(True)
-        self.sent(self.settings.change_password(self.text("email"), self.text("current"), self.text("new"),
-                                                self.answered))
+        if not self.coded:
+            self.sent(self.settings.send_code(DELETE, self.code_sent))
+        else:
+            self.sent(self.settings.delete_account(self.text("name"), digits(self.text("code")), self.answered))
 
-    def answered(self, error, words):
+    def code_sent(self, error):
+        if not shiboken6.isValid(self):
+            return
         if error is not None:
             self.failed(error)
             return
-        self.busy(False)
-        for key in ("current", "new"):
-            self.fields[key][0].clear()
-        self.said(words)
-        self.confirm_button.setText("Done")
-        self.confirm_words = "Done"
-        self.confirm_button.clicked.disconnect()
-        self.confirm_button.clicked.connect(self.accept)
+        self.coded = True
+        self.step("Delete account", "code", detail="Type the code from your e-mail. This can’t be undone.")
 
-
-class EmailDialog(FormDialog):
-    """C3: the change goes through a link sent to the new address."""
-
-    def __init__(self, parent, settings):
-        super().__init__(parent, "Change your e-mail", "Connect sends a link to the new address. Your e-mail changes "
-                                                       "when you open that link.", "Send link", "Mail")
-        self.settings = settings
-        self.add("email", "E-mail you use now", line("E-mail you use now", settings.email))
-        self.add("password", "Password", line("Password", password=True))
-        self.add("new_email", "New e-mail", line("New e-mail"))
-        self.finish_body()
-
-    def send(self):
-        self.busy(True)
-        self.sent(self.settings.change_email(self.text("email"), self.text("password"), self.text("new_email"),
-                                             self.answered))
-
-    def answered(self, error, words):
+    def answered(self, error):
+        if not shiboken6.isValid(self):
+            return
         if error is not None:
             self.failed(error)
-            return
-        self.busy(False)
-        self.fields["password"][0].clear()
-        self.said(words)
-        self.confirm_button.setText("Done")
-        self.confirm_words = "Done"
-        self.confirm_button.clicked.disconnect()
-        self.confirm_button.clicked.connect(self.accept)
+        else:
+            self.accept()
 
 
 def seen_text(pc):
@@ -302,12 +371,23 @@ class PCsDialog(Dialog):
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(0)
         self.body.addWidget(self.list)
+        self.add_button = button("Add a PC", self.add_pc)
+        self.add_button.setVisible(settings.names is not False)
+        self.body.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.used = label("", "small", wrap=True)
         self.body.addWidget(self.used)
         self.error = error_label()
         self.body.addWidget(self.error)
         self.removes = {}
         self.fill()
+
+    def add_pc(self):
+        self.asking = AddPcDialog(self, self.settings, self.added)
+        self.asking.open()
+        return self.asking
+
+    def added(self, name):
+        self.used.setText(f"{name} is in. It shows here in a moment.")
 
     def fill(self):
         while self.rows.count():
@@ -353,9 +433,9 @@ class PCsDialog(Dialog):
 
 
 class SignOutDialog(Dialog):
-    """C6: the four cases, and C5's "Couldn't sign this PC out" (SV-AUTH-051)."""
+    """C6: the cases, and C5's "Couldn't sign this PC out" (SV-AUTH-051)."""
 
-    def __init__(self, parent, settings, go_to_world):
+    def __init__(self, parent, settings, go_to_world, add_backup=None):
         self.settings = settings
         self.go_to_world = go_to_world
         case, world = settings.sign_out_case()
@@ -371,7 +451,10 @@ class SignOutDialog(Dialog):
             super().__init__(parent, title, words, confirm=action, header_icon="Save")
         else:
             title, words, action = SIGN_OUT_WORDS[case]
-            super().__init__(parent, title, words, confirm=action, header_icon="SignOut")
+            super().__init__(parent, title, words, confirm=action, header_icon="SignOut", destructive=case in (LAST, UNKNOWN))
+        if case == LAST and add_backup is not None:   # the way out that loses nothing
+            self.keep = button("Add a backup e-mail", lambda: (self.reject(), add_backup()), "primary")
+            self.body.addWidget(self.keep, 0, Qt.AlignmentFlag.AlignLeft)
         self.error = error_label()
         self.body.addWidget(self.error)
         self.confirm_button.clicked.disconnect()
@@ -418,50 +501,44 @@ class SignOutDialog(Dialog):
 
 
 class AccountRows:
-    """The rows of the Account and PCs group (main-7)."""
+    """The rows of the Account and PCs group."""
 
     def __init__(self, ctx, settings):
         self.ctx, self.settings = ctx, settings
-        window = lambda: ctx.window   # noqa: E731
-        self.window = window
-        self.name = SettingRow("Display name", "", button("Change…", self.change_name))
-        self.username = SettingRow("Username", "")
-        self.copy = self.username.add(button("Copy", self.copy_username))
-        self.change_username = self.username.add(button("Change…", self.open_username))
-        self.change_username.setAccessibleName("Change username")
-        self.copy.setAccessibleName("Copy username")
-        self.email = SettingRow("E-mail", "Connect asks for your password first",
-                                button("Change…", self.change_email))
-        self.password = SettingRow("Password", "Connect asks for your current password first",
-                                   button("Change…", self.change_password))
-        self.pcs = SettingRow("PCs on this account", "", button("Manage", self.manage_pcs))
-        self.sign_out = SettingRow("Sign out", "Signs this PC out. Your worlds and saves stay where they are.",
-                                   button("Sign out", self.ask_sign_out))
-        delete = button("Delete account…", lambda: ctx.open_web(ACCOUNT_PATH), "quiet-danger")
-        self.delete = SettingRow("Delete account", "Deletes your Sharever account for good. Opens sharever.app.",
-                                 delete)
-        for row, words in ((self.name, "Change display name"), (self.email, "Change e-mail"),
-                           (self.password, "Change password"), (self.pcs, "Manage PCs on this account"),
-                           (self.sign_out, "Sign out of Sharever on this PC"), (self.delete, "Delete account")):
-            control = row.controls.itemAt(row.controls.count() - 1).widget()
-            control.setAccessibleName(words)
-        self.rows = [self.name, self.username, self.email, self.password, self.pcs, self.sign_out, self.delete]
-        for row, glyph in zip(self.rows, ("User", "Friends", "Mail", "Lock", "Pcs", "SignOut", "Alert")):
+        self.window = lambda: ctx.window
+        self.name = SettingRow("Name", "", button("Change…", self.change_name))
+        self.backup_button = button("Add…", self.change_backup)
+        self.backup = SettingRow("Backup e-mail", "", self.backup_button)
+        self.pcs = SettingRow("PCs", "", button("Manage", self.manage_pcs))
+        self.sign_out = SettingRow("Sign out", "", button("Sign out", self.ask_sign_out))
+        self.delete = SettingRow("Delete account", "", button("Delete…", self.ask_delete, "quiet-danger"))
+        for row, words in ((self.name, "Change your name"), (self.backup, "Backup e-mail"),
+                           (self.pcs, "Manage PCs on this account"), (self.sign_out, "Sign out on this PC"),
+                           (self.delete, "Delete account")):
+            widget_at(row.controls, row.controls.count() - 1).setAccessibleName(words)
+        self.rows = [self.name, self.backup, self.pcs, self.sign_out, self.delete]
+        for row, glyph in zip(self.rows, ("User", "Mail", "Pcs", "SignOut", "Alert")):
             row.lead(glyph, "error" if row is self.delete else "accentHighlight")
         self.dialog = None
         previous = settings.on_change
         settings.on_change = lambda: (previous(), self.refresh())
+        settings.offer_backup = self.offer_backup
         self.refresh()
 
     def refresh(self):
         settings = self.settings
         name, handle = settings.display_name(), settings.handle()
-        self.name.set_detail(f"{name} · What your friends see" if name else "What your friends see")
-        self.username.set_detail(f"{handle} · Friends can find you by this name" if handle
-                                 else "Friends can find you by this name")
-        self.copy.setEnabled(bool(handle))
+        self.name.set_detail(name if name.lower() == handle or not handle else f"{name} · Friends type {handle}")
+        backup = settings.backup or {}
+        kind, hint = backup.get("kind"), backup.get("hint") or ""
+        self.backup.set_detail("None. Lose this PC and the account is gone." if settings.only_key() else
+                               "None. Your other PC can let you back in." if kind == "none" else
+                               f"Google · {hint}" if kind == "google" else hint)
+        self.backup_button.setText("Change…" if kind == "email" else "Add…")
+        self.backup_button.setVisible(kind in ("none", "email"))
+        self.backup.setVisible(settings.names is not False)
         self.pcs.set_detail(settings.pcs_line() if settings.pcs is not None else
-                            keep_code(settings.pcs_error.line()) if settings.pcs_error else "Your PCs and their status")
+                            keep_code(settings.pcs_error.line()) if settings.pcs_error else "")
 
     def _open(self, dialog):
         self.dialog = dialog
@@ -469,28 +546,37 @@ class AccountRows:
         dialog.open()
         return dialog
 
+    def offer_backup(self):
+        """Once, when there is a world to lose: a notice the bell keeps. Settings has the row for later."""
+        ui = getattr(self.ctx.window, "ui", None)
+        notifier = getattr(self.ctx, "notifier", None)
+        if ui is None or notifier is None or ui.backup_offered:
+            return
+        ui.set(backup_offered=True)
+        from .common import SETTINGS
+        from .notify import Note
+        notifier.emit(Note("backup", "Add a backup e-mail?", "Only this PC opens your account. Lose it, and your "
+                                                             "worlds on Sharever are gone.",
+                           "info", "Add e-mail", self.change_backup, SETTINGS, feedback=True, lifetime=20_000))
+
     def change_name(self):
         return self._open(NameDialog(self.window(), self.settings))
 
-    def open_username(self):
-        return self._open(UsernameDialog(self.window(), self.settings))
-
-    def copy_username(self):
-        QGuiApplication.clipboard().setText(self.settings.handle())
-        self.ctx.toast("Username copied", tone="success")
-
-    def change_email(self):
-        return self._open(EmailDialog(self.window(), self.settings))
-
-    def change_password(self):
-        return self._open(PasswordDialog(self.window(), self.settings))
+    def change_backup(self):
+        return self._open(BackupDialog(self.window(), self.settings,
+                                       lambda: self.ctx.toast("Backup e-mail saved", tone="success")))
 
     def manage_pcs(self):
         self.settings.load()
         return self._open(PCsDialog(self.window(), self.settings))
 
     def ask_sign_out(self):
-        return self._open(SignOutDialog(self.window(), self.settings, self.go_to_world))
+        return self._open(SignOutDialog(self.window(), self.settings, self.go_to_world, self.change_backup))
+
+    def ask_delete(self):
+        if self.settings.names is False:   # not in the app yet: the account's page on sharever.app
+            return self.settings.delete_on_site()
+        return self._open(DeleteDialog(self.window(), self.settings))
 
     def go_to_world(self):
         from .common import HOSTING

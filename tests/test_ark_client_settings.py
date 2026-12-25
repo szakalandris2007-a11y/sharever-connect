@@ -43,6 +43,17 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(list(self.state.iterdir()), backups)  # the first original is kept
         self.assertEqual([path.name for path in self.ini.parent.iterdir()], ["GameUserSettings.ini"])
 
+    def test_a_file_ark_wrote_as_utf_16_stays_one(self):
+        """ARK writes it so when a value has a letter outside plain English."""
+        self.ini.parent.mkdir(parents=True)
+        text = ORIGINAL.replace("LastAutoFavorite=True", "PlayerName=\u00c1rv\u00edz")
+        for mark, name in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"), (b"\xef\xbb\xbf", "utf-8")):
+            self.ini.write_bytes(mark + text.encode(name))
+            self.assertTrue(preset_filter((self.client,), LAN, self.state), name)
+            wanted = text.replace("LastServerSearchType=0", f"LastServerSearchType={LAN}")
+            self.assertEqual(self.ini.read_bytes(), mark + wanted.encode(name))
+            self.assertFalse(preset_filter((self.client,), LAN, self.state), name)
+
     def test_never_creates_settings_or_touches_other_games(self):
         server = Installation("Server", self.folder / "ARK", self.folder / "ARK/s.exe", "existing server", "376030")
         self.assertFalse(preset_filter((self.client, server), LAN, self.state))
@@ -51,7 +62,7 @@ class PresetTests(unittest.TestCase):
         self.ini.write_bytes(ORIGINAL.encode("utf-8"))
         self.assertFalse(preset_filter((server,), LAN, self.state))
         self.assertEqual(self.ini.read_bytes(), ORIGINAL.encode("utf-8"))
-        self.ini.write_bytes(b"\xff\xfe[")  # not UTF-8: left alone
+        self.ini.write_bytes(b"\xff\xfe[")  # cut in half: left alone
         self.assertFalse(preset_filter((self.client,), LAN, self.state))
 
 

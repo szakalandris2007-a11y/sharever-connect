@@ -129,7 +129,7 @@ class SlowLoadNote(unittest.TestCase):
 
         gib = 2 ** 30
         small = slow_load_text(SimpleNamespace(total=8 * gib, available=int(1.5 * gib)))
-        self.assertIn("This PC has 8 GB of memory and 1.5 GB free", small)
+        self.assertIn("1.5 GB of memory free (of 8 GB)", small)
         self.assertEqual(slow_load_text(SimpleNamespace(total=32 * gib, available=20 * gib)), SLOW_LOAD)
 
 
@@ -186,7 +186,7 @@ class LoadingWatchdog(unittest.TestCase):
         self.assertIsNone(self.host.run)
         self.assertEqual(self.host.last, STALLED)
         self.assertIs(self.observed[-1].phase, Phase.CRASHED)
-        self.assertIn("last save is exactly as it was", STALLED)
+        self.assertIn("last save is as it was", STALLED)
 
     def test_stop_starting_ends_only_a_world_that_never_loaded(self):
         from unittest.mock import patch
@@ -252,21 +252,11 @@ class StopOnTheStartCard(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_the_start_card_offers_stop_starting_at_every_step_but_not_on_a_failure(self):
-        from unittest.mock import MagicMock
+    def test_when_a_start_can_be_stopped(self):
+        """The button itself is the world page's, above the start card: tests.test_start_page has it at every step
+        and not after a failure."""
+        from sharever_connect.views.start_steps import can_stop_start
 
-        from sharever_connect.views.start_steps import FILES, SERVER, StartSteps, can_stop_start
-
-        steps = StartSteps()
-        stop = MagicMock()
-        for step in (FILES, SERVER):
-            steps.set("Starting TEST2", (step, "", None, None))
-            steps.set_stop(stop)
-            self.assertFalse(steps.stop.isHidden())
-        steps.stop.click()
-        stop.assert_called_once_with()
-        steps.fail("Starting TEST2 didn’t finish", SERVER, "Stuck", retry=lambda: None, details=None)
-        self.assertTrue(steps.stop.isHidden())
         self.assertTrue(can_stop_start(SimpleNamespace(web_kind="world.prepare", evidence=None)))
         self.assertTrue(can_stop_start(SimpleNamespace(web_kind=None, evidence=SimpleNamespace(loading=True))))
         self.assertFalse(can_stop_start(SimpleNamespace(web_kind=None, evidence=SimpleNamespace(loading=False))))

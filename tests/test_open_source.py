@@ -94,8 +94,8 @@ class OpenSourceRowTests(unittest.TestCase):
         opened = []
         rows = settings.open_source_rows(opened.append, licenses=Path("."))
         self.assertEqual([row.title.text() for row in rows], TITLES)
-        self.assertEqual(rows[0].detail.text(), f"Free software under GPL-3.0 · Version {AGENT_VERSION} · © 2026 Sharever")
-        self.assertEqual(rows[1].detail.text(), "Sponsoring is a thank-you only. Everyone gets the same Sharever.")
+        self.assertEqual(rows[0].detail.text(), f"GPL-3.0 · Version {AGENT_VERSION} · © 2026 Sharever")
+        self.assertEqual(rows[1].detail.text(), "")
         rows[0].button.click()
         rows[1].button.click()
         self.assertEqual(opened, [support.SOURCE_URL, support.SUPPORT_LINKS["github"]])
@@ -117,7 +117,8 @@ class OpenSourceRowTests(unittest.TestCase):
         notices = rows[2]
         self.assertFalse(notices.isEnabled())
         self.assertFalse(notices.button.isEnabled())
-        self.assertEqual(notices.toolTip(), "License texts weren’t found in this install. Reinstall Connect to get them back, or read them on GitHub.")
+        self.assertEqual(notices.toolTip(), ("The license texts are missing. Reinstall Connect to get them back, or "
+                                             "read them on GitHub."))
         with patch("sharever_connect.views.settings.QDesktopServices.openUrl") as opened:
             notices.button.click()  # disabled: nothing happens
         opened.assert_not_called()
@@ -162,9 +163,9 @@ class PageTests(unittest.TestCase):
     def test_about_keeps_its_order(self):
         window = self.make()
         page = window.views[SETTINGS]
-        titles = [row.title.text() for row in page.groups["About"].rows]
+        titles = [row.title.text() for row in page.groups["About Connect"].rows]
+        self.assertEqual(titles[0], "What Connect sends")
         start = titles.index("Source code")
-        self.assertEqual(titles[start - 1], "Diagnostics")   # build13 plan: Privacy and data starts with it
         self.assertEqual(titles[start:start + 3], TITLES)
 
     def test_about_titles_are_not_repeated(self):

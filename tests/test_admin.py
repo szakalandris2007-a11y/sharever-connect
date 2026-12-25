@@ -13,7 +13,9 @@ from unittest.mock import Mock, patch
 
 from sharever_connect import world_handoff, world_saves
 from sharever_connect.ark_hosting import ArkHosting
-from sharever_connect.ark_local_protocol import AdminAction, AdminCommand, execute_admin
+from sharever_connect.ark_local_protocol import (
+    UNANSWERED, AdminAction, AdminCommand, NoReply, Unanswered, execute_admin,
+)
 from sharever_connect.ark_studio_config import Scope
 from sharever_connect.ark_worlds import World
 from sharever_connect.command_execution import ADMIN_KINDS, Execution, Lease, parse_payload
@@ -21,7 +23,7 @@ from sharever_connect.device_protocol import (
     ADMIN_COMMAND_TYPES, COMMAND_TYPES, ProtocolError, command_types, encode_request, validate,
 )
 from sharever_connect.preparation_io import PrepareError
-from sharever_connect.world_config import ADMINS, BANS, STUDIO, WorldConfigs, local_owner
+from sharever_connect.world_config import ADMINS, BANS, WorldConfigs, local_owner, web_owner
 from tests.test_handover import write_saves
 
 WORLD_ID = "313dd61d-1683-4022-a691-4919f2d121f2"
@@ -87,11 +89,14 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(parse_payload(claim("world.kick", steamId=ALICE)).command.argument, ALICE)
         self.assertEqual(parse_payload(claim("world.admins", steamIds=[ALICE, BOB])).admins, (ALICE, BOB))
         self.assertEqual(parse_payload(claim("world.admins", steamIds=[])).admins, ())
+        self.assertEqual(parse_payload(claim("world.admins", steamIds=[BOB, ALICE, BOB])).admins, (BOB, ALICE))
+        self.assertEqual(parse_payload(claim("world.admins", steamIds=[ALICE], beforeStart=True)).admins, (ALICE,))
         self.assertIsNone(parse_payload(claim("world.players")).command.argument)
         bad = [claim("world.kick"), claim("world.kick", steamId=ALICE, extra=1), claim("world.kick", steamId=12),
                claim("world.ban", steamId="123"), claim("world.broadcast", message="two\nlines"),
                claim("world.broadcast", message=5), claim("world.broadcast", message="hi|DoExit"), claim("world.players", steamId=ALICE),
-               claim("world.admins", steamIds=[ALICE, ALICE]), claim("world.admins", steamIds=ALICE),
+               claim("world.admins", steamIds=[ALICE], beforeStart="yes"), claim("world.ban", steamId=ALICE, beforeStart=True),
+               claim("world.admins", beforeStart=True), claim("world.admins", steamIds=ALICE),
                claim("world.admins", steamIds=[f"7656119{index:010d}" for index in range(51)]),
                SimpleNamespace(kind="world.kick", scope=SCOPE, payload=BASE | {"hostEpoch": 3, "steamId": ALICE})]
         for item in bad:
@@ -198,12 +203,40 @@ class ExecutionTests(unittest.TestCase):
                          ("failed", INTERRUPTED))
         self.assertIsNone(self.run_command(host, "world.broadcast", message="Hello").state)
 
+    def test_a_command_that_went_out_without_an_answer_says_it_may_have_worked(self):
+        host = FakeHost(self.root, online=[ALICE])
+        host.admin = Mock(side_effect=Unanswered(UNANSWERED))
+        outcome = self.run_command(host, "world.broadcast", message="Hello")
+        self.assertEqual((outcome.state, outcome.detail), ("failed", UNANSWERED))
+        host.admin = Mock(side_effect=NoReply("late"))   # a list that didn't come: nothing to be careful about
+        self.assertIn("isn’t answering", self.run_command(host, "world.players").detail)
+
     def test_commands_for_a_stopped_or_other_world_fail(self):
         outcome = self.run_command(FakeHost(self.root, running=False), "world.ban", steamId=ALICE)
         self.assertEqual((outcome.state, outcome.detail), ("failed", "This world is not running on this PC."))
         host = FakeHost(self.root)
         host.worlds[KEY] = World(KEY, "TheIsland", "Crew Island", str(self.root), studio=True, managed_epoch=1)
         self.assertEqual(self.run_command(host, "world.players").detail, "This PC doesn’t have this world yet. Start the world to set it up here.")
+
+    def test_an_admin_list_always_ends_in_a_clear_answer(self):
+        """An unknown outcome would hold up the start the list was sent ahead of."""
+        from sharever_connect.command_execution import SAFE_TO_FAIL, UncertainOperation
+        self.assertIn("world.admins", SAFE_TO_FAIL)
+        for error in (UncertainOperation(), OSError("in use"), PrepareError("no")):
+            with patch.object(WorldConfigs, "write_access", side_effect=error):
+                outcome = self.run_command(FakeHost(self.root, running=False), "world.admins", steamIds=[ALICE],
+                                           beforeStart=True)
+            self.assertEqual(outcome.state, "failed", error)
+            self.assertNotIn(ALICE, outcome.detail)
+
+    def test_the_admin_list_may_come_before_the_worlds_first_start_here(self):
+        host = FakeHost(self.root, running=False)
+        host.worlds[KEY] = World(KEY, "TheIsland", "Crew Island", str(self.root), studio=True)   # no host epoch yet
+        WorldConfigs(self.root).config.mkdir(parents=True)
+        outcome = self.run_command(host, "world.admins", steamIds=[ALICE])
+        self.assertEqual((outcome.state, outcome.detail), ("succeeded", "Admin list saved."))
+        self.assertEqual(WorldConfigs(self.root).read_access(web_owner(WORLD_ID), ADMINS), f"{ALICE}\r\n".encode())
+        self.assertEqual(self.run_command(host, "world.players").state, "failed", "nothing else goes to it yet")
 
     def test_admin_list_goes_to_the_studio_worlds_own_copy(self):
         configs = WorldConfigs(self.root)
@@ -215,12 +248,12 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual((outcome.state, outcome.detail), ("succeeded", "Admin list saved."))
         # The local world on disk keeps no admins; the Studio world gets them when it is switched in.
         self.assertFalse(admins.exists())
-        self.assertEqual(configs.read_access(STUDIO, ADMINS), f"{ALICE}\r\n{BOB}\r\n".encode())
-        configs.activate(STUDIO, empty_ok=True)
+        self.assertEqual(configs.read_access(web_owner(WORLD_ID), ADMINS), f"{ALICE}\r\n{BOB}\r\n".encode())
+        configs.activate(web_owner(WORLD_ID), empty_ok=True)
         self.assertEqual(admins.read_bytes(), f"{ALICE}\r\n{BOB}\r\n".encode())
         configs.activate(local_owner("a" * 32))
         self.assertFalse(admins.exists())
-        configs.activate(STUDIO)
+        configs.activate(web_owner(WORLD_ID))
         outcome = self.run_command(FakeHost(self.root), "world.admins", steamIds=[])
         self.assertEqual(outcome.detail, "Admin list saved. It takes effect at the next start.")
         self.assertFalse(admins.exists())
@@ -234,8 +267,8 @@ class HandoverAccessTests(unittest.TestCase):
         self.world = World(KEY, "TheIsland", "Crew Island", str(self.root / "source"), studio=True, managed_epoch=4)
         write_saves(self.world)
         configs = WorldConfigs(self.world.install)
-        configs.write_access(STUDIO, BANS, f"{ALICE}\r\n{ALICE}\r\nnot an id\r\n".encode())
-        configs.write_access(STUDIO, ADMINS, f"{BOB}\n".encode("utf-16"))
+        configs.write_access(web_owner(WORLD_ID), BANS, f"{ALICE}\r\n{ALICE}\r\nnot an id\r\n".encode())
+        configs.write_access(web_owner(WORLD_ID), ADMINS, f"{BOB}\n".encode("utf-16"))
         self.snapshot, _ = world_saves.take(self.world, "manual")
 
     def test_bans_and_admins_move_with_the_world(self):
@@ -250,8 +283,8 @@ class HandoverAccessTests(unittest.TestCase):
         configs.activate(local_owner("b" * 32))
         target.import_handover(install, package)
         # Stored as the Studio world's own lists, not on the local world that is on disk.
-        self.assertEqual(configs.read_access(STUDIO, BANS), f"{ALICE}\r\n".encode())
-        self.assertEqual(configs.read_access(STUDIO, ADMINS), f"{BOB}\r\n".encode())
+        self.assertEqual(configs.read_access(web_owner(WORLD_ID), BANS), f"{ALICE}\r\n".encode())
+        self.assertEqual(configs.read_access(web_owner(WORLD_ID), ADMINS), f"{BOB}\r\n".encode())
         self.assertIsNone(configs.read_access(local_owner("b" * 32), BANS))
 
     def test_packages_without_lists_still_import_and_bad_lists_are_refused(self):

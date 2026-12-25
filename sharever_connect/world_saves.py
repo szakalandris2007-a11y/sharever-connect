@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import save_mods
+from . import creature_count, save_mods
 from .ark_worlds import current_map_file, own_world_directory, save_stamp
 from .preparation_io import PrepareError, replace_file
 from .server_preparation import _check_path, _plain
@@ -231,6 +231,16 @@ def snapshots(world):
     return sorted(found, key=lambda item: item.seq)
 
 
+def newest_folder(folder):
+    """The highest seq among the complete snapshot folders in ``folder`` (0 for none), readable or not: snapshots()
+    leaves out the ones it can't read, and a newer save that can't be read must never count as "none"."""
+    folder = Path(folder)
+    if not folder.exists():
+        return 0
+    found = [int(match[1]) for entry in folder.iterdir() if (match := _FOLDER.fullmatch(entry.name))]
+    return max(found, default=0)
+
+
 def last_seq(world):
     """The highest seq this world's snapshots ever used here (0 for none). Reads only."""
     folder = root(world)
@@ -358,17 +368,37 @@ def _has_players(names):
     return any(name.casefold().endswith(_PLAYER_KINDS) for name in names)
 
 
-def suspect_copy(world, files, good):
-    """The rule code when save files ``files`` ((name, size, ...) entries) look damaged next to snapshot
-    ``good``, else "": the map missing or empty, under SUSPECT_RATIO of the good map's size, or every
-    profile and tribe gone."""
+def only_creatures_gone(path, good_path):
+    """True when the much smaller map at ``path`` lost nothing but wild creatures since ``good_path``: after a wipe, or
+    with many kinds switched off, a young world is a small file. Both files must be proven whole, the world's clock
+    must not have gone back, and nearly every body, tame and structure of the good copy must still be there by its own
+    name, each group by itself. Items are used up while playing, so at least half of them. Any doubt is False."""
+    try:
+        before, now = creature_count.kept(good_path), creature_count.kept(path)
+    except (creature_count.Unreadable, MemoryError):
+        return False
+    if not now.game_time >= before.game_time:   # also when a damaged clock is no number at all
+        return False
+    for group in ("characters", "tamed", "built"):
+        had, has = getattr(before, group), getattr(now, group)
+        gone = len(had - has)
+        if had and (gone == len(had) or gone > max(1, len(had) // 10)):
+            return False
+    return now.items * 2 >= before.items
+
+
+def suspect_copy(world, files, good, folder):
+    """The rule code when save files ``files`` ((name, size, ...) entries) in ``folder`` look damaged next to snapshot
+    ``good``, else "": the map missing or empty, under SUSPECT_RATIO of the good map's size (unless
+    only_creatures_gone), or every profile and tribe gone. Reads both maps only when the size asks for it."""
     entry = current_map_file(world, files)
     if entry is None:
         return MAP_MISSING
     if entry[1] <= 0:
         return MAP_EMPTY
     base = current_map_file(world, good.files)
-    if base is not None and entry[1] < base[1] * SUSPECT_RATIO:
+    if base is not None and entry[1] < base[1] * SUSPECT_RATIO and not only_creatures_gone(
+            Path(folder) / entry[0], Path(good.path) / base[0]):
         return MAP_SMALL
     if _has_players(name for name, *_ in good.files) and not _has_players(name for name, *_ in files):
         return PLAYERS_GONE
@@ -401,7 +431,7 @@ def check_live(world):
         return None
     newest = good[-1]
     files = live_files(world)
-    code = suspect_copy(world, files, newest)
+    code = suspect_copy(world, files, newest, world.directory)
     if not code:
         entry = current_map_file(world, files)
         base = current_map_file(world, newest.files)
@@ -416,7 +446,7 @@ def set_held(world, seq, held):
     True when the manifest changed."""
     chosen = next((item for item in snapshots(world) if item.seq == seq), None)
     if chosen is None:
-        raise PrepareError("That saved copy could not be found.")
+        raise PrepareError("Connect couldn’t find that saved copy.")
     if chosen.held == bool(held):
         return False
     path = Path(chosen.path) / MANIFEST
@@ -453,7 +483,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
         raise PrepareError("The world hasn’t been saved yet. Play for a bit or press Save, then try again.")
     if refused_names([name for name, *_ in stamp]):
         # Never packed, so never offered to another PC.
-        raise PrepareError(f"The world contains an invalid save name. (code {NAME_REFUSED})")
+        raise PrepareError(f"The save has a name ARK can’t use. (code {NAME_REFUSED})")
     folder = root(world)
     _safe_dir(folder.parent)
     _safe_dir(folder)
@@ -462,7 +492,14 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
     _clean_partials(folder)
     existing = snapshots(world)
     if existing and existing[-1].source_matches(stamp):
-        return existing[-1], False
+        newest, good = existing[-1], good_copies(existing)
+        if (newest.held and held is None and newest.reason in AUTOMATIC and good
+                and not suspect_copy(world, newest.files, good[-1], newest.path)
+                and set_held(world, newest.seq, False)):   # held by an older Connect for its size alone
+            logging.getLogger("sharever_connect.world_saves").info(
+                "World saves: a held copy lost only wild creatures, shared again")
+            return snapshots(world)[-1], False
+        return newest, False
     size = sum(entry[1] for entry in stamp)
     if shutil.disk_usage(folder).free < size + 512 * 1024**2:
         raise PrepareError("There isn’t enough free space to keep a copy of this save. Free some space and try "
@@ -491,7 +528,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
         hold = held is True
         if held is None and reason in AUTOMATIC:
             good = good_copies(existing)
-            code = suspect_copy(world, stamp, good[-1]) if good else ""
+            code = suspect_copy(world, stamp, good[-1], staged) if good else ""
             if code:
                 hold = True
                 logging.getLogger("sharever_connect.world_saves").warning(
@@ -748,7 +785,7 @@ def restore(world, seq, *, server_build=None, kept=_TAKE, hold_before=False):
     items = {item.seq: item for item in snapshots(world)}
     chosen = items.get(seq)
     if chosen is None:
-        raise PrepareError("That saved copy could not be found.")
+        raise PrepareError("Connect couldn’t find that saved copy.")
     verify(chosen)
     directory = world.directory
     _check_path(directory)

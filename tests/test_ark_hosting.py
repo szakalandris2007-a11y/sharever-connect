@@ -3,6 +3,7 @@ import struct
 import socket
 import unittest
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import psutil
 
-from sharever_connect.ark_hosting import ArkHosting, Evidence, Phase, Ports, Run
+from sharever_connect.ark_hosting import LOAD_STOPPED, ArkHosting, Evidence, Phase, Ports, Run
 from sharever_connect.ark_join import STEAM_LAUNCH, ClientState, JoinStage, JoinTarget, ark_client_state, check_client
 from sharever_connect.ark_local_protocol import GameQuery, LocalOperation, ObservationError, execute_local, parse_info
 from sharever_connect.ark_process import PREFERRED_GAME_PORT, sockets_owned, take_ports
@@ -232,7 +233,7 @@ class JoinFlowTests(unittest.TestCase):
                 self.assertTrue(jobs.joining)
                 self.assertEqual(JoinStage.IN_GAME.text(target),
                                  "In ARK, choose Join ARK and pick “Sharever-abc” from the LAN list. The first join "
-                                 "can take a few minutes while ARK loads. It hasn’t frozen.")
+                                 "can take a few minutes.")
                 jobs._observe_join(uuid.uuid4(), True)  # another attempt never counts
                 self.assertIs(jobs.join_stage, JoinStage.IN_GAME)
                 jobs._observe_join(jobs.join_id, False)
@@ -243,7 +244,7 @@ class JoinFlowTests(unittest.TestCase):
         jobs.join_stage = JoinStage.IN_GAME
         jobs.join_deadline = 0.0
         jobs._observe_join(jobs.join_id, False)
-        self.assertIs(jobs.join_stage, JoinStage.JOIN_UNCONFIRMED)
+        self.assertIs(jobs.join_stage, JoinStage.STILL_LOADING)   # ARK is open: it may still load
 
     def test_join_problems_and_steam_failure_are_reported(self):
         jobs, _ = self.make()
@@ -264,9 +265,33 @@ class HostingTests(unittest.TestCase):
         self.world = World("a" * 32, "TheIsland", "The Island", str(self.root / "install"))
         self.run = Run(self.world.key, "b" * 32, Ports(29500, 29502, 29503), 1.0, "protected", 481, 123.0)
         self.observed = []
+        # This PC's own LAN and Tailscale addresses are never asked: what they answer depends on the PC.
+        self.enterContext(patch("sharever_connect.ark_network.addresses", return_value={"lan": [], "tailscale": []}))
         self.host = ArkHosting(self.root / "host.json", self.observed.append)
         self.host.worlds[self.world.key] = self.world
         self.host._write(run=self.run)
+
+    def test_a_run_that_ended_with_a_problem_still_says_which_world_it_was(self):
+        self.host._emit(Phase.READY, True)
+        self.assertEqual((self.observed[-1].world, self.observed[-1].ended_world), (self.world.key, None))
+        with patch.object(self.host, "_process", return_value=None):
+            self.host.observe()
+        for _ in range(2):   # as it ends, and at every look after it
+            crashed = self.observed[-1]
+            self.assertEqual((crashed.phase, crashed.world, crashed.ended_world),
+                             (Phase.CRASHED, None, self.world.key))
+            self.host.observe()
+        self.host._write(run=None, last=self.host.last)   # another world noted meanwhile
+        self.assertEqual(self.host.ended_world, self.world.key)
+        self.host.dismiss_note()
+        self.host.observe()
+        self.assertEqual((self.observed[-1].phase, self.observed[-1].ended_world), (Phase.STOPPED, None))
+        self.host._write(run=self.run)
+        self.host._write(run=None)                        # a clean stop has no problem to tell
+        self.assertIsNone(self.host.ended_world)
+        self.host._write(run=self.run)
+        self.host._write(run=None, last=LOAD_STOPPED)   # nor has a start the player cancelled
+        self.assertIsNone(self.host.ended_world)
 
     def test_starting_worlds_carry_an_estimate_and_only_this_processs_runs_are_timed(self):
         from sharever_connect.estimates import Estimate
@@ -426,6 +451,41 @@ class HostingTests(unittest.TestCase):
         self.assertEqual(restored.evidence.phase, Phase.CRASHED)
         self.assertIsNone(restored.run)
         self.assertIn(self.world.key, restored.worlds)
+
+    def closed(self, *, ready, free=(), mods=(), copies=0):
+        """ARK is gone on its own, after ``free`` GB of memory were free while it loaded."""
+        from sharever_connect import ark_hosting
+
+        self.host.worlds[self.world.key] = self.world
+        self.host._write(run=replace(self.run, ready=ready, mods=mods, started=2.0 + len(self.observed)))
+        for gib in free:
+            with patch.object(ark_hosting, "memory_gib", return_value=(16.0, gib)):
+                self.host._log_memory(self.host.run)
+        kept = [SimpleNamespace(held=False)] * copies
+        with patch.object(self.host, "_process", return_value=None), \
+                patch.object(ark_hosting.world_saves, "snapshots", return_value=kept):
+            self.host.observe()
+        self.assertIs(self.host.evidence.phase, Phase.CRASHED)
+        return self.host.evidence.message
+
+    def test_ark_closing_while_it_loads_says_what_to_try(self):
+        from sharever_connect.ark_hosting import LOAD_CLOSED, passing_note
+
+        said = self.closed(ready=False, free=(7.0, 0.8, 9.0), mods=("731604991",), copies=2)
+        self.assertTrue(said.startswith(LOAD_CLOSED))
+        for words in ("only 0.8 GB of memory free", "start it again", "the mod you added last", "earlier save"):
+            self.assertIn(words, said)
+        self.assertLessEqual(len(said), 300, "Sharever cuts it there")
+        self.assertTrue(passing_note(said))
+
+        said = self.closed(ready=False, free=(8.0,), copies=1)
+        self.assertTrue(said.startswith(LOAD_CLOSED + ": close other programs, then start it again."))
+        for words in ("GB", "mod ", "earlier save"):
+            self.assertNotIn(words, said, "only what is known and possible")
+
+    def test_ark_closing_after_the_world_was_up_isnt_called_a_failed_load(self):
+        for ready in (True, None):
+            self.assertEqual(self.closed(ready=ready), "ARK closed unexpectedly. Your saves are safe.")
 
     def test_failed_startup_remains_owned_with_no_readiness(self):
         with (patch.object(self.host, "_process", return_value=Mock()),

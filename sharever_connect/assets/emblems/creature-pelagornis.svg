@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Creature emblem">
+<path fill="#F7ECEC" stroke="#F7ECEC" stroke-width="0.7" stroke-linejoin="round" d="M30 84 2 108 44 106z"/>
+<path fill="#C98A90" stroke="#C98A90" stroke-width="0.7" stroke-linejoin="round" d="M96.2 117.9 112 142 120 116zM82.4 116 44 106 80 124zM96.2 117.9 80 124 112 142zM96.2 117.9 82.4 116 80 124z"/>
+<path fill="#DB9BA1" stroke="#DB9BA1" stroke-width="0.7" stroke-linejoin="round" d="M43 95.1 30 84 44 106z"/>
+<path fill="#EBA9AE" stroke="#EBA9AE" stroke-width="0.7" stroke-linejoin="round" d="M82.4 116 63.5 94.1 44 106z"/>
+<path fill="#C98A90" stroke="#C98A90" stroke-width="0.7" stroke-linejoin="round" d="M63.5 94.1 43 95.1 44 106z"/>
+<path fill="#F7ECEC" stroke="#F7ECEC" stroke-width="0.7" stroke-linejoin="round" d="M43 95.1 63.5 94.1 30 84zM82.4 116 96.2 117.9 84 86z"/>
+<path fill="#F3CFD1" stroke="#F3CFD1" stroke-width="0.7" stroke-linejoin="round" d="M63.5 94.1 82.4 116 84 86zM96.2 117.9 120 116 84 86z"/>
+<path fill="#F7ECEC" stroke="#F7ECEC" stroke-width="0.7" stroke-linejoin="round" d="M63.5 94.1 84 86 30 84z"/>
+<path fill="#DB9BA1" stroke="#DB9BA1" stroke-width="0.7" stroke-linejoin="round" d="M182 98 134 116 152 138z"/>
+<path fill="#C98A90" stroke="#C98A90" stroke-width="0.7" stroke-linejoin="round" d="M212 66 189.4 68.8 182 98z"/>
+<path fill="#EBA9AE" stroke="#EBA9AE" stroke-width="0.7" stroke-linejoin="round" d="M212 66 252 44 206 40z"/>
+<path fill="#C98A90" stroke="#C98A90" stroke-width="0.7" stroke-linejoin="round" d="M206 40 189.4 68.8 212 66zM189.4 68.8 178.2 84.5 182 98z"/>
+<path fill="#F3CFD1" stroke="#F3CFD1" stroke-width="0.7" stroke-linejoin="round" d="M160 72 189.4 68.8 206 40zM178.2 84.5 189.4 68.8 160 72z"/>
+<path fill="#EBA9AE" stroke="#EBA9AE" stroke-width="0.7" stroke-linejoin="round" d="M160 72 134 116 182 98z"/>
+<path fill="#C98A90" stroke="#C98A90" stroke-width="0.7" stroke-linejoin="round" d="M178.2 84.5 160 72 182 98z"/>
+<path fill="#A8141F" stroke="#A8141F" stroke-width="0.7" stroke-linejoin="round" d="M100 158 74 192 106 184zM106 184 118 156 100 158z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M101.1 131.2 101 145.5 112 154.7z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 112 154.7 129.9 155.1z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 101.1 131.2 112 154.7z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 112.2 117.2 101.1 131.2z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 129.9 155.1 147.8 146.8z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 130.1 108.9 112.2 117.2z"/>
+<path fill="#740C15" stroke="#740C15" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 147.8 146.8 158.9 132.8z"/>
+<path fill="#8E101A" stroke="#8E101A" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 158.9 132.8 159 118.5z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 159 118.5 148 109.3z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M137.9 127.5 148 109.3 130.1 108.9z"/>
+<path fill="#F03A44" stroke="#F03A44" stroke-width="0.7" stroke-linejoin="round" d="M158.3 93.7 139 108.2 156.6 128.2zM156.6 128.2 184.3 99.7 158.3 93.7z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M158.3 93.7 184.3 99.7 168.1 83.9z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M194.7 99.3 200 88 194.7 76.7z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M169.3 76.7 164 88 169.3 99.3z"/>
+<path fill="#E5202E" stroke="#E5202E" stroke-width="0.7" stroke-linejoin="round" d="M194.7 99.3 182 72 182 104z"/>
+<path fill="#F03A44" stroke="#F03A44" stroke-width="0.7" stroke-linejoin="round" d="M194.7 76.7 182 72 194.7 99.3zM182 104 182 72 169.3 99.3z"/>
+<path fill="#FF6166" stroke="#FF6166" stroke-width="0.7" stroke-linejoin="round" d="M169.3 99.3 182 72 169.3 76.7z"/>
+<path fill="#F7ECEC" stroke="#F7ECEC" stroke-width="0.7" stroke-linejoin="round" d="M194 80 192 98 246 104z"/>
+<path fill="#EBA9AE" stroke="#EBA9AE" stroke-width="0.7" stroke-linejoin="round" d="M246 104 192 98 236 116z"/>
+<path fill="#560910" stroke="#560910" stroke-width="0.7" stroke-linejoin="round" d="M177.4 80.2 185.7 89 191.2 79.6z"/>
+<path fill="#FFE3E4" stroke="#FFE3E4" stroke-width="0.7" stroke-linejoin="round" d="M180.2 81.2 185.1 86.8 188.9 80.7z"/>
+</svg>

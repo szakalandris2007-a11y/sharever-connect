@@ -70,7 +70,7 @@ class ClaimAnswerTests(unittest.TestCase):
                          ("stuck", "Laptop", True, "final_save_unconfirmed"))
         self.assertEqual(start_code(error), "stuck_unconfirmed")
         self.assertEqual(start_error(error, "start that world here", CLAIM_ERRORS),
-                         "The last save from Laptop never reached sharever.app.")
+                         "The last save from Laptop never reached Sharever.")
 
     def test_1b_the_older_bare_reason_is_treated_the_same(self):
         error, _ = refused(BARE)
@@ -80,7 +80,7 @@ class ClaimAnswerTests(unittest.TestCase):
         nameless = SocialError("conflict", 409, reason="final_save_unconfirmed")
         self.assertEqual(start_code(nameless), "stuck_unconfirmed")
         self.assertEqual(start_error(nameless, "start that world here", CLAIM_ERRORS),
-                         "The last save from the PC that hosted this world never reached sharever.app.")
+                         "The last save from the PC that hosted this world never reached Sharever.")
 
     def test_names_from_the_site_are_plain_one_line_text(self):
         error, _ = refused({**PENDING, "waitingFor": {"deviceId": "x y", "name": "<b>Gaming\u202e\nPC</b>"}})
@@ -135,7 +135,7 @@ class WebWaitTests(unittest.TestCase):
         web.start(web.worlds[0])
         self.reply(None, "Waiting for Gaming PC to finish saving…", "final_save_pending")
         self.assertEqual(web.blocked["title"], "Waiting for Gaming PC to finish saving")
-        self.assertIn("nothing is lost", web.blocked["text"])
+        self.assertIn("once that last save is in", web.blocked["text"])
         self.assertEqual([label for label, _, _ in web.blocked["actions"]], ["Stop waiting"])
         self.assertEqual((self.toasts, web.start_failure), ([], None))       # a wait, not a failure
         self.assertEqual([seconds for seconds, _ in self.timers], [FINAL_SAVE_RETRY])
@@ -202,14 +202,14 @@ class WebWaitTests(unittest.TestCase):
 
     def unconfirmed(self, web):
         web.start(web.worlds[0])
-        self.reply(None, "The last save from Laptop never reached sharever.app.", "stuck_unconfirmed")
+        self.reply(None, "The last save from Laptop never reached Sharever.", "stuck_unconfirmed")
 
     def test_1b_offers_continue_or_wait(self):
         web = self.web({"waitingFor": None, "deviceName": "Laptop"})
         self.unconfirmed(web)
         self.assertEqual(web.blocked["title"], "The last save of TEST2 hasn’t arrived")
         self.assertEqual([label for label, _, _ in web.blocked["actions"]], ["Clear and start here…", "Wait for Laptop"])
-        self.assertIn("anything played on Laptop after it is lost", web.blocked["text"])
+        self.assertIn("what was played on Laptop after it is lost", web.blocked["text"])
         with patch("sharever_connect.views.web_worlds.confirm", return_value=True):
             web.blocked["actions"][0][1]()
         self.assertEqual(self.claims, [False, True])                           # continueFromLastSave resent
@@ -222,7 +222,7 @@ class WebWaitTests(unittest.TestCase):
         self.assertEqual([label for label, _, _ in web.blocked["actions"]], ["Stop waiting"])
         self.assertEqual([seconds for seconds, _ in self.timers], [30])
         self.fire()
-        self.reply(None, "The last save from Laptop never reached sharever.app.", "stuck_unconfirmed")
+        self.reply(None, "The last save from Laptop never reached Sharever.", "stuck_unconfirmed")
         self.assertEqual(web.blocked["title"], "Waiting for Laptop")             # still waiting, no choice yet
         self.fire()
         self.reply(8, None, None)                                              # Laptop confirmed: it starts
@@ -235,7 +235,7 @@ class WebWaitTests(unittest.TestCase):
         web.blocked["actions"][1][1]()
         web.waits["w1"]["since"] -= 10 * 60
         self.fire()
-        self.reply(None, "The last save from Laptop never reached sharever.app.", "stuck_unconfirmed")
+        self.reply(None, "The last save from Laptop never reached Sharever.", "stuck_unconfirmed")
         self.assertTrue(web.blocked["text"].startswith("No word from Laptop in 10 minutes."))
         self.assertEqual([label for label, _, _ in web.blocked["actions"]], ["Clear and start here…", "Wait for Laptop"])
         self.assertEqual(self.timers, [])
@@ -243,7 +243,7 @@ class WebWaitTests(unittest.TestCase):
     def test_a_name_with_an_ampersand_never_becomes_a_keyboard_shortcut(self):
         web = self.web({"waitingFor": None, "deviceName": "Tom & Jerry"})
         self.unconfirmed(web)
-        self.assertEqual(web.blocked["actions"][1][0], "Wait for Tom && Jerry’s PC")
+        self.assertEqual(web.blocked["actions"][1][0], "Wait for Tom & Jerry’s PC")
 
 
 @unittest.skipUnless(os.name == "nt", "the hosting engine's install lock is Windows-only")
@@ -399,7 +399,7 @@ class EffectiveStatusTests(unittest.TestCase):
     BASE = {"worldId": "w1", "name": "TEST2", "status": "stopped", "role": "player", "crewName": "Crew"}
 
     def test_starting_with_each_step_on_a_crew_pc(self):
-        from sharever_connect.views.web_worlds import effective, pill_text, status_text, step_line
+        from sharever_connect.views.web_worlds import effective, pill_text, status_text, where_line
         steps = {"claim": "Getting ready", "world.prepare": "Preparing files and mods",
                  "world.applyConfig": "Applying settings", "world.start": "Starting the server"}
         for step, words in steps.items():
@@ -407,8 +407,8 @@ class EffectiveStatusTests(unittest.TestCase):
                 world = effective({**self.BASE, "effectiveStatus": "starting", "step": step,
                                    "since": "2026-12-22T10:00:00Z",
                                    "startingOn": {"deviceId": "dev-anna", "name": "Anna"}}, "dev-me")
-                self.assertEqual(pill_text(world), "Starting on Anna’s PC")
-                self.assertEqual(step_line(world), f"{words}…")
+                self.assertEqual(pill_text(world), "Starting")
+                self.assertEqual(where_line(world), f"On Anna’s PC · {words}")
                 self.assertEqual(status_text(world), f"Starting on Anna’s PC · {words}")
                 self.assertEqual(world["siteStatus"], "stopped")
 
@@ -416,7 +416,7 @@ class EffectiveStatusTests(unittest.TestCase):
         from sharever_connect.views.web_worlds import effective, pill_text
         world = effective({**self.BASE, "effectiveStatus": "starting", "step": "claim",
                            "startingOn": {"deviceId": "dev-me", "name": "Desk"}}, "dev-me")
-        self.assertEqual(pill_text(world), "Starting on this PC")
+        self.assertEqual(pill_text(world), "Starting")
 
     def test_stuck(self):
         from sharever_connect.views.web_worlds import effective, status_text, step_line
@@ -428,7 +428,7 @@ class EffectiveStatusTests(unittest.TestCase):
     def test_absent_falls_back_to_status(self):
         from sharever_connect.views.web_worlds import effective, pill_text, step_line
         world = effective({**self.BASE, "status": "running", "hostName": "Anna"})
-        self.assertEqual((world["status"], pill_text(world), step_line(world)), ("running", "Running on Anna’s PC", ""))
+        self.assertEqual((world["status"], pill_text(world), step_line(world)), ("running", "Running", ""))
         self.assertNotIn("siteStatus", world)
         unknown_step = effective({**self.BASE, "effectiveStatus": "starting", "step": "world.later",
                                   "startingOn": {"deviceId": "x", "name": "Anna"}})

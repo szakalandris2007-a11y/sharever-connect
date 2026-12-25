@@ -1,9 +1,8 @@
 """Host tools for a world that runs on a friend's PC (build13 feedback: a live host panel).
 
-The world's owner and admins can save it now or message everyone in it from any PC: Connect asks
-sharever.app, which passes it to the host PC (``worlds/request`` save, ``worlds/admin`` broadcast). Kicking
-or banning someone needs the player list, which only the PC that runs the world reads: that is on the Live
-tab there.
+The world's owner and admins can message everyone in it from any PC: Connect asks sharever.app, which passes it to
+the host PC (``worlds/admin`` broadcast). Saving and stopping it are for the PC that runs it, sharever.app refuses
+them from any other. Kicking or banning someone needs the player list, which only that PC reads: its Live tab.
 """
 
 import uuid
@@ -11,11 +10,11 @@ import uuid
 import shiboken6
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from ..components import button, card, label, line_edit
+from ..components import button, card, hinted, line_edit, plain_tip
 from ..social_qt import NOT_CONNECTED
+from ..words import pc_words
 
-NOTE = "The world runs on {host}. Connect passes these to it."
-KICK_NOTE = "Kicking or banning someone is on the PC that runs the world."
+NOTE = "It runs on {pc}. Saving, stopping and kicking someone are on that PC."
 
 
 def running_elsewhere(source, here):
@@ -37,12 +36,9 @@ class RemoteHostTools(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
         top = QHBoxLayout()
-        top.addWidget(label("Host tools", "card-title"), 1)
-        self.save = button("Save now", self.save_now, "secondary", "Save")
-        top.addWidget(self.save)
+        note = NOTE.format(pc=pc_words(world.get("hostName"), "a friend’s PC"))
+        top.addWidget(hinted("Host tools", plain_tip(note), "card-title"), 1)
         body.addLayout(top)
-        host = world.get("hostName") or "a friend’s PC"
-        body.addWidget(label(f"{NOTE.format(host=host)} {KICK_NOTE}", "small", wrap=True))
         say = QHBoxLayout()
         self.message = line_edit("Message everyone in the world")
         self.message.setMaxLength(200)
@@ -51,24 +47,6 @@ class RemoteHostTools(QWidget):
         self.send = button("Send", self.broadcast, "secondary")
         say.addWidget(self.send)
         body.addLayout(say)
-
-    def save_now(self):
-        if self.social is None or not hasattr(self.social, "request_world"):
-            self.toast("Sign in to Sharever first", "Connect needs your account to save this world.", "error")
-            return
-
-        def done(_result, error):
-            if not shiboken6.isValid(self):   # the world's page was rebuilt meanwhile
-                return
-            self.save.setEnabled(True)
-            if error:
-                self.toast("The world wasn’t saved", error, "error")
-            else:
-                self.toast("Saving the world", "The host PC saves it in a few seconds.", "success")
-
-        self.save.setEnabled(False)
-        if not self.social.request_world(self.world_id, "save", done):
-            self.save.setEnabled(True)
 
     sending = False   # a message is on its way: Enter waited for nothing and sent it twice
 

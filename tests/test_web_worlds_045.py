@@ -17,7 +17,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(status_text({"status": "stopping", "hostName": "Test1"}), "Stopping on Test1’s PC")
         self.assertEqual(status_text({"status": "stopped"}), "Stopped")
         self.assertIn("Test1 is starting it", elsewhere_text({"status": "starting", "hostName": "Test1"}))
-        self.assertIn("stop it there first", elsewhere_text({"status": "running", "hostName": "Test1"}))
+        self.assertIn("running on Test1’s PC", elsewhere_text({"status": "running", "hostName": "Test1"}))
         self.assertEqual(elsewhere_text({"status": "starting", "hostIsThisDevice": True}), "")
         self.assertEqual(elsewhere_text({"status": "stopped", "hostName": "Test1"}), "")
 
@@ -39,14 +39,14 @@ class ButtonTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_start_is_off_on_every_other_pc_while_one_starts_it(self):
+    def test_every_other_pc_sees_starting_while_one_starts_it(self):
         from PySide6.QtWidgets import QWidget
         host = QWidget()
         self.addCleanup(host.deleteLater)
         web = WebWorlds(SimpleNamespace(social=None, hosting=None, preparation=None, crew=None), host)
         action = web.play_button({"worldId": "w", "name": "Test123", "status": "starting", "hostName": "Test1",
                                   "hostDeviceId": "d"})
-        self.assertEqual(action.text(), "Start")
+        self.assertEqual(action.text(), "Starting…")
         self.assertFalse(action.isEnabled())
         self.assertIn("Test1 is starting it", action.toolTip())
         self.assertIsNone(web.play_button({"worldId": "w", "status": "starting", "hostIsThisDevice": True}))
@@ -193,6 +193,13 @@ class OneClickTests(unittest.TestCase):
                                 "snapshotId": got[0].get("snapshotId")}])
         self.assertEqual(self.crew.remembered[0][2], "Laptop")
         self.assertEqual(self.toasts[0][0], "Starting Test123 on this PC")
+
+    def test_nothing_is_said_over_the_worlds_own_page_which_shows_each_step(self):
+        from sharever_connect.views.common import HOSTING
+        self.ctx.window = SimpleNamespace(stack=SimpleNamespace(currentIndex=lambda: HOSTING))
+        self.crew.start_here = lambda world_id, callback, **kwargs: callback(3, None, None) or True
+        self.web.start(self.world)
+        self.assertEqual(self.toasts, [])
 
     def test_missing_server_files_offer_the_way_to_get_them(self):
         def start_here(world_id, callback, **kwargs):

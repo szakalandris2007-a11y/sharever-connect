@@ -186,7 +186,7 @@ class CommandJournal:
         return dict(self.database.execute("SELECT world,epoch FROM retired_epochs").fetchall())
 
     def mark_deleted(self, worlds):
-        """Remember worlds sharever.app deleted. Never forgotten: a deleted world can't come back."""
+        """Remember worlds sharever.app deleted, until it names one as there again (forget_deleted)."""
         rows = []
         for entry in worlds:
             world, deleted_at = entry["worldId"], entry["deletedAt"]
@@ -200,6 +200,11 @@ class CommandJournal:
         if rows:
             with self._transaction():
                 self.database.executemany("INSERT OR IGNORE INTO deleted_worlds VALUES(?,?)", rows)
+
+    def forget_deleted(self, worlds):
+        """These came back (0.5.6: sharever.app keeps a deleted world for 7 days)."""
+        with self._transaction():
+            self.database.executemany("DELETE FROM deleted_worlds WHERE world=?", [(world,) for world in worlds])
 
     def deleted(self):
         return dict(self.database.execute("SELECT world,deleted_at FROM deleted_worlds").fetchall())

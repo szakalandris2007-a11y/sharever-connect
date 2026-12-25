@@ -5,6 +5,7 @@ import unittest
 
 from PySide6.QtWidgets import QApplication
 
+from sharever_connect.components import apply_theme
 from sharever_connect.views.common import SETTINGS, WORLDS
 from tests import test_ui
 
@@ -43,19 +44,25 @@ class BigScreenTests(unittest.TestCase):
             self.assertEqual(first, view.split.height(), f"{size}: the cards moved after the page showed")
 
     def test_settings_cards_are_as_tall_as_their_words(self):
+        apply_theme(self.app)
         window = self.window(2560, 1420)
         window.open_view(SETTINGS)
         pump(self.app, 0.3)
-        cards = list(window.views[SETTINGS].section_cards.values())
-        self.assertEqual(len(cards), 8)   # + Remove Connect, its own card (20 Dec)
-        rows = {}
-        for card in cards:
-            rows.setdefault(card.y(), []).append(card)
-        for line in rows.values():   # cards of a line share the tallest one's height, no more
-            words = max(card.layout().totalHeightForWidth(card.width()) for card in line)
-            for card in line:
-                self.assertLessEqual(card.height(), words + 1, card.accessibleName())
+        page = window.views[SETTINGS]
+        cards = [card for card in page.cards if card.isVisible()] + [page.you]
+        self.assertGreaterEqual(len(cards), 5)
 
+        def words(card):
+            layout = card.layout()   # and the card's own border around it, which only its size hint counts
+            border = max(0, card.sizeHint().height() - layout.sizeHint().height())
+            return border + (layout.totalHeightForWidth(card.width()) if layout.hasHeightForWidth() else
+                             layout.sizeHint().height())
+
+        late = time.perf_counter() + 3   # on a busy PC the page is laid out a moment later; what stays wrong is found
+        while any(card.height() > words(card) + 1 for card in cards) and time.perf_counter() < late:
+            pump(self.app, 0.05)
+        for card in cards:
+            self.assertLessEqual(card.height(), words(card) + 1, card.accessibleName())
 
 if __name__ == "__main__":
     unittest.main()

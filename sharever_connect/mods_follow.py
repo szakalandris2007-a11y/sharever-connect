@@ -89,7 +89,8 @@ def _doc(item, full):
     doc = {"id": item.id, "kind": item.kind, "name": item.name, "owner": item.owner, "revision": item.revision,
            "gameId": item.game_id, "modCount": item.mod_count, "updatedAt": item.updated_at, "full": bool(full)}
     if full:
-        doc.update(description=item.description, mods=[entry.to_json() for entry in item.mods],
+        doc.update(description=item.description, mods=[
+            {**entry.to_json(), "unavailable": True} if entry.unavailable else entry.to_json() for entry in item.mods],
                    settings=item.settings.to_json() if item.settings is not None else None)
     return doc
 

@@ -23,7 +23,7 @@ KEEP_WORLDS = 50
 STEP_WORDS = {
     "saved": "Saved on the host PC",
     "packaged": "Ready for the crew",
-    "reported": "sharever.app knows the newest save",
+    "reported": "Sharever knows the newest save",
     "offered": "Offered to your crew",
     "sent": "Sent in full to a crew PC",
     "confirmed": "Your crew has it ✓",
@@ -106,6 +106,9 @@ class HandoverLog:
         self.clock, self.on_change = clock, on_change
         self.worlds = {}      # world id -> {"sha256", "side", "title", "steps": [{"step", "at", "detail"}]}
         self.live = {}        # world id -> Live, while a copy is on its way
+        # world id -> {"sha256", "theirs"}: the last save made here that another PC confirmed. It outlives the steps
+        # (the next host's save starts those anew). "theirs": that PC is known to be someone else's.
+        self.confirmed = {}
         self._seen = {}       # world id -> (monotonic time, bytes) of the last progress look
         self._lock = threading.Lock()
         self.started = clock()
@@ -120,6 +123,20 @@ class HandoverLog:
         if added:
             self._changed()
         return added
+
+    def keep_confirmed(self, world_id, sha256, theirs=False):
+        """Another PC confirmed this save made here. ``theirs``: that PC is known to be someone else's."""
+        world_id = str(world_id).lower()
+        with self._lock:
+            before = self.confirmed.get(world_id) or {}
+            theirs = bool(theirs) or (before.get("sha256") == sha256 and before.get("theirs") is True)
+            now = {"sha256": sha256, "theirs": theirs}
+            if before == now:
+                return
+            self.confirmed = {**{k: v for k, v in self.confirmed.items() if k != world_id}, world_id: now}
+            while len(self.confirmed) > KEEP_WORLDS:
+                self.confirmed.pop(next(iter(self.confirmed)))
+            self._save()
 
     def begin(self, world_id, side, sha256=None):
         """A new send or receive of ``world_id`` starts: its steps start from an empty list, so a step of an
@@ -233,6 +250,10 @@ class HandoverLog:
             return
         if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("worlds"), dict):
             return
+        kept = data.get("confirmed")
+        for world_id, entry in list(kept.items())[-KEEP_WORLDS:] if isinstance(kept, dict) else ():
+            if isinstance(entry, dict) and isinstance(entry.get("sha256"), str):
+                self.confirmed[str(world_id).lower()] = {"sha256": entry["sha256"], "theirs": entry.get("theirs") is True}
         for world_id, entry in list(data["worlds"].items())[-KEEP_WORLDS:]:
             if not isinstance(entry, dict) or not isinstance(entry.get("steps"), list):
                 continue
@@ -254,7 +275,8 @@ class HandoverLog:
         try:
             self.file.parent.mkdir(parents=True, exist_ok=True)
             staged = self.file.with_suffix(".tmp")
-            staged.write_text(json.dumps({"version": 1, "worlds": self.worlds}), encoding="utf-8")
+            staged.write_text(json.dumps({"version": 1, "worlds": self.worlds, "confirmed": self.confirmed}),
+                              encoding="utf-8")
             os.replace(staged, self.file)
         except OSError:
             log.warning("The handover log couldn’t be written to disk")

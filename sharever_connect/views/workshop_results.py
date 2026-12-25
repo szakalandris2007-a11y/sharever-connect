@@ -11,8 +11,8 @@ Browse (22 Dec, the owner: "Browse is empty until you search"; "Show more worked
 cards a row in a wide window, and numbered pages of 24 under them (23 Dec, the owner: "only 60 mods? Make pages";
 loading more on scroll jumped and left a ghost): "‹ Previous 1 2 3 … N Next ›", each page two of the server's
 pages of 12, up to page 50, with "That's all · N mods" on the true last page only. A page turns in one crossfade
-from the top of the list. Typed words rank by best match: the tabs grey out and say so. At most one read is out
-at a time; the provider keeps pages for a few minutes. Cards arrive a few per event and pictures are asked only
+from the top of the list. Typed words rank by best match: the tabs grey out and say so. A new search never waits
+for an older one still on its way, and only the newest one's answer shows (background.NewestRead); the provider keeps pages for a few minutes. Cards arrive a few per event and pictures are asked only
 for cards near the window, so a page never holds a frame. The Create world step and a list's own search keep
 the plain search (browse off).
 """
@@ -26,12 +26,13 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
 from .. import workshop_search as ws
-from ..background import read_later
-from ..components import ICON_GAP, IconTile, button, label, plain_tip, repolish, set_shown
+from ..background import NewestRead, read_later
+from ..components import ICON_GAP, IconTile, SpillRow, button, label, plain_tip, repolish, set_shown
 from ..mod_tags import FILTER_TAGS, tag_label, tag_tip
 from ..mod_warnings import HINT as WARNING_HINT, LABEL as WARNING_LABEL, title_warning
 from .mods_parts import FactsLine, FadePicture
 from ..painting import ends_painters
+from ..layouts import widget_at
 
 TYPING_MS = 600        # a search starts once typing stops this long
 FIRST_SHOWN = 6        # result cards at first; Show more adds as many again
@@ -39,7 +40,7 @@ PICTURE = 56
 BROWSE_PICTURE = 120   # a browse card's picture: as high as the card's inside (23 Dec: "a bigger picture")
 PILL_HEIGHT = 24       # a status pill's height: a card's name is as high, so both sit on one middle line
 SEARCHING = "Searching the Workshop…"
-NO_RESULTS = "No ARK mods match that. Try another word, or paste a Workshop link or ID below."
+NO_RESULTS = "No ARK mods match that. Try another word, or paste the mod’s Steam link."
 # Browse
 BATCH = 2              # browse cards made per event: a page of 24 arrives in twelve short steps (8 ms frames)
 BLOCK = 12             # Browse cards per block of the grid: a batch lays out only the last block, not every card
@@ -47,7 +48,7 @@ TWO_COLUMNS = 760      # browse cards sit two by two from this width
 HOLD_MS = 1500         # the first cards wait at most this long for your lists (their "In <list>" pills)
 LOADING = "Loading mods…"
 LOADING_MORE = "Loading more mods…"
-BEST_MATCH = "Sorted by best match"
+BEST_MATCH = "Best match"
 NO_MATCH = "No ARK mods match that. Try another word."
 NO_TAGGED = "No ARK mods have all of these tags. Turn one off to see more."
 MORE_FAILED = "More mods couldn’t load."
@@ -95,25 +96,25 @@ def page_entries(current, last):
     return entries
 
 
-def no_results_words(browse=False, paste_below=False, tags=(), pasted=False):
+def no_results_words(browse=False, takes_links=False, tags=(), pasted=False):
     """What an empty answer says (one place, so a shared empty-state card can take it over). It names pasting
-    only where a paste field really is."""
+    only where links go into the list right away."""
     if pasted:
         return "No ARK mod has that ID. Check the number or the link."
     if len(tags) == 1:   # one chip on: no "all of these tags" (23 Dec: Maps showed that with one chip)
         return f"No mods found in {tag_label(tags[0])} right now."
     if tags:
         return NO_TAGGED
-    if paste_below:
+    if takes_links:
         return NO_RESULTS
     return NO_MATCH if browse else "No ARK mods match that. Try another word."
 
 
-def unavailable_words(browse=False, paste_below=False, error=""):
+def unavailable_words(browse=False, takes_links=False, error=""):
     """What a search Steam or sharever.app couldn't answer says (one place, as no_results_words)."""
     if error == ws.RATE_LIMITED:
         return error
-    if paste_below:
+    if takes_links:
         return ws.UNAVAILABLE
     if browse:
         return "Mods couldn’t load right now. Try again, or paste a mod’s Workshop link or ID in the search."
@@ -648,7 +649,7 @@ class Pager(QWidget):
         """What it shows between Previous and Next, left to right ("…" for a run left out)."""
         row, shown = self.layout(), []
         for index in range(row.count()):
-            widget = row.itemAt(index).widget()
+            widget = widget_at(row, index)
             if widget in (self.previous, self.next) or widget.isHidden():
                 continue
             shown.append("…" if widget in self.gaps else widget.number)
@@ -674,13 +675,13 @@ class WorkshopResults(QWidget):
     browsing = Signal(bool)   # (browse only) whether mods are listed without words: the page's hint hides
 
     def __init__(self, is_added, workshop=None, pictures=None, add_words="Add", details_words="", browse=False,
-                 in_lists=None, paste_below=False, on_world=None, installed=None, lists_loading=None):
+                 in_lists=None, pasted=None, on_world=None, installed=None, lists_loading=None):
         super().__init__()
         # (browse) True while your lists are being read: the first cards wait for them (HOLD_MS at most), so a
         # card never grows when its "In <list>" pill arrives after it (22 Dec, shots 01 and 14)
         self.lists_loading = lists_loading or (lambda: False)
         self.held_since = None
-        self.paste_below = paste_below   # a paste field sits under the results (Create world): the words say so
+        self.pasted = pasted             # (a world's mods) text -> its Workshop ids: the page adds those itself
         self.on_world = on_world         # (browse) Add to world for a WorkshopItem; no button without it
         self.installed = installed or (lambda _mod_id: False)   # (browse) on this PC: the card's Installed
         self.add_words = add_words
@@ -694,6 +695,8 @@ class WorkshopResults(QWidget):
         self.page = None
         self.shown = 0
         self.asked = ""
+        self.wanted = None   # what is on its way now: the words, or (browse) the query and its page
+        self.reads = NewestRead(self, "workshop browse" if browse else "workshop search")
         self.cards = []
         self.card_ids = {}   # mod id -> its card: a picture that arrives finds its card at once
         box = QVBoxLayout(self)
@@ -703,17 +706,17 @@ class WorkshopResults(QWidget):
         self.field.setPlaceholderText("Search Workshop mods by name")
         self.field.setAccessibleName("Search Workshop mods by name")
         self.field.setClearButtonEnabled(True)
-        self.field.setMaxLength(ws.MAX_TEXT)
+        self.field.setMaxLength(300)   # a Workshop link with its extras; words are cut to MAX_TEXT when sent
         self.field.textChanged.connect(self.typed)
         self.field.returnPressed.connect(self.start)
-        self.field_row = QHBoxLayout()   # the field, and what a page puts beside it (add_beside)
-        self.field_row.setSpacing(10)
-        self.field_row.addWidget(self.field, 1)
+        # The field, and what a page puts beside it (add_beside): under it when the field would get too short for
+        # its own words
+        self.field_row = SpillRow(spacing=10, room=290)
+        self.field_row.addWidget(self.field)
         box.addLayout(self.field_row)
         if browse:
             self.field.setPlaceholderText(PLACEHOLDER)
             self.field.setAccessibleName(PLACEHOLDER)
-            self.field.setMaxLength(300)   # a Workshop link with its extras; words are cut to MAX_TEXT when sent
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(TYPING_MS)
@@ -747,18 +750,25 @@ class WorkshopResults(QWidget):
 
     def add_beside(self, widget):
         """A button beside the field (the Mods page: Import a Steam Collection, Build a pack)."""
-        self.field_row.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.field_row.addWidget(widget)
 
     # Searching
     def typed(self, _text):
         if not ws.search_text(self.field.text()):
             self.timer.stop()
             self.asked = ""
+            self.reads.drop()   # an answer still on its way is to words that aren't there any more
+            self.wanted = None
             if self.browse:
                 return self.restart()   # back to browsing: its pages are kept, so it shows at once
             self.show_page(None)
             return
-        if self.browse and ws.pasted_id(self.field.text()):
+        if self.pasted is not None and self.pasted(self.field.text()):
+            self.timer.stop()
+            self.asked, self.wanted = "", None
+            self.reads.drop()
+            return self.show_page(None)   # links and IDs: the page's Add takes them, nothing to search for
+        if ws.pasted_id(self.field.text()):
             return self.start()   # a pasted ID or link: nothing more is coming, show that mod now
         self.timer.start()
 
@@ -766,39 +776,56 @@ class WorkshopResults(QWidget):
     def workshop(self):
         return self._workshop or ws.provider()
 
+    @property
+    def loading(self):
+        """True while an answer is on its way for what is wanted now."""
+        return self.wanted is not None
+
     def start(self):
         self.timer.stop()
         if self.browse:
             return self.restart()
-        text = ws.search_text(self.field.text())
-        if not text or text.casefold() == self.asked.casefold() and self.page is not None:
+        if self.pasted is not None and self.pasted(self.field.text()):
             return
+        pasted = ws.pasted_id(self.field.text())
+        text = pasted or ws.search_text(self.field.text())
+        if not text or text.casefold() == self.asked.casefold() and (self.page is not None or self.wanted == text):
+            return   # shown already, or still being searched
         self.asked = text
         hit = getattr(self.workshop, "searcher", None)
-        hit = hit.cached(text) if hit is not None else None
+        hit = hit.cached(text) if hit is not None and not pasted else None
         if hit is not None:
+            self.reads.drop()
+            self.wanted = None
             return self.show_page(hit)
+        self.page = None
+        self.clear_cards()   # nothing of the search before stays while this one is on its way
         self.say(SEARCHING)
         workshop = self.workshop
+        self.wanted = text
 
         def work(text=text):
             try:
+                if pasted:   # a pasted ID or link: that one mod, if Steam confirms it
+                    found = tuple(workshop.items([pasted]).values())
+                    return text, ws.SearchPage(text, found, len(found))
                 return text, workshop.search(text)
             except ws.SearchUnavailable as error:
                 return text, (str(error) if str(error) == ws.RATE_LIMITED else None)
             except Exception:   # noqa: BLE001 - a reply nobody expected: the fallback, never a crash
                 return text, None
 
-        read_later(self, "workshop search", work, self.arrived)
+        self.reads.ask(work, self.arrived, read_later)
 
     def arrived(self, answer):
         text, page = answer
         if text != self.asked:
             return   # typing went on: a newer search is coming
+        self.wanted = None
         if page is None or isinstance(page, str):
             self.page = None
             self.clear_cards()
-            return self.say(unavailable_words(False, self.paste_below, page or ""))
+            return self.say(unavailable_words(False, self.pasted is not None, page or ""))
         self.show_page(page)
 
     def say(self, text, show_all=False):
@@ -834,7 +861,7 @@ class WorkshopResults(QWidget):
         if page is None:
             return self.say("")
         if not page.items:
-            return self.say(no_results_words(False, self.paste_below))
+            return self.say(no_results_words(False, self.pasted is not None, (), bool(ws.pasted_id(self.asked))))
         self.say("")
         self.show_more()
 
@@ -917,7 +944,6 @@ class WorkshopResults(QWidget):
         self.end_view = None       # the true last page, once one was seen to be it
         self.seen_views = 0        # the highest page that arrived for this query
         self.counts = {}           # page -> the mods it had
-        self.loading = False       # a read is out: never a second one
         self.failed = ""
         self.queue = []            # items waiting for their cards (a few per event)
         self.filter_tags = ()
@@ -935,15 +961,15 @@ class WorkshopResults(QWidget):
             tab.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             tab.setToolTip(plain_tip(ws.SORT_TIPS.get(key, "")))
         sorts.addWidget(self.sort_tabs, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.best_match = label(BEST_MATCH, "small")
+        self.best_match = label(BEST_MATCH, "small", wrap=True)
         self.best_match.hide()
-        sorts.addWidget(self.best_match, 0, Qt.AlignmentFlag.AlignVCenter)
+        sorts.addWidget(self.best_match, 1, Qt.AlignmentFlag.AlignVCenter)
         sorts.addStretch()
         self.sort_row.hide()
         box.addWidget(self.sort_row)
-        self.filter_row = QWidget()
-        from .mods_community import Flow
-        self.filters = Flow(self.filter_row, spacing=6)   # the chips wrap onto a second row in a narrow window
+        from .mods_community import ChipRow
+        self.filter_row = ChipRow(chosen=lambda chip: any(self.chips.get(tag) is chip for tag in self.tags))
+        self.filters = self.filter_row.flow   # one line; More shows the chips a narrow window has no room for
         self.all_chip = self.chip("All", self.pick_all)
         self.filters.addWidget(self.all_chip)
         self.filter_row.hide()
@@ -981,7 +1007,7 @@ class WorkshopResults(QWidget):
         self.set_filter_tags(FILTER_TAGS)   # the same chips always (mod_tags.STEAM_FILTERS): label -> Steam tag
 
     def chip(self, words, action, tip=""):
-        chip = button(words, action, "secondary")
+        chip = button(words.replace("&", "&&"), action, "secondary")   # one "&" would be a shortcut mark
         chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         chip.setAccessibleName(f"Filter: {words}")
         if tip:
@@ -1092,6 +1118,8 @@ class WorkshopResults(QWidget):
         text = ws.search_text(self.field.text()) or ws.pasted_id(self.field.text())
         if not sorts and not text:   # only words can be searched (sharever.app's search isn't live yet)
             self.query = None
+            self.reads.drop()
+            self.wanted = None
             self.end_swap()
             self.clear_cards()
             self.footer_line("")
@@ -1133,15 +1161,16 @@ class WorkshopResults(QWidget):
 
     def load_view(self):
         """Ask for the page wanted (its two server pages, in one read off the UI thread; kept ones at once)."""
-        if self.query is None or self.loading:
+        if self.query is None or self.wanted == (self.query, self.view_page):
             return False
         query, number, workshop = self.query, self.view_page, self.workshop
         pasted = query[0].startswith("#")
         hit = None if pasted else ws.browse_view(workshop, *query, view=number, kept_only=True)
         if hit is not None:
+            self.reads.drop()   # what was asked for before is not wanted any more
             self.view_arrived((query, number, hit))
             return True
-        self.loading = True
+        self.wanted = (query, number)
         if self.cards or self.queue:
             self.footer_line(LOADING_MORE)
         elif self.swap.phase != "hold":   # under the still nothing moves: it says "Loading mods…" itself
@@ -1158,12 +1187,12 @@ class WorkshopResults(QWidget):
             except Exception:   # noqa: BLE001 - a reply nobody expected: a calm line, never a crash
                 return query, number, ws.BROWSE_LATER
 
-        read_later(self, "workshop browse", work, self.view_arrived)
+        self.reads.ask(work, self.view_arrived, read_later)
         return True
 
     def view_arrived(self, answer):
         query, number, found = answer
-        self.loading = False
+        self.wanted = None
         if query != self.query or number != self.view_page:
             self.load_view()   # the words, tab, filters or page changed meanwhile: what is wanted now
             return
@@ -1173,7 +1202,7 @@ class WorkshopResults(QWidget):
                 self.say("")
                 self.footer_line(MORE_FAILED, retry=True)
             else:
-                self.say(unavailable_words(True, self.paste_below, found))
+                self.say(unavailable_words(True, False, found))
                 self.footer_line("", retry=True)
             self.show_pager()
             self.reveal_swap()
@@ -1206,7 +1235,7 @@ class WorkshopResults(QWidget):
         if number == 1 and not found.items and not self.has_next:
             # words search every category (the filters only lift their mods): never "none have these tags"
             tags = () if text else self.tags
-            self.say(no_results_words(True, self.paste_below, tags, text.startswith("#")), show_all=bool(tags))
+            self.say(no_results_words(True, False, tags, text.startswith("#")), show_all=bool(tags))
         else:
             self.say("")
         self.pager.set(number, self.last_view(), self.has_next)   # shown once the cards are whole (page_done)
@@ -1329,7 +1358,8 @@ class WorkshopResults(QWidget):
         # Under the still the grid keeps its height: the page stays as long, so the window's scroll bar (and
         # with it the window's width) doesn't come and go while the cards are made
         self.grid_host.setMinimumHeight(self.grid_host.height() if held else 0)
-        scroll.verticalScrollBar().setValue(0)
+        from ..theme import SmoothScroll
+        SmoothScroll.to_top(scroll)
         return held
 
     def reveal_swap(self):
@@ -1477,6 +1507,7 @@ class WorkshopResults(QWidget):
         for tag, chip in self.chips.items():
             self.mark(chip, tag in self.tags, tag_label(tag))
             chip.setEnabled(tag in self.tags or not full)
+        self.filter_row.fit()
 
     @staticmethod
     def mark(chip, on, words):

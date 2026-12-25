@@ -10,14 +10,17 @@ on external pages; nothing here takes payment details. A nod to the tools it was
 import math
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QTimer, QUrl, Qt
-from PySide6.QtGui import (QColor, QDesktopServices, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen,
+from PySide6.QtGui import (QColor, QDesktopServices, QGuiApplication, QPainter, QPainterPath, QPen,
                            QPixmap, QRadialGradient)
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from .. import brand
-from ..components import COLORS, IconTile, button, card, divider, label, reduces_motion, set_shown
+from ..components import COLORS, button, card, hinted, label, plain_tip, reduces_motion, set_shown
 from ..pages import page
 from ..painting import ends_painters
+from .parts import Tiles, tile
+from .picture_tiles import EvenTiles, PictureChoice
+from .welcome import DISCORD
 
 # One place for the external pages. A card is skipped when its URL is empty.
 SUPPORT_LINKS = {
@@ -29,34 +32,26 @@ SOURCE_URL = "https://github.com/szakalandris2007-a11y/sharever-connect"
 
 # The two places to give money (build13: the only money links on this page).
 OPTIONS = (
-    ("patreon", "Patreon", "Chip in monthly", "Open Patreon"),
+    ("patreon", "Patreon", "Monthly", "Open Patreon"),
     ("coffee", "Buy Me a Coffee", "One-off or monthly", "Open Buy Me a Coffee"),
 )
 SITE_LINK = "https://sharever.app"
 
 EYEBROW = "Support Sharever"
 TITLE = "Sharever is free. Forever."
-HERO_TEXT = ("No Pro version, no subscription, no premium dinos. If you want to help keep the lights on, "
-             "here's how.")
+HERO_TEXT = "No Pro version, no subscription, no premium dinos."
 RING_TITLE = "Support so far"
 RING_EMPTY = "First report coming soon"
-RING_EMPTY_TEXT = ("Nothing to count yet. Once support comes in, you'll see the total here, and how much of the "
-                   "monthly costs it covers.")
-GIVE_LINE = "Every bit of support keeps Sharever running: the servers, the tools and my time."
-HELP_TITLE = "Ways to help"
-MONEY_TEXT = "Chip in if you can. Payments happen on those pages; no payment details ever pass through Sharever."
-NOT_MONEY_TEXT = "Money's not the only way. These help just as much:"
-AMOUNT_COMING = "amount coming"
-COSTS_TEXT = "What it takes to keep Sharever running each month. No salary in here, just the bills."
-SUPPORTERS_TEXT = "The people who chip in and want their name up. Thank you, every one of you."
-SUPPORTERS_EMPTY = "No names yet. Support Sharever and tell me you'd like to be listed, and yours goes up here first."
-WHY_FREE = (
-    "Playing with your friends shouldn't come with a monthly bill. That's the whole point of Sharever.",
-    "Your own PCs do the hosting, so there's no server farm I'd have to charge you for.",
-    "If Sharever gets you playing together, that's the win. Support is a bonus, never a ticket.",
-)
-THANKS = ("Thank you for playing, testing, and forgiving the occasional misbehaving dino. Let's keep Sharever "
-          "going together.")
+GIVE_LINE = "It keeps Sharever running: the servers, the tools and my time."
+MONEY_TEXT = "You pay on those pages. No payment details ever pass through Sharever."
+NOT_MONEY_TEXT = "These help just as much"
+SUPPORTERS_EMPTY = "No names yet. Tell me if you’d like yours here."
+WHY_FREE = "Your own PCs do the hosting, so there’s no server farm to pay for. Support is a bonus, never a ticket."
+DISCORD_WORDS = "Copy Discord name"
+TOP_HEIGHT = 178
+COST_ICONS = {"Claude Max": "spark", "ChatGPT Plus": "chat", "Lovable": "window", "Relay server": "globe",
+              "sharever.app domain": "tag"}
+THANKS = "Thank you for playing, testing, and forgiving the occasional misbehaving dino."
 
 
 def heart_path(center, size):
@@ -181,32 +176,6 @@ class Orbit(Motion):
             paint_name(painter, kind, spot)
 
 
-def icon_row(glyph, title, detail):
-    """A plain row: an icon tile, then a title (when there is one) over its words."""
-    line = QWidget()
-    row = QHBoxLayout(line)
-    row.setContentsMargins(0, 9, 0, 9)
-    row.setSpacing(16)
-    row.addWidget(IconTile(glyph, 40), 0, Qt.AlignmentFlag.AlignTop)
-    words = QVBoxLayout()
-    words.setSpacing(2)
-    if title:
-        words.addWidget(label(title, "row-heading"))
-    words.addWidget(label(detail, "muted" if title else "body", wrap=True))
-    row.addLayout(words, 1)
-    return line
-
-
-class SupportButton:
-    """One external support page: a button in the Support Sharever card."""
-
-    def __init__(self, title, detail, action_text, url, open_url, kind="secondary", glyph="External"):
-        self.button = button(title, lambda: open_url(url), kind, glyph)
-        self.button.setToolTip(f"{detail}. Opens {url}")
-        self.button.setAccessibleName(f"{action_text} in your browser")
-        self.url = url
-
-
 class BehindTheMachine(QWidget):
     """A tip of the hat to the tools Sharever was built with (☰ → About; Mossort review: off the Support page)."""
 
@@ -317,39 +286,6 @@ class SupportHero(QFrame):
             blit(QPainter(self), art)
 
 
-def support_row(glyph, title, text, chip=None):
-    """One full-width row: a 52 px tile, a title (and a chip) over muted words, room for buttons on the right.
-    Returns the row, its words column and its button column."""
-    frame = QFrame()
-    frame.setObjectName("card")
-    row = QHBoxLayout(frame)
-    row.setContentsMargins(20, 14, 20, 14)
-    row.setSpacing(18)
-    tile = IconTile(glyph, 52)
-    tile.setProperty("big", True)
-    row.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
-    words_box = QWidget()
-    words_box.setMaximumWidth(640)
-    words = QVBoxLayout(words_box)
-    words.setContentsMargins(0, 0, 0, 0)
-    words.setSpacing(4)
-    head = QHBoxLayout()
-    head.setSpacing(10)
-    head.addWidget(label(title, "support-title"))
-    if chip:
-        head.addWidget(label(chip, "chip"), 0, Qt.AlignmentFlag.AlignVCenter)
-    head.addStretch(1)
-    words.addLayout(head)
-    words.addWidget(label(text, "muted", wrap=True))
-    row.addWidget(words_box, 1)
-    row.addStretch(0)
-    actions = QHBoxLayout()
-    actions.setSpacing(10)
-    row.addLayout(actions)
-    row.setAlignment(actions, Qt.AlignmentFlag.AlignVCenter)
-    return frame, words, actions
-
-
 def discord_button(parent, discord=None, words=None):
     """Discord: copies my Discord name (there is no invite link yet), and says so for a moment. ``words``: what
     the button says (Help's card shows the name itself, 21 Dec)."""
@@ -374,8 +310,8 @@ class Ring(QWidget):
     """How much of this month's costs support covers, as a ring filled that far. Before there is a first
     report: an empty track, no numbers. Drawn on demand, never animated."""
 
-    SIZE = 132
-    WIDTH = 16
+    SIZE = 104
+    WIDTH = 12
 
     def __init__(self, data):
         super().__init__()
@@ -412,41 +348,15 @@ class Ring(QWidget):
         font.setPixelSize(15 if self.data.reported else 12)
         font.setWeight(font.Weight.DemiBold)
         painter.setFont(font)
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, self.word())
+
+    def word(self):
         covered = self.data.covered
         if not self.data.reported:
-            word = "Soon"
-        elif covered is None:
-            word = "Thank" + chr(10) + "you"
-        else:
-            word = f"{round(100 * covered)}%" + chr(10) + "covered"
-        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, word)
-
-
-def fact_row(title, value, detail=""):
-    """A row inside a fold: a title (and a muted line) on the left, a value on the right."""
-    line = QWidget()
-    row = QHBoxLayout(line)
-    row.setContentsMargins(0, 10, 0, 10)
-    row.setSpacing(16)
-    words = QVBoxLayout()
-    words.setSpacing(2)
-    words.addWidget(label(title, "row-heading"))
-    if detail:
-        words.addWidget(label(detail, "small", wrap=True))
-    row.addLayout(words, 1)
-    if value is not None:
-        amount = label(value, "muted")
-        amount.setObjectName("supportValue")
-        row.addWidget(amount, 0, Qt.AlignmentFlag.AlignVCenter)
-    return line
-
-
-def note_row(text):
-    line = QWidget()
-    row = QVBoxLayout(line)
-    row.setContentsMargins(0, 10, 0, 10)
-    row.addWidget(label(text, "muted", wrap=True))
-    return line
+            return "Soon"
+        if covered is None:
+            return "Thank" + chr(10) + "you"
+        return f"{round(100 * covered)}%" + chr(10) + "covered"
 
 
 class SupportView(QWidget):
@@ -470,7 +380,7 @@ class SupportView(QWidget):
         eyebrow = label(EYEBROW.upper(), "eyebrow")
         eyebrow.setObjectName("eyebrow")
         hero.addWidget(eyebrow)
-        self.heading = label(TITLE, "support-hero")
+        self.heading = hinted(TITLE, WHY_FREE, "support-hero")
         hero.addWidget(self.heading)
         self.subtitle = label(HERO_TEXT, "page-subtitle", wrap=True)
         self.hero.text = self.subtitle
@@ -479,101 +389,90 @@ class SupportView(QWidget):
         layout.addWidget(self.hero)
         layout.addSpacing(16 - layout.spacing())
 
-        # Always in view: support so far (the ring) beside the ways to help.
-        from PySide6.QtWidgets import QBoxLayout
-        self.top = top = QBoxLayout(QBoxLayout.Direction.LeftToRight)   # one under the other when narrow
-        top.setSpacing(16)
-        self.report_card, report = card(spacing=10, margins=(24, 20, 24, 20))
-        report.addWidget(label(RING_TITLE, "card-title"))
+        # Always in view: support so far (the ring) and the two places to give, then the ways that cost nothing.
+        self.report_card, report = card(spacing=10, margins=(22, 18, 18, 18))
+        report.addWidget(hinted(RING_TITLE, GIVE_LINE if data.reported else f"{GIVE_LINE} {RING_EMPTY}.", "row-heading"))
         ring_row = QHBoxLayout()
-        ring_row.setSpacing(22)
+        ring_row.setSpacing(16)
         self.ring = Ring(data)
         ring_row.addWidget(self.ring, 0, Qt.AlignmentFlag.AlignVCenter)
         figures = QVBoxLayout()
-        figures.setSpacing(6)
+        figures.setSpacing(2)
+        figures.addStretch(1)
         if data.reported:
             self.received = label(data.money(data.received), "support-title")
-            figures.addWidget(label("Support received", "small"))
             figures.addWidget(self.received)
+            figures.addWidget(label("received", "small"))
             self.month = None
             if data.this_month is not None:
                 figures.addSpacing(4)
                 total = data.costs_total
-                figures.addWidget(label("This month" + (f", of {data.money(total)} in costs" if total else ""),
-                                        "small"))
-                self.month = label(data.money(data.this_month), "support-title")
+                self.month = label(data.money(data.this_month), "row-heading")
                 figures.addWidget(self.month)
+                figures.addWidget(label(f"this month, of {data.money(total)}" if total else "this month", "small",
+                                        wrap=True))
             if data.as_of:
-                figures.addWidget(label(f"As of {data.as_of}", "small"))
+                self.ring.setToolTip(plain_tip(f"As of {data.as_of}"))
         else:
             self.received = self.month = None
-            # It wraps beside the ring: one line needs 186 px, the card's column has 147 at 1280x800 (23 Dec)
-            figures.addWidget(label(RING_EMPTY, "row-heading", wrap=True))
-            figures.addWidget(label(RING_EMPTY_TEXT, "muted", wrap=True))
+            ring_row.insertStretch(0, 1)   # nothing to say beside it yet: the ring stands in the middle
         figures.addStretch(1)
         ring_row.addLayout(figures, 1)
-        report.addLayout(ring_row)
-        report.addWidget(label(GIVE_LINE, "small", wrap=True))
-        top.addWidget(self.report_card, 1)
+        report.addLayout(ring_row, 1)
 
-        self.help_card, helping = card(spacing=10, margins=(24, 20, 24, 20))
-        helping.addWidget(label(HELP_TITLE, "card-title"))
-        helping.addWidget(label(MONEY_TEXT, "muted", wrap=True))
-        money = QHBoxLayout()
-        money.setSpacing(10)
         self.options = {}
-        for index, (key, title, detail, action) in enumerate(OPTIONS):
+        for index, (key, title, often, action) in enumerate(OPTIONS):
             url = SUPPORT_LINKS.get(key, "")
-            if not url:
-                continue
-            # The first is the page's one crimson button.
-            option = SupportButton(f"{title} · {detail}", detail, action, url, self.open_url,
-                                   "primary" if index == 0 else "secondary", "Heart" if index == 0 else "gift")
-            self.options[key] = option
-            money.addWidget(option.button)
-        money.addStretch(1)
-        helping.addLayout(money)
-        helping.addSpacing(4)
-        helping.addWidget(label(NOT_MONEY_TEXT, "muted", wrap=True))
-        others = QGridLayout()
-        others.setHorizontalSpacing(10)
-        others.setVerticalSpacing(10)
-        self.tell = button("Tell a friend", self.copy_site_link, "secondary", "Share")
-        self.tell.setToolTip(f"Copy {SITE_LINK} to send to a friend")
-        self.tell.setAccessibleName("Tell a friend: copy the sharever.app link")
-        self.report = button("Report a problem", self.report_problem, "secondary", "bug")
-        self.discord = discord_button(self)
-        self.star = button("Star on GitHub", lambda: self.open_url(SOURCE_URL), "secondary", "External")
-        self.star.setToolTip(f"Opens {SOURCE_URL}")
-        self.star.setAccessibleName("Star Sharever Connect on GitHub, in your browser")
-        for index, widget_ in enumerate((self.tell, self.report, self.discord, self.star)):
-            others.addWidget(widget_, index // 2, index % 2)
-        helping.addLayout(others)
-        helping.addStretch(1)
-        top.addWidget(self.help_card, 1)
-        layout.addLayout(top)
+            if url:
+                option = PictureChoice(title, "Heart" if index == 0 else "gift", f"support-{key}",
+                                       lambda url=url: self.open_url(url), note=often, first=index == 0,
+                                       height=TOP_HEIGHT, tip=f"Opens {url}. {MONEY_TEXT}")
+                option.setAccessibleName(f"{action} in your browser")
+                self.options[key] = option
+        self.report_card.setMinimumHeight(TOP_HEIGHT)
+        given = tuple(self.options.values())
+        self.top = Tiles((self.report_card, *given), rows=(1 + len(given),), narrow=(1, max(1, len(given))))
+        layout.addWidget(self.top)
+
+        layout.addWidget(label(NOT_MONEY_TEXT, "panel-title"))
+        self.tell = self.way("Tell a friend", "Share", self.copy_site_link, f"Copy {SITE_LINK} to send to a friend",
+                             "Tell a friend: copy the sharever.app link")
+        self.report = self.way("Report a problem", "bug", self.report_problem)
+        self.discord = self.way(DISCORD_WORDS, "discord", self.copy_discord, f"Copy my Discord name ({DISCORD})",
+                                f"Copy my Discord name, {DISCORD}")
+        set_shown(self.discord, bool(DISCORD))
+        self.star = self.way("Star on GitHub", "Star", lambda: self.open_url(SOURCE_URL), f"Opens {SOURCE_URL}",
+                             "Star Sharever Connect on GitHub, in your browser")
+        self.help_card = Tiles((self.tell, self.report, self.discord, self.star), rows=(4,), narrow=(2, 2))
+        layout.addWidget(self.help_card)
 
         # The details, folded.
         folds = QVBoxLayout()
         folds.setSpacing(12)
         total = data.costs_total
-        cost_rows = [fact_row(cost.name, data.money(cost.monthly) or AMOUNT_COMING, cost.what) for cost in data.costs]
-        cost_rows.append(fact_row("Total each month", data.money(total) if total is not None else AMOUNT_COMING))
         self.costs = FoldCard("file", "Where the money goes",
-                              f"{len(data.costs)} monthly costs · " + (data.money(total) if total is not None
-                                                                       else "amounts coming"),
-                              rows=[note_row(COSTS_TEXT)] + cost_rows)
-        names = [fact_row(name, None) for name in data.supporters]
+                              f"{data.money(total)} each month" if total is not None else "",
+                              body_margins=(20, 0, 20, 20))
+        bills = [tile(cost.name, COST_ICONS.get(cost.name, "file"), cost.name, data.money(cost.monthly) or "",
+                      hint=cost.what) for cost in data.costs]
+        for bill, cost in zip(bills, data.costs):
+            bill.setToolTip(plain_tip(cost.what))
+        if total is not None:
+            bills.append(tile("Total each month", "Heart", data.money(total), "each month"))
+        self.bills = EvenTiles(bills, least=250, most=3, gap=12)
+        self.bills.setContentsMargins(0, 16, 0, 0)
+        self.costs.add(self.bills)
         self.supporters = FoldCard("users", "Supporters",
-                                   f"{len(names)} name{'' if len(names) == 1 else 's'}" if names else "Be the first",
-                                   rows=[note_row(SUPPORTERS_TEXT)] + names if names else [note_row(SUPPORTERS_EMPTY)])
-        self.why = FoldCard("Heart", "Why free forever?", "Three short reasons",
-                            rows=[note_row(line) for line in WHY_FREE])
-        self.folds = (self.costs, self.supporters, self.why)
+                                   f"{len(data.supporters)} name{'' if len(data.supporters) == 1 else 's'}"
+                                   if data.supporters else "", body_margins=(20, 0, 20, 20))
+        self.names = label(" · ".join(data.supporters) or SUPPORTERS_EMPTY, "body", wrap=True)
+        self.names.setContentsMargins(0, 16, 0, 0)
+        self.supporters.add(self.names)
+        self.folds = (self.costs, self.supporters)
         for fold in self.folds:
             folds.addWidget(fold)
         layout.addLayout(folds)
-        self.cards = (self.report_card, self.help_card) + self.folds
+        self.cards = (self.report_card, *self.options.values(), self.help_card) + self.folds
 
         layout.addSpacing(12 - layout.spacing())
         self.thanks = label(THANKS, "muted", wrap=True)
@@ -583,15 +482,16 @@ class SupportView(QWidget):
         # shrink as a fold below opened, and the fold you clicked slid 80 px up under the pointer (build14).
         layout.addStretch(1)
 
-    NARROW = 900   # below this page width the ring and the ways to help stack
+    def way(self, words, glyph, run, tip="", name=""):
+        """One way to help that costs nothing, as a tile."""
+        choice = PictureChoice(words, glyph, None, run, height=108, tip=tip)
+        choice.setAccessibleName(name or words)
+        return choice
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        from PySide6.QtWidgets import QBoxLayout
-        wanted = (QBoxLayout.Direction.TopToBottom if self.width() < self.NARROW
-                  else QBoxLayout.Direction.LeftToRight)
-        if self.top.direction() != wanted:
-            self.top.setDirection(wanted)
+    def copy_discord(self):
+        QGuiApplication.clipboard().setText(DISCORD)
+        self.discord.setText("Copied")
+        QTimer.singleShot(2400, self.discord, lambda: self.discord.setText(DISCORD_WORDS))
 
     def copy_site_link(self):
         QGuiApplication.clipboard().setText(SITE_LINK)

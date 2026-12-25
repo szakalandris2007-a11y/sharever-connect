@@ -87,7 +87,8 @@ def installed(world, *, titles=True):
     except (KeyError, TypeError, AttributeError):
         return None
     # Mods listed for the world but turned off: only from the configuration this PC really applied.
-    applied = _read_json(state / "applied.json")
+    from .travel import applied_record
+    applied = applied_record(world.install, world_id)
     listed = order
     try:
         if applied["plan"]["scope"][0] == world_id and applied["plan"]["order"] == plan["order"]:
@@ -99,7 +100,8 @@ def installed(world, *, titles=True):
     name = None
     if titles:
         from .ark_studio import mod_name
-        name = lambda number: mod_name(world.install, number)   # noqa: E731
+        from .workshop_search import shown_title
+        name = lambda number: shown_title(number, mod_name(world.install, number))   # noqa: E731
     mods = []
     for number in listed[:MAX_MODS]:
         version = versions.get(number) if number in order else None
@@ -201,7 +203,9 @@ def for_backup(zip_path):
 
 # Words -----------------------------------------------------------------------------------------------------------
 def name_of(item):
-    return item.title or f"Mod {item.id}"
+    """Its Workshop name, else the one noted with the save (older notes hold the mod's folder name)."""
+    from .workshop_search import shown_title
+    return shown_title(item.id, item.title) or f"Mod {item.id}"
 
 
 def chip_text(modset):

@@ -3,8 +3,6 @@
 import threading
 import time
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -93,6 +91,13 @@ class ConfirmTests(Base):
         self.assertEqual(dialog.confirm_button.text(), "Remove")
         self.assertEqual(dialog.confirm_button.property("kind"), "danger")
 
+    def test_nothing_measured_promises_no_freed_space(self):
+        from dataclasses import replace
+        dialog, _ = self.dialog(FakeJob([replace(item, size_bytes=0) for item in ITEMS]))
+        self.assertFalse([each for each in dialog.removed_texts() if "will be freed" in each])
+        dialog, _ = self.dialog()
+        self.assertTrue([each for each in dialog.removed_texts() if "will be freed" in each])
+
     def test_the_only_copy_of_a_save_is_never_deleted_and_can_go_to_the_crew_first(self):
         # 0.4.8: TEST2's newest save was on the laptop alone when Connect was removed there.
         sent = []
@@ -110,7 +115,7 @@ class ConfirmTests(Base):
         dialog.send_button.click()
         self.assertEqual(sent, [[{"worldId": "w1", "name": "TEST2", "crew": True}]])
         self.assertFalse(dialog.send_button.isEnabled())
-        self.assertIn("wait until Worlds says your crew has them", dialog.only_here.text())
+        self.assertIn("until Worlds says your crew has them", dialog.only_here.text())
 
     def test_without_an_only_copy_the_choice_stays_open(self):
         dialog, _ = self.dialog()
@@ -118,31 +123,78 @@ class ConfirmTests(Base):
         self.assertTrue(dialog.only_here.isHidden())
         self.assertTrue(dialog.send_button.isHidden())
 
-    def test_only_here_lists_worlds_no_crew_pc_has_confirmed(self):
+    def test_only_here_asks_the_one_decision_about_every_world_and_every_received_copy(self):
         import uuid
-        from types import SimpleNamespace
+        from sharever_connect import save_guard
+        from sharever_connect.save_guard import BACK, HERE, NONE, UNPACKED, UNSURE, Newest
         from sharever_connect.views.removal import only_here, send_to_crew
 
-        with TemporaryDirectory() as folder:
-            def world(title, save=True):
-                directory = Path(folder) / title
-                directory.mkdir()
-                if save:
-                    (directory / "TheIsland.ark").write_bytes(b"x")
-                return SimpleNamespace(title=title, has_verified_save=False, directory=directory)
+        ids = {name: str(uuid.uuid4()) for name in ("Shared", "Mine", "Fresh", "Solo", "Sent here")}
+        states = {ids["Shared"]: BACK, ids["Mine"]: HERE, ids["Fresh"]: NONE, ids["Solo"]: UNPACKED,
+                  ids["Sent here"]: UNSURE}
+        on_disk, asked = [], []
+        sender = SimpleNamespace(latest={ids["Shared"]: {}, ids["Mine"]: {}}, recovered=True, packed={}, held=set(),
+                                 finals={}, send_now=lambda world_id: True)
+        store = SimpleNamespace(worlds=lambda: on_disk.append(1) or (ids["Sent here"],),
+                                newest=lambda world_id: {"title": "Sent here"})
+        engine = SimpleNamespace(run=None, web_deleted=lambda world_id: False, _epoch_retired=lambda *a: False,
+                                 worlds={uuid.UUID(ids[name]).hex: SimpleNamespace(title=name, managed_epoch=None)
+                                         for name in ("Shared", "Mine", "Fresh", "Solo")})
+        jobs = []
+        crew = SimpleNamespace(sender=sender, store=store, engine=engine, spawn=lambda work, done: jobs.append((work, done)))
+        ctx = SimpleNamespace(hosting=SimpleNamespace(engine=engine), crew=crew)
+        found = []
+        with patch.object(save_guard, "newest", lambda _crew, world_id, ask: asked.append(ask) or Newest(states[world_id])):
+            only_here(ctx, found.append, "now")
+            self.assertEqual((found, on_disk), ([], []), "nothing is read on the UI thread")
+            while jobs:
+                work, done = jobs.pop(0)
+                done(work(), None)
+        self.assertEqual({item["name"]: item["crew"] for item in found[0]}, {"Mine": True, "Solo": False, "Sent here": False})
+        self.assertEqual(set(asked), {"now"})
+        self.assertEqual(send_to_crew(ctx, found[0]), 1)
 
-            ids = {name: uuid.uuid4() for name in ("Shared", "Mine", "Fresh", "Solo")}
-            states = {str(ids["Shared"]): "confirmed", str(ids["Mine"]): "sent"}
-            sender = SimpleNamespace(latest={str(ids["Shared"]): {}, str(ids["Mine"]): {}},
-                                     copy_state=lambda world_id: (states.get(world_id), ""),
-                                     send_now=lambda world_id: True)
-            ctx = SimpleNamespace(hosting=SimpleNamespace(engine=SimpleNamespace(worlds={
-                ids["Shared"].hex: world("Shared"), ids["Mine"].hex: world("Mine"),
-                ids["Fresh"].hex: world("Fresh", save=False), ids["Solo"].hex: world("Solo")})),
-                crew=SimpleNamespace(sender=sender))
-            found = only_here(ctx)
-            self.assertEqual({item["name"]: item["crew"] for item in found}, {"Mine": True, "Solo": False})
-            self.assertEqual(send_to_crew(ctx, found), 1)
+    def test_the_list_comes_later_and_never_holds_the_window(self):
+        answers = []
+        job = FakeJob()
+        dialog = RemoveDialog(None, job, look=lambda then, ask: answers.append((then, ask)))
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.delete_saves.isEnabled(), "not before it is known what would go")
+        self.assertEqual(dialog.only_here.text(), removal.CHECKING_SAVES)
+        answers.pop()[0]([])
+        self.assertTrue(dialog.delete_saves.isEnabled())
+        self.assertTrue(dialog.only_here.isHidden())
+
+    def test_the_saves_are_looked_up_again_right_before_it_begins(self):
+        answers = []
+        job = FakeJob()
+        dialog = RemoveDialog(None, job, look=lambda then, ask: answers.append((then, ask)))
+        self.addCleanup(dialog.deleteLater)
+        answers.pop()[0]([])
+        dialog.delete_saves.setChecked(True)
+        self.confirm(dialog)
+        then, ask = answers.pop()
+        self.assertEqual((ask, job.started, dialog.confirm_button.isEnabled()), ("now", [], False))
+        then([{"worldId": "w1", "name": "Island", "crew": True, "sure": True}])   # saved again meanwhile
+        self.assertEqual(job.started, [], "the player hears of it first")
+        self.assertTrue(dialog.keep_worlds)
+        self.assertIn("Only this PC has the newest save of Island", dialog.only_here.text())
+        dialog.confirm_button.click()
+        answers.pop()[0]([{"worldId": "w1", "name": "Island", "crew": True, "sure": True}])
+        self.assertEqual(job.started, [True], "and then it is the player's choice, with the saves kept")
+
+    def test_saves_that_cant_be_checked_are_kept_and_cancel_starts_nothing(self):
+        answers = []
+        job = FakeJob()
+        dialog = RemoveDialog(None, job, look=lambda then, ask: answers.append(then))
+        self.addCleanup(dialog.deleteLater)
+        answers.pop()(None)
+        self.assertEqual(dialog.only_here.text(), removal.CANT_CHECK_SAVES)
+        self.assertFalse(dialog.delete_saves.isEnabled())
+        self.confirm(dialog)
+        dialog.reject()
+        answers.pop()([])
+        self.assertEqual(job.started, [])
 
     def test_delete_saves_moves_worlds_to_the_removed_list(self):
         dialog, _ = self.dialog()
@@ -294,7 +346,7 @@ class RemovalJobTests(Base):
     def test_a_not_done_step_reports_failed_with_details(self):
         results = [StepResult("hosting", True, "No world is running."),
                    StepResult("device", True, "Signed out."),
-                   StepResult("firewall", False, "Windows didn’t remove the Sharever firewall rules.")]
+                   StepResult("firewall", False, "Windows didn’t remove Sharever’s firewall rules.")]
         fake = FakeUninstall(results)
         fake.release.set()
         job = self.job(fake)

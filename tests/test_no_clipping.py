@@ -81,6 +81,8 @@ def clipped(root):
     from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QLabel, QLayout
 
+    from sharever_connect.layouts import widget_at
+
     found = []
     labels = root.findChildren(QLabel)
     if isinstance(root, QLabel):
@@ -96,7 +98,7 @@ def clipped(root):
             continue
         boxes = []
         for index in range(layout.count()):
-            widget = layout.itemAt(index).widget()
+            widget = widget_at(layout, index)
             if isinstance(widget, QLabel) and _shown(widget, root) and widget.text():
                 boxes.append((widget, QRect(widget.mapTo(root, widget.rect().topLeft()), widget.size())))
         for first in range(len(boxes)):
@@ -163,6 +165,7 @@ def cut_across(root):
     Every kind of button with words (push, tool, check and radio buttons), and every one-line label that is not
     marked as allowed to end in "…" (property ``elides``): narrower than its sizeHint by more than 1 px is cut
     (23 Dec: "First report coming soon" got 147 of its 186 px, "Start from another server" 149 of 178)."""
+    from PySide6.QtCore import QSize
     from PySide6.QtWidgets import QAbstractButton, QLabel
 
     from sharever_connect.components import OneLine
@@ -177,6 +180,9 @@ def cut_across(root):
         if _paints_itself(control):
             continue   # it draws itself (the sidebar's rows): its own words, not the style's
         hint = control.sizeHint()
+        if callable(getattr(control, "wordWrap", None)) and control.wordWrap():
+            # its words wrap (components.WrapLink): as tall as they need at its width; its label is checked below
+            hint = QSize(control.minimumSizeHint().width(), control.heightForWidth(control.width()))
         if control.width() + SLACK < hint.width() or control.height() + SLACK < hint.height():
             found.append(f"cut button: {_name(control)} needs {hint.width()}x{hint.height()} px, has "
                          f"{control.width()}x{control.height()}")
@@ -483,11 +489,12 @@ def walk():
                         check(f"{name} {tab} tab at {at}", view)
                     view.show_tab("friends")
                 elif key == NEW_WORLD:
-                    for step in (1, 2):
-                        view.show_step(step)
-                        settle(0.05)
-                        check(f"{name} step {step + 1} at {at}", view)
-                    view.show_step(0)
+                    view.maps.set_open(True, animate=False)
+                    settle(0.05)
+                    check(f"{name} with every map at {at}", view)
+                    view.maps.set_open(False, animate=False)
+                    check("New world's bar at " + at, window.create_strip)
+                    view.show_part("name")
         window.resize(*SIZES[-1])
         settle(0.05)
         walk_friends(app, settle, check, problems)
@@ -520,18 +527,39 @@ def walk():
         from sharever_connect.world_access import Access
         if not hasattr(screens.hosting, "world_access"):   # the fake host: what the real one answers for a world
             screens.hosting.world_access = lambda _world: Access(max_players=10)
+        from sharever_connect.views.mods_import import ImportSource
+        from sharever_connect.views.profiles_view import LibraryDialog, PasteDialog
+        from sharever_connect.views.world_share import SetupDialog
+
+        def import_pasted():
+            source = ImportSource(window)
+            source.pick("paste")
+            source.exec()
+
+        def pc_profiles():
+            import tempfile
+            from pathlib import Path
+            from sharever_connect.ark_profiles import Library, Profile
+            with tempfile.TemporaryDirectory() as folder:
+                library = Library(Path(folder))
+                library.save(Profile(mods=(("731604991", "Structures Plus", True),)), "world", "Weekend on Ragnarok")
+                LibraryDialog(window, library, share=lambda *_words: None).exec()
+
+        from sharever_connect.views.worlds import DeleteWorldDialog
         with patch.object(QDialog, "exec", shown), patch.object(QDialog, "open", shown):
             for name, opener in (
                     ("About", window.show_about), ("Report a problem", window.report_problem),
                     ("Sign out", window.ask_sign_out),
                     ("World details", lambda: views[WORLDS].show_details(world)),
-                    ("Delete a world", lambda: views[WORLDS].delete_world(world)),
+                    ("Delete a world", lambda: DeleteWorldDialog(window, world).exec()),
                     ("Server password and players", lambda: views[WORLDS].edit_access(world)),
                     ("Backups", lambda: views[WORLDS].show_backups(world)),
                     ("Start a crew", views[FRIENDS].start_crew), ("Join a crew", views[FRIENDS].join_crew),
                     ("Add a friend", views[FRIENDS].open_add_friend),
-                    ("Paste settings", views[NEW_WORLD].paste_settings),
-                    ("Save settings", views[NEW_WORLD].save_profile), ("View the ini", views[NEW_WORLD].view_ini)):
+                    ("Paste settings", lambda: PasteDialog(window).exec()),
+                    ("Import, pasted settings", import_pasted),
+                    ("Share a world's setup", lambda: SetupDialog(window, "Island Crew").exec()),
+                    ("Profiles on this PC", pc_profiles)):
                 try_open(name, opener)
             from types import SimpleNamespace
             from sharever_connect.views.worlds import AccessDialog
@@ -545,7 +573,7 @@ def walk():
                                        QTextEdit, QTimeEdit)
         create = window.views[NEW_WORLD]
         window.open_view(NEW_WORLD)
-        create.show_step(1)
+        create.show_part("play")
         create.adjust.set_expanded(True, animate=False)
         for category in ("Taming", "Stats", "Server"):
             create.editor.open_category(category)
@@ -858,7 +886,7 @@ def walk_mods_full(view, model, server, api, host, settle, check, try_open, prob
         for tab in ("browse", "mine", "following", "community"):
             view.show_tab(tab)
             settle(0.1)
-            code = view.enter_code   # the page's right edge: the same on every tab (22 Dec: Community's was 35 px out)
+            code = view.ai.build_button   # the page's right edge: the same on every tab (22 Dec: Community's was 35 px out)
             widths.append((at, tab, code.mapTo(view, code.rect().topRight()).x()))
         view.show_tab("browse")
         search.field.setText("")
@@ -869,10 +897,8 @@ def walk_mods_full(view, model, server, api, host, settle, check, try_open, prob
         search.start()
         settle(0.2)
         check(f"Mods: a word search at {at}", view)
-        tabs = search.sort_tabs
-        if any(not tab.isEnabled() for tab in tabs.tabs.values()) and not tabs.selected_rect().isEmpty() \
-                and tabs.isVisibleTo(view):
-            problems.append(f"Mods: a word search at {at}: a greyed sort tab still looks chosen")
+        if search.order.currentIndex() != -1:
+            problems.append(f"Mods: a word search at {at}: an order still looks chosen")
         search.field.setText("")
         settle(0.05)
         # A mod's details, every field, on the sheet's narrowest and widest
@@ -896,14 +922,6 @@ def walk_mods_full(view, model, server, api, host, settle, check, try_open, prob
         view.show_tab("community")
         settle(0.1)
         check(f"Mods: Community with other people's cards at {at}", view)
-        community = view.community
-        yours = community.yours
-        if yours.isVisibleTo(view) and not community.own_cards:
-            from PySide6.QtWidgets import QLabel
-            heads = [child.text() for child in community.findChildren(QLabel)
-                     if child.property("role") == "section" and child.isVisibleTo(view)]
-            if heads == ["Yours in Community"]:
-                problems.append(f"Mods: Community at {at}: other people's lists sit under \"Yours in Community\"")
         item = next(entry for entry in model.lists["mine"].lists if entry.id == rag.id)
         view.show_tab("mine")
         view.open_list(item)
@@ -929,6 +947,7 @@ def walk_mods_full(view, model, server, api, host, settle, check, try_open, prob
         shown = {tab: width for where, tab, width in widths if where == at}
         if len(set(shown.values())) > 1:
             problems.append(f"Mods at {at}: the tabs are not one width (Enter a code's right edge: {shown})")
+    from sharever_connect.views.mods_art import GAP, PictureCard
     # Narrowing the window with Browse open (build22 shot x15: two columns stayed at 1024 and cut the cards)
     from PySide6.QtWidgets import QScrollArea
     page_scroll = host.findChild(QScrollArea)
@@ -940,35 +959,34 @@ def walk_mods_full(view, model, server, api, host, settle, check, try_open, prob
         settle(0.1)
         at = f"{width}x{height}, narrowed"
         columns = search.column_count()
-        if width < 1100 and columns != 1:
-            problems.append(f"Mods: Browse at {at} kept {columns} columns")
-        if width >= 1280 and columns != 2:
-            problems.append(f"Mods: Browse at {at} has {columns} column, not two")
-        # 23 Dec, the new card: a square picture on the left as high as the card's inside, the name, the grey
-        # lines and the three buttons to its right, the buttons on one row, Installed in the top right corner
+        # The new cards (0.5.6): a square picture, its name, two lines of facts and
+        # Details under it, every card of a row equally high; as many columns as fit
         from PySide6.QtCore import QPoint
+        fit = max(1, (page_scroll.viewport().width() + GAP) // (PictureCard.WIDTH + GAP))
+        if not 1 <= columns <= fit:
+            problems.append(f"Mods: Browse at {at} has {columns} columns where {fit} fit")
+        if width >= 1280 and columns < 2:
+            problems.append(f"Mods: Browse at {at} has one column")
         if not search.cards:
             problems.append(f"Mods: Browse at {at} shows no cards")
+        heights = {}
         for card in search.cards[:8]:
             def at_(widget, card=card):
                 return widget.mapTo(card, QPoint(0, 0))
             name = card.item.title
-            buttons = [made for made in (card.button, card.world_button, card.more) if made is not None]
-            if len({at_(made).y() for made in buttons}) != 1:
-                problems.append(f"Mods: Browse at {at}: {name}'s buttons are not on one row")
-            picture = card.picture
-            if picture.width() != picture.height() or picture.height() < card.contentsRect().height() - 24 - 8:
-                problems.append(f"Mods: Browse at {at}: {name}'s picture is {picture.width()}x{picture.height()} "
-                                f"in a card {card.height()} px high")
-            rows = [card.title, card.facts, buttons[0]]
-            if any(at_(row).x() < at_(picture).x() + picture.width() for row in rows) or \
-                    not at_(rows[0]).y() < at_(rows[1]).y() < at_(rows[2]).y():
-                problems.append(f"Mods: Browse at {at}: {name}'s name, facts and buttons are not beside the picture, "
-                                "top to bottom")
-            pill = card.installed_pill
-            if pill is not None and pill.isVisibleTo(card) and (
-                    at_(pill).y() > 16 or at_(pill).x() + pill.width() < card.width() - 16):
-                problems.append(f"Mods: Browse at {at}: {name}'s Installed is not in the top right corner")
+            heights.setdefault(card.y(), set()).add(card.height())
+            if card.width() < PictureCard.WIDTH and columns > 1:
+                problems.append(f"Mods: Browse at {at}: {name}'s card is {card.width()} px wide")
+            rows = [card.picture, card.title, card.by, card.more]
+            tops = [at_(row).y() for row in rows if row.isVisibleTo(card)]
+            if tops != sorted(set(tops)):
+                problems.append(f"Mods: Browse at {at}: {name}'s picture, name, facts and Details are not top to bottom")
+            if abs(card.picture.width() - card.picture.height()) > 2:
+                problems.append(f"Mods: Browse at {at}: {name}'s picture is not a square")
+            if at_(card.more).y() + card.more.height() > card.height():
+                problems.append(f"Mods: Browse at {at}: {name}'s Details is cut at the bottom")
+        if any(len(high) > 1 for high in heights.values()):
+            problems.append(f"Mods: Browse at {at}: the cards of a row are not one height ({heights})")
         if page_scroll is not None and view.width() > page_scroll.viewport().width():
             problems.append(f"Mods: Browse at {at}: the page is {view.width()} px in a "
                             f"{page_scroll.viewport().width()} px window")

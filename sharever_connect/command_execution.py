@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from types import SimpleNamespace
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -12,17 +13,17 @@ from zipfile import BadZipFile
 
 from .ark_hosting import DELETED_ON_WEB, HOST_ERRORS, Phase, low_memory_note
 from .ark_process import uses_executable
-from .ark_local_protocol import AdminAction, AdminCommand, chat_message, steam_id
+from .ark_local_protocol import AdminAction, AdminCommand, Unanswered, chat_message, steam_id
 from .ark_studio import Start, StudioEngine
 from .ark_studio_config import Configuration, Preparation, _identity, _ids, _keys
 from . import travel
 from .ark_worlds import check_install, server_build
+from .client_mods import fetch_details
 from .device_protocol import validate
 from .game_discovery import discover
 from .preparation_io import PrepareCancelled, PrepareError, check_cancel
 from .server_preparation import Progress, RECEIPT, seed_source, install_lock, lock_policy, prepare_server
 from .world_backup import backup_world
-from .world_config import ADMINS, STUDIO, WorldConfigs, id_lines
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,20 @@ def previous_world(host, scope):
         return host.worlds.get(uuid.UUID(scope.world_id).hex)
     except (AttributeError, ValueError, TypeError):
         return None
+
+
+OTHER_FOLDER = ("This world’s saves are in another server folder on this PC. Set Server storage back to that folder "
+                "in Settings, then start the world again.")
+
+
+def saves_folder(host, world_id):
+    """The server folder this PC's copy of a web world has to stay in, or None (see ArkHosting.web_world_folder)."""
+    find = getattr(host, "web_world_folder", None)
+    try:
+        folder = find(world_id) if callable(find) else None
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return folder if isinstance(folder, Path) else None
 
 
 def loading_progress(host, now=None):
@@ -156,15 +171,18 @@ class AdminRequest:
 
 def _admin_payload(kind, scope, data):
     argument = _ADMIN_ARGUMENT.get(kind)
+    if kind == "world.admins" and data.get("beforeStart") is True:   # queued ahead of a start: the same list
+        data = {key: value for key, value in data.items() if key != "beforeStart"}
     if not _keys(data, ("game", "mapId", "hostEpoch", *((argument,) if argument else ()))):
         raise PrepareError("Invalid admin command.")
     _identity(scope, data)
     try:
         if kind == "world.admins":
             ids = data["steamIds"]
-            if not isinstance(ids, list) or len(ids) > ADMIN_LIMIT or len(set(map(str, ids))) != len(ids):
+            if not isinstance(ids, list) or len(ids) > ADMIN_LIMIT:
                 raise ValueError
-            return AdminRequest(kind, admins=tuple(steam_id(value) for value in ids))
+            # Two members may have set the same Steam account: it counts once, and nobody loses the whole list.
+            return AdminRequest(kind, admins=tuple(dict.fromkeys(steam_id(value) for value in ids)))
         action = {"world.players": AdminAction.PLAYERS, "world.kick": AdminAction.KICK,
                   "world.ban": AdminAction.BAN, "world.unban": AdminAction.UNBAN,
                   "world.broadcast": AdminAction.BROADCAST}[kind]
@@ -177,18 +195,29 @@ def _admin_payload(kind, scope, data):
 
 
 # Commands whose interruption leaves nothing half-done: preparation only verifies and downloads
-# files and publishes its receipt last; a player list only reads. Reporting them as failed is
-# exact and lets the website go on (an unknown outcome blocks the world until someone reviews it).
-SAFE_TO_FAIL = ("world.prepare", "world.players")
+# files and publishes its receipt last; a player list only reads; an admin list is written in one step, whole or
+# not at all. Reporting them as failed is exact and lets the website go on (an unknown outcome blocks the world
+# until someone reviews it, and would hold up the start an admin list was sent ahead of).
+SAFE_TO_FAIL = ("world.prepare", "world.players", "world.admins")
 INTERRUPTED = "The request was interrupted before it finished. Try again."
 USER_STOPPABLE = ("world.prepare", "world.start")
-USER_STOPPED = "The start was stopped on the host PC. The world’s last save wasn’t changed. Start it again any time."
+USER_STOPPED = "The start was stopped on the host PC. The last save is as it was."
+# What USER_STOPPED said before 0.5.6 shortened it. sharever.app keeps the words of a world's last start until its
+# next one, so they also come from a start cancelled before this PC's update, or on a PC with an older Connect.
+USER_STOPPED_EARLIER = ("The start was stopped on the host PC. The world’s last save wasn’t changed. Start it again any "
+                        "time.",)
 USER_STOPPED_LOADED = "The world had just finished loading, so Connect saved it before stopping it."
 STILL_RUNNING = "The world had already loaded and couldn’t be saved, so it is still running. Use Save and stop."
-AUTHORITY_LOST_SAVED = ("Connect lost touch with sharever.app while starting. The world had just finished loading, so "
-                        "Connect saved it before stopping it. Start it again once you’re online.")
-AUTHORITY_LOST = ("Connect lost touch with sharever.app while starting, so it stopped the start: a world never runs on "
-                  "two PCs at once. The last save wasn’t changed. Start it again once you’re online.")
+# A start ends on sharever.app as soon as the world's name, mods or settings change (its commands/progress says
+# conflict from then on). Before 0.5.3 this read as a lost connection, or the start just never went on.
+WORLD_CHANGED = ("The world was changed or stopped while it was starting. The last save is as it was. Press Start "
+                 "again.")
+WORLD_CHANGED_SAVED = ("The world was changed or stopped while it was starting. Connect saved it before stopping. "
+                       "Press Start again.")
+AUTHORITY_LOST_SAVED = ("Connect lost touch with Sharever while starting. It saved the world before stopping. Start "
+                        "it again once you’re online.")
+AUTHORITY_LOST = ("Connect lost touch with Sharever while starting, so it stopped the start. The last save is as it "
+                  "was. Start again once you’re online.")
 
 
 _SUCCESS = {
@@ -229,24 +258,40 @@ def failure_detail(error):
     return text[:300] if text else None
 
 
-LOCK_WHAT = {"world.prepare": "the world’s preparation", "world.applyConfig": "applying the world’s settings",
+# A mod download in the background gives way to these; anything else waits for it (server_preparation.lock_policy).
+START_KINDS = ("world.prepare", "world.applyConfig", "world.start")
+
+
+def for_start(claim):
+    """True for a step of a world's start: also the admin list sharever.app sends just ahead of one."""
+    payload = getattr(claim, "payload", None)
+    return claim.kind in START_KINDS or claim.kind == "world.admins" and isinstance(payload, Mapping) \
+        and payload.get("beforeStart") is True
+
+
+LOCK_WHAT = {"world.admins": "saving the admin list",
+             "world.prepare": "the world’s preparation", "world.applyConfig": "applying the world’s settings",
              "world.start": "the world’s start", "world.save": "a save", "world.stop": "Save and stop",
              "world.backup": "a backup"}
 
 
+def newest_versions(numbers):
+    """{mod id: its newest version on the Workshop}, for StudioEngine: a start waits a few seconds for it at most."""
+    return {number: info.version for number, info in fetch_details(numbers, timeout=6).items()}
+
+
 class Execution:
-    def __init__(self, hosting, root, manual=()):
+    def __init__(self, hosting, root, manual=(), newest=newest_versions):
         self.host = hosting
         self.root = root
         self.manual = manual
-        self.studio = StudioEngine(root)
+        self.studio = StudioEngine(root, newest)
 
     def perform(self, claim, payload, lease, *, allow_install=False):
         try:
             check_cancel(lease)
         except PrepareCancelled:
-            return Outcome("rejected", "The request timed out before Connect could run it. Try again on "
-                                       "sharever.app.")
+            return Outcome("rejected", "The request timed out. Try again.")
         try:
             if claim.kind in ADMIN_KINDS:
                 detail, report = self._admin(claim, payload, lease)
@@ -254,7 +299,7 @@ class Execution:
             try:
                 # A busy server folder (a background mod download, a copy coming in) is waited for, said
                 # on the start card and asked to step aside, never a failed start (0.4.8).
-                with lock_policy(LOCK_WHAT.get(claim.kind, "another step"), wait=True,
+                with lock_policy(LOCK_WHAT.get(claim.kind, "another step"), wait=True, start=for_start(claim),
                                  cancel=lambda: check_cancel(lease),
                                  report=lambda text: getattr(lease, "progress", lambda _: None)(text)):
                     report = self._perform(claim, payload, lease, allow_install=allow_install)
@@ -273,6 +318,8 @@ class Execution:
                         log.warning("The start is offline and the loaded world couldn’t be saved: it keeps running")
                         return Outcome(None, failure_detail(error) or STILL_RUNNING)
                     saved = False
+                if getattr(lease, "changed", False):
+                    return Outcome("failed", WORLD_CHANGED_SAVED if saved is True else WORLD_CHANGED)
                 return Outcome("failed", AUTHORITY_LOST_SAVED if saved is True else AUTHORITY_LOST)
             if getattr(lease, "user_stop", False) and claim.kind in USER_STOPPABLE:
                 if claim.kind == "world.start":
@@ -287,7 +334,9 @@ class Execution:
             if claim.kind in SAFE_TO_FAIL:
                 return Outcome("failed", INTERRUPTED)
             return Outcome(None, failure_detail(stopped) or
-                           "The request was interrupted before it finished. Check the world’s status, then try again.")
+                           "The request was interrupted. Check the world’s status, then try again.")
+        except Unanswered as error:   # a kick, ban, unban or message went out: say that it may have worked
+            return Outcome("failed", str(error))
         except (BadZipFile, *HOST_ERRORS) as error:
             if isinstance(payload, (Preparation, Configuration)):
                 configuration = payload if isinstance(payload, Configuration) else Configuration(
@@ -305,7 +354,7 @@ class Execution:
                                "the world again.",
                 "world.save": "Connect couldn’t find a running server for this world on this PC.",
                 "world.stop": "Connect couldn’t find a running server for this world on this PC.",
-                **dict.fromkeys(ADMIN_KINDS, "The world's server didn't answer. Check that it is running and try again."),
+                **dict.fromkeys(ADMIN_KINDS, "The world’s server isn’t answering. Try again in a moment."),
             }[claim.kind], report)
 
     def _note_web_world(self, claim, scope, map_id):
@@ -332,8 +381,14 @@ class Execution:
             raise PrepareError("This PC’s copy of the world is out of date: a newer one exists.")
         if host.web_deleted(scope.world_id):
             raise PrepareError(DELETED_ON_WEB)
+        if kind in ("world.prepare", "world.applyConfig", "world.start"):
+            bring = getattr(host, "bring_expected", None)
+            if callable(bring) and bring(root, scope):   # before the settings: they are checked against these files
+                log.info("The save this start goes on from came in first")
         if kind == "world.prepare":
             host._need_idle()
+            if saves_folder(host, scope.world_id) not in (None, root):   # said before 36 GB come down, not after
+                raise PrepareError(OTHER_FOLDER)
             self._note_web_world(claim, scope, payload.map_id)
             lease.progress("Checking the server files")
             if not (root / RECEIPT).is_file():
@@ -393,7 +448,8 @@ class Execution:
             if previous and (not previous.studio or previous.managed_epoch not in (None, scope.epoch)
                              or previous.map != payload.preparation.map_id or Path(previous.install) != root):
                 raise PrepareError("This save belongs to a different world, map or host.")
-            note = "" if adopt else low_memory_note()
+            learned = getattr(host, "world_memory", None)
+            note = "" if adopt else low_memory_note(world=learned.known(key) if learned is not None else None)
             if note:
                 lease.progress(note)
             if not adopt:
@@ -420,9 +476,8 @@ class Execution:
                 check_cancel(lease)
                 if host.run is None:
                     raise PrepareError(getattr(host, "last", "") or
-                                       "ARK closed before the world was ready. Try starting it again. If it keeps "
-                                       "happening, open "
-                                       "Help & more → Diagnostics on the host PC.")
+                                       "ARK closed before the world was ready. Start it again. If it keeps "
+                                       "happening, open ☰ → Diagnostics on the host PC.")
                 if host.run.studio_scope != scope:
                     break
                 host.observe()
@@ -457,7 +512,7 @@ class Execution:
             active = run.studio_scope
             if (active is None or active.world_id != scope.world_id or active.epoch != scope.epoch
                     or active.revision > scope.revision):
-                raise PrepareError("The server running here belongs to a different world.")
+                raise PrepareError("Another world is running on this PC.")
         elif kind == "world.stop" and not uses_executable(world.executable):
             # Nothing to stop, and no ARK runs from this install: the site's "stop" is already true.
             raise _AlreadyStopped
@@ -492,7 +547,9 @@ class Execution:
         if host.web_deleted(scope.world_id):
             raise PrepareError(DELETED_ON_WEB)
         world = host.worlds.get(uuid.UUID(scope.world_id).hex)
-        if (world is None or not world.studio or world.managed_epoch != scope.epoch or root != Path(world.install)
+        # The admin list may come before the world's first start under this host epoch, so that very start uses it.
+        epochs = (scope.epoch, None) if kind == "world.admins" else (scope.epoch,)
+        if (world is None or not world.studio or world.managed_epoch not in epochs or root != Path(world.install)
                 or world.map != claim.payload["mapId"]):
             raise PrepareError("This PC doesn’t have this world yet. Start the world to set it up here.")
         check_cancel(lease)
@@ -500,8 +557,15 @@ class Execution:
         running = run is not None and run.studio_scope is not None and run.studio_scope.world_id == scope.world_id
         if kind == "world.admins":
             lease.progress("Saving the admin list")
-            with install_lock(root):
-                WorldConfigs(root).write_access(STUDIO, ADMINS, id_lines(request.admins))
+            # A busy server folder is waited for. A list sent just ahead of a start is part of that start.
+            with lock_policy(LOCK_WHAT[kind], wait=True, cancel=lambda: check_cancel(lease), report=lease.progress,
+                             start=for_start(claim)), install_lock(root):
+                from . import admin_sources
+                folder = getattr(host, "path", None)
+                mine = folder is not None and admin_sources.is_owner(Path(folder).parent, scope.world_id)
+                if mine:
+                    admin_sources.keep_creator(world, Path(folder).parent)
+                admin_sources.take(world, request.admins, mine=mine)
             return ("Admin list saved. It takes effect at the next start." if running else _SUCCESS[kind]), None
         lease.progress("Sending the command to the world's server")
         if request.command.action in (AdminAction.KICK,):

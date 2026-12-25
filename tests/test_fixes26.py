@@ -177,7 +177,6 @@ class WhoCanPlayAfterAStop(test_world_privacy.WhoCanPlayTests):
         card = self.card(site)
         card.set_running(True)
         card.rows["solo"].click()
-        card.save.click()
         self.assertEqual(card.locked, STOP_FIRST)
         self.assertFalse(card.rows["solo"].isEnabled())
         return site, card
@@ -192,8 +191,6 @@ class WhoCanPlayAfterAStop(test_world_privacy.WhoCanPlayTests):
         self.assertTrue(card.note.isHidden())
         self.assertTrue(all(row.isEnabled() for row in card.rows.values()))
         card.rows["solo"].click()
-        self.assertTrue(card.save.isEnabled())
-        card.save.click()
         self.assertEqual(site.world["privacy"], "private")
         self.assertEqual(self.toasts[-1][0], "Who can play changed")
 
@@ -203,12 +200,10 @@ class WhoCanPlayAfterAStop(test_world_privacy.WhoCanPlayTests):
         card = self.card(site)
         card.set_running(False)   # the list was read before the world started
         card.rows["solo"].click()
-        card.save.click()
         self.assertEqual(card.locked, STOP_FIRST)
         card.set_running(True)    # the page caught up: a press asks sharever.app again, which decides
         self.assertEqual(card.locked, "")
         card.rows["solo"].click()
-        card.save.click()
         self.assertEqual(card.locked, STOP_FIRST)
         self.assertEqual(len(self.sent()), 2)
 
@@ -239,14 +234,13 @@ class WhoCanPlayAfterAStop(test_world_privacy.WhoCanPlayTests):
         self.assertEqual(heard, [True, False, True])
 
     def test_a_crews_name_keeps_its_letters_in_the_toast(self):
-        card = self.card(test_world_privacy.Site("invite"))
+        card = self.card(test_world_privacy.Site("invite"), crews=test_world_privacy.CREWS[:1])
         card.rows["crew"].click()
-        card.save.click()
-        self.assertEqual(self.toasts[-1][:3], ("Who can play changed", "Everyone in Night Raiders.", "success"))
-        card.rows["solo"].click()
+        self.assertEqual(self.toasts[-1][:3],
+                         ("Who can play changed", "Everyone in Night Raiders can play and start it.", "success"))
         with mock.patch.object(test_world_privacy.world_privacy, "confirm", return_value=True):
-            card.save.click()
-        self.assertEqual(self.toasts[-1][1], "Only you.")
+            card.rows["solo"].click()
+        self.assertEqual(self.toasts[-1][1], "Only you can play.")
 
 
 class ProfileReset(Card):
@@ -266,7 +260,8 @@ class ProfileReset(Card):
         self.assertEqual(profiles.section_values(card.value().ini, "ServerSettings"), {"XPMultiplier": "3"},
                          "the saved line is back, not gone")
         self.assertEqual(row.box.value(), 3.0)
-        self.assertTrue(row.reset.isHidden())
+        self.assertTrue(row.mark.isHidden())
+        self.assertEqual(row.reset.toolTip(), row.DEFAULT, "the next press goes to the game's own value")
 
     def test_emptying_the_field_still_takes_the_line_out_and_reset_brings_it_back(self):
         card = self.card(Settings(INI, GAME_INI, None))

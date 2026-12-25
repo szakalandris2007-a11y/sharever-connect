@@ -5,7 +5,7 @@ import pathlib
 import re
 import unittest
 
-from sharever_connect import ACCOUNT_PATH, RESET_REDIRECT, SITE_ORIGIN, link_path
+from sharever_connect import SITE_ORIGIN, link_path
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "sharever_connect"
 
@@ -26,24 +26,7 @@ class WebLinkTests(unittest.TestCase):
         self.assertEqual(link_path(None), "/link")
         self.assertEqual(link_path(""), "/link")
         self.assertEqual(link_path("A B&C"), "/link?code=A%20B%26C", "anything odd is escaped, never cut")
-        self.assertEqual(ACCOUNT_PATH, "/link?account=1")
-        self.assertEqual(RESET_REDIRECT, "https://sharever.app/reset-password")
         self.assertEqual(SITE_ORIGIN, "https://sharever.app")
-
-    def test_password_reset_lands_on_reset_password(self):
-        import urllib.parse
-        from sharever_connect import account_auth
-        sent = []
-
-        class Fake(account_auth.AccountAuth if hasattr(account_auth, "AccountAuth") else object):
-            pass
-
-        source = (ROOT / "signin_flow.py").read_text(encoding="utf-8") + (ROOT / "account_settings.py").read_text(
-            encoding="utf-8")
-        self.assertEqual(source.count("request_reset(email, redirect_to=RESET_REDIRECT)"), 2)
-        self.assertEqual(urllib.parse.urlencode({"redirect_to": RESET_REDIRECT}),
-                         "redirect_to=https%3A%2F%2Fsharever.app%2Freset-password")
-        del sent, Fake
 
 
 if __name__ == "__main__":

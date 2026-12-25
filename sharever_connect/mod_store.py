@@ -40,9 +40,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .ark_studio_config import MOD_ID
-from .ark_workshop import _cook, descriptor, fingerprint, stat_signature
+from .ark_workshop import _cook, counter, descriptor, fingerprint, moved, reading, stat_signature
 from .ark_worlds import read_record, write_record
-from .preparation_io import PrepareCancelled, PrepareError, check_cancel
+from .preparation_io import PrepareCancelled, PrepareError, check_cancel, move
 from .server_preparation import _check_path
 
 log = logging.getLogger(__name__)
@@ -82,8 +82,7 @@ KEPT_FOR = "kept-for"     # kept-for/<world id>.json: the versions each world la
 LOST = "kept-lost.json"   # protected copies that failed their check (M36), shown on the world's Mods tab
 MOST_LOST = 50
 NOT_KEPT = "That version isn’t kept on this PC any more."
-CHANGED = ("The kept copy of mod {number} changed on disk, so Connect didn’t use it and removed it. Nothing in "
-           "ARK’s Mods folder changed.")
+CHANGED = ("The kept copy of mod {number} changed on disk, so Connect removed it. ARK’s own mods are as they were.")
 
 
 def size_of(root):
@@ -353,8 +352,8 @@ class ModStore:
             return None
         incoming = self.root / INCOMING / uuid.uuid4().hex
         incoming.mkdir(parents=True)
-        content.replace(incoming / "content")
-        mod_file.replace(incoming / "descriptor")
+        move(content, incoming / "content")
+        move(mod_file, incoming / "descriptor")
         write_record(incoming / ENTRY, {"id": number, "version": version, "sha": sha, "size": size,
                                         "keptAt": self.now()})
         return self._place(incoming, number, version, guarded)
@@ -371,7 +370,7 @@ class ModStore:
         if os.path.lexists(target):   # left by a crash half way: the newer copy wins
             shutil.rmtree(target, ignore_errors=True)
         target.parent.mkdir(parents=True, exist_ok=True)
-        folder.replace(target)
+        move(folder, target)
         for kept in older:
             shutil.rmtree(kept.path, ignore_errors=True)
         log.info("Kept an old version of a mod (code M30): %d version(s) on this PC", len(self.entries()))
@@ -384,7 +383,7 @@ class ModStore:
         if kept is None:
             raise PrepareError(NOT_KEPT)
         _check_path(stage)
-        kept.path.replace(stage)
+        move(kept.path, stage)
         try:
             kept.path.parent.rmdir()   # the mod's folder in the store, when that was its only version
         except OSError:
@@ -550,13 +549,16 @@ def swap(workshop, number, version, sha, stage, guard, cancel, keep=None):
     try:
         for index, (staged, target) in enumerate(zip(fresh, targets)):
             if had[index]:
-                target.replace(backups / str(index))
-            staged.replace(target)
+                move(target, backups / str(index), cancel)
+            move(staged, target, cancel)
+        # The staged files were read in full just before; renamed here, they are read again only if a name, a
+        # size, a change time or a file's id differs (ark_workshop.moved).
+        moved(fresh, targets)
         if fingerprint(*targets, cancel=cancel) != sha:
             raise PrepareError("The installed Workshop item did not match its staged files.")
         receipt = {"id": number, "version": version, "sha": sha, "job": stage.name}
         write_record(workshop._receipt(number), receipt)
-        workshop.intent.unlink()
+        workshop.intent.unlink(missing_ok=True)
     except BaseException:
         workshop.recover()
         raise
@@ -616,19 +618,30 @@ def publish(workshop, store, number, version, source, cancel, guard, keep_old=Tr
     old = _replaced(workshop, store, number, cancel, keep_old)
     job = "mod-txn-" + uuid.uuid4().hex
     stage = workshop.state / job
+    tell = getattr(workshop, "tell", None) or (lambda *args, **kwargs: None)
     with TemporaryDirectory(prefix="mod-staging-", dir=workshop.state) as workspace:
         folder = Path(workspace)
-        _cook(source, folder / "content", cancel)
+        stage_name = getattr(workshop, "unpacking", "Unpacking")
+        tell(stage_name, 0, None, number)
+        size = _cook(source, folder / "content", cancel,
+                     progress=lambda done, total: tell(stage_name, done, total, number))
+        getattr(workshop, "source_ok", lambda: None)()   # what was read is still what Steam's record names
         payload = descriptor(number, folder / "content")
         with (folder / "descriptor").open("xb") as file:
             file.write(payload)
             file.flush()
             os.fsync(file.fileno())
-        sha = fingerprint(folder / "content", folder / "descriptor", cancel=cancel)
+        tell("Installing", 0, size, number)
+        with reading(counter(lambda done, total: tell("Installing", done, total, number), size)):
+            sha = fingerprint(folder / "content", folder / "descriptor", cancel=cancel)
         check_cancel(cancel)
-        folder.replace(stage)
+        move(folder, stage, cancel)
+    moved((folder / "content", folder / "descriptor"), (stage / "content", stage / "descriptor"))
     keep = (old["version"], old["sha"]) if old is not None and old["version"] != version else None
     receipt = swap(workshop, number, version, sha, stage, guard, cancel, keep)
+    measured = getattr(workshop, "measured", None)
+    if callable(measured):
+        measured(number, version, size)
     _settle_now(workshop, store, stage)
     return receipt
 
@@ -639,7 +652,7 @@ def restore(workshop, store, number, version, cancel, guard, keep_old=True):
     turn (with ``keep_old``, and always when a world last ran well with them), so switching back again is just
     as quick."""
     guard()
-    workshop.recover()
+    workshop.recover(cancel)
     current = _installed(workshop, number, cancel)
     if current is not None and current["version"] == version:
         return current   # already in place

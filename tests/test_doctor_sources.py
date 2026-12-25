@@ -341,7 +341,7 @@ class Panel(DoctorTestCase):
         self.assertIn("not a clean result", group.line.text())
         chips = self.chips(panel)
         self.assertEqual([chip.label for chip in chips], ["not_enough_info"])
-        self.assertEqual(chips[0].words, "Not enough info to judge  1")
+        self.assertEqual(chips[0].words, "Not enough info to judge  1 of 1 mod")
         shown = [child.text() for child in panel.findChildren(QLabel)]
         self.assertFalse([text for text in shown if "No known issues" in text], "nothing green is claimed")
         self.assertFalse([chip for chip in panel.findChildren(mods_doctor.Chip)
@@ -389,10 +389,11 @@ class AuthorServer(SourcedServer):
                 "title": "Primal Fear’s author says it clashes with Dino Storage v2",
                 "detail": "", "fix": {"kind": "disable", "modIds": [STORAGE.id]}, "sources": [AUTHOR]})
         if PRIMAL.id in ids and ids[0] != PRIMAL.id:
+            order = [PRIMAL.id] + [i for i in ids if i != PRIMAL.id]
             reply["findings"].append({
                 "label": "likely_issue", "origin": "rules", "source": "rules", "modIds": [PRIMAL.id],
                 "title": "Primal Fear wants to load first", "detail": "",
-                "fix": {"kind": "reorder", "modIds": [PRIMAL.id] + [i for i in ids if i != PRIMAL.id]},
+                "fix": {"kind": "reorder", "modIds": order, "order": order},
                 "sources": [AUTHOR]})
         return reply
 
@@ -458,16 +459,14 @@ class ShowInList(Boards):
             card.show_row.click()
         self.assertEqual(back, [True], "back to the list's page")
         row, other = screen.rows[PRIMAL.id], screen.rows[S_PLUS.id]
-        self.assertTrue(row.property("lit"))
-        self.assertIn("QFrame#modRow", row.styleSheet(), "only the row's own frame is lit")
-        self.assertFalse(other.property("lit"))
+        self.assertTrue(row.picture.ring)
+        self.assertFalse(other.picture.ring)
         self.assertEqual([entry.id for entry in screen.draft], before, "nothing moved")
         self.assertFalse(screen.dirty())
         self.assertEqual(sorted(ms for ms, _run in timers), [0, mods_list.HIGHLIGHT_MS])
         for _ms, run in timers:
             run()
-        self.assertFalse(row.property("lit"), "brief")
-        self.assertEqual(row.styleSheet(), "")
+        self.assertFalse(row.picture.ring, "brief")
 
     def test_a_mod_that_is_not_in_the_list_lights_nothing(self):
         made, screen = self.open_mine(mods=(S_PLUS,))
@@ -667,23 +666,17 @@ class BuilderAnswers(BuilderTestCase):
 
 
 class OriginWords(unittest.TestCase):
-    """An AI finding asks to check its sources only when sources came with it (web 4f3e860)."""
+    """That a finding is the AI's is said once on its card (0.5.6: its chip); that it can be wrong, once on the page."""
 
-    def words(self, finding):
-        card = mods_doctor.FindingCard(finding, {}, lambda f: None)
-        self.addCleanup(card.deleteLater)
-        return [child.text() for child in card.findChildren(QLabel)]
+    def test_ai_is_named_once_a_card(self):
+        for sources in ([], None):
+            finding = Finding.read(finding_doc(**({} if sources is None else {"sources": sources})))
+            card = mods_doctor.FindingCard(finding, {}, lambda f: None)
+            self.addCleanup(card.deleteLater)
+            texts = [child.text() for child in card.findChildren(QLabel) if child.isVisibleTo(card)]
+            self.assertEqual(texts.count("AI"), 1)
+            self.assertFalse([words for words in texts if "AI answer" in words], texts)
 
-    def test_no_sources_no_check_its_sources(self):
-        texts = self.words(Finding.read(finding_doc(sources=[])))
-        self.assertIn(mods_doctor.AI_ORIGIN_BARE, texts)
-        self.assertNotIn(mods_doctor.AI_ORIGIN, texts)
-
-    def test_with_sources_it_asks_to_check_them(self):
-        from dataclasses import replace
-        page = "https://steamcommunity.com/sharedfiles/filedetails/?id=839162288"
-        finding = replace(Finding.read(finding_doc()), sources=(Source("Workshop page", page, 1, "a"),))
-        self.assertIn(mods_doctor.AI_ORIGIN, self.words(finding))
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,15 +1,15 @@
 """Diagnostics' local-lines actions (22 Dec): what to do about INI lines that live only on this PC.
 
-The Save copies row says how many lines, in which file, what kind and what a friend's host does without them
-(travel.local_lines_words). Under it:
+The World settings row says how many settings of which mod or kind they are and who goes without them
+(travel.local_lines_words). It is a tip, not a fault. Under it:
 
 - Keep with the world (the world's owner, once sharever.app can store INI lines): a preview of the lines, the
   file and the size; on confirm one worlds/update at the world's revision whose iniOverrides / gameIniOverrides
   are the server's current text plus these lines (travel.keep_plan checks sharever.app's rules first). A stale
-  revision reads the world again and says so. After it the lines are the server's: the warning goes.
-- Leave on this PC: no more warning about exactly these lines (a fingerprint per world in Connect's state); a
-  change warns again.
-- Show lines: the raw lines, monospace, scrollable, capped.
+  revision reads the world again and says so. After it the lines are the server's: the tip goes.
+- Leave them as they are: no more words about exactly these lines (a fingerprint per world in Connect's state); a
+  change brings them up again.
+- Show settings: the raw lines, monospace, scrollable, capped.
 
 The write to sharever.app happens only on the button's click. File reads and writes run off the UI thread.
 """
@@ -24,17 +24,16 @@ from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QSizePolicy, QVBoxLay
 from .. import travel
 from ..components import MONO_FAMILY, Dialog, Reveal, button, label
 
-SHOWN_LINES = 200            # Show lines shows at most this many lines …
+SHOWN_LINES = 200            # Show settings shows at most this many lines …
 SHOWN_CHARS = 60_000         # … and this many characters
 PREVIEW_LINES = 40
 
 CHECKING = "Checking whether this world can keep them…"
-SIGN_IN = "Sign in to Sharever to keep these lines with the world."
-NOT_YET = "Sharever’s server can’t store INI lines yet, so for now they can only stay on this PC."
-NOT_OWNER = "Only the world’s owner can keep these lines with the world."
-NOT_THERE = "This world isn’t on sharever.app, so these lines can only stay on this PC."
-STALE = ("This world changed on sharever.app a moment ago. Connect read it again: press Keep with the world to "
-         "try once more.")
+SIGN_IN = "Sign in to Sharever to keep them with the world."
+NOT_YET = "Sharever can’t store these settings yet. They still move with the world’s save."
+NOT_OWNER = "Only the world’s owner can keep them with the world."
+NOT_THERE = "This world isn’t on Sharever, so they can only stay on this PC."
+STALE = ("This world changed a moment ago. Press Keep with the world to try again.")
 
 
 def overrides_storable(social):
@@ -79,28 +78,21 @@ def update_body(world_id, revision, fields):
     return {"worldId": world_id, "expectedRevision": revision, **fields}
 
 
-def keep_words(report, plan, world):
-    """The preview's line: which lines, which file, how big, where they go."""
-    kept = plan["kept"]
-    files = " and ".join(travel.INI_FILES[index] for index in (0, 1) if any(entry[0] == index for entry in kept))
-    size = travel.size_words(sum(len(f"{key}={value}\n".encode("utf-8")) for _, _s, key, value in kept))
-    count = f"{len(kept)} line" + ("" if len(kept) == 1 else "s")
-    joins = "joins" if len(kept) == 1 else "join"
-    text = (f"{count} from {files} ({size}) {joins} {world}’s settings on sharever.app. Every PC that hosts it "
-            f"then uses {'it' if len(kept) == 1 else 'them'}.")
-    if plan["already"]:
-        text += f" {plan['already']} {'is' if plan['already'] == 1 else 'are'} already there."
-    return text
+def keep_words(_report, plan, world):
+    """The preview's line: what every host of this world does from now on."""
+    count, there = len(plan["kept"]), plan["already"]
+    text = f"Every PC that hosts {world} then uses {'this setting' if count == 1 else f'these {count} settings'}."
+    return text + (f" {there} {'is' if there == 1 else 'are'} already there." if there else "")
 
 
 def left_out_words(plan):
-    """"2 lines stay on this PC: BanListURL (settings that hold …)" or ""."""
+    """"2 settings stay on this PC: BanListURL (settings that hold …)" or ""."""
     left = plan["left_out"]
     if not left:
         return ""
     named = "; ".join(f"{key} ({why})" for (_, _section, key, _value), why in left[:4])
     more = f"; and {len(left) - 4} more" if len(left) > 4 else ""
-    return f"{len(left)} line{'' if len(left) == 1 else 's'} stay on this PC: {named}{more}."
+    return f"{len(left)} setting{' stays' if len(left) == 1 else 's stay'} on this PC: {named}{more}."
 
 
 def secret_words(report):
@@ -192,7 +184,7 @@ def lines_box(text, height, fit=False):
 
 
 class LocalLinesPanel(QWidget):
-    """Keep with the world · Leave on this PC · Show lines, for one world's local-only lines."""
+    """Keep with the world · Leave them as they are · Show settings, for one world's local-only lines."""
 
     changed = Signal()   # a choice was made: Diagnostics reads the lines again
 
@@ -209,8 +201,8 @@ class LocalLinesPanel(QWidget):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         self.keep = button("Keep with the world", self.keep_clicked, "secondary", "Upload")
-        self.leave = button("Leave on this PC", self.leave_clicked, "secondary", "Check")
-        self.toggle = button("Show lines", self.toggle_lines, "link", "Code")
+        self.leave = button("Leave them as they are", self.leave_clicked, "secondary", "Check")
+        self.toggle = button("Show settings", self.toggle_lines, "link", "Code")
         for control in (self.keep, self.leave, self.toggle):
             control.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             actions.addWidget(control)
@@ -233,7 +225,7 @@ class LocalLinesPanel(QWidget):
         if not same:
             self.lines.setPlainText(capped(report.lines()))
         if self.lines.isVisible():
-            self.toggle.setText("Hide lines")
+            self.toggle.setText("Hide settings")
         if not same or self.access is None:
             self.check_access()
 
@@ -245,7 +237,7 @@ class LocalLinesPanel(QWidget):
         motion = Reveal.of(self.lines)   # the shared fold: what is below glides, both ways
         shown = self.lines.isHidden() or not motion.target
         motion.set_open(shown)
-        self.toggle.setText("Hide lines" if shown else "Show lines")
+        self.toggle.setText("Hide settings" if shown else "Show settings")
 
     def social(self):
         social = getattr(self.ctx, "social", None)
@@ -290,7 +282,7 @@ class LocalLinesPanel(QWidget):
         for control in (self.keep, self.leave):
             control.setEnabled(not busy)
 
-    # Leave on this PC -------------------------------------------------------------------------------
+    # Leave them as they are -------------------------------------------------------------------------------
     def leave_clicked(self):
         report, root = self.report, self.root
         if self.busy or report is None or root is None:
@@ -302,8 +294,7 @@ class LocalLinesPanel(QWidget):
             if error is not None:
                 self.ctx.toast("That wasn’t saved", "Connect couldn’t write its state file. Try again.", "error")
                 return
-            self.ctx.toast("Left on this PC", f"Diagnostics won’t warn about these {report.count} lines again "
-                                              "unless they change.", "info")
+            self.ctx.toast("Left as they are", "Diagnostics won’t bring them up again unless they change.", "info")
             self.changed.emit()
 
         off_thread(self, lambda: travel.settle_local(root, report.world_id, report.fingerprint, "left"), done)
@@ -325,7 +316,7 @@ class LocalLinesPanel(QWidget):
             revision = reply.get("revision") if isinstance(reply, dict) else None
             if error or not isinstance(revision, int) or isinstance(revision, bool):
                 self.set_busy(False)
-                self.ctx.toast("The lines weren’t kept", error or "Connect couldn’t read the world. Try again.",
+                self.ctx.toast("The settings weren’t kept", error or "Connect couldn’t read the world. Try again.",
                                "error")
                 return
             if reply.get("role") != "owner" or reply.get("canEdit") is False:
@@ -345,14 +336,14 @@ class LocalLinesPanel(QWidget):
     def planned(self, report, revision, plan, problem):
         if problem is not None or plan is None:
             self.set_busy(False)
-            self.ctx.toast("The lines weren’t kept", "Connect couldn’t prepare them. Try again.", "error")
+            self.ctx.toast("The settings weren’t kept", "Connect couldn’t prepare them. Try again.", "error")
             return
         if not plan["fields"]:
             self.set_busy(False)
             if plan["already"] and not plan["left_out"]:
                 self.saved(report, plan)   # every line is on sharever.app already
                 return
-            self.say(left_out_words(plan) or "None of these lines can go to sharever.app.")
+            self.say(left_out_words(plan) or "None of these settings can go to Sharever.")
             return
         if not self.preview(report, plan):
             self.set_busy(False)
@@ -367,18 +358,18 @@ class LocalLinesPanel(QWidget):
                 if code in ("stale_revision", "conflict"):
                     self.reread()
                     return
-                self.ctx.toast("The lines weren’t kept", error, "error")
+                self.ctx.toast("The settings weren’t kept", error, "error")
                 return
             self.saved(report, plan)
 
         social = self.social()
-        if social is None or not social.call("worlds/update", body, updated, "keep these lines with the world"):
+        if social is None or not social.call("worlds/update", body, updated, "keep these settings with the world"):
             self.set_busy(False)
             self.say(SIGN_IN)
 
     def preview(self, report, plan):
         """True when the owner confirms what goes to sharever.app."""
-        sheet = Dialog(self.window(), "Keep these lines with the world?", keep_words(report, plan, self.world),
+        sheet = Dialog(self.window(), "Keep these settings with the world?", keep_words(report, plan, self.world),
                        confirm="Keep with the world", header_icon="Upload")
         lines = [f"[{section}] {key}={value}" for _, section, key, value in plan["kept"]]
         sheet.body.addWidget(lines_box(capped(lines, PREVIEW_LINES), 160, fit=True))
@@ -398,14 +389,14 @@ class LocalLinesPanel(QWidget):
 
         def got(_reply, error, _code=None):
             if shiboken6.isValid(self) and self.report is report and error:
-                self.say(f"This world changed on sharever.app a moment ago, and Connect couldn’t read it again: "
+                self.say(f"This world changed on Sharever a moment ago, and Connect couldn’t read it again: "
                          f"{error}")
 
         if social is not None:
             social.call("worlds/get", {"worldId": report.world_id}, got, "read this world")
 
     def saved(self, report, plan):
-        """The lines are the world's now: no more warning (the next apply owns them)."""
+        """The lines are the world's now: nothing more to say (the next apply owns them)."""
         root = self.root
         count = len(plan["kept"]) + plan["already"]
         left = left_out_words(plan)
@@ -415,8 +406,8 @@ class LocalLinesPanel(QWidget):
                 self.ctx.toast("Kept with the world", "Diagnostics may still name them until the world starts "
                                                       "again.", "success")
             else:
-                self.ctx.toast("Kept with the world", f"{count} line{' is' if count == 1 else 's are'} now part "
-                                                      f"of {self.world}’s settings on sharever.app." +
+                self.ctx.toast("Kept with the world", f"{count} setting{' is' if count == 1 else 's are'} now part "
+                                                      f"of {self.world}." +
                                (f" {left}" if left else ""), "success")
             self.keep.hide()
             self.changed.emit()

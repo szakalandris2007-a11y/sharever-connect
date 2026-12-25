@@ -16,7 +16,7 @@ from sharever_connect import ark_profiles as profiles
 from sharever_connect import mods_ai, mods_api, social
 from sharever_connect.components import Dialog
 from sharever_connect.mods_api import DoctorResult, ModEntry, ModsError, Settings
-from sharever_connect.views import create_world, mod_picker, mods_dialogs, mods_doctor, mods_list_settings
+from sharever_connect.views import create_world, mod_picker, mods_board, mods_dialogs, mods_doctor, mods_list_settings
 from sharever_connect.views import profiles_view, quick_world
 from sharever_connect.views.common import NEW_WORLD
 from sharever_connect.views.create_world import request_body
@@ -137,7 +137,8 @@ class DoctorSaved(DoctorTestCase):
         panel = self.stored()
         self.assertFalse(panel.saved)
         self.assertTrue(panel.saved_row.isHidden())
-        self.assertIn("AI checked", panel.meta.text())
+        self.assertIn("Quick check", panel.ran.text(), "when it ran is said once (0.5.6)")
+        self.assertNotIn("AI checked", panel.meta.text())
 
     def test_a_stored_answer_says_saved_result_with_the_time_the_ai_ran(self):
         panel = self.stored()
@@ -166,7 +167,7 @@ class DoctorSaved(DoctorTestCase):
         self.assertEqual(self.server.used["doctor"], 2)
         self.assertEqual(panel.result.ai, "used")
         self.assertTrue(panel.saved_row.isHidden(), "a new answer isn't a saved one")
-        self.assertEqual(panel.left.text(), "18 AI checks left today")
+        self.assertIn("18 AI checks left today", panel.cost.text())
 
     def test_a_stored_deep_check_is_checked_again_as_a_deep_check(self):
         self.server.doctor_stored = True
@@ -184,7 +185,7 @@ class DoctorSaved(DoctorTestCase):
         panel = self.stored()
         panel.ai_button.click()
         self.allowance.note("ai", 0)
-        panel.render()
+        panel.redraw()
         self.assertFalse(panel.again.isEnabled())
         self.assertIn("No AI checks left today", panel.again_cost.text())
         self.assertFalse(panel.check_again())
@@ -193,7 +194,7 @@ class DoctorSaved(DoctorTestCase):
     def test_before_the_app_knows_what_is_left_it_only_says_the_cost(self):
         panel = self.doctor()
         panel.saved, panel.ai_at = True, "2026-12-23T11:00:00Z"
-        panel.render()
+        panel.redraw()
         self.assertEqual(panel.again_cost.text(), "Uses 1 of today’s AI checks")
 
     def answer(self, panel, **extra):
@@ -210,7 +211,7 @@ class DoctorSaved(DoctorTestCase):
         self.assertFalse(panel.saved)
         self.assertTrue(panel.saved_row.isHidden())
         self.assertEqual(panel.ai_at, "2026-12-23T09:00:00Z", "checks.quick, not checkedAt")
-        self.assertIn(f"AI checked {mods_ai.ago('2026-12-23T09:00:00Z')}", panel.meta.text())
+        self.assertIn("Quick check", panel.ran.text())
         self.answer(panel, ai="used")
         self.assertEqual(panel.ai_at, "2026-12-23T12:30:00Z", "no checks at all: as it was before them")
 
@@ -238,7 +239,8 @@ class DoctorSaved(DoctorTestCase):
         panel = self.doctor()
         self.answer(panel, ai="used", fromCache=False, checks={"quick": "2026-12-23T12:29:00Z"})
         self.assertFalse(panel.saved)
-        self.assertIn("AI checked", panel.meta.text())
+        self.assertIn("Quick check", panel.ran.text(), "when it ran is said once (0.5.6)")
+        self.assertNotIn("AI checked", panel.meta.text())
 
 
 # B1: Mod settings and Download on lists that aren't his ------------------------------------------------------
@@ -269,9 +271,8 @@ class OtherPeoplesLists(GetAllCase):
         self.assertFalse(screen.mine)
         for entry in (S_PLUS, PRIMAL, TELEPORTERS):
             control = screen.rows[entry.id].mod_settings
-            self.assertEqual(control.text(), "Mod settings")
-            self.assertTrue(control.isVisibleTo(screen), entry.label)
-            self.assertFalse(control.icon().isNull())
+            self.assertEqual(control.text(), "Settings")
+            self.assertEqual(control.isVisibleTo(screen), entry is not S_PLUS, entry.label)
         bar = screen.get_all
         self.assertTrue(bar.start_button.isVisibleTo(self.view))
         self.assertEqual(bar.start_button.text(), "Download 2 mods")
@@ -286,7 +287,7 @@ class OtherPeoplesLists(GetAllCase):
         _made, _item, screen = self.theirs("world", settings={"ini": PROFILE_INI, "gameIni": ""})
         self.assertTrue(screen.rows[TELEPORTERS.id].mod_settings.isVisibleTo(screen))
         self.assertTrue(screen.get_all.start_button.isVisibleTo(self.view))
-        self.assertFalse(screen.settings_link.isHidden())
+        self.assertTrue(screen.parts.isVisibleTo(screen), "its settings are its other side")
 
     def test_his_own_world_and_settings_profiles_have_them(self):
         made = self.api.save(name="Whole world", kind="world", mods=[S_PLUS, PRIMAL],
@@ -299,7 +300,7 @@ class OtherPeoplesLists(GetAllCase):
         rates = self.api.save(name="Rates", kind="settings", settings=Settings(PROFILE_INI, "", None))
         self.view.open_list(rates)
         screen = self.view.screen
-        self.assertFalse(screen.settings_link.mods.isHidden(), "a settings profile: Mod settings beside its link")
+        self.assertTrue(screen.mod_settings_section.isVisibleTo(screen))
         self.assertFalse(screen.get_all.isVisibleTo(self.view), "no mods, nothing to download")
 
     def test_mod_settings_on_a_followed_mod_list_lands_in_his_own_copy(self):
@@ -330,11 +331,9 @@ class OtherPeoplesLists(GetAllCase):
             if isinstance(dialog, profiles_view.ModFieldsDialog):
                 dialog.controls["TeleportCooldown"].setValue(60)
                 return Dialog.DialogCode.Accepted
-            from PySide6.QtWidgets import QPushButton
-            next(b for b in dialog.findChildren(QPushButton) if b.text().startswith("Awesome Teleporters")).click()
-            return Dialog.DialogCode.Accepted
+            return 0
         self.fake_exec = run
-        screen.settings_link.mods.click()
+        screen.mod_settings_section.edit_buttons[TELEPORTERS.id].click()
         self.assertEqual(item["settings"]["ini"], PROFILE_INI, "never theirs")
         copy = self.view.screen
         self.assertEqual((copy.name, copy.kind, copy.mine), (f"{made.name} · with settings", "settings", True))
@@ -368,47 +367,34 @@ class WorldCase(unittest.TestCase):
         return made
 
     def use(self, made):
-        self.view.show_step(1)
+        self.view.choose_list(made.kind)
         self.picker.show_all_lists()
         self.picker.choice_rows[made.id].use.click()
 
     def note(self):
-        return self.picker.list_note.text.text()
+        return b26.source_words(self.picker, "note")
 
     def creates(self):
         return [body for path, body in self.social.calls if path == "worlds/create"]
 
 
 class MixSources(WorldCase):
-    def test_all_three_kinds_are_in_the_one_picker_under_mine_and_following(self):
-        mods = self.api.save(name="Starter", mods=[PRIMAL, S_PLUS])
-        rates = self.api.save(name="Rates", kind="settings", settings=Settings(RATES_INI, "", None))
-        world = self.api.save(name="Whole world", kind="world", mods=[TELEPORTERS],
-                              settings=Settings(PROFILE_INI, "", "Ragnarok"))
-        theirs = [self.followed(name="Bence’s pack", mods=[S_PLUS]),
-                  self.followed(name="Bence’s rates", kind="settings", settings=Settings(RATES_INI, "", None)),
-                  self.followed(name="Bence’s world", kind="world", mods=[PRIMAL],
-                                settings=Settings(PROFILE_INI, "", None))]
-        self.view.show_step(1)
-        self.picker.show_all_lists()
-        rows = self.picker.choice_rows
-        keys = list(rows)
-        self.assertEqual(set(keys[:3]), {mods.id, rates.id, world.id})
-        self.assertEqual(set(keys[3:]), {item.id for item in theirs})
-        self.assertEqual({rows[key].choice.kind for key in keys[:3]}, {"mods", "settings", "world"})
-        self.assertEqual({rows[key].choice.kind for key in keys[3:]}, {"mods", "settings", "world"})
-        heads = self.picker.group_heads
-        self.assertEqual([head.text() for head in heads], ["Mine", "Following"])
-        layout = self.picker.list_rows
-        self.assertEqual(layout.indexOf(heads[0]), 0)
-        self.assertEqual(layout.indexOf(heads[1]), 4, "after his three, before the followed ones")
-        for head in heads:
-            self.assertFalse(head.isHidden())
-
+    def test_each_kind_is_picked_apart_under_mine_and_following(self):
+        saves = {"mods": dict(mods=[PRIMAL, S_PLUS]),
+                 "settings": dict(kind="settings", settings=Settings(RATES_INI, "", None)),
+                 "world": dict(kind="world", mods=[TELEPORTERS], settings=Settings(PROFILE_INI, "", "Ragnarok"))}
+        for kind, save in saves.items():
+            mine, theirs = self.api.save(name="Mine", **save), self.followed(name="Bence’s", **save)
+            self.view.choose_list(kind)
+            self.assertEqual(list(self.picker.choice_rows), [mine.id, theirs.id], kind)
+            heads, layout = self.picker.group_heads, self.picker.list_rows
+            self.assertEqual([head.text() for head in heads], ["Mine", "Following"])
+            self.assertEqual([layout.indexOf(head) for head in heads], [0, 2])
+            self.picker.chooser.reject()
     def test_a_group_with_nothing_in_it_has_no_heading(self):
         self.api.save(name="Starter", mods=[PRIMAL])
-        self.view.show_step(1)
-        self.assertEqual([head.text() for head in self.picker.group_heads], ["Mine"])
+        self.view.choose_list("mods")
+        self.assertEqual([head.text() for head in self.picker.group_heads], [], "one group: the window's title says it all")
 
     def test_a_settings_profile_after_a_mod_list_keeps_the_mods_and_names_both(self):
         mods = self.api.save(name="Starter", mods=[PRIMAL, S_PLUS])
@@ -457,7 +443,7 @@ class MixSources(WorldCase):
         self.assertEqual([mod[0] for mod in draft.mods], [TELEPORTERS.id])
         self.assertEqual(dict(draft.edits), {"XPMultiplier": 3.0}, "the settings profile's taming rate is gone")
         self.assertEqual(draft.map_name, "Ragnarok")
-        self.assertEqual(self.note(), "Mods from Whole world · Settings from Whole world")
+        self.assertEqual(self.note(), "Mods and settings from Whole world")
         self.assertEqual(self.picker.list_link(), (world.id, world.revision, "follow"))
 
     def test_undo_puts_the_settings_and_their_name_back(self):
@@ -476,8 +462,7 @@ class MixSources(WorldCase):
         self.library.save(profiles.Profile(settings=(("XPMultiplier", "4.0"),)), "settings", "PC rates")
         mods = self.api.save(name="Starter", mods=[PRIMAL, S_PLUS])
         self.use(mods)
-        self.view.show_step(1)
-        self.picker.show_all_lists()
+        self.view.choose_list("settings")
         row = next(row for key, row in self.picker.choice_rows.items() if key.startswith("pc:"))
         row.use.click()
         self.assertEqual([mod[0] for mod in self.view.draft.mods], [PRIMAL.id, S_PLUS.id], "the mods stay")
@@ -490,7 +475,7 @@ class MixSources(WorldCase):
         self.use(theirs)
         self.assertEqual([mod[0] for mod in self.view.draft.mods], [S_PLUS.id, PRIMAL.id])
         self.assertFalse(self.picker.follow.isChecked(), "off: the owner's changes don't reach the world")
-        self.assertEqual(self.picker.follow_line.text(), mod_picker.FOLLOW_LINE_THEIRS)
+        self.assertEqual(self.picker.follow_hint.tip_text, mod_picker.FOLLOW_LINE_THEIRS)
         self.assertFalse(self.picker.follow_row.isHidden(), "the switch is there, with what on does in words")
         self.assertEqual(self.picker.list_link(), (theirs.id, theirs.revision, "pinned"))
         world_id = "11111111-2222-4333-8444-555555555555"
@@ -620,7 +605,7 @@ class QuickSheet(WorldCase):
         self.harness.web.worlds = [{"worldId": "w1", "name": "Starter", "role": "owner"}]
         dialog = self.sheet(self.api.save(name="Starter", mods=[PRIMAL]))
         self.assertFalse(dialog.confirm_button.isEnabled())
-        self.assertIn("already have a world called Starter", dialog.status.text.text())
+        self.assertIn("already have a world with this name", dialog.status.text.text())
         dialog.name.setText("Starter two")
         self.assertTrue(dialog.confirm_button.isEnabled())
         self.assertEqual(dialog.status.text.text(), "")
@@ -664,7 +649,6 @@ class QuickSheet(WorldCase):
         self.assertEqual([mod[0] for mod in draft.mods], [PRIMAL.id, S_PLUS.id])
         self.assertEqual(self.view.name_field.text(), "Sunday world")
         self.assertTrue(self.view.solo_card.isChecked())
-        self.assertEqual(self.view.step, 0)
         self.assertEqual(self.picker.list_link(), (full.id, full.revision, "follow"))
 
     def test_offline_says_so_and_sends_nothing(self):
@@ -711,7 +695,7 @@ class ModSettingsCard(unittest.TestCase):
         self.card = self.view.mod_settings_card
 
     def import_zip(self, without=()):
-        self.view.show_step(1)
+        self.view.choose_list("mods")
         self.view.import_path(sample_zip(self.folder.name))
         for row in self.view.reviewing.rows:
             row.choice.set_kept(row.group.key not in without)
@@ -747,7 +731,7 @@ class ModSettingsCard(unittest.TestCase):
     def test_moving_or_turning_a_mod_off_keeps_its_settings(self):
         self.import_zip()
         self.picker.toggle(TELEPORTERS.id, False)
-        self.picker.move(TELEPORTERS.id, -1)
+        self.picker.shift(TELEPORTERS.id, -1)
         self.assertEqual(self.card.summary.text(), "21 values in 5 mods")
         self.assertNotIn("Mod settings removed", [toast[0] for toast in self.harness.toasts])
 
@@ -757,7 +741,7 @@ class ModSettingsCard(unittest.TestCase):
         self.import_zip()
         for mod_id in [mod[0] for mod in self.picker.mods]:
             self.picker.remove(mod_id)
-        self.assertEqual(self.view.mods_card.summary.text(), "None yet. Paste a Workshop ID or link")
+        self.assertEqual(self.view.mods_card.summary.text(), "")
         self.assertTrue(self.view.styles["defaults"].isChecked())
         self.assertTrue(self.card.isHidden(), "no mods: no mod settings")
         self.assertEqual(self.view.draft.sections, ())
@@ -839,11 +823,14 @@ class ModSettingsCard(unittest.TestCase):
         self.assertEqual(self.card.summary.text(), "21 values in 5 mods")
 
     def test_start_over_is_not_there_on_a_fresh_step(self):
-        self.view.show_step(1)
+        self.view.choose_list("mods")
         self.assertTrue(self.view.start_over_row.isHidden())
         self.assertFalse(self.view.start_over())
         self.view.pve.setChecked(False)
+        self.assertTrue(self.view.start_over_row.isHidden(), "a switch in plain sight needs no Start over")
+        self.view.change(edits=(("XPMultiplier", 3.0),))
         self.assertFalse(self.view.start_over_row.isHidden(), "his own change counts too")
+        self.assertEqual(self.view.brought_line.text(), "Changed: 1 setting")
 
     def test_pressing_game_defaults_clears_the_import_and_says_so_with_undo(self):
         self.import_zip()
@@ -854,8 +841,8 @@ class ModSettingsCard(unittest.TestCase):
         self.assertEqual((draft.edits, draft.sections, draft.resources, draft.other), ((), (), (), ()))
         self.assertEqual(draft.mods, before.mods)
         self.assertTrue(self.card.isHidden())
-        title, body, _tone, (word, undo) = self.toast("Back to game defaults")
-        self.assertIn("mod settings", body)
+        title, body, _tone, (word, undo) = self.toast("Back to Official")
+        self.assertIn("Your mods stay", body)
         self.assertEqual(word, "Undo")
         undo()
         self.assertEqual(self.view.draft, before)
@@ -868,10 +855,10 @@ class ModSettingsCard(unittest.TestCase):
         self.view.styles["defaults"].setChecked(True)
         self.assertEqual(self.view.draft.sections, ())
         self.assertEqual(self.view.draft.resources, ())
-        self.assertIn("Back to game defaults", [toast[0] for toast in self.harness.toasts])
+        self.assertIn("Back to Official", [toast[0] for toast in self.harness.toasts])
 
     def test_a_press_on_the_chosen_style_with_nothing_changed_does_nothing(self):
-        self.view.show_step(1)
+        self.view.choose_list("mods")
         self.view.styles["defaults"].click()
         self.assertEqual(self.harness.toasts, [])
         self.assertFalse(self.view.draft.touched())
@@ -913,8 +900,8 @@ class NewWorldRows(WorldCase):
         self.use(made)
         for entry in (S_PLUS, TELEPORTERS):
             control = self.picker.row_of[entry.id].mod_settings
-            self.assertEqual(control.text(), "Mod settings")
-            self.assertFalse(control.icon().isNull())
+            self.assertEqual(control.text(), "Settings")
+            self.assertEqual(control.isHidden(), entry is S_PLUS, "one without a form: Ask for settings, under More")
             self.assertEqual(control.focusPolicy(), Qt.FocusPolicy.NoFocus)
         self.run_dialog = lambda dialog: self.dialogs.append(dialog) or Dialog.DialogCode.Accepted
         self.picker.row_of[S_PLUS.id].mod_settings.click()
@@ -996,8 +983,8 @@ class WorldTabRows(unittest.TestCase):
         tab = self.tab()
         for entry in (S_PLUS, TELEPORTERS):
             control = tab.picker.row_of[entry.id].mod_settings
-            self.assertEqual(control.text(), "Mod settings")
-            self.assertFalse(control.icon().isNull())
+            self.assertEqual(control.text(), "Settings")
+            self.assertEqual(control.isHidden(), entry is S_PLUS, "one without a form: Ask for settings, under More")
             self.assertEqual(control.focusPolicy(), Qt.FocusPolicy.NoFocus)
 
     def test_a_supported_mod_saves_into_the_worlds_own_lines(self):
@@ -1052,10 +1039,17 @@ class WorldTabRows(unittest.TestCase):
         self.assertEqual(tab.revision, 9)
         self.assertEqual(tab.ini, self.WORLD_INI)
 
-    def test_someone_who_isnt_the_owner_cant_press_it(self):
+    def test_someone_who_isnt_the_owner_only_looks_at_them(self):
         tab = self.tab(role="member", canEdit=False)
-        self.assertFalse(tab.picker.isEnabled())
-        self.assertFalse(tab.mod_settings(TELEPORTERS.id))
+        self.assertFalse(tab.picker.field.isEnabled())
+        tab.picker.row_of[TELEPORTERS.id].mod_settings.click()
+        form = self.dialogs[-1]
+        self.assertTrue(form.read_only)
+        self.assertEqual(form.detail.text(), "Only the world’s owner can change these.")
+        self.assertEqual((form.controls["TeleportCooldown"].value(), form.controls["TeleportCooldown"].isEnabled()),
+                         (30, False))
+        self.assertIsNone(form.cancel_button)
+        self.assertEqual(form.changes(), {})
         self.assertEqual(self.updates(), [])
 
 
@@ -1189,19 +1183,23 @@ class ListRowClicks(b26.Base):
     def test_a_click_on_the_row_opens_that_mods_details(self):
         screen = self.open()
         row = screen.rows[TELEPORTERS.id]
-        click(row.name)
+        click(row.title)
         self.assertEqual([item.id for item in self.opened], [TELEPORTERS.id])
         click(row, row.rect().center())
-        click(row.tile)
+        click(row, row.picture.geometry().center())
         self.assertEqual([item.id for item in self.opened], [TELEPORTERS.id] * 3)
         self.assertEqual(row.cursor().shape(), Qt.CursorShape.PointingHandCursor)
 
     def test_the_rows_own_controls_only_do_their_own_job(self):
         screen = self.open()
         row = screen.rows[TELEPORTERS.id]
-        for control in (row.switch, row.up, row.mod_settings, row.handle, row.remove):
+        self.fake_exec = lambda dialog: 0
+        for control in (row.switch, row.mod_settings):
             click(control)
             self.assertEqual(self.opened, [], control.accessibleName())
+        row.up.click()
+        row.remove.click()
+        self.assertEqual(self.opened, [])
         self.assertNotIn(TELEPORTERS.id, screen.rows, "Remove removed it, and nothing else happened")
         row = screen.rows[S_PLUS.id]
         click(row.details)
@@ -1213,29 +1211,21 @@ class ListRowClicks(b26.Base):
         far = APP.startDragDistance() + 12
         drag(row, (far, 0))
         self.assertEqual(self.opened, [])
-        drag(row.handle, (0, far))
-        self.assertEqual(self.opened, [])
         drag(row, (1, 1))
         self.assertEqual(len(self.opened), 1, "a hand that moved a pixel still clicked")
         drag(row, (0, row.height() + 40))
         self.assertEqual(len(self.opened), 1, "let go off the row: nothing")
 
-    def test_the_whole_row_lights_under_the_pointer(self):
+    def test_the_whole_card_lights_under_the_pointer(self):
         screen = self.open()
         row = screen.rows[S_PLUS.id]
-        self.assertFalse(row.row_click.hovered)
         hover(row, True)
-        self.assertTrue(row.row_click.hovered)
-        self.assertEqual(row.row_click.wash.geometry(), row.rect())
-        self.assertTrue(row.row_click.wash.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
-        click(row.name)
-        self.assertEqual(len(self.opened), 1, "the light never takes the click")
+        self.assertEqual(row.lit.target, 1.0)
         hover(row, False)
-        self.assertFalse(row.row_click.hovered)
-
+        self.assertEqual(row.lit.target, 0.0)
     def test_a_followed_lists_rows_open_details_too(self):
         screen = self.open(mine=False)
-        click(screen.rows[S_PLUS.id].name)
+        click(screen.rows[S_PLUS.id].title)
         self.assertEqual([item.id for item in self.opened], [S_PLUS.id])
 
 
@@ -1262,14 +1252,15 @@ class OtherRowClicks(unittest.TestCase):
         self.assertEqual(self.opened, [TELEPORTERS.id])
         click(row.mod_settings)
         self.assertEqual((self.opened, asked), ([TELEPORTERS.id], [TELEPORTERS.id]), "Mod settings: its own job")
-        for control in (row.switch, row.up, row.down):
-            click(control)
+        click(row.switch)
+        row.up.click()
+        row.down.click()
         self.assertEqual(self.opened, [TELEPORTERS.id])
         drag(row, (APP.startDragDistance() + 12, 0))
         self.assertEqual(self.opened, [TELEPORTERS.id], "a drag opens nothing")
-        click(row.details)
+        click(row, row.picture.geometry().center())
         self.assertEqual(self.opened, [TELEPORTERS.id] * 2)
-        click(row.remove)
+        row.remove.click()
         self.assertEqual(self.opened, [TELEPORTERS.id] * 2)
         self.assertNotIn(TELEPORTERS.id, picker.row_of)
 
@@ -1281,13 +1272,13 @@ class OtherRowClicks(unittest.TestCase):
         row = picker.row_of[S_PLUS.id]
         self.assertEqual(row.details.text(), "Details")
         with mock.patch("sharever_connect.views.mod_sheet.open_for") as opened:
-            row.row_click.action()
+            click(row)
         (anchor, item, ctx), _ = opened.call_args
         self.assertEqual((anchor, item.id, ctx), (harness.view, S_PLUS.id, harness.ctx))
 
     def test_a_worlds_mods_tab_uses_the_same_rows(self):
         tab = WorldTabRows.tab(self)
-        self.assertIsNotNone(tab.picker.row_of[S_PLUS.id].row_click)
+        self.assertIsInstance(tab.picker.row_of[S_PLUS.id], mods_board.MemberCard)
 
     def test_the_builders_load_order_rows_open_details_and_still_drag(self):
         from sharever_connect.views import mods_builder

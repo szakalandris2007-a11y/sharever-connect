@@ -14,6 +14,7 @@ from PySide6.QtCore import QPoint, QRect
 from PySide6.QtWidgets import QApplication
 
 from sharever_connect import components, theme
+from sharever_connect.views.setting_rows import OpenCard
 from sharever_connect.views.common import HELP, SETTINGS
 from tests.test_settings_crash import Base
 
@@ -49,7 +50,7 @@ class FractionalTests(Base):
                 if key == SETTINGS:   # build13 plan: its groups live on its pages
                     page.open_section("worlds", open_groups=False)
                     self.pump(2)
-                group = [c for c in page.findChildren(components.FoldCard) if c.isVisible()][0]
+                group = [c for c in page.findChildren(components.FoldCard) if c.isVisible() and not isinstance(c, OpenCard)][0]
                 group.header.clicked.emit()
                 self.assertIsNone(group._shot, "no pictures at a fractional scaling")
                 group.motion.finish()
@@ -62,6 +63,11 @@ class FractionalTests(Base):
                 while group.motion.running and time.monotonic() < ended:
                     QApplication.processEvents()
                 QApplication.processEvents()   # the landing's own paint: the close's last frame on screen
+                # Asked for, and drawn right behind what waited (frame_ready): in the very next turn. Measured from
+                # the landing to the paint: 0.6 to 2.6 ms, the same as before frame_ready.
+                if window.__dict__.get("_frame_due"):
+                    QApplication.processEvents()
+                self.assertFalse(window.__dict__.get("_frame_due"), "one turn is enough")
                 last = self.store(window)
                 self.pump(6)
                 settled = self.store(window)
@@ -74,11 +80,12 @@ class FractionalTests(Base):
 
     def test_whole_number_scaling_still_folds_from_pictures(self):
         window = self.window()
+        window.resize(1360, 1400)   # the groups that fold are under the tiles
         window.open_view(SETTINGS)
         window.page_enter.end()
         window.views[SETTINGS].open_section("worlds", open_groups=False)   # its groups live on its pages
         self.pump(4)
-        group = [c for c in window.views[SETTINGS].findChildren(components.FoldCard) if c.isVisible()][0]
+        group = [c for c in window.views[SETTINGS].findChildren(components.FoldCard) if c.isVisible() and not isinstance(c, OpenCard)][0]
         group.header.clicked.emit()
         self.assertIsNotNone(group._shot)
         group._shot.finish()

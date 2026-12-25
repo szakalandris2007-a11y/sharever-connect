@@ -175,6 +175,23 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(self.marker.read_bytes(), applied)
         self.assertEqual(self.engine.require_start(request(initial)), ())             # Try again never loops
 
+    def test_newer_server_files_alone_never_block_the_same_worlds_next_start(self):
+        """Check server files can bring a newer build: the world's next start, with nothing changed on sharever.app,
+        was refused as "a different preparation plan" for good."""
+        initial = configuration(settings={"XPMultiplier": 3})
+        self.engine.prepare(initial.preparation, self.cancel, self.report)
+        self.engine.apply(initial, self.cancel, self.report)
+        newer = SteamBuild("99999999", "1234567890", 0, 0)
+        with patch("sharever_connect.ark_studio.prepared_build", return_value=newer):
+            with self.assertRaises(PrepareError):
+                self.engine.require_start(request(initial))   # not before the mods and settings are looked at again
+            self.engine.prepare(initial.preparation, self.cancel, self.report, reuse_verified=True)
+            self.engine.apply(initial, self.cancel, self.report)
+            self.assertEqual(self.engine.require_start(request(initial)), ())
+            other = configuration(active=(MOD_A,))   # the same revision with other mods is still refused
+            with self.assertRaisesRegex(PrepareError, "different preparation plan"):
+                self.engine.prepare(other.preparation, self.cancel, self.report)
+
     def test_interrupted_two_file_write_restores_both_original_paths(self):
         self.engine.state.mkdir()
         job = "ini-txn-" + "a" * 32

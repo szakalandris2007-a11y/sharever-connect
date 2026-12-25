@@ -20,13 +20,15 @@ search result too). Before sharever.app's Workshop routes are live nothing is as
 import hashlib
 import logging
 import os
+import tempfile
 import threading
 import time
 import zlib
 from collections import OrderedDict
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRect, QSize, Qt
+import shiboken6
+from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
 from . import workshop_search as ws
@@ -36,6 +38,7 @@ log = logging.getLogger("sharever.mod_pictures")
 
 CACHE_BYTES = 40 * 1024**2     # on disk, all pictures together
 KEPT = 400                     # pixmaps held in memory (mod and size)
+KEPT_BYTES = 96 * 1024**2      # and never more than this, all of them together (Browse's pictures are large)
 VIEWER_KEPT = 3                # of the viewer's large pictures (up to 1920x1080), the last few only
 VIEWER_BYTES = 40 * 1024**2    # and never more than this decoded, all of them together
 MAX_SIDE = 4096                # a picture claiming more is not decoded
@@ -45,11 +48,22 @@ DOWNLOADS = 6                  # pictures downloading at once, whatever asks (22
 PREFETCHED = 120               # decoded pictures held ahead of their cards (the rest of a page, the next one)
 AHEAD_SLOTS = 2                # of the DOWNLOADS, at most this many fetch ahead: cards on screen come first
 MISSING_S = 300                # a mod without a picture is asked again after this long (Steam may get one)
+BATCH = 50                     # mods one mods/lookup takes
+LOOKED_UP = 200                # and the most one screen looks up: as many as a world takes
+LAST_ANSWER_S = 60             # a lookup waits this long for the answer of the one before it
 AHEAD_YIELD_S = 2.0            # fetching ahead waits up to this long while cards on screen wait for theirs
 _decoding = threading.BoundedSemaphore(2)   # at most two pictures decode at once, whatever asks
 _downloading = threading.BoundedSemaphore(DOWNLOADS)
 _ahead_slots = threading.BoundedSemaphore(AHEAD_SLOTS)
 NOT_NOW = object()   # image(): Steam couldn't be reached (a network error): not "no picture", asked again later
+
+
+# PySide makes each of its classes at its first use, and two threads making the same one at the same moment crash the
+# whole program (seen 25 Dec 2026 with several pictures decoding at once): each is used once here, on import.
+_first = QImageReader(":/none")
+_first.size(), _first.read(), _first.setAllocationLimit(DECODE_MB), _first.setDecideFormatFromContent(True)
+QImage(1, 1, QImage.Format.Format_RGB32).scaled(QSize(1, 1), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation).copy(
+    QRect(0, 0, 1, 1)).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
 
 
 def decode(data, box=None):
@@ -58,11 +72,27 @@ def decode(data, box=None):
     height) a bigger picture is decoded only as big as it takes to fill that box (a strip's thumbnail)."""
     if not data:
         return None
-    buffer = QBuffer()
-    buffer.setData(QByteArray(bytes(data)))
-    if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+    # Read from a file, never from a QBuffer: Qt holds one lock for all its picture formats while it asks the source
+    # for bytes, and a QBuffer made here answers through Python. With another thread waiting for that lock while it held
+    # Python's own, both waited for ever and the whole window froze (25 Dec 2026).
+    handle, name = tempfile.mkstemp(prefix="sharever-picture-")
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+        return _decode_file(name, box)
+    except OSError as error:
+        log.info("A picture couldn't be read: %s", type(error).__name__)
         return None
-    reader = QImageReader(buffer)
+    finally:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+
+
+def _decode_file(name, box):
+    reader = QImageReader(name)
+    reader.setDecideFormatFromContent(True)
     reader.setAllocationLimit(DECODE_MB)
     size = reader.size()
     if (not size.isValid() or size.width() <= 0 or size.height() <= 0 or size.width() > MAX_SIDE
@@ -72,9 +102,12 @@ def decode(data, box=None):
         reader.setScaledSize(size.scaled(QSize(*box), Qt.AspectRatioMode.KeepAspectRatioByExpanding))
     with _decoding:
         image = reader.read()
+    del reader   # lets go of the file: Windows deletes none that is open
     if image.isNull() or image.width() > MAX_SIDE or image.height() > MAX_SIDE:
         return None
     return image
+
+
 MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")
 # Category icons (assets/icons) for the server's tags, in its order; a mod without a known tag gets the puzzle.
 CATEGORY_ICONS = {"qol": "wrench", "pve": "shield", "pvp": "bolt", "hardcore": "crown", "relaxed": "leaf",
@@ -121,16 +154,27 @@ def cover_box(image, width, height):
     return scaled.copy(QRect(x, y, width, height)).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
 
 
-def contain(image, width, height):
-    """``image`` whole inside ``width`` x ``height``, its shape kept; a smaller one is never blown up."""
+def contain(image, width, height, grow=False):
+    """``image`` whole inside ``width`` x ``height``, its shape kept; a smaller one is never blown up, unless
+    ``grow`` (the viewer's frame: every picture as large as its frame lets it be)."""
     if image.isNull() or width <= 0 or height <= 0:
         return QImage()
-    if image.width() > width or image.height() > height:
+    if grow:
+        # A shape within a pixel or two of the box (16:9 in a 16:9 frame, rounded) is the box exactly: the
+        # picture is then as big as its frame to the pixel, and nothing changes size when it arrives.
+        size = image.size().scaled(QSize(width, height), Qt.AspectRatioMode.KeepAspectRatio)
+        if width - size.width() <= GROW_SNAP and height - size.height() <= GROW_SNAP:
+            size = QSize(width, height)
+        if size != image.size() and size.width() > 0 and size.height() > 0:
+            image = image.scaled(size, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+    elif image.width() > width or image.height() > height:
         image = image.scaled(QSize(width, height), Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
     return image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
 
 
+GROW_SNAP = 2                             # pixels a grown picture may be stretched to meet its frame
 THUMB_BOX = (320, 180)                    # what Steam is asked for a strip's thumbnail
 FULL_BOXES = ((1920, 1080), (960, 540))   # and for the viewer: the smaller one when the big one is over the limit
 
@@ -145,6 +189,13 @@ def parallel(work, values):
         return list(pool.map(work, values))
 
 
+class _Turn:
+    """One lookup's place in want_ids' row of them: ``over`` once it is answered, ``stop`` when it had no address."""
+
+    def __init__(self):
+        self.over, self.stop = threading.Event(), False
+
+
 class Pictures:
     """The disk cache and the in-memory pixmaps. ``fetch(url)`` returns bytes or None (workshop_search's by
     default); ``read_later`` runs work off the UI thread (background.read_later by default)."""
@@ -157,6 +208,7 @@ class Pictures:
         self.read_later = read_later
         self.limit = limit
         self.pixmaps = OrderedDict()      # (mod id, pixels) -> QPixmap
+        self.pixmap_bytes = 0
         self.viewer = OrderedDict()       # preview_key(fit) -> the viewer's large QPixmap (VIEWER_KEPT)
         self.urls = {}                    # mod id -> preview address, from searches and lookups this run
         self.pending = set()              # (mod id, pixels) asked by id and not answered yet
@@ -184,6 +236,18 @@ class Pictures:
         return False
 
     # The UI thread ----------------------------------------------------------------------------------
+    def learn(self, addresses):
+        """{mod id: preview address} Connect read for something else (Steam's details of a world's mods): no
+        lookup asks for these any more. An address a search or a lookup gave stays."""
+        for mod_id, url in addresses.items():
+            if not ws.image_url(url):
+                continue
+            with self.url_lock:
+                if mod_id in self.urls:
+                    continue
+                self.urls[mod_id] = url
+            self.missing.pop(mod_id, None)   # "no picture" was only "no address" then
+
     def cached(self, mod_id, side, ratio=1.0):
         """The pixmap for a mod at ``side`` logical pixels, if it is ready (no disk, no network), else None. A
         picture decoded ahead (``prefetch``) becomes its pixmap here, once."""
@@ -299,46 +363,72 @@ class Pictures:
     def want_ids(self, owner, ids, side, ratio, done, previews=None):
         """Like ``want`` for mods known only by their Workshop ids. ``previews(ids) -> {id: preview address}``
         runs off the UI thread (the app's Workshop provider by default: sharever.app's mods/lookup once live,
-        nothing before). A mod without a picture keeps its icon and isn't asked for again this run."""
+        nothing before). A mod without a picture keeps its icon and isn't asked for again this run. The mods whose
+        address isn't known are looked up BATCH at a time, LOOKED_UP at most, each batch only after the last one's
+        answer; one without any address (an error, or no keyed route) ends it, and the rest is asked next time."""
         pixels = round(side * ratio)
         with self.url_lock:
-            busy = set(self.pending)
+            busy, addressed = set(self.pending), set(self.urls)
         wanted = [mod_id for mod_id in dict.fromkeys(str(mod_id) for mod_id in ids)
                   if WORKSHOP_ID.fullmatch(mod_id) and not self.is_missing(mod_id)
-                  and (mod_id, pixels) not in self.pixmaps and (mod_id, pixels) not in busy][:50]
+                  and (mod_id, pixels) not in self.pixmaps and (mod_id, pixels) not in busy]
         if not wanted:
             return False
-        self.asked += 1
-        with self.url_lock:
-            self.pending.update((mod_id, pixels) for mod_id in wanted)
         ask = previews or (lambda numbers: ws.provider().previews(numbers))
+        if len(wanted) <= BATCH:
+            parts = [wanted]
+        else:
+            known = [mod_id for mod_id in wanted if mod_id in addressed]
+            unknown = [mod_id for mod_id in wanted if mod_id not in addressed][:LOOKED_UP]
+            parts = [group[at:at + BATCH] for group in (known, unknown) for at in range(0, len(group), BATCH)]
+        with self.url_lock:   # all of them now: a look meanwhile doesn't start a second round
+            self.pending.update((mod_id, pixels) for part in parts for mod_id in part)
+        before = None
+        for part in parts:
+            before = self._read_part(owner, part, pixels, ask, before, self._arrived(ratio, pixels, done))
+        return True
+
+    def _read_part(self, owner, part, pixels, ask, before, arrived):
+        """One read of want_ids: ``part``'s addresses, once ``before`` (the last part's lookup) has its answer, and
+        then its pictures. Returns this part's own turn."""
+        turn = _Turn()
+        self.asked += 1
 
         def work():
             try:
                 return pictures()
             finally:   # answered here, even when the asking screen has closed meanwhile
+                turn.over.set()
                 with self.url_lock:
-                    self.pending.difference_update((mod_id, pixels) for mod_id in wanted)
+                    self.pending.difference_update((mod_id, pixels) for mod_id in part)
                     self.ahead_done.notify_all()   # fetching ahead may go on
 
         def pictures():
             with self.url_lock:
-                known = {mod_id: self.urls[mod_id] for mod_id in wanted if mod_id in self.urls}
-            unknown = [mod_id for mod_id in wanted if mod_id not in known]
-            if unknown:
+                known = {mod_id: self.urls[mod_id] for mod_id in part if mod_id in self.urls}
+            unknown = [mod_id for mod_id in part if mod_id not in known]
+            if unknown and before is not None and (not before.over.wait(LAST_ANSWER_S) or before.stop
+                                                   or not shiboken6.isValid(owner)):   # its screen has closed
+                turn.stop = True
+            if unknown and not turn.stop:
                 try:
                     found = ask(unknown) or {}
                 except Exception:   # noqa: BLE001 - a picture never breaks the page
                     found = {}
                 found = {mod_id: url for mod_id, url in found.items() if mod_id in unknown and url}
+                turn.stop = not found
                 with self.url_lock:
                     self.urls.update(found)
                 known.update(found)
-            return dict(zip(wanted, parallel(lambda mod_id: self.image(mod_id, known[mod_id], pixels)
-                                             if mod_id in known else None, wanted)))
+                nothing = None
+            else:
+                nothing = NOT_NOW   # not asked: that isn't "no picture"
+            turn.over.set()   # the next lookup needn't wait for these pictures
+            return dict(zip(part, parallel(lambda mod_id: self.image(mod_id, known[mod_id], pixels)
+                                           if mod_id in known else nothing, part)))
 
-        self.read_later(owner, f"mod pictures {self.asked}", work, self._arrived(ratio, pixels, done))
-        return True
+        self.read_later(owner, f"mod pictures {self.asked}", work, arrived)
+        return turn
 
     def _arrived(self, ratio, pixels, done):
         def arrived(images):
@@ -356,26 +446,28 @@ class Pictures:
 
     # A mod's extra pictures (mods/lookup "previews"): the Details strip and its viewer -------------------------
     @staticmethod
-    def preview_key(mod_id, url, width, height, fit):
-        return str(mod_id), ("preview", url, int(width), int(height), bool(fit))
+    def preview_key(mod_id, url, width, height, fit, grow=False):
+        return str(mod_id), ("preview", url, int(width), int(height), bool(fit)) + (("grow",) if fit and grow
+                                                                                    else ())
 
-    def preview_cached(self, mod_id, url, width, height, ratio=1.0, fit=False):
+    def preview_cached(self, mod_id, url, width, height, ratio=1.0, fit=False, grow=False):
         """An extra picture's pixmap at ``width`` x ``height`` logical pixels if it is in memory, else None."""
-        key = self.preview_key(mod_id, url, round(width * ratio), round(height * ratio), fit)
+        key = self.preview_key(mod_id, url, round(width * ratio), round(height * ratio), fit, grow)
         held = self.viewer if fit else self.pixmaps
         pixmap = held.get(key)
         if pixmap is not None:
             held.move_to_end(key)
         return pixmap
 
-    def want_preview(self, owner, mod_id, url, width, height, ratio, done, fit=False):
+    def want_preview(self, owner, mod_id, url, width, height, ratio, done, fit=False, grow=False):
         """Ask for one extra picture. ``done(pixmap)`` runs on the UI thread: the picture cut to fill ``width`` x
         ``height`` (a thumbnail, decoded no bigger than that), or with ``fit`` the whole picture inside that box
-        (the viewer); None when there is none or it couldn't be fetched. The download, the disk cache and the
-        decoding are the logos' own, off the UI thread."""
+        (the viewer; with ``grow`` a smaller one is scaled up to it, so it fills the viewer's frame); None when
+        there is none or it couldn't be fetched. The download, the disk cache and the decoding are the logos'
+        own, off the UI thread."""
         wide, high = round(width * ratio), round(height * ratio)
-        key = self.preview_key(mod_id, url, wide, high, fit)
-        held = self.preview_cached(mod_id, url, width, height, ratio, fit)
+        key = self.preview_key(mod_id, url, wide, high, fit, grow)
+        held = self.preview_cached(mod_id, url, width, height, ratio, fit, grow)
         if held is not None:
             done(held)
             return False
@@ -388,7 +480,9 @@ class Pictures:
 
         def work():
             try:
-                return self.preview_image(mod_id, url, wide, high, fit)
+                return self.preview_image(mod_id, url, wide, high, fit, grow)
+            except Exception:   # noqa: BLE001 - its asker always hears back, or the viewer would wait for ever
+                return NOT_NOW
             finally:
                 with self.url_lock:
                     self.inflight.discard(slot)
@@ -407,10 +501,11 @@ class Pictures:
             done(pixmap)
 
         digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
-        self.read_later(owner, f"mod preview {mod_id} {digest} {wide}x{high} {int(fit)}", work, arrived)
+        self.read_later(owner, f"mod preview {mod_id} {digest} {wide}x{high} {int(fit) + int(bool(fit and grow))}",
+                        work, arrived)
         return True
 
-    def preview_image(self, mod_id, url, width, height, fit=False):
+    def preview_image(self, mod_id, url, width, height, fit=False, grow=False):
         """Off the UI thread: an extra picture as a QImage, from disk or Steam (the logos' byte and size limits);
         None when there is none, NOT_NOW when Steam couldn't be reached."""
         url = ws.image_url(url)
@@ -438,14 +533,19 @@ class Pictures:
                 return None
             if fresh:
                 self.write(path, data)   # only a picture that decoded is kept
-            return contain(image, width, height) if fit else cover_box(image, width, height)
+            return contain(image, width, height, grow) if fit else cover_box(image, width, height)
         return NOT_NOW
 
     def keep(self, key, pixmap):
+        old = self.pixmaps.get(key)
+        if old is not None:
+            self.pixmap_bytes -= old.width() * old.height() * 4
         self.pixmaps[key] = pixmap
         self.pixmaps.move_to_end(key)
-        while len(self.pixmaps) > KEPT:
-            self.pixmaps.popitem(last=False)
+        self.pixmap_bytes += pixmap.width() * pixmap.height() * 4
+        while len(self.pixmaps) > 1 and (len(self.pixmaps) > KEPT or self.pixmap_bytes > KEPT_BYTES):
+            _key, gone = self.pixmaps.popitem(last=False)
+            self.pixmap_bytes -= gone.width() * gone.height() * 4
 
     def keep_viewer(self, key, pixmap):
         """A large picture of the viewer. Never among the logos (KEPT counts pictures, and one of these is as

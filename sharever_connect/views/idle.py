@@ -1,6 +1,8 @@
 """Idle tracking: how long a running world has had nobody playing.
 
-Built from player-count transitions in the hosting evidence. Durations use a
+Built from player-count transitions in the hosting evidence. Nothing counts while ARK is open on
+this PC or a friend's PC is connected: loading many mods can take longer than the whole wait, and
+the server still says 0 players then (24 Dec). Afterwards the full time starts again. Durations use a
 monotonic clock; the start is also kept as wall-clock time in UiState so that a
 restart of Connect while the same world keeps running continues the count.
 """
@@ -24,7 +26,7 @@ class IdleTracker(QObject):
         self.clock = clock
         self.wall = wall
         self.since = None    # monotonic time the player count went to 0
-        self.world = None
+        self.world = None    # (world, when its run began)
         if ctx.hosting is not None:
             ctx.hosting.changed.connect(self.observe)
         self.observe()
@@ -46,21 +48,25 @@ class IdleTracker(QObject):
         players = evidence.players
         if not isinstance(players, int):
             return  # the server hasn't answered yet; don't start or reset the count on a guess
-        if players > 0:
+        ark = getattr(hosting, "ark_may_be_open", False)
+        if ark is None:
+            return  # not looked yet
+        if players > 0 or ark or getattr(hosting, "friend_here", False):
             self._set(None, None)
-        elif self.since is None or self.world != evidence.world:
-            self._start(evidence.world)
+        elif self.since is None or self.world != (evidence.world, evidence.started_at):
+            self._start(evidence.world, evidence.started_at)
 
-    def _start(self, world):
+    def _start(self, world, run):
         stored = self.ui.idle_since
         now_wall = self.wall()
-        if self.ui.idle_world == world and stored is not None and 0 <= now_wall - stored < 7 * 86400:
+        if (self.ui.idle_world == world and stored is not None and 0 <= now_wall - stored < 7 * 86400
+                and stored >= (run or 0)):   # never the wait of an older run
             # Connect restarted while this world kept running empty: carry on from the saved start.
             self.since = self.clock() - (now_wall - stored)
         else:
             self.since = self.clock()
             stored = now_wall
-        self.world = world
+        self.world = (world, run)
         self.ui.set(idle_world=world, idle_since=stored)
         self.changed.emit()
 
@@ -103,7 +109,7 @@ class AutoStop(QObject):
         self.stopping = False
         self.timer = QTimer(self)
         self.timer.setInterval(self.CHECK_MS)
-        self.timer.timeout.connect(self.check)
+        self.timer.timeout.connect(self.tick)
         self.timer.start()
         tracker.changed.connect(self.check)
         if ctx.hosting is not None:
@@ -112,6 +118,10 @@ class AutoStop(QObject):
     @property
     def limit(self):
         return self.ui.auto_stop_minutes * 60
+
+    def tick(self):
+        self.tracker.observe()   # a friend who left goes by the clock: nothing else may move then
+        self.check()
 
     def check(self):
         idle = self.tracker.idle_seconds()
@@ -131,13 +141,13 @@ class AutoStop(QObject):
         if notifier is None:
             return
         from .common import HOSTING
-        from .notify import Note
+        from .notify import Note, named
         from .shutdown import enabled
         if enabled(self.ui):
             heading, body = "Stopping in 2 minutes, then this PC shuts down", "Nobody is playing."
         else:
             title = self.ctx.view.world_title() if self.ctx.view is not None else ""
-            heading, body = "Nobody’s playing. Stopping in 2 minutes", f"Connect will save {title or 'the world'} and stop it."
+            heading, body = "Nobody’s playing. Stopping in 2 minutes", f"Connect saves {named(title) or 'the world'} and stops it."
         notifier.emit(Note("idle_warning", heading, body, "warning", "Keep running",
                            self.keep_running, HOSTING, lifetime=20_000))
 

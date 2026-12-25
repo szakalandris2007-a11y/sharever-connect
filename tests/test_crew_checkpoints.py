@@ -1080,11 +1080,14 @@ class FakeSite:
         self.size = True                                    # False: worlds/get leaves the optional sizeBytes out
         self.identify = True                                # False: no sha256/hostEpoch in the listing (optional)
         self.claims = {}                                    # device -> claims this minute (20 allowed)
+        # None: a site that doesn't say who has a save now. Else SHA-256 -> the devices that have it: each row names
+        # its PC (deviceId, ownedByYou, available), and latestSaveHeld says whether any PC has the newest save.
+        self.have = None
         # "lock": None (its holder is gone: the world may be claimed) or the conflict reason a claim answers with:
         # "active" (a live host), "busy", "final_save_pending", "stuck"; or "fenced". "viewers" can't host.
         self.worlds = {WORLD_ID: {"epoch": 4, "host": "host-pc", "owner": "owner", "members": {"owner", "crew"},
                                   "final": None, "latest": None, "checkpoint": None, "sources": [],
-                                  "snapshots": {}, "copies": set(), "rollback": None, "lock": None,
+                                  "snapshots": {}, "copies": set(), "rollback": None, "lock": None, "rows": [],
                                   "viewers": set()}}
 
     def heartbeat(self, device, reported, at=None):
@@ -1131,6 +1134,7 @@ class FakeSite:
             if world["snapshots"].get(payload.get("sourceSnapshotId")) != payload["sha256"]:
                 return 404, {"error": "not_found"}                 # a checkpoint isn't in world_snapshots
             world["copies"].add(payload["sha256"])
+            self._row(world, device, snapshot_id, payload)
             return 200, {"snapshotId": snapshot_id}
         if device != world["host"]:
             return 403, {"error": "forbidden"}
@@ -1139,6 +1143,7 @@ class FakeSite:
         if self.minor < 14 or payload.get("kind") != "checkpoint":
             world["sources"].append(payload["sha256"])            # an old site: every source report is a save
             world["snapshots"][snapshot_id] = payload["sha256"]
+            self._row(world, device, snapshot_id, payload)
             world["latest"] = {"sha256": payload["sha256"], "sizeBytes": payload["sizeBytes"],
                                "savedAt": payload.get("savedAt")}
             if self.minor >= 14:
@@ -1168,6 +1173,16 @@ class FakeSite:
                                "sizeBytes": payload["sizeBytes"], "hostDeviceId": device}
         return 200, {"snapshotId": snapshot_id}
 
+    @staticmethod
+    def _row(world, device, snapshot_id, payload):
+        world["rows"].append({"snapshotId": snapshot_id, "createdAt": payload.get("savedAt") or "2026-12-23T14:00:00Z",
+                              "deviceId": device, **{key: payload[key] for key in ("role", "sha256", "sizeBytes",
+                                                                                 "hostEpoch")}})
+
+    def held(self, world):
+        """latestSaveHeld: some PC still in the world has its newest save."""
+        return any(device in world["members"] for device in self.have.get(world["latest"]["sha256"], ()))
+
     def claim(self, device, world_id, continue_from_last=False, holds=None, at="2026-12-23T15:10:00Z"):
         """(status, body) for POST worlds/claimHost. A claim from the checkpoint is refused with exactly what any
         claim is refused with, and a refused claim changes nothing (the swap is undone)."""
@@ -1190,7 +1205,9 @@ class FakeSite:
                            and holds.get("sizeBytes") == checkpoint["sizeBytes"]
                            and not (final and (final["epoch"], final["seq"]) > (checkpoint["epoch"],
                                                                                checkpoint["seq"])))
-        if not continue_from_last and latest is not None and not from_latest:
+        refused = self.have is not None and continue_from_last and latest is not None and not (
+            from_latest or from_checkpoint or not self.held(world) and device in (world["owner"], *world.get("admins", ())))
+        if refused or not continue_from_last and latest is not None and not from_latest:
             return 409, {"error": "needs_latest_save", "latest": {
                 "sha256": latest["sha256"], "sizeBytes": latest["sizeBytes"], "hostEpoch": world["epoch"],
                 **({"savedAt": latest["savedAt"]} if latest["savedAt"] else {})}}
@@ -1214,6 +1231,10 @@ class FakeSite:
         world = self.worlds.get(world_id)
         if world is None or (device not in world["members"] and device != world["host"]):
             return 404, {"error": "not_found"}
+        if self.have is not None:   # every report is its own row, newest first; none is ever left out
+            return 200, {"latestSaveHeld": self.held(world), "snapshots": [
+                {**row, "ownedByYou": row["deviceId"] == device, "available": row["deviceId"] in world["members"]
+                 and row["deviceId"] in self.have.get(row["sha256"], ())} for row in reversed(world["rows"])]}
         return 200, {"snapshots": [{"snapshotId": key, "role": "source", "sha256": sha}
                                    for key, sha in reversed(list(world["snapshots"].items()))]}
 

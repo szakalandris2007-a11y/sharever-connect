@@ -1,6 +1,7 @@
 """build13 feedback for Worlds: equal cards with no buttons (the whole card opens the world's page), a red
 New world button, and one big "Create your first world" card when there are no worlds."""
 import time
+from unittest import mock
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QMouseEvent
@@ -30,51 +31,37 @@ class WorldsCardsTests(test_ui.ScreenTests):
         self.settle()
         return window, window.views[WORLDS]
 
-    def test_cards_are_equal_and_carry_no_buttons(self):
+    def test_cards_are_equal_and_carry_one_button(self):
+        """build13 took Start and "…" off the cards; 0.5.6 (the owner's yes to the new look) puts one back."""
         window, view = self.open_worlds(TWELVE)
-        self.assertEqual(view.new_world.property("kind"), "primary", "New world is the red button")
+        self.assertEqual(view.new_world.property("kind"), "secondary", "the cards' own buttons are the red ones")
         lines = [row.line for row in view.rows_by_key().values()]
         self.assertEqual(len(lines), 12)
         self.assertEqual(len({line.height() for line in lines}), 1, "every card is as tall as the others")
         for line in lines:
-            self.assertFalse([b for b in line.findChildren(QPushButton) if b.isVisible()], "no button on a card")
-            words = line.layout().itemAt(1).geometry()
-            self.assertLessEqual(line.height() - words.bottom(), 40, "no empty band under the words")
+            shown = [b for b in line.findChildren(QPushButton) if b.isVisible()]
+            self.assertEqual(len(shown), 1, "one button on every card")
+            low = max([line.layout().itemAt(1).geometry().bottom()] + [b.geometry().bottom() for b in shown])
+            self.assertLessEqual(line.height() - low, 60, "no empty band under the words")
 
-    def test_a_tall_card_stretches_only_its_own_line_of_cards(self):
-        """build22 shot 19: a world with a long mods line made every card on the page as tall as itself, and
-        a card in a taller cell sat low with an empty band above it."""
-        from sharever_connect.components import label
+    def test_the_size_is_the_same_in_every_state_and_at_every_width(self):
+        """The owner, 25 Dec: "nem egységes mindnek a mérete … a méret mindig ugyanaz"."""
         window, view = self.open_worlds(TWELVE)
-        grid = view.list_layout
-        cards = {}
-        for index in range(grid.count()):
-            row = grid.itemAt(index).widget()
-            cards.setdefault(grid.getItemPosition(index)[0], []).append(row)
-        self.assertGreater(len(cards), 1, "more than one line of cards")
-        short = cards[1][0].line.height()
-        tall = cards[0][0]
-        tall.line.layout().addWidget(label("Get ready now: download 5 mods for the server. " * 6, "small", wrap=True))
-        self.settle()   # the new line shows
-        view.card_sizer.settle()
-        self.settle()
-        first = {row.line.height() for row in cards[0]}
-        self.assertEqual(len(first), 1, "the cards of one line share its height")
-        self.assertGreater(first.pop(), short + 40, "the long words made their own line taller")
-        for line_no, rows in cards.items():
-            if line_no == 0:
-                continue
-            for row in rows:
-                self.assertEqual(row.line.height(), short, "the other lines keep their own height")
-                words = row.line.layout().itemAt(1).geometry()
-                self.assertLessEqual(row.line.height() - words.bottom(), 40, "no empty band under the words")
-        for rows in cards.values():
-            tops = {row.geometry().top() for row in rows}
-            self.assertEqual(len(tops), 1)
-        holder = cards[1][0]
-        holder.setMinimumHeight(holder.height() + 200)
-        self.settle()
-        self.assertEqual(holder.line.geometry().top(), 0, "a taller cell never puts a band above the card")
+        for width, height in ((1920, 1080), (1360, 900), (1100, 700), (901, 640), (900, 640)):
+            window.resize(width, height)
+            self.settle()
+            view.card_sizer.settle()
+            plain = {row.line.height() for row in view.rows_by_key().values()}
+            self.assertEqual(len(plain), 1, width)
+            with mock.patch.object(type(view), "blocked_reason", lambda *_args, **_more: "Not now. " * 20):
+                view.signature = None
+                view.refresh()
+                self.settle()
+                self.assertEqual({row.line.height() for row in view.rows_by_key().values()}, plain, width)
+            view.signature = None
+            view.refresh()
+            for row in view.rows_by_key().values():
+                self.assertEqual(row.line.y(), 0, "at the top of its place")
 
     def test_no_worlds_shows_one_big_card_that_makes_the_first(self):
         window, view = self.open_worlds(())

@@ -31,11 +31,23 @@ LOOK = {
 assert tuple(LOOK) == LABELS
 RANK = {label: index for index, label in enumerate(LABELS)}
 
-# A fix's button ends in "…": it always opens a preview first (board M15).
+# A fix's button ends in "…": it always opens a preview first (board M15). Only what Connect can do itself has one:
+# getting a mod's files again happens in Steam, so that finding says how (GET_AGAIN) and has no button (24 Dec).
 FIX_BUTTON = {"add": ("Add what is missing…", "Plus"), "remove": ("Remove…", "Close"),
-              "disable": ("Turn off for now…", "Stop"), "reorder": ("Fix the order…", "Refresh"),
-              "redownload": ("Download again…", "Download")}
+              "disable": ("Turn off for now…", "Stop"), "reorder": ("Fix the order…", "Refresh")}
+GET_AGAIN = ("Connect can’t reinstall a mod for you. Close ARK, unsubscribe from the mod in Steam, then subscribe "
+             "again.")
+ALREADY = "Nothing to change: your mods are already like that."
+NEEDED = "{who} needs it, so it stays on. Look at that mod first."
+OLDER = "The AI found this before your last change. Check with AI to look again."
 NOT_FOUND_BUTTON = ("Remove from list…", "Close")     # a mod Steam doesn't have: never "Download again"
+# build27: a "setting" fix has no preview and no "…": its button only opens the settings it names, where the
+# subject's settings are changed. It is never "Add what is missing…" (fix_button has nothing for it).
+SETTING_BUTTON = ("Open setting", "Settings")
+NOT_IN_EDITOR = "This setting isn’t in Connect’s editor yet."
+PARTIAL = "Partly done · research continues in the background"   # the server's time ran out: calm, not an error
+SLOW_AFTER = 15   # seconds of waiting before "Still working…" (the slow routes may take up to 90 s)
+STILL_WORKING = "Still working…"
 SOURCE_WORDS = {1: "Workshop page", 2: "Author’s notes", 3: "Wiki", 4: "Discussion", 5: "Community"}
 
 
@@ -109,6 +121,12 @@ def source_of(finding, asked=""):
     if finding.origin == "rules":
         return "rules"
     return "deep" if asked == "deep" else "quick"
+
+
+def said(words, source):
+    """A research claim's words; a player's comment is introduced as that, never shown as a fact."""
+    from .mods_api import COMMENT
+    return f"A player says: {words}" if words and source == COMMENT else words
 
 
 def source_words(finding, asked=""):
@@ -199,11 +217,14 @@ class Groups:
     clean: tuple             # ids checked with nothing found
     unknown: tuple           # ids Steam had nothing on and no finding names
     counts: dict
+    settled: tuple = ()      # order findings whose order already fits: shown, never counted
 
 
-def group(result, mods):
-    """The Doctor's findings worst first, plus the mods no finding names: checked and clean, or unknown."""
-    findings = tuple(sorted(result.findings, key=lambda item: RANK.get(item.label, len(LABELS))))
+def group(result, mods, settled=()):
+    """The Doctor's findings worst first, plus the mods no finding names: checked and clean, or unknown.
+    ``settled``: the findings that turned out not to be a problem (order_state "fits"). They count nowhere."""
+    findings = tuple(sorted((item for item in result.findings if item not in settled),
+                            key=lambda item: RANK.get(item.label, len(LABELS))))
     named = {mod_id for item in findings for mod_id in item.mod_ids}
     facts = {fact.id: fact for fact in result.mods}
     clean, unknown = [], []
@@ -217,14 +238,176 @@ def group(result, mods):
         counts[item.label] += 1
     counts["no_known_issues"] += len(clean)
     counts["unknown"] += len(unknown)
-    return Groups(findings, tuple(clean), tuple(unknown), counts)
+    return Groups(findings, tuple(clean), tuple(unknown), counts, tuple(settled))
+
+
+# The order ---------------------------------------------------------------------------------------------------------
+# sharever.app sends the whole new order with a reorder fix (fix.order, checked in mods_api). Connect applies exactly
+# that one and never works out its own; here it only finds out whether there is anything left to do.
+ORDER_FITS = "The order already fits."
+ORDER_CHANGED = "The list changed since this check."
+ORDER_MISSING = "This check didn’t say where each mod goes."
+AGAIN_WHY = {"changed": ORDER_CHANGED, "missing": ORDER_MISSING}
+BOTH_ASK = {"first": "{who} ask to load first. Keep the one whose changes matter more to you on top.",
+            "last": "{who} ask to load last. Keep the one whose changes matter more to you at the bottom."}
+MOVES_SHOWN = 3
+_EDGE = re.compile(r"\b(first|last)\b", re.IGNORECASE)
+
+
+def order_edge(finding, checked):
+    """(mod id, "first" | "last") when an order finding is about one mod that wants an end of the list, else None.
+    Its title says so, or (an answer without fix.order) its ids are that mod before or after all the others as they
+    were ``checked``."""
+    fix = finding.fix
+    ids = (fix.order or tuple(dict.fromkeys(fix.mod_ids))) if fix is not None and fix.kind == "reorder" else ()
+    if not ids or len(finding.mod_ids) != 1:
+        return None
+    who = finding.mod_ids[0]
+    ends = {end for end, mod_id in (("first", ids[0]), ("last", ids[-1])) if mod_id == who}
+    said = {word.lower() for word in _EDGE.findall(finding.title)} & ends
+    if len(said) == 1:
+        return who, said.pop()
+    listed = [entry.id for entry in checked]
+    rest = [mod_id for mod_id in ids if mod_id != who and mod_id in listed]
+    others = {entry.id for entry in checked if entry.enabled and entry.id != who}
+    whole = others <= set(rest) and rest == [mod_id for mod_id in listed if mod_id in rest]
+    return (who, ends.pop()) if len(ends) == 1 and whole and not fix.order else None
+
+
+def order_holds(finding, mods, edge):
+    """True when what an order finding asks for is so already. A switched-off mod doesn't load: it is never in the way."""
+    loads = [entry.id for entry in mods if entry.enabled]
+    if edge is not None and (edge[0] not in loads or loads[0 if edge[1] == "first" else -1] == edge[0]):
+        return True
+    fix = finding.fix
+    if fix.order:   # a mod that joined the list since may stand in the way: then only the place itself counts
+        return set(loads) <= set(fix.order) and loads == [mod_id for mod_id in fix.order if mod_id in loads]
+    ids = list(dict.fromkeys(fix.mod_ids))
+    return edge is None and len(ids) > 1 and [mod_id for mod_id in ids if mod_id in loads] == [
+        mod_id for mod_id in loads if mod_id in ids]
+
+
+def order_state(finding, mods, checked, findings=()):
+    """What an order finding of the rules is worth on ``mods`` as they are now (the AI's only says "fits" or
+    nothing: it never gives an order to apply): "fits" (nothing to do), "fix" (its new order can be
+    applied), "changed" (the list isn't the one that was checked) or "missing" (the answer has no order): check again,
+    "first" or "last" (without an order: another of ``findings`` asks for the same end, so the player decides). ""
+    for a finding that isn't an order fix."""
+    fix = finding.fix
+    if fix is None or fix.kind != "reorder":
+        return ""
+    edge = order_edge(finding, checked)
+    if order_holds(finding, mods, edge):
+        return "fits"
+    if finding.origin == "ai":
+        return ""
+    if not fix.order:
+        return edge[1] if len(rivals(finding, mods, checked, findings)) > 1 else "missing"
+    same = [entry.id for entry in mods] == [entry.id for entry in checked]
+    return "fix" if same and new_order(mods, fix.order) is not None else "changed"
+
+
+def rivals(finding, mods, checked, findings):
+    """The switched-on mods of ``mods`` that ask for the same end as ``finding`` in ``findings``, its own among them."""
+    edge = order_edge(finding, checked)
+    loads = {entry.id for entry in mods if entry.enabled}
+    asked = {order_edge(item, checked) for item in (*findings, finding)}
+    return {who for who, end in asked - {None} if end == edge[1] and who in loads} if edge is not None else set()
+
+
+def both_ask(end, count=2):
+    return BOTH_ASK[end].format(who="Two mods both" if count == 2 else f"{count} mods all")
+
+
+def new_order(mods, order):
+    """``mods`` in exactly ``order``, or None when that isn't an order of these mods or is the one they have."""
+    by_id = {entry.id: entry for entry in mods}
+    if len(by_id) != len(mods) or sorted(order) != sorted(by_id):
+        return None
+    after = tuple(by_id[mod_id] for mod_id in order)
+    return after if after != tuple(mods) else None
+
+
+def order_moves(before, after, lead=()):
+    """((mod id, from, to), ...), places counted from 1: the fewest mods that really move from ``before`` to
+    ``after``. The others keep their order, so one that only shifts isn't named. Where either of two mods could be
+    the one that moves it is the one in ``lead`` (the ids the finding is about, first one first)."""
+    ids = [entry.id for entry in before]
+    place = {entry.id: index for index, entry in enumerate(after)}
+    rank = {mod_id: (0 if index == 0 else 1) for index, mod_id in enumerate(lead)}
+    best = []   # for each mod: (how many stay up to it, how gladly, of those in the same place), the one before
+    for index, mod_id in enumerate(ids):
+        score, back = (0, 0, 0), None
+        for earlier in range(index):
+            if place[ids[earlier]] < place[mod_id] and best[earlier][0] > score:
+                score, back = best[earlier][0], earlier
+        best.append(((score[0] + 1, score[1] + rank.get(mod_id, 2), score[2] + (place[mod_id] == index)), back))
+    stay, at = set(), max(range(len(ids)), key=lambda index: best[index][0], default=None)
+    while at is not None:
+        stay.add(ids[at])
+        at = best[at][1]
+    moves = [(mod_id, index + 1, place[mod_id] + 1) for index, mod_id in enumerate(ids)
+             if mod_id not in stay and place[mod_id] != index]
+    return tuple(sorted(moves, key=lambda move: (rank.get(move[0]) != 0, move[2])))
+
+
+def moves_words(moves, known):
+    """ "Primal Fear moves from 4 to 1", a line for each of the first three, then "and 5 more"."""
+    lines = [f"{name_of(mod_id, known)} moves from {start} to {end}" for mod_id, start, end in moves[:MOVES_SHOWN]]
+    if len(moves) > MOVES_SHOWN:
+        lines.append(f"and {len(moves) - MOVES_SHOWN} more")
+    return "\n".join(lines)
+
+
+def change_words(before, after, known, lead=()):
+    """What really changed between two lists, for after a fix: "Moved 5 mods. Primal Fear now loads before Dino
+    Storage v2.", "Added ARK Eternal. It loads before Primal Fear.", "Turned off …", "Removed …". "" when nothing
+    did. ``lead``: the ids the finding is about, named first when they moved."""
+    was, now = {entry.id: entry for entry in before}, {entry.id: entry for entry in after}
+    loads = [entry.id for entry in after if entry.enabled]
+
+    def place(mod_id, who):
+        at = loads.index(mod_id)
+        if len(loads) == 1:
+            return ""
+        return (f" {who} loads last." if at == len(loads) - 1 else
+                f" {who} loads before {name_of(loads[at + 1], known)}.")
+
+    parts = []
+    for words, ids in (("Added", [i for i in now if i not in was]), ("Removed", [i for i in was if i not in now]),
+                       ("Turned on", [i for i in now if i in was and now[i].enabled and not was[i].enabled]),
+                       ("Turned off", [i for i in now if i in was and was[i].enabled and not now[i].enabled])):
+        if ids:
+            line = f"{words} {joined(name_of(mod_id, known) for mod_id in ids)}."
+            parts.append(line + (place(ids[0], "It") if words == "Added" and len(ids) == 1 and ids[0] in loads else ""))
+    moves = order_moves([entry for entry in before if entry.id in now], [entry for entry in after if entry.id in was],
+                        lead)
+    if moves:
+        first = moves[0][0]
+        parts.append(f"Moved {len(moves)} mod{'' if len(moves) == 1 else 's'}."
+                     + (place(first, f"{name_of(first, known)} now") if first in loads else ""))
+    return " ".join(parts)
 
 
 # Fixes -----------------------------------------------------------------------------------------------------------
-def apply_fix(mods, fix, facts=(), steam=None):
+def only_says(finding):
+    """An AI finding whose fix would add mods or change the order: only the rules may do that (an older server's
+    AI still sent such fixes), so it shows without the button."""
+    return finding.origin == "ai" and finding.fix is not None and finding.fix.kind in ("add", "reorder")
+
+
+def needed_by(mods, fix, facts=()):
+    """The switched-on mods of ``mods`` that need one ``fix`` would take away or turn off."""
+    needs = {fact.id: fact.requires for fact in facts}
+    return [entry.id for entry in mods if entry.enabled and entry.id not in fix.mod_ids
+            and set(needs.get(entry.id) or ()) & set(fix.mod_ids)] if fix.kind in ("remove", "disable") else []
+
+
+def apply_fix(mods, fix, facts=(), steam=None, about=()):
     """The list after ``fix``: a new tuple of ModEntry, or None when the fix changes nothing in a list
     (download again, nothing to do, or the mods it names are not in the list any more). With ``steam`` (a
-    SteamCheck), an "add" fix adds only the ids Steam confirmed as ARK mods, under Steam's title."""
+    SteamCheck), an "add" fix adds only the ids Steam confirmed as ARK mods, under Steam's title. ``about``: the
+    finding's ids, which name the mods that need the missing one where Steam's data doesn't."""
     mods = tuple(mods)
     ids = [entry.id for entry in mods]
     targets = [mod_id for mod_id in fix.mod_ids]
@@ -244,18 +427,16 @@ def apply_fix(mods, fix, facts=(), steam=None):
             if steam is not None and not steam.confirmed(mod_id):
                 continue   # an id Steam didn't confirm as an ARK mod is never added
             # A mod loads before the mods that need it: above the first one that requires it.
-            place = next((index for index, entry in enumerate(after) if mod_id in needs.get(entry.id, ())), None)
+            place = next((index for index, entry in enumerate(after) if mod_id in (needs.get(entry.id) or ())), None)
+            if place is None:
+                place = next((index for index, entry in enumerate(after)
+                              if entry.id in about and entry.id not in targets), None)
             title = steam.titles[mod_id] if steam is not None else known.get(mod_id, "")
             entry = ModEntry(mod_id, title[:120], True)
             after.insert(len(after) if place is None else place, entry)
         after = tuple(after)
     elif fix.kind == "reorder":
-        wanted = [mod_id for mod_id in dict.fromkeys(targets) if mod_id in ids]
-        slots = sorted(ids.index(mod_id) for mod_id in wanted)
-        after = list(mods)
-        for slot, mod_id in zip(slots, wanted):
-            after[slot] = mods[ids.index(mod_id)]
-        after = tuple(after)
+        return new_order(mods, fix.order)   # sharever.app's order as it is, or nothing
     else:
         return None
     return after if after != mods else None
@@ -274,6 +455,7 @@ class Plan:
     destructive: bool = False
     blocked: str = ""   # why the confirm stays off (an "add" Steam didn't confirm); "" when it may run
     acts: bool = False  # the confirm does something outside the list (a roll back), though ``after`` is None
+    moves: tuple = ()   # an order fix: (mod id, from, to) of each mod that really moves (order_moves)
 
 
 # Steam's word on ids before they are added -------------------------------------------------------------------------
@@ -290,6 +472,7 @@ class SteamCheck:
     titles: dict
     checked: bool = True
     requires: dict = field(default_factory=dict)   # id -> the Workshop ids it needs (mods/lookup's requires)
+    tags: dict = field(default_factory=dict)       # id -> its Steam tags, only where Steam has some
 
     def confirmed(self, mod_id):
         return self.checked and mod_id in self.titles
@@ -310,7 +493,7 @@ def check_on_steam(api, ids):
     post = getattr(api, "_post_raw", None)
     if not callable(post):
         return SteamCheck({}, False)
-    titles, requires = {}, {}
+    titles, requires, tags = {}, {}, {}
     try:
         for start in range(0, len(wanted), 50):
             doc = post(LOOKUP_ROUTE, {"gameId": GAME, "ids": wanted[start:start + 50]}, REPLY_LIMIT)
@@ -323,37 +506,42 @@ def check_on_steam(api, ids):
                     titles[item.id] = item.title
                     if item.requires:
                         requires[item.id] = tuple(item.requires)
+                    if item.tags:
+                        tags[item.id] = tuple(item.tags)
         from .workshop_search import remember_titles
         remember_titles(titles)
     except Exception as error:   # noqa: BLE001 - offline, a 404 or a bad answer: unchecked, nothing is added
         log.info("mods/lookup failed: %s", getattr(error, "code", type(error).__name__))
         return SteamCheck({}, False)
-    return SteamCheck(titles, True, requires)
+    return SteamCheck(titles, True, requires, tags)
 
 
 LIST_WHEN = "Now, in this list. A world that follows it changes only when its creator applies the new version."
 WORLD_WHEN = "At the world’s next start, once you press Save changes."
+NEW_WHEN = "Now, in the world you are making."
 
 
 SAVE_FIRST_RUNNING = "The world is saved and the save is checked."
 SAVE_FIRST_STOPPED = "Nothing to save: the world is stopped, and its last save stays as it is."
-SAVE_SAFE = "Not touched. Only the mod’s files are fetched again: the world’s save stays exactly as it is."
+SAVE_FIRST_ELSEWHERE = "This world runs on another PC, so it can’t be saved from here. Save it there first."
+SAVE_FAILED = "The world couldn’t be saved, so the mod stays on. Try again in a moment."
 STOP_FIRST = "Stop the world first. Its mods only change while it is stopped."
 
 
-def plan(fix, mods, facts=(), *, where="list", steam=None, saves=(), running=False, size=None):
+def plan(fix, mods, facts=(), *, where="list", steam=None, saves=(), running=False, elsewhere=False,
+         about=()):
     """The preview of ``fix`` on ``mods`` (a list's or a world's, ``where``). An "add" with ``steam`` (a
     SteamCheck of the ids not in the list yet) names them by Steam's titles, and is blocked when Steam couldn't
     be asked or doesn't know one of them as an ARK mod. ``saves``: ids of mods that keep data in a save of their
-    own (mod_saves.owners): a world turns one off only after a checked save. ``running``: the world runs now.
-    ``size``: the download size of a mod fetched again, when known."""
+    own (mod_saves.owners): a world turns one off only after a checked save. ``running``: the world runs on this
+    PC now, ``elsewhere``: on another one. ``about``: the ids an order fix's finding is about."""
     fix = effective_fix(fix, facts)
     known = names(mods, facts)
     if steam is not None:
         known.update(steam.titles)
     who = joined(name_of(mod_id, known) for mod_id in fix.mod_ids) or "this mod"
-    after = apply_fix(mods, fix, facts, steam)
-    when = WORLD_WHEN if where == "world" else LIST_WHEN
+    after = apply_fix(mods, fix, facts, steam, about)
+    when = {"world": WORLD_WHEN, "new": NEW_WHEN}.get(where, LIST_WHEN)
     if fix.kind == "add":
         present = {entry.id for entry in mods}
         missing = steam.missing(i for i in fix.mod_ids if i not in present) if steam is not None else []
@@ -389,29 +577,21 @@ def plan(fix, mods, facts=(), *, where="list", steam=None, saves=(), running=Fal
                 ("When", when))
         return Plan(f"Remove {who}", "Close", rows, "Remove", after, destructive=True)
     if fix.kind == "disable" and where == "world" and set(fix.mod_ids) & set(saves):
-        rows = (("First", SAVE_FIRST_RUNNING if running else SAVE_FIRST_STOPPED),
+        rows = (("First", SAVE_FIRST_RUNNING if running else SAVE_FIRST_ELSEWHERE if elsewhere
+                 else SAVE_FIRST_STOPPED),
                 ("What changes", f"{who} stays on the list, switched off."),
                 ("In the game", "Things that come from this mod can be missing until it is back on."),
                 ("When", "At the next start, once you press Save changes."))
-        return Plan(f"Turn off {who} for now", "Stop", rows, "Save, then turn off", after)
+        return Plan(f"Turn off {who} for now", "Stop", rows, "Turn off" if elsewhere else "Save, then turn off", after)
     if fix.kind == "disable":
         rows = (("What changes", f"{who} stays on the list, switched off."),
                 ("In the game", "Things that come from it can be missing until it is back on."),
                 ("When", when))
         return Plan(f"Turn off {who} for now", "Stop", rows, "Turn off", after)
     if fix.kind == "reorder":
-        moved = [entry for entry in (after or ())]
-        first = next((entry.id for entry, old in zip(moved, mods) if entry.id != old.id), None)
-        words = (f"{name_of(first, known)} moves up to load first." if first else "The order already matches.")
-        rows = (("What changes", words), ("When", when + " Nothing downloads."))
-        return Plan("Fix the order", "Refresh", rows, "Fix the order", after, before=tuple(mods))
-    if fix.kind == "redownload":
-        fetched = f"{who} is removed from this PC and downloaded again" + (f", {size_words(size)}." if size
-                                                                             else ".")
-        rows = (("What changes", "Nothing in the list. " + fetched),
-                ("Your save", SAVE_SAFE),
-                ("Where", "In Steam, on each PC with the mod: unsubscribe from it, then subscribe again, while ARK is closed."))
-        return Plan(f"Download {who} again", "Download", rows, "Close", None)
+        moves = order_moves(mods, after, about or fix.mod_ids) if after else ()
+        rows = (("What changes", moves_words(moves, known) or ORDER_FITS), ("When", when + " Nothing downloads."))
+        return Plan("Fix the order", "Refresh", rows, "Fix the order", after, before=tuple(mods), moves=moves)
     return Plan("Nothing to fix", "Info", (("What changes", "Nothing."),), "Close", None)
 
 
@@ -818,7 +998,7 @@ def pack_entries(pack, optional_on=(), steam=None):
                 continue
             title = steam.titles[pick.id] if steam is not None else (pick.title or "")
             chosen.append(ModEntry(pick.id, title[:120], True))
-    return tuple(chosen[:200])
+    return tuple(chosen)   # whole: a save says when it is more than a list holds
 
 
 def load_order(pack, server_order=(), requires=None):
@@ -885,6 +1065,29 @@ def lead_of(text, limit):
     if cut < limit // 2:
         cut = limit - 1   # one long word
     return text[:cut].rstrip(" ,;:") + "…", "…" + text[cut:].strip()
+
+
+# Things to say next, from the pack itself, for an answer that brought none (an older server). Only what is really
+# so in what the app has: a size or a need it doesn't know says nothing (24 Dec).
+BIG_DOWNLOAD = 10 * 1024 ** 3
+SAY_SMALLER, SAY_NEEDS, SAY_BUILDING = "Can the download be smaller?", "Add the mods these picks need", "Add a building mod"
+
+
+def pack_suggestions(pack, optional_on=(), requires=None, tags=None):
+    """Up to three short things to say about ``pack``. ``requires`` and ``tags``: what Steam said about its picks."""
+    if pack is None:
+        return ()
+    ids = {pick.id for pick in pack.core + pack.optional}
+    used = [pick.id for pick in pack.core] + [pick.id for pick in pack.optional if pick.id in set(optional_on)]
+    found = []
+    if pack_size(pack, optional_on)[0] >= BIG_DOWNLOAD:   # what is known alone is already big
+        found.append(SAY_SMALLER)
+    if any(need not in ids for mod_id in used for need in (requires or {}).get(mod_id, ())):
+        found.append(SAY_NEEDS)
+    if ids and all((tags or {}).get(mod_id) for mod_id in ids) \
+            and not any("Structures" in tags[mod_id] for mod_id in ids):
+        found.append(SAY_BUILDING)
+    return tuple(found)
 
 
 def pack_size(pack, optional_on=()):

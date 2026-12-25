@@ -32,14 +32,14 @@ class RoadmapDataTests(unittest.TestCase):
                     found.setdefault(stage[item.status], []).append(item.title)
         self.assertEqual(found["today"], [
             "ARK worlds (Steam) on your own PCs", "Friends join, no port forwarding",
-            "Worlds, friends and crews, all in one app", "Sign in with email or Google, right in the app",
+            "Worlds, friends and crews, all in one app", "Sign in with just a name, right in the app",
             "Your crew carries a world on from the latest save", "Workshop mod search and per-mod settings",
             "Settings profiles and import (ZIP or INI)", "Saves, backups and Recently deleted", "Appear offline",
             "Quick help in the app, with an AI helper", "Send a problem report from the app",
-            "Open source (GPL-3.0)", "A Mods page with mod lists you can share and follow", "Suggestions",
-            "Vote for the next games, in the app"])   # no Discord server yet: it waits under Later
-        self.assertEqual(found["now"], ["Your newest save goes back to your crew before you leave",
-                                        "Mod downloads show progress and time left"])
+            "Open source (GPL-3.0)", "A Mods page with mod lists you can share and follow",
+            "Leaving offers to send your newest save or keep a copy", "Mod downloads show progress and time left",
+            "Suggestions", "Vote for the next games, in the app"])   # no Discord server yet: it waits under Later
+        self.assertNotIn("now", found)   # 0.5.3 brings both that were being built
         self.assertEqual(found["later"], ["Any LAN game together", "ARK from the Epic Games Store",
                                           "Easy settings for more mods, added over time",
                                           "Send your own files to friends, PC to PC (whole worlds too)",
@@ -90,13 +90,13 @@ class RoadmapCardTests(unittest.TestCase):
         self.assertFalse([n for n in names if "vote" in n or "upvote" in n], "voting stays hidden")
         texts = " ".join(w.text() for w in card.findChildren(QLabel))
         self.assertIn("Minecraft", texts)
-        self.assertIn("No vote buttons here right now? Tell me on Discord", texts)
+        self.assertIn("Your pick? Tell me on Discord", texts)
         # Features: a tile per item (icon and a few words) under each stage's pill, no dot-separated lines.
         from sharever_connect.components import Pill
         from sharever_connect.views.roadmap import ItemTile
         features = card.parts["features"]
         pills = [p.text.text() for p in features.findChildren(Pill)]
-        self.assertEqual(pills, ["Available", "Building", "Planned"])
+        self.assertEqual(pills, ["Planned", "Available"], "what is coming first; a stage with nothing in it has no pill")
         tiles = features.findChildren(ItemTile)
         self.assertEqual(len(tiles), len(roadmap_data.load()["features"]))
         self.assertTrue(all(t.icon.pixmap() is not None and t.words.text() for t in tiles))
@@ -135,8 +135,8 @@ class RoadmapCardTests(unittest.TestCase):
             card.show()
             self.app.processEvents()
             tiles = card.parts["features"].findChildren(ItemTile)
-            xs = {t.x() for t in tiles}
-            self.assertEqual(len(xs), columns, width)
+            for big in (True, False):   # what is to come stands on grounds of its own, a little closer together
+                self.assertEqual(len({t.x() for t in tiles if t.big is big}), columns, (width, big))
         card.hide()
 
     def test_whats_coming_folds_like_every_foldable_card_and_this_pc_remembers(self):

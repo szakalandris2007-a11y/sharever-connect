@@ -1,5 +1,8 @@
 """Sharever theme, fonts and reusable, keyboard-accessible native widgets."""
 
+import contextlib
+import functools
+import logging
 import math
 import os
 import random
@@ -22,15 +25,17 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 
+from .plain_buttons import QCheckBox, QPushButton
 from .theme import SoftButton
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractScrollArea, QAbstractSpinBox, QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QFrame,
+    QAbstractButton, QAbstractScrollArea, QAbstractSpinBox, QApplication, QBoxLayout, QComboBox, QDialog, QFrame,
     QGraphicsOpacityEffect, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QTextEdit, QVBoxLayout,
+    QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSizePolicy, QSpacerItem, QTextEdit, QVBoxLayout,
     QWidget,
 )
 
 from .painting import ends_painters
+from .layouts import layout_at, space_at, widget_at
 
 ASSETS = Path(__file__).with_name("assets")
 TOKENS = json.loads((ASSETS / "DESIGN_TOKENS.json").read_text(encoding="utf-8"))
@@ -92,6 +97,8 @@ ICON_PATHS = {
             '<path d="m5.6 5.6 3.6 3.6M14.8 14.8l3.6 3.6M18.4 5.6l-3.6 3.6M9.2 14.8l-3.6 3.6"/>',
     "Search": '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/>',
     "Menu": '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    "FullScreen": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+    "LeaveFullScreen": '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
     "Save": '<path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
     "Stop": '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
     "Moon": '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/>',
@@ -107,6 +114,7 @@ ICON_PATHS = {
     "Book": '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 '
             '6.5 21H19v-3"/><path d="M9 7h6"/>',
     "Chart": '<path d="M4 4v16h16"/><path d="M8 16v-4"/><path d="M12 16V8"/><path d="M16 16v-6"/>',
+    "Eye": '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
     "Hammer": '<path d="m14 10-9.5 9.5a1.8 1.8 0 0 1-2.5-2.5L11.5 7.5"/><path d="m10 6 3-3 8 8-3 3-2-2-2 2-6-6z"/>',
     "Globe": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/>',
     "Chat": '<path d="M4 5h16v11H9l-5 4z"/>',
@@ -298,7 +306,7 @@ def install_guard(app):
         from . import pop
         pop.install(app)   # hover grows a control a little, a click pops it (build9 feedback)
         from .app_guard import BackGuard
-        app_guard(app).add("back", BackGuard())   # the mouse's back button: one page back
+        app_guard(app).add("back", BackGuard())   # the mouse's side buttons: one page back or forward
     return guard
 
 
@@ -341,9 +349,21 @@ def breakable(text):
     return "".join(out)
 
 
+PAIR = 18   # the last two words stay together while they are this short, or a narrow window gets a word cut off
+
+
+def paired(text):
+    """``text`` with its last two words held together (a no-break space), so a wrapped line never leaves one short
+    word alone under it (25 Dec). Only from four words on."""
+    head, space, last = text.rpartition(" ")
+    if not space or not last or head.count(" ") < 2 or len(last) + len(head.rpartition(" ")[2]) > PAIR:
+        return text
+    return f"{head}\u00a0{last}"
+
+
 class Words(QLabel):
-    """A label whose words wrap, and whose very long words wrap too (see breakable). ``text()`` is the text it
-    was given."""
+    """A label whose words wrap, never to one lone word (paired), and whose very long words wrap too (breakable).
+    ``text()`` is the text it was given."""
 
     def __init__(self, text=""):
         super().__init__()
@@ -353,7 +373,7 @@ class Words(QLabel):
 
     def setText(self, text):
         self._whole = text
-        super().setText(breakable(text))
+        super().setText(breakable(paired(text)) if text else text)
 
     def text(self):
         return self._whole
@@ -368,7 +388,7 @@ def label(text, role="body", wrap=False):
 
 
 BROKEN_TEXT = "This part couldn’t load."
-BROKEN_DETAIL = "The rest of Connect keeps working. Reporting it sends the log so it can be fixed."
+BROKEN_DETAIL = "The rest of Connect still works. A report helps to fix it."
 
 
 class BrokenPart(QFrame):
@@ -611,6 +631,68 @@ def button(text, action, kind="secondary", icon_name=None):
     return widget
 
 
+class WrapLink(QPushButton):
+    """A link whose words wrap, for words that come from outside (a source's title): a plain link is one line and
+    never narrower than its words, so one long title made its whole page wider than the window and the ends of every
+    text on that page were cut off."""
+
+    def __init__(self, words, action=None, icon_name=None):
+        super().__init__()   # its words are a label's: a button's own never wrap
+        self.setProperty("kind", "link")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.setAccessibleName(words)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(1, 3, 1, 3)
+        row.setSpacing(8)
+        self.glyph = None
+        if icon_name:
+            self.glyph = QLabel()
+            self.glyph.setPixmap(icon_pixmap(icon_name, "secondary", BUTTON_ICON))
+            self.glyph.setFixedSize(BUTTON_ICON, BUTTON_ICON)
+            row.addWidget(self.glyph, 0, Qt.AlignmentFlag.AlignTop)
+        self.words = label(words, "link-words", wrap=True)
+        row.addWidget(self.words, 1)
+        for part in (self.glyph, self.words):
+            if part is not None:   # a press anywhere on it is the button's
+                part.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        if action is not None:
+            self.clicked.connect(action)
+
+    def text(self):
+        return self.words.text()
+
+    def wordWrap(self):   # noqa: N802 - as a label
+        return True
+
+    def sizeHint(self):   # noqa: N802
+        """All its words on one line; it takes less, and more lines, where there is less room."""
+        self.words.ensurePolished()
+        margins = self.layout().contentsMargins()
+        width = margins.left() + margins.right() + self.words.fontMetrics().horizontalAdvance(self.text()) + 2
+        if self.glyph is not None:
+            width += self.glyph.width() + self.layout().spacing()
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSizeHint(self):   # noqa: N802
+        self.words.ensurePolished()
+        least = self.layout().totalMinimumSize().width()
+        hint = self.sizeHint()
+        return QSize(min(least, hint.width()), hint.height())
+
+    def light(self, on):
+        self.words.setProperty("lit", on)
+        repolish(self.words)
+
+    def enterEvent(self, event):   # noqa: N802
+        self.light(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):   # noqa: N802
+        self.light(False)
+        super().leaveEvent(event)
+
+
 def icon_button(icon_name, words, action=None, *, size=32, icon_size=ICON_ONLY, tint="secondary", tip=None):
     """A small square button that shows an icon alone (a toast's or a dialog's close): ``size`` px each way,
     the icon exactly in its middle and its hover the whole square, the same size in every state (23 Dec,
@@ -676,10 +758,78 @@ def repolish(widget):
     widget.update()
 
 
+@contextlib.contextmanager
+def measured_once():
+    """While the page is laid out in here, every Column keeps the heights it was asked for (see Column)."""
+    Column.inside += 1
+    if Column.inside == 1:
+        Column.turn += 1
+    try:
+        yield
+    finally:
+        Column.inside -= 1
+
+
+class Column(QVBoxLayout):
+    """A column that is measured once at each width while the page around a moving section is laid out.
+
+    Qt remembers one width. A page that is laid out asks for two, the width a card has and the one its words would like,
+    so every card was measured down to its last row twice at every level around it: while a group of 60 settings opened,
+    that was half of every frame. Only inside measured_once(): a row deep inside that changes tells the card right around
+    it and the ones further up only passes later, so a height kept any longer would be an old one."""
+
+    turn = inside = 0
+
+    def __init__(self, parent=None):
+        self.known, self.changes, self.known_in = {}, 0, 0   # before Qt's own part, which already calls invalidate()
+        if parent is None:
+            super().__init__()
+        else:
+            super().__init__(parent)
+
+    nested = False   # a layout inside it changes without a word (Qt tells it with the next pass): nothing is remembered
+
+    def addLayout(self, *args):   # noqa: N802 - Qt's name
+        self.nested = True
+        super().addLayout(*args)
+
+    def insertLayout(self, *args):   # noqa: N802
+        self.nested = True
+        super().insertLayout(*args)
+
+    def invalidate(self):
+        self.known.clear()
+        self.changes += 1
+        super().invalidate()
+
+    def _heights(self, width):
+        """(height, least height) at ``width``."""
+        if self.known_in != Column.turn:
+            self.known_in = Column.turn
+            self.known.clear()
+        found = self.known.get(width)
+        if found is None:
+            changes = self.changes
+            height = super().heightForWidth(width)
+            self.known[width] = (height, height)   # Qt's least height asks for the height first
+            found = (height, super().minimumHeightForWidth(width))
+            if self.changes == changes and not self.nested:
+                self.known[width] = found
+            else:   # (or a row got its look, and another height, while it was measured)
+                self.known.clear()
+        return found
+
+    def heightForWidth(self, width):   # noqa: N802 - Qt's name
+        return self._heights(width)[0] if Column.inside else super().heightForWidth(width)
+
+    def minimumHeightForWidth(self, width):   # noqa: N802
+        return self._heights(width)[1] if Column.inside else super().minimumHeightForWidth(width)
+
+
 def card(kind="card", spacing=10, margins=(26, 22, 26, 22)):
     widget = QFrame()
     widget.setObjectName(kind)
-    layout = QVBoxLayout(widget)
+    layout = Column(widget)
     layout.setContentsMargins(*margins)
     layout.setSpacing(spacing)
     return widget, layout
@@ -903,7 +1053,7 @@ class NavButton(QPushButton):
         size = self.ICON
         centre = 29 + (rect.width() / 2 - 29) * self.fold if self.fold < 1.0 else rect.width() / 2
         pixmap = glyph_pixmap(self.icon_name, icon_tone, size)
-        if pixmap is None:
+        if pixmap is None and self.icon_name:
             pixmap = _render_svg(_icon_svg(NAV_ICONS.get(self.name, self.name) if self.name in ICON_PATHS
                                            else "Heart", icon_tone.name()), size)
         grow = self.icon_scale()
@@ -916,7 +1066,8 @@ class NavButton(QPushButton):
             painter.translate(-middle)
         # the 19 px icon in the 50 px item: half a pixel up, not down (the heart's own shape sits low in its
         # box, and with the half pixel it was 1.5 px under the middle of the folded item's hover; 23 Dec)
-        painter.drawPixmap(QPointF(round(centre - size / 2), int((rect.height() - size) / 2)), pixmap)
+        if pixmap is not None:
+            painter.drawPixmap(QPointF(round(centre - size / 2), int((rect.height() - size) / 2)), pixmap)
         if abs(grow - 1.0) > 1e-3:
             painter.restore()
         if self.compact:
@@ -1290,6 +1441,7 @@ class Emblem(QWidget):
 
     # Map art in a card's band (round 3): decoded off the UI thread, then faded in over the flat colour.
     BAND_EMBLEM = 44
+    band_alone = False   # a picture of its own (a world's header), not the top of a card: round at its foot too
 
     def band_request(self):
         from .map_art import card_key
@@ -1326,13 +1478,14 @@ class Emblem(QWidget):
         store = map_art.store()
         if not getattr(self, "_art_watch", False):
             self._art_watch = True
+            self._art_held = map_art.Held()
             store.ready.connect(self._art_ready)
-        return store.get(*self.band_request())
+        return self._art_held.get(*self.band_request())
 
     def _art_ready(self, request_key):
         try:
-            if not self.band or request_key != self.band_request():
-                return
+            if not self.band or request_key != self.band_request() or self._art_held.request_key == request_key:
+                return   # another card's, or on screen already (made again for another card)
         except RuntimeError:   # its widget is gone
             return
         from .frame_clock import clock
@@ -1393,6 +1546,8 @@ class Emblem(QWidget):
     def band_shape(self, rect):
         shape = QPainterPath()
         shape.addRoundedRect(rect, self.radius, self.radius)
+        if self.band_alone:
+            return shape
         square = QPainterPath()
         square.addRect(QRectF(rect.left(), rect.center().y(), rect.width(), rect.height() / 2))
         return shape.united(square)
@@ -1410,7 +1565,10 @@ class Emblem(QWidget):
         bottom_shade(painter, rect)
         painter.restore()
         painter.setPen(QPen(QColor(255, 255, 255, 23), 1))   # the card's border colour, under the picture
-        painter.drawLine(QPointF(0, rect.height() - 0.5), QPointF(rect.width(), rect.height() - 0.5))
+        if self.band_alone:
+            painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), self.radius, self.radius)
+        else:
+            painter.drawLine(QPointF(0, rect.height() - 0.5), QPointF(rect.width(), rect.height() - 0.5))
         side = self.BAND_EMBLEM
         tile = QRectF(14, rect.height() - 12 - side, side, side)
         shape = QPainterPath()
@@ -1563,12 +1721,40 @@ class Dot(QWidget):
         painter.drawEllipse(self.rect())
 
 
-class Pill(QFrame):
+class RoundTag(QFrame):
+    """A small tag with fully round ends, tinted by its "tone" property ("card" and "big" as the theme had them).
+    Painted here, because a style sheet's radius is dropped as soon as it is more than half the tag's height, and that
+    height follows the screen's scale and font: on Windows at 150 % every tag had square corners (25 Dec)."""
+
+    LOOK = {"success": ("#24513A", "#0D1A12"), "warning": ("#5A4614", "#1A150A"), "error": ("#5C2A2A", "#1C0F10")}
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("pill")
+
+    @ends_painters
+    def paintEvent(self, _event):   # noqa: N802
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainter, QPen
+        from .theme import color
+        edge, fill = self.LOOK.get(self.property("tone"), (COLORS["border"], None))
+        if str(self.property("big")).lower() == "true":
+            edge, fill = "rgba(255,255,255,0.09)", None
+        elif str(self.property("card")).lower() == "true" and self.property("tone") == "neutral":
+            edge, fill = "rgba(255,255,255,0.16)", "rgba(14,10,11,0.8)"   # it stands on a picture
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(color(edge), 1))
+        painter.setBrush(color(fill) if fill else Qt.BrushStyle.NoBrush)
+        area = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.drawRoundedRect(area, area.height() / 2, area.height() / 2)
+
+
+class Pill(RoundTag):
     """Status pill: dot plus a short word, tinted by tone."""
 
     def __init__(self, text="", tone="neutral"):
         super().__init__()
-        self.setObjectName("pill")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 3, 11, 3)
         layout.setSpacing(7)
@@ -1592,6 +1778,14 @@ class Pill(QFrame):
         repolish(self)
         repolish(self.text)
         self.setAccessibleName(f"Status: {text}")
+
+    def one_line(self):
+        """The words end in "…" (whole in the tooltip) where the pill gets less room than they want: a world card's."""
+        old, self.text = self.text, OneLine(self.text.text(), "pill")
+        self.text.setProperty("tone", old.property("tone"))
+        self.layout().replaceWidget(old, self.text)
+        old.hide()
+        old.deleteLater()
 
 
 class Meter(QWidget):
@@ -1804,6 +1998,7 @@ class Reveal(QObject):
         self._cover = None                         # FadeCover while it moves
         self._fixed = None                         # the widget's own fixed height (a text box), kept across a run
         self._unfixed = False                      # ... while its minimum is lifted so it can fold
+        self._place = None                         # (page width, its own, where it starts) when last drawn
 
     @classmethod
     def of(cls, widget, floor=None):
@@ -1912,7 +2107,8 @@ class Reveal(QObject):
 
     def _step(self, value):
         self.value = float(value)
-        full = self.full_height()
+        with measured_once():
+            full = self.full_height()
         if self.floor is None and self._run_full is not None and full != self._run_full and full > 0:
             # The content changed size while it moves (rows arriving, text re-wrapping): carry on from the
             # height on screen now toward the new full height, instead of jumping to the new size.
@@ -1940,6 +2136,10 @@ class Reveal(QObject):
         layout = self.widget.layout()
         if layout is None or self.floor is not None:
             return
+        with measured_once():
+            self._hold_in(layout)
+
+    def _hold_in(self, layout):
         width = max(1, self._width())
         full = self.widget.heightForWidth(width) if self.widget.hasHeightForWidth() else -1
         if self._fixed is not None:
@@ -1973,13 +2173,13 @@ class Reveal(QObject):
         if self.floor is not None or not isinstance(layout, QBoxLayout) or layout.spacing() <= 0:
             return 0
         for index in range(layout.count()):
-            item = layout.itemAt(index)
-            other = item.widget()
+            other = widget_at(layout, index)
             if other is not None and other is not self.widget and not other.isHidden():
                 return layout.spacing()
             # A row laid out beside it (a nested layout, no widget of its own) gets the spacing just the same:
             # Review import's values sit under such a row, and the end of their close snapped by those 4 px.
-            if other is None and item.layout() is not None and not item.isEmpty():
+            inner = layout_at(layout, index) if other is None else None
+            if inner is not None and not inner.isEmpty():
                 return layout.spacing()
         return 0
 
@@ -2022,10 +2222,12 @@ class Reveal(QObject):
                 self._set_spacer(None)
                 self.widget.setMaximumHeight(shown - self._gap)
                 if self.widget.isHidden():
-                    self.widget.setVisible(True)
+                    with measured_once():   # Qt lays the content out as it shows; _settle does the page after it
+                        self.widget.setVisible(True)
         else:
             self.widget.setMaximumHeight(max(floor, round(floor + (full - floor) * value)))
-        self._settle()
+        with self._kept_above():
+            self._settle()
         if self._cover is not None:
             self._cover.follow()
             self._cover.set_level(1.0 - value)
@@ -2033,53 +2235,65 @@ class Reveal(QObject):
         self.progress.emit(value)
 
     def _settle(self):
-        """Lay out every container up to the page now, innermost first, instead of one level per event-loop
-        pass: otherwise the card around the section keeps last frame's height, and its header and rows bob
-        inside the spare room."""
-        chain = []
-        parent = self.widget.parentWidget()
-        while parent is not None and not parent.isWindow() and parent.objectName() != "qt_scrollarea_viewport":
-            if parent.layout() is not None:
-                chain.append(parent.layout())
-            parent = parent.parentWidget()
-        # Every level is told now: otherwise a row inside a card is laid out at the card's old height first, and
-        # its header gets squeezed for a frame.
-        for layout in chain:
-            layout.invalidate()
-        for layout in chain:
-            layout.activate()
-        # A page taller than its scroll area has no spare room: it must grow (or shrink) now, in this frame,
-        # not when the scroll area gets round to it, or everything on it is squeezed for a frame.
-        page = chain[-1].parentWidget() if chain else None
-        viewport = page.parentWidget() if page is not None else None
-        if viewport is not None and viewport.objectName() == "qt_scrollarea_viewport":
-            area = viewport.parentWidget()
-            if getattr(area, "widgetResizable", lambda: False)():
-                width = page.width()
-                wanted = page.heightForWidth(width) if page.hasHeightForWidth() else page.sizeHint().height()
-                height = max(viewport.height(), wanted, page.minimumSizeHint().height())
-                if height != page.height():
-                    page.resize(width, height)
+        """The page around it laid out now (settle_page). A section that moves above what is on screen, on a page
+        scrolled past it, leaves that where it is."""
+        area = scroll_area_of(self.widget)
+        bar = area.verticalScrollBar() if isinstance(area, QScrollArea) else None
+        page = area.widget() if bar is not None and bar.value() > 0 else None
+        above = page is not None and self.widget.mapTo(area.viewport(), QPoint(0, 0)).y() < 0
+        tall = page.height() if above else 0
+        settle_page(self.widget)
+        if above and page.height() != tall:
+            bar.setValue(max(0, bar.value() + page.height() - tall))
+
+    CORNERS = 24   # px: the round corners of the card that ends with the section reach this far above its end
+
+    @contextlib.contextmanager
+    def _kept_above(self):
+        """What stands above the section doesn't move, so it keeps its pixels while the page is laid out for this frame.
+        Qt otherwise draws everything that gets taller anew from its top: the whole page, every frame, which was half of a
+        frame at 4K. Only for plain containers (one that draws itself may look different at another height), and only
+        in here, right before _repaint_page: a card that gets taller at any other time draws all of itself again, or
+        its old round corners would stay."""
+        still, holder = [], self.widget.parentWidget()
+        while holder is not None and not holder.isWindow() and holder.objectName() != "qt_scrollarea_viewport":
+            if not (draws_itself(type(holder)) or holder.testAttribute(Qt.WidgetAttribute.WA_StaticContents)):
+                holder.setAttribute(Qt.WidgetAttribute.WA_StaticContents)
+                still.append(holder)
+            holder = holder.parentWidget()
+        try:
+            yield
+        finally:
+            for holder in still:
+                if shiboken6.isValid(holder):
+                    holder.setAttribute(Qt.WidgetAttribute.WA_StaticContents, False)
 
     def _repaint_page(self):
         """Whatever moved up into the space the section left is drawn again over the backdrop, every frame,
         so no stale pixels stay behind (the pages are see-through)."""
-        page = self.widget.parentWidget()
-        chain = [self.widget]
-        while page is not None and not page.isWindow():
-            if page.objectName() == "qt_scrollarea_viewport":
-                break
-            chain.append(page)
+        page, holders = self.widget.parentWidget(), []
+        while page is not None and not page.isWindow() and page.objectName() != "qt_scrollarea_viewport":
+            holders.append(page)
             page = page.parentWidget()
-        outer = chain[-2] if len(chain) >= 2 else chain[-1]   # the block on the page (below the page widget)
         if page is None or page.isWindow():
             (page or self.widget).update()
             return
-        # Only what can move: from the top of the block holding the section (the page's direct child) down.
-        # Everything above it stays where it is, and repainting a whole 4K page every frame cost 10 ms.
-        top = max(0, outer.mapTo(page, QPoint(0, 0)).y())
+        # Only what can move: from the section down. Everything above it stays where it is, and drawing a whole 4K
+        # page every frame cost 10 ms. When what is above did move (another section up there, a window pulled wider,
+        # an answer that arrived), the whole page is drawn.
+        top = max(0, self.widget.mapTo(page, QPoint(0, 0)).y() - self.CORNERS)
+        place = (page.width(), self.widget.width(), top)
+        before, self._place = self._place, place
+        if before not in (None, place):
+            top = 0
         if top < page.height():
             page.update(QRect(0, top, page.width(), page.height() - top))
+        # Each container on the way up too: Qt leaves out what an opaque one covers (a page filled with its colour), so
+        # a card in there kept the sides of its old border (25 Dec).
+        for holder in holders:
+            start = top - holder.mapTo(page, QPoint(0, 0)).y() if top else 0
+            if start < holder.height():
+                holder.update(QRect(0, max(0, start), holder.width(), holder.height() - max(0, start)))
 
     def _finish(self, animation):
         if animation is self.animation and animation.endValue() == (1.0 if self.target else 0.0):
@@ -2120,6 +2334,202 @@ class Reveal(QObject):
         self._repaint_page()
         self.progress.emit(self.value)
         (self.opened if open_ else self.closed).emit()
+
+
+@functools.lru_cache(maxsize=None)
+def draws_itself(kind):
+    """True for a kind of widget with a paintEvent of Connect's own."""
+    return any("paintEvent" in part.__dict__ for part in kind.__mro__ if part.__module__.startswith("sharever_connect"))
+
+
+def scroll_area_of(widget):
+    """The scroll area ``widget`` is shown in, or None."""
+    while widget is not None and not widget.isWindow():
+        parent = widget.parentWidget()
+        if parent is not None and parent.objectName() == "qt_scrollarea_viewport":
+            return parent.parentWidget()
+        widget = parent
+    return None
+
+
+def settle_page(widget):
+    """Lay out every container from ``widget`` up to its page now, innermost first, instead of one level per
+    event-loop pass: otherwise the card around a section keeps last frame's height, and its header and rows bob
+    inside the spare room."""
+    chain = []
+    parent = widget.parentWidget()
+    while parent is not None and not parent.isWindow() and parent.objectName() != "qt_scrollarea_viewport":
+        if parent.layout() is not None:
+            chain.append(parent.layout())
+        parent = parent.parentWidget()
+    # Every level is told now: otherwise a row inside a card is laid out at the card's old height first, and its
+    # header gets squeezed for a frame.
+    for layout in chain:
+        layout.invalidate()
+    with measured_once():
+        for layout in chain:
+            layout.activate()
+        fit_page(chain)
+
+
+def fit_page(chain):
+    """A page taller than its scroll area has no spare room: it must grow (or shrink) now, in this frame, not when
+    the scroll area gets round to it, or everything on it is squeezed for a frame."""
+    page = chain[-1].parentWidget() if chain else None
+    viewport = page.parentWidget() if page is not None else None
+    if viewport is not None and viewport.objectName() == "qt_scrollarea_viewport":
+        area = viewport.parentWidget()
+        if getattr(area, "widgetResizable", lambda: False)():
+            width = page.width()
+            wanted = page.heightForWidth(width) if page.hasHeightForWidth() else page.sizeHint().height()
+            height = max(viewport.height(), wanted, page.minimumSizeHint().height())
+            if height != page.height():
+                page.resize(width, height)
+
+
+def lay_out_inside(widget):
+    """What waits to be laid out in ``widget`` and nothing else, deepest first (a box's request posts its parent's, which
+    then runs in the same pass)."""
+    for inside in reversed([widget, *widget.findChildren(QWidget)]):
+        QApplication.sendPostedEvents(inside, QEvent.Type.LayoutRequest)
+
+
+def lay_out_now(passes=5):
+    """Everything that waits to be laid out, before the next frame is drawn. Wrapped words need their width before
+    their height is known, and each pass brings that one container further up: a page opened for the first time took
+    four (3 ms in all), and Qt drew a frame after each."""
+    for _ in range(passes):
+        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+
+
+def show_added(widget):
+    """What was just put on a page shows itself now. Qt shows a widget added to a visible layout by a queued call of
+    its own, which may come after the next frame: the page was drawn once without it."""
+    explicit = Qt.WidgetAttribute.WA_WState_ExplicitShowHide
+    for added in widget.findChildren(QWidget):
+        if added.isHidden() and not added.testAttribute(explicit) and not added.isWindow():
+            QApplication.sendPostedEvents(added, QEvent.Type.MetaCall)
+
+
+_drawing_now = []   # filled while repaint_now draws
+
+
+class FrameGate(QObject):
+    """Asks frame_ready before ``window`` draws, and tells it when it was laid out again (its ``laid_out()``).
+
+    A filter, not the window's own event(): a drawing that fails inside a Python event() takes the whole of
+    Connect down on Windows, while from here Qt goes on and the failure is only written down."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        window.installEventFilter(self)
+
+    def eventFilter(self, window, event):   # noqa: N802 - Qt's name
+        kind = event.type()
+        if kind == QEvent.Type.UpdateRequest:
+            return not frame_ready(window)
+        if kind == QEvent.Type.LayoutRequest:   # Qt's layout has already done its part when a filter hears of it
+            laid_out = getattr(window, "laid_out", None)
+            if laid_out is not None:
+                laid_out()
+        return False
+
+
+def frame_ready(window):
+    """For a window that is asked to draw (FrameGate): True once everything on it is in its place. Qt draws in
+    between: a page being made again showed for a frame without its new cards (they are shown by a queued call of
+    their own), then with them squeezed (one container is laid out per pass). So the drawing goes behind what is
+    already waiting in this turn of the event loop, and what still waits to be laid out goes before it."""
+    if not _drawing_now and not window.__dict__.get("_frame_due"):
+        window._frame_due = True
+        QApplication.postEvent(window, QEvent(QEvent.Type.UpdateRequest), Qt.EventPriority.LowEventPriority.value)
+        return False
+    window._frame_due = False
+    lay_out_now()
+    from .theme import SmoothScroll
+    SmoothScroll.take_places_back()
+    return True
+
+
+def repaint_now(widget):
+    """``widget.repaint()`` that is on the screen when it returns (frame_ready would put it off)."""
+    _drawing_now.append(widget)
+    try:
+        widget.repaint()
+    finally:
+        _drawing_now.pop()
+
+
+def draw_due():
+    """Every window draws now what it still has to, instead of behind what waits (frame_ready)."""
+    _drawing_now.append(None)
+    try:
+        QApplication.sendPostedEvents(None, QEvent.Type.UpdateRequest)
+    finally:
+        _drawing_now.pop()
+
+
+class still:   # noqa: N801 - used like a word: "with still(page):"
+    """``with still(widget):`` everything changed inside is laid out and drawn as one frame (0.5.6, the owner: "the
+    app jumps on every click"). Qt lays a page out one level per pass, with paints in between: cards rebuilt at the
+    same size still showed up low, short or empty for a frame, and a page that was empty for that long lost its
+    place. What the player looks at stays where it is on screen, also when something above it grows or goes."""
+
+    def __init__(self, widget):
+        self.widget = widget
+        self.held = False
+
+    def __enter__(self):
+        widget = self.widget
+        if not widget.isVisible() or not widget.updatesEnabled():
+            return self   # nobody sees it, or an outer still() draws it
+        self.held = True
+        self.area = scroll_area_of(widget) or (widget if isinstance(widget, QScrollArea) else None)
+        self.value = self.area.verticalScrollBar().value() if self.area is not None else 0
+        self.marks = self._marks() if self.value > 0 else ()
+        widget.setUpdatesEnabled(False)
+        return self
+
+    def _marks(self):
+        """What stands at the top of the view, from the innermost widget to the page, with its place in it."""
+        viewport = self.area.viewport()
+        found = []
+        at = viewport.childAt(viewport.width() // 2, 24)
+        while at is not None and at is not viewport:
+            found.append((at, at.mapTo(viewport, QPoint(0, 0)).y()))
+            at = at.parentWidget()
+        return found
+
+    def __exit__(self, *_):
+        if not self.held:
+            return False
+        import shiboken6
+        widget = self.widget
+        if not shiboken6.isValid(widget):
+            return False
+        try:
+            show_added(widget)
+            lay_out_now(2)
+            settle_page(widget)
+            lay_out_now()
+            if self.area is not None and shiboken6.isValid(self.area) and self.value > 0:
+                bar, viewport = self.area.verticalScrollBar(), self.area.viewport()
+                bar.setValue(self.value)
+                mark = next(((at, y) for at, y in self.marks if shiboken6.isValid(at) and at.isVisible()), None)
+                if mark is not None:
+                    bar.setValue(bar.value() + mark[0].mapTo(viewport, QPoint(0, 0)).y() - mark[1])
+        finally:
+            widget.setUpdatesEnabled(True)
+        return False
+
+
+def in_one_frame(method):
+    """For a page's method that builds a list again: all of it is drawn as one frame (still)."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with still(self if isinstance(self, QWidget) else self.widget):
+            return method(self, *args, **kwargs)
+    return run
 
 
 def reveal(widget, open_, animate=True, then=None):
@@ -2257,6 +2667,22 @@ class Toggle(QCheckBox):
         from .theme import add_grip
         add_grip(self)
 
+    def setChecked(self, on):
+        """Set under blocked signals, ``toggled`` never comes: the knob is moved here, also in mid-glide."""
+        super().setChecked(on)
+        if self.knob.target != (place := 1.0 if self.isChecked() else 0.0):
+            self.knob.to(place, animate=False)
+
+    def follow(self, other):
+        """Stand in for ``other``, the switch of the same thing in a list that was just built again: the knob goes on
+        from where it was, so a press that rebuilds its own row still glides."""
+        if other is None or other is self:
+            return
+        here = 1.0 if self.isChecked() else 0.0
+        if other.knob.value != here:
+            self.knob.to(other.knob.value, animate=False)
+            self.knob.to(here)
+
     def hitButton(self, pos):
         return self.rect().contains(pos)
 
@@ -2305,7 +2731,7 @@ class SettingRow(QWidget):
         layout.addLayout(self.controls)
         if control is not None:
             self.add(control)
-            if isinstance(control, Toggle):
+            if isinstance(control, Toggle) and "&" not in title:   # a buddy makes "&" a shortcut mark
                 self.title.setBuddy(control)
 
     def add(self, control):
@@ -2369,7 +2795,7 @@ class SettingRow(QWidget):
 def group(title, rows):
     """A titled settings group: small heading over one card with divided rows."""
     box = QWidget()
-    outer = QVBoxLayout(box)
+    outer = Column(box)
     outer.setContentsMargins(0, 0, 0, 0)
     outer.setSpacing(8)
     heading = label(title, "group")
@@ -2390,7 +2816,7 @@ SETTINGS_INSET = 4   # a settings card's side margin around its rows: words star
 def fold(title, rows, expanded=False):
     """A settings group that opens and closes: a Collapsible card holding divided rows."""
     body = QWidget()
-    layout = QVBoxLayout(body)
+    layout = Column(body)
     layout.setSpacing(0)
     # Rows' words line up with every other Settings card (SETTINGS_INSET + the row's own 16 px).
     layout.setContentsMargins(SETTINGS_INSET, 0, SETTINGS_INSET, 4)
@@ -2511,29 +2937,52 @@ class HintedText(QWidget):
 
     A "?" in a layout column of its own drifts to the far edge of a wide window, away from what it explains.
     Here the words are broken into lines by hand (QTextLayout, the same font) with room kept for the "?" glued
-    to the last word, so when the words wrap the last word and the "?" go to the next line together."""
+    to the last word, so when the words wrap the last word and the "?" go to the next line together.
+    ``centred``: the words stand in the middle (a column's head), the "?" still after the last one."""
 
     GAP = 5
+    centred = False
     JOINER = "⁠"   # word joiner: no line break between the last word and the room kept for the "?"
 
     def __init__(self, text, tip, role="small"):
         super().__init__()
         self.words = ""
         self.lines = []
+        self.heights = {}   # what heightForWidth found: Qt asks thousands of times while a page is laid out
         self.text_label = label("", role)
         self.text_label.setParent(self)
         self.mark = hint(tip)
         self.mark.setParent(self)
+        self.mark.setVisible(bool(tip))   # words that come later bring their "?" (set_tip)
         policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
         self.setText(text)
 
+    def centre(self):
+        self.centred = True
+        self.text_label.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.place()
+        return self
+
     def text(self):
         return self.words
 
+    def set_tip(self, tip):
+        self.mark.tip_text = tip or ""
+        self.mark.setAccessibleDescription(self.mark.tip_text)
+        self.show_mark(bool(tip))
+
+    def show_mark(self, on):
+        """The "?" comes or goes, and its room after the last word with it: no gap where it isn't."""
+        if on == self.mark.isHidden():
+            self.mark.setVisible(on)
+            self.place()
+            self.updateGeometry()
+
     def setText(self, text):
         self.words = text or ""
+        self.heights.clear()
         self.text_label.setAccessibleName(self.words)
         self.place()
         self.updateGeometry()
@@ -2543,15 +2992,16 @@ class HintedText(QWidget):
         return self.text_label.fontMetrics()
 
     def room(self):
-        return self.GAP + self.mark.width()
+        return 0 if self.mark.isHidden() else self.GAP + self.mark.width()
 
     def filler(self):
         """Stand-in characters as wide as the room kept for the "?" (a little wider)."""
-        return "0" * (self.room() // max(1, self.metrics().horizontalAdvance("0")) + 1)
+        room = self.room()
+        return "0" * (room // max(1, self.metrics().horizontalAdvance("0")) + 1) if room else ""
 
     def split(self, width):
         """The words in lines that fit ``width``; the last one still has room for the "?" after it."""
-        whole = self.words + self.JOINER + self.filler()
+        whole = paired(self.words) + self.JOINER + self.filler()
         layout = QTextLayout(whole, self.text_label.font())
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
@@ -2586,14 +3036,20 @@ class HintedText(QWidget):
         metrics = self.metrics()
         line_height = metrics.height()
         last_top = self.block_height(self.lines) - margins.bottom() - line_height
-        x = margins.left() + metrics.horizontalAdvance(self.lines[-1]) + self.GAP
+        x = self.end_of_words() + self.GAP
+        if self.centred:   # a narrow column: words and "?" move aside together, never into each other
+            aside = min(max(0, x + self.mark.width() - width), self.end_of_words() - metrics.horizontalAdvance(self.lines[-1]))
+            self.text_label.resize(self.text_label.width() - 2 * aside, height)
+            x = self.end_of_words() + self.GAP
         y = last_top + (line_height - self.mark.height()) // 2
         self.mark.move(min(x, max(0, width - self.mark.width())), max(0, y))
 
     def end_of_words(self):
         """Where the last word ends, in this widget's coordinates: for layout tests."""
         margins = self.text_label.contentsMargins()
-        return margins.left() + self.metrics().horizontalAdvance(self.lines[-1])
+        words = self.metrics().horizontalAdvance(self.lines[-1])
+        aside = max(0, (self.text_label.width() - margins.left() - margins.right() - words) // 2) if self.centred else 0
+        return margins.left() + aside + words
 
     def sizeHint(self):
         # Exactly what split() needs for one line, so the words never wrap at their own size.
@@ -2607,7 +3063,16 @@ class HintedText(QWidget):
         return True
 
     def heightForWidth(self, width):
-        return max(self.block_height(self.split(width)), self.mark.height())
+        self.text_label.ensurePolished()
+        margins = self.text_label.contentsMargins()
+        key = (width, self.text_label.font().key(), self.room(), self.mark.height(),
+               margins.left(), margins.top(), margins.right(), margins.bottom())
+        height = self.heights.get(key)
+        if height is None:
+            if len(self.heights) > 64:   # a window being pulled wider and narrower
+                self.heights.clear()
+            height = self.heights[key] = max(self.block_height(self.split(width)), self.mark.height())
+        return height
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2927,7 +3392,7 @@ def refit_parents(child):
     def forget(layout):
         layout.invalidate()
         for index in range(layout.count()):
-            inner = layout.itemAt(index).layout()
+            inner = layout_at(layout, index)
             if inner is not None:
                 forget(inner)
 
@@ -3035,6 +3500,10 @@ class HoverFill(QObject):
         widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         widget.installEventFilter(self)
 
+    def follow(self, other):
+        """Take over from the card this one stands in for, under the same pointer."""
+        self.level.to(1.0 if other.widget.underMouse() else 0.0, animate=False)
+
     @ends_painters
     def eventFilter(self, watched, event):
         kind = event.type()
@@ -3063,7 +3532,7 @@ class Collapsible(QFrame):
     def __init__(self, title, body, expanded=False):
         super().__init__()
         self.setObjectName("card")
-        layout = QVBoxLayout(self)
+        layout = Column(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.header = button(title, None, "disclosure")
@@ -3108,8 +3577,11 @@ class IconTile(QLabel):
         size = min(size, TILE_MAX)
         self.setFixedSize(size, size)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        glyph = self.glyph = 18 if size >= TILE_MAX else 16
-        self.setPixmap(icon(name, tone, glyph).pixmap(glyph, glyph))
+        self.glyph, self.tone = 18 if size >= TILE_MAX else 16, tone
+        self.set_icon(name)
+
+    def set_icon(self, name):
+        self.setPixmap(icon(name, self.tone, self.glyph).pixmap(self.glyph, self.glyph))
 
 
 class RowHeader(QFrame):
@@ -3127,10 +3599,20 @@ class RowHeader(QFrame):
         from .popover import Motion
         self.shade = Motion(self, 0.0)   # the hover background fades in 120 ms (design spec A)
         self.shade.changed.connect(lambda _value: self.update())
+        self.live = True
+
+    def set_live(self, on):
+        """Whether a click does anything here: without it the row has no hand, no hover and takes no click."""
+        if on == self.live:
+            return
+        self.live = on
+        self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
+        self.shade.to(1.0 if on and self.underMouse() else 0.0, 120, "out")
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        self.shade.to(1.0, 120, "out")
+        if self.live:
+            self.shade.to(1.0, 120, "out")
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
@@ -3148,11 +3630,12 @@ class RowHeader(QFrame):
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+        if self.live and event.button() == Qt.MouseButton.LeftButton \
+                and self.rect().contains(event.position().toPoint()):
             self.clicked.emit()
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if self.live and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.clicked.emit()
             return
         super().keyPressEvent(event)
@@ -3161,6 +3644,9 @@ class RowHeader(QFrame):
 class PreparesFold:
     """A folding card's pictures made ahead: when the pointer comes onto its header (as soon as nothing moves)
     and when its page has settled after opening, so the click only starts the fold (design, round 3)."""
+
+    pictured = True   # False: it always folds live. The pictures move everything below the card across the whole
+                      # page, so a fold with something else beside it (the Builder's chat) can't use them.
 
     def eventFilter(self, watched, event):
         # The pointer on the header: both fold pictures are made as soon as nothing moves (its hover fade
@@ -3171,7 +3657,7 @@ class PreparesFold:
 
     def prepare_soon(self):
         # After the header's own hover fade has begun (a short pause), then whenever nothing moves.
-        if not FOLD_SNAPSHOT or PREPARED.has(self) or self._shot is not None:
+        if not FOLD_SNAPSHOT or not self.pictured or PREPARED.has(self) or self._shot is not None:
             return
         QTimer.singleShot(PREPARE_AFTER_MS, self, self._prepare_when_idle)
 
@@ -3194,31 +3680,37 @@ class AccordionRow(PreparesFold, QWidget):
 
     toggled = Signal(bool)
 
-    def __init__(self, glyph, title, detail="", body=None, expanded=False):
+    def __init__(self, glyph, title, detail="", body=None, expanded=False, head=None,
+                 head_margins=(10, 12, 12, 12), body_margins=(70, 0, 12, 12)):
+        """``head``: a widget of its own in place of the icon tile, title and detail, as FoldCard's (a mod's row in
+        the Builder's pack)."""
         super().__init__()
-        layout = QVBoxLayout(self)
+        layout = Column(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.header = RowHeader()
         self.header.setAccessibleName(title)
         top = QHBoxLayout(self.header)
-        top.setContentsMargins(10, 12, 12, 12)
-        top.setSpacing(16)
-        top.addWidget(IconTile(glyph), 0, Qt.AlignmentFlag.AlignTop)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        self.title = label(title, "row-heading", wrap=True)
-        self.detail = label(detail, "small", wrap=True)
-        show_if(self.detail, bool(detail))
-        words.addWidget(self.title)
-        words.addWidget(self.detail)
-        top.addLayout(words, 1)
+        top.setContentsMargins(*head_margins)
+        top.setSpacing(16 if head is None else 12)
+        if head is None:
+            top.addWidget(IconTile(glyph), 0, Qt.AlignmentFlag.AlignTop)
+            words = QVBoxLayout()
+            words.setSpacing(2)
+            self.title = label(title, "row-heading", wrap=True)
+            self.detail = label(detail, "small", wrap=True)
+            show_if(self.detail, bool(detail))
+            words.addWidget(self.title)
+            words.addWidget(self.detail)
+            top.addLayout(words, 1)
+        else:
+            top.addWidget(head, 1)
         from .popover import Chevron
         self.chevron = Chevron(16, box=18)   # turns 180° in 200 ms with the same click (build9 feedback)
-        top.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignVCenter if head is None else Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.header)
         self.body = body if body is not None else QWidget()
-        self.body.setContentsMargins(70, 0, 12, 12)   # under the title, past the tile
+        self.body.setContentsMargins(*body_margins)   # under the title, past the tile
         layout.addWidget(self.body)
         self._expanded = expanded
         self.motion = Reveal.of(self.body)
@@ -3237,6 +3729,18 @@ class AccordionRow(PreparesFold, QWidget):
         self.detail.setText(text)
         self.detail.setVisible(bool(text))
 
+    def set_openable(self, on):
+        """Whether there is anything inside. Without it: no arrow (its room stays, so what stands beside it stays
+        in line with the other rows), no hover, and a click does nothing."""
+        policy = self.chevron.sizePolicy()
+        if not policy.retainSizeWhenHidden():
+            policy.setRetainSizeWhenHidden(True)
+            self.chevron.setSizePolicy(policy)
+        set_shown(self.chevron, on)
+        self.header.set_live(on)
+        if not on:
+            self.set_expanded(False, animate=False)
+
     _shot = None   # FoldShot while it folds from pictures
 
     def set_expanded(self, expanded, animate=True):
@@ -3246,8 +3750,10 @@ class AccordionRow(PreparesFold, QWidget):
         if not animate and shot is not None:
             shot.end()
             shot = None
-        if animate and shot is None and FOLD_SNAPSHOT:
+        if animate and shot is None and FOLD_SNAPSHOT and self.pictured:
             shot = self._shot = FoldShot.begin(self)
+        if animate and shot is None:   # it folds live (125 and 150 %): never under the picture of a page sliding in
+            SwapSlide.end_over(self)
         self._expanded = expanded
         self.header.setAccessibleDescription("Open" if expanded else "Closed")
         if shot is not None:
@@ -3440,7 +3946,7 @@ class FoldShot(QWidget):
                 bar.setValue(scroll)
             # The repaints the round trip asked for are of the page as it was: done now, unwatched, so they
             # don't count as a change that spoils the pictures.
-            QApplication.sendPostedEvents(None, QEvent.Type.UpdateRequest)
+            draw_due()
         finally:
             PREPARED.busy = False
         if len(pictures) == 2:
@@ -3500,7 +4006,7 @@ class FoldShot(QWidget):
                 self.settle(card)
                 if self.bar.value() != self.scroll:
                     self.bar.setValue(self.scroll)
-                QApplication.sendPostedEvents(None, QEvent.Type.UpdateRequest)
+                draw_due()
             finally:
                 PREPARED.busy = False
             self.end()
@@ -3666,7 +4172,7 @@ class FoldCard(PreparesFold, QFrame):
         Games, the owner 21 Dec); its ``title`` attribute, if any, is the card's title."""
         super().__init__()
         self.setObjectName("card")
-        layout = QVBoxLayout(self)
+        layout = Column(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.header = RowHeader()
@@ -3679,7 +4185,7 @@ class FoldCard(PreparesFold, QFrame):
         if head is None:
             self.tile = IconTile(glyph)
             top.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignVCenter)
-            words = QVBoxLayout()
+            words = self.words = QVBoxLayout()   # a page may put its own line under the summary (New world's Mods)
             words.setSpacing(2)
             self.title = label(title, "row-heading", wrap=True)
             words.addWidget(self.title)
@@ -3699,7 +4205,7 @@ class FoldCard(PreparesFold, QFrame):
         top.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignTop if head is not None else Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.header)
         self.body = QWidget()
-        self.rows_layout = QVBoxLayout(self.body)
+        self.rows_layout = Column(self.body)
         # The rows' words start under the title (20 + the 36 px tile + 14, less a row's own 16 px), so the
         # tile stands alone in its column (round 2 review).
         self.rows_layout.setContentsMargins(*(body_margins or (FOLD_INSET, 0, 20, 12)))
@@ -3746,6 +4252,8 @@ class FoldCard(PreparesFold, QFrame):
             shot = None
         if animate and shot is None and FOLD_SNAPSHOT:
             shot = self._shot = FoldShot.begin(self)
+        if animate and shot is None:   # it folds live (125 and 150 %): never under the picture of a page sliding in
+            SwapSlide.end_over(self)
         self._expanded = expanded
         self.header.setAccessibleDescription("Open" if expanded else "Closed")
         if shot is not None:
@@ -3871,7 +4379,7 @@ class WarningBar(QFrame):
         mark = QLabel()
         mark.setFixedSize(20, 20)
         mark.setPixmap(icon_pixmap("Alert", "warning", 18))
-        layout.addWidget(mark, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)   # level with the words and the button
         words = QVBoxLayout()
         words.setSpacing(4)
         self.text = label("", "body", wrap=True)
@@ -3884,7 +4392,7 @@ class WarningBar(QFrame):
         words.addLayout(self.extra)
         layout.addLayout(words, 1)
         self.next = button(next_text, next_action, "secondary")
-        layout.addWidget(self.next, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.next, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def set_problem(self, text, code=None):
         self.text.setText(text)
@@ -4098,7 +4606,13 @@ class ToastHost(QObject):
         super().__init__(area)
         self.area = area
         self.toasts = []
+        self.floor = 0   # the bottom of ``area`` a docked bar takes: toasts stand on top of it
         area.installEventFilter(self)
+
+    def keep_free(self, height):
+        if height != self.floor:
+            self.floor = height
+            self._layout()
 
     def show(self, title, body="", tone="info", action=None, lifetime=None, **options):
         key = options.get("key")
@@ -4121,7 +4635,7 @@ class ToastHost(QObject):
             self._layout()
 
     def _layout(self, new=None):
-        bottom = self.area.height() - self.MARGIN
+        bottom = self.area.height() - self.MARGIN - self.floor
         for toast in reversed(self.toasts):
             height = toast.heightForWidth(Toast.WIDTH) if toast.hasHeightForWidth() else -1
             if height <= 0:   # the size hint measures wrapped words narrower: a gap under the title (build13)
@@ -4240,21 +4754,72 @@ class Skeleton(QWidget):
 SEVERE_WORDS = ("Delete", "Remove", "End", "Forget", "Unlink", "Erase", "Uninstall")
 
 
-class Dialog(QDialog):
-    """Every popup's one look (build13, the owner: no brownish popups): a compact near-black card (radius 14) over
-    the window, which dims to 50 % black: an icon tile, a short bold title, a line or two, the buttons bottom
-    right, exactly as tall as its content. It arrives in 220 ms, fading in while it rises 6 px. The safe choice
-    is the default button (Enter): Cancel when the action is destructive."""
+# The picture by a dialog's title, by the words it starts with; one a caller names comes first.
+DIALOG_PICTURES = (
+    ("Backups of", "history"), ("Save copies", "Save"), ("Send save", "Save"), ("Server password", "Lock"),
+    ("Join with a code", "Key"), ("Rename", "edit"), ("Mods", "Puzzle"), ("Server log", "Document"),
+    ("Shutting down", "power"), ("Report", "bug"), ("Leave", "SignOut"), ("Leaving", "SignOut"),
+    ("Start a crew", "Friends"), ("Your crew", "Friends"), ("Update", "Download"), ("Server files", "Download"),
+    ("Joining", "Play"), ("Starting", "Play"), ("Stop your world", "power"), ("Connect needs", "power"),
+    ("Go back to", "history"), ("Clear", "Trash"), ("Discard", "Trash"), ("Keep these lines", "Save"), ("Roll back", "history"),
+    ("Cancel this start", "Stop"), ("Cancel starting", "Stop"), ("Start again", "Play"), ("Stop ", "power"),
+    ("Your copy", "history"), ("Continue ", "history"), ("The last save", "Save"), ("This world’s", "Folder"),
+    ("Change the password", "Lock"), ("Sharever Network needs", "Shield"), ("Windows", "Shield"), ("Couldn’t", "Alert"),
+    ("Reset", "Refresh"), ("Unfollow", "Friends"), ("Block", "Shield"), ("Kick", "SignOut"), ("Ban", "Shield"),
+)
 
-    WIDTH = 440
-    DIMS = True   # False: the window behind stays bright and usable (OpenArkDialog)
+SMALL, MEDIUM, LARGE = 460, 560, 760   # px: the three widths a dialog has. Bigger ones are workplaces of their own.
+
+
+def dialog_width(needed, most):
+    """The first of the three widths that holds ``needed``; past the largest, and past ``most``, just what fits."""
+    return next((wide for wide in (SMALL, MEDIUM, LARGE) if wide >= needed), needed) if needed <= LARGE else min(needed, most)
+
+
+def dialog_picture(title):
+    return next((picture for start, picture in DIALOG_PICTURES if title.startswith(start)), None)
+
+
+class Dialog(QDialog):
+    """Every popup's one look (0.5.6): a near-black card over the window, which dims to 50 % black. At its top a picture
+    (an icon, or the world's map: show_picture), beside it a short bold title with its line, and the × that always closes
+    it. The buttons are bottom right, always in one order: the way back, what else there is, and last the one filled
+    button, the thing to do. It has one of three widths and is exactly as tall as its content. The safe choice is the
+    default button (Enter): Cancel when the action is destructive."""
+
+    WIDTH = SMALL
+    DIMS = True     # False: the window behind stays bright and usable (OpenArkDialog)
+    CLOSES = True   # False: no × (its only button already is the way out)
+
+    BAND = 40       # px: a line that comes and goes leaves the buttons where they are, a part that went closes up
+    growing = False
+    wide = tall = 0  # the size its content was given (fit), 0 before the first time
+    least = 0        # the width what can't wrap asked for then
+
+    def laid_out(self):
+        """Other words came while it is open: it gets the room they need, instead of cutting them, and doesn't keep the
+        room of what went."""
+        if self.growing or not self.isVisible() or self.layout() is None:
+            return
+        self.growing = True
+        try:
+            self.room_for_buttons()
+            layout = self.layout()
+            needed = max(self._needed(layout, self.width()), self.minimumHeight())
+            if needed > self.height() or self.wide and layout.totalMinimumSize().width() > self.least \
+                    or needed < self.tall - self.BAND:
+                self.fit()
+        finally:
+            self.growing = False
 
     def __init__(self, parent, title, detail="", *, confirm="OK", cancel="Cancel", destructive=False,
-                 header_icon=None, close_x=False):
-        """``header_icon``: an icon name for a tile by the title; ``close_x``: a × in the header (tooltip
-        "Close") and no Close button below. Both are off unless asked for (Add a friend)."""
+                 header_icon=None, close_x=False, why=""):
+        """``header_icon``: an icon name for the tile by the title, else the title's own (DIALOG_PICTURES). ``close_x``
+        with no ``cancel``: there are no buttons below at all (Add a friend). ``detail`` is for what has to be known
+        before a press (what is lost, what went wrong); what only explains goes in ``why``, a "?" after the title."""
         super().__init__(parent)
         from .theme import Tween
+        self.frame_gate = FrameGate(self)
         self.setWindowTitle("Sharever Connect")
         self.setObjectName("sheet")
         self.setModal(True)
@@ -4267,52 +4832,62 @@ class Dialog(QDialog):
         self.scrim = None
         self.target = None
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 18)
-        layout.setSpacing(12)
-        self.heading = heading = label(title, "dialog-title", wrap=True)
+        layout.setContentsMargins(22, 22, 22, 20)
+        layout.setSpacing(14)
+        self.heading = heading = hinted(title, why, "dialog-title") if why else label(title, "dialog-title", wrap=True)
         # A truly destructive confirm (delete, remove, end without saving) wears a warning tile by its title
         # and the dark red fill; one that only stops something (Save and stop) stays crimson (Mossort review).
         self.severe = destructive and (confirm or "").split(" ")[0] in SEVERE_WORDS
         self.close_x = None
-        if True:   # every dialog has its icon tile by the title (build13 feedback: one compact look)
-            top = QHBoxLayout()
-            top.setSpacing(12)
-            tile = QLabel()
-            tile.setObjectName("toastTile")
-            tile.setFixedSize(36, 36)
-            tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            if self.severe:
-                tile.setProperty("tone", "error")
-                tile.setPixmap(icon_pixmap("Alert", "error", 18))
-            elif destructive:
-                tile.setPixmap(icon_pixmap(header_icon or "Alert", "warning", 18))
-            else:
-                tile.setPixmap(icon_pixmap(header_icon or "Info", "accentHighlight", 18))
-            self.tile = tile
-            top.addWidget(tile, 0, Qt.AlignmentFlag.AlignVCenter)
-            top.addWidget(heading, 1, Qt.AlignmentFlag.AlignVCenter)
-            if close_x:
-                self.close_x = icon_button("Close", "Close", size=32, icon_size=16, tip="Close")
-                self.close_x.setAutoDefault(False)
-                self.close_x.clicked.connect(self.reject)
-                # level with the tile and the title's line, as far from the right as the tile from the left
-                top.addWidget(self.close_x, 0, Qt.AlignmentFlag.AlignVCenter)
-            layout.addLayout(top)
+        header_icon = header_icon or dialog_picture(title)
+        self.header = top = QHBoxLayout()
+        top.setSpacing(14)
+        self.tile = tile = QLabel()
+        tile.setObjectName("toastTile")
+        tile.setFixedSize(44, 44)
+        tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if self.severe:
+            tile.setProperty("tone", "error")
+            tile.setPixmap(icon_pixmap("Trash" if confirm.startswith(("Delete", "Remove")) else "Alert", "error", 20))
+        elif destructive or header_icon == "Alert":
+            tile.setProperty("tone", "warning")
+            tile.setPixmap(icon_pixmap(header_icon or "Alert", "warning", 20))
         else:
-            layout.addWidget(heading)
+            tile.setPixmap(icon_pixmap(header_icon or "Info", "accentHighlight", 20))
+        top.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+        # The title alone stands level with the picture's middle, with its line under it both do. The × is level with
+        # the title in either (the owner, 23 Dec), its room above and below the words is the gap to the line.
+        words, self.title_row = QVBoxLayout(), QHBoxLayout()
+        closes = close_x or self.CLOSES
+        words.setSpacing(0 if closes else 4)
+        self.title_row.setSpacing(14)
+        self.title_row.addWidget(heading, 1)
+        words.addStretch(1)
+        words.addLayout(self.title_row)
         self.detail = label(detail, "muted", wrap=True)
         show_if(self.detail, bool(detail))
-        layout.addWidget(self.detail)
+        words.addWidget(self.detail)
+        words.addStretch(1)
+        top.addLayout(words, 1)
+        if closes:
+            self.close_x = icon_button("Close", "Close", size=32, icon_size=16, tip="Close")
+            self.close_x.setAutoDefault(False)
+            self.close_x.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.close_x.clicked.connect(self.reject)
+            self.title_row.addWidget(self.close_x, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
         self.body = QVBoxLayout()
         self.body.setSpacing(10)
-        layout.addLayout(self.body)
+        layout.addLayout(self.body, 1)   # a window taller than its content gives the rest to it, never to the title
         self.actions = actions = QHBoxLayout()
         actions.addStretch()
         self.cancel_button = None
         if cancel:
             self.cancel_button = button(cancel, self.reject)
             actions.addWidget(self.cancel_button)
-        self.confirm_button = button(confirm, self.accept, "danger" if self.severe else "primary")
+        # Red is for the one thing to do; a window with nothing to do closes with a quiet button.
+        quiet = cancel is None and confirm in ("Close", "Done", "OK")
+        self.confirm_button = button(confirm, self.accept, "danger" if self.severe else "secondary" if quiet else "primary")
         for control in (self.cancel_button, self.confirm_button):
             if control is not None:
                 control.setProperty("scale", "large")   # Mossort: a dialog's buttons are the big size (40)
@@ -4331,7 +4906,25 @@ class Dialog(QDialog):
             layout.addLayout(actions)
             self.footer = actions
 
-    MAX_WIDTH = 520
+    MAX_WIDTH = LARGE
+    BUTTON = 88     # px: the narrowest button in the bottom row
+    answer = None
+
+    def keep_in_sight(self, widget):
+        """``widget`` says why a press did nothing: right above the buttons, never scrolled away with the rest."""
+        self.answer = widget
+        self.layout().insertWidget(self._content_end(), widget)
+
+    def _content_end(self):
+        """How many of the outer layout's items are the dialog's content: the answer line, the space above the
+        buttons and the buttons come after."""
+        outer = self.layout()
+        for index in range(outer.count()):
+            if self.answer is not None and widget_at(outer, index) is self.answer:
+                return index
+            if self.footer is not None and layout_at(outer, index) is self.footer:
+                return index - 1 if index > 0 and space_at(outer, index - 1) else index
+        return outer.count()
 
     @ends_painters
     def paintEvent(self, event):
@@ -4340,18 +4933,78 @@ class Dialog(QDialog):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(color("dialogBorder"), 1))
         painter.setBrush(color("dialog"))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 16, 16)
+        if self.cut_below():   # a fine line above the buttons while there is more under it (as the mod sheet's)
+            painter.fillRect(QRect(1, self.scroller.geometry().bottom() + 1, self.width() - 2, 1),
+                             QColor(COLORS["hover"]))
+
+    def cut_below(self):
+        """True while the content scrolls, there are buttons under it, and its end isn't in view."""
+        if self.scroller is None or self.footer is None:
+            return False
+        bar = self.scroller.verticalScrollBar()
+        return bar.value() < bar.maximum()
 
     def host(self):
         parent = self.parentWidget()
         host = parent.window() if parent is not None else None
         return host if host is not None and host.isVisible() and host is not self else None
 
+    def show_picture(self, picture):
+        """``picture`` stands in the icon's place (a world's map: views.world_dialog); None keeps the icon."""
+        if picture is not None:
+            self.header.replaceWidget(self.tile, picture)
+            self.header.setAlignment(picture, Qt.AlignmentFlag.AlignTop)
+            self.tile.hide()
+            self.tile.deleteLater()
+            self.tile = picture
+        return self
+
+    def order_buttons(self):
+        """The way back first, the filled button last, whatever a caller added and in which order. What stands left of
+        the empty space (More options, Discord) stays there. A lone Close goes: the × is the same."""
+        row, found, after = self.actions, [], False
+        for index in range(row.count()):
+            control = widget_at(row, index)
+            after = after or control is None
+            if after and isinstance(control, QPushButton):
+                found.append(control)
+
+        def place(control):
+            if control is self.cancel_button:
+                return 0
+            if control.property("kind") in ("primary", "danger"):
+                return 3 if control.property("kind") == "danger" and len(found) < 3 else 2
+            return 0 if control is self.confirm_button and self.cancel_button is None else 1
+
+        wanted = sorted(found, key=place)
+        if wanted != found:
+            for control in found:
+                row.removeWidget(control)
+            for control in wanted:
+                row.addWidget(control)
+        self.room_for_buttons()
+        if self.close_x is not None and self.cancel_button is None and self.confirm_button.text() == "Close" \
+                and self.footer is not None:
+            alone = not any(not item.isHidden() for item in found if item is not self.confirm_button)
+            self.confirm_button.setVisible(not alone)
+            self.close_x.setDefault(alone)
+
+    def room_for_buttons(self):
+        """Every button in the bottom row is at least 88 px wide and never narrower than its words. A minimum of its
+        own takes the place of the one Qt reads from the words, so only a button with short words gets it."""
+        for index in range(self.actions.count()):
+            control = widget_at(self.actions, index)
+            if isinstance(control, QPushButton) and control.minimumWidth() in (0, self.BUTTON):
+                least = 0 if control.sizeHint().width() >= self.BUTTON else self.BUTTON
+                if control.minimumWidth() != least:
+                    control.setMinimumWidth(least)
+
     def big_buttons(self):
         """Every button in the bottom row is the big size (40), the ones a caller added too, so the row stays
         one line (Mossort review)."""
         for index in range(self.actions.count()):
-            control = self.actions.itemAt(index).widget()
+            control = widget_at(self.actions, index)
             if isinstance(control, QPushButton) and control.property("scale") != "large":
                 control.setProperty("scale", "large")
                 control.style().unpolish(control)
@@ -4359,21 +5012,27 @@ class Dialog(QDialog):
 
     def showEvent(self, event):
         self.big_buttons()
+        self.order_buttons()
         super().showEvent(event)
         self.fit()
         host = self.host()
         if host is not None:
             centre = host.mapToGlobal(host.rect().center())
             self.target = QPoint(centre.x() - self.width() // 2, centre.y() - self.height() // 2)
-            if self.scrim is None and self.DIMS:
-                from .theme import Scrim
-                self.scrim = Scrim(host)
+            QTimer.singleShot(0, self, self._dim)   # a picture of the whole window: not in the press (4K, 25 Dec)
         else:
             self.target = self.pos()
         self.arrival.stop()
         self.arrival.value = self.arrival.target = 0.0
         self._arrive(0.0)
         self.arrival.to(1.0)
+
+    def _dim(self):
+        """The window behind the dialog goes darker, unless the dialog is gone again already."""
+        host = self.host()
+        if self.scrim is None and self.DIMS and host is not None and self.isVisible():
+            from .theme import Scrim
+            self.scrim = Scrim(host)
 
     def _arrive(self, t):
         if self.target is not None:
@@ -4394,13 +5053,12 @@ class Dialog(QDialog):
         super().hideEvent(event)
 
     scroller = None
+    SCROLL_ROOM = 12   # px between the content and its scroll bar, only while it scrolls
 
     def flush_layouts(self):
         """Run the layout requests posted to this dialog and its children now, deepest first (a box's request
         posts its parent's, which then runs in the same pass). Nothing outside the dialog is laid out."""
-        widgets = [self] + self.findChildren(QWidget)
-        for widget in reversed(widgets):
-            QApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
+        lay_out_inside(self)
 
     def fit(self):
         """As wide as the words need up to MAX_WIDTH, exactly as tall as the content at that width (no empty
@@ -4415,18 +5073,24 @@ class Dialog(QDialog):
         # laid out every page behind it too, on each fit (one per keystroke in some dialogs).
         self.flush_layouts()
         screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-        room = int(screen.height() * 0.9)
+        room = self.room(screen)
         layout = self.layout()
         layout.invalidate()
         layout.activate()
-        width = max(self.minimumWidth(), min(max(self.width(), layout.sizeHint().width()), self.MAX_WIDTH,
-                                             int(screen.width() * 0.9)))
+        # Words wrap, so they never ask for a wider window: what can't wrap does, the buttons above all. It never gets
+        # narrower while it is open; the size Qt opened it with says nothing (it depends on the screen).
+        self.least = layout.totalMinimumSize().width()
+        needed = max(self.least, self.minimumWidth(), self.wide)
+        width = max(self.minimumWidth(), min(dialog_width(needed, self.MAX_WIDTH), int(screen.width() * 0.9)))
+        self.wide = width
         if self.scroller is None:
             height = self._needed(layout, width)
             if height <= room:
+                self.tall = height
                 self.resize(width, height)
                 return
             self._scroll_content()
+        self.tall = 0   # scrolling, it has its height from the screen
         # Everything but the content (margins, the buttons), then the content in what is left.
         self.scroller.setFixedHeight(0)
         layout.invalidate()
@@ -4434,18 +5098,28 @@ class Dialog(QDialog):
         margins = layout.contentsMargins()
         inside = width - margins.left() - margins.right()
         content = self.scroller.widget().layout()
+        content.setContentsMargins(0, 0, 0, 0)
         wanted = self._needed(content, inside)
-        if wanted > room - rest:   # it scrolls: the bar takes its width from the words
+        if wanted > room - rest:   # it scrolls: the bar and the room beside it take their width from the words
+            content.setContentsMargins(0, 0, self.SCROLL_ROOM, 0)
             wanted = self._needed(content, inside - self.scroller.verticalScrollBar().sizeHint().width())
+        else:   # a bar still there from before would keep its width, and so itself
+            self.scroller.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         shown = max(0, min(wanted, room - rest))
         self.scroller.setFixedHeight(shown)
         layout.activate()   # the dialog's minimum height follows: it still held the whole content's
         over = max(rest + shown, self.minimumHeight()) - room
         if over > 0:   # the layout's own spacing around the area, measured only now
             shown = max(0, shown - over)
+            content.setContentsMargins(0, 0, self.SCROLL_ROOM, 0)   # it scrolls now, if it didn't before
             self.scroller.setFixedHeight(shown)
             layout.activate()
         self.resize(width, max(rest + shown, self.minimumHeight()))
+        self.scroller.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+    def room(self, screen):
+        """The tallest it may be on ``screen`` (its available area)."""
+        return int(screen.height() * 0.9)
 
     @staticmethod
     def _needed(layout, width):
@@ -4455,11 +5129,7 @@ class Dialog(QDialog):
     def _scroll_content(self):
         """Move the title, words and body into a scroll area above the buttons (once, when they don't fit)."""
         outer = self.layout()
-        end = outer.count()
-        for index in range(outer.count()):
-            if self.footer is not None and outer.itemAt(index).layout() is self.footer:
-                end = index - 1 if index > 0 and outer.itemAt(index - 1).spacerItem() is not None else index
-                break
+        end = self._content_end()
         content = QWidget()
         content.setObjectName("dialogContent")
         inner = QVBoxLayout(content)
@@ -4484,14 +5154,30 @@ class Dialog(QDialog):
         scroller.setWidgetResizable(True)
         scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroller.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # The dialog's own colour behind the words, not the page's darker one (as mods_dialogs' lists do it)
+        content.setStyleSheet("QWidget#dialogContent { background: transparent; }")
+        scroller.viewport().setStyleSheet("QWidget#qt_scrollarea_viewport { background: transparent; }")
         scroller.setWidget(content)
         outer.insertWidget(0, scroller)
         scroller.show()   # not "hidden" to the layout while it measures (Qt would show it only later)
         self.scroller = scroller
+        for moved in (scroller.verticalScrollBar().valueChanged, scroller.verticalScrollBar().rangeChanged):
+            moved.connect(lambda *_: self.update())   # the line above the buttons comes and goes
 
 
-def confirm(parent, title, detail, action, *, destructive=False):
-    return Dialog(parent, title, detail, confirm=action, destructive=destructive).exec() == QDialog.DialogCode.Accepted
+def confirm(parent, title, detail, action, *, destructive=False, cancel="Cancel", recommend=None, picture=None):
+    """True for ``action``. ``recommend`` (words, chosen): a better way out, as the main button in ``action``'s place
+    (which turns quiet); pressing it calls ``chosen()`` and the answer is False. ``picture``: Dialog.show_picture."""
+    ask = Dialog(parent, title, detail, confirm=action, cancel=cancel, destructive=destructive).show_picture(picture)
+    if recommend is not None:
+        words, chosen = recommend
+        better = button(words, lambda: (chosen(), ask.reject()), "primary")
+        ask.confirm_button.setProperty("kind", "secondary")
+        ask.confirm_button.setDefault(False)
+        ask.confirm_button.setAutoDefault(False)
+        ask.actions.addWidget(better)
+        better.setDefault(True)
+    return ask.exec() == QDialog.DialogCode.Accepted
 
 
 def dialog(parent, title, detail, *, warning=False):
@@ -4735,7 +5421,8 @@ def apply_theme(app):
       QLabel#diagnosticsHeadline {{ font-size: 24px; font-weight: 700; letter-spacing: -0.2px; }}
       QLabel[role="hero-title"] {{ font-size: 34px; font-weight: 700; letter-spacing: -0.4px; }}
       QLabel[role="page-subtitle"] {{ color: {c['secondary']}; font-size: 16px; }}
-      QLabel[role="card-title"] {{ font-size: 22px; font-weight: 700; }}
+      QLabel[role="world-title"] {{ font-size: 26px; font-weight: 700; letter-spacing: -0.3px; }}
+      QLabel[role="card-title"] {{ font-size: 18px; font-weight: 700; }}
       QLabel[role="bar-title"] {{ font-size: 16px; font-weight: 600; }}
       QLabel[role="step-number"] {{ background: {c['accent']}; color: #FFFFFF; border-radius: 13px; font-size: 13px;
                                     font-weight: 700; }}
@@ -4750,11 +5437,14 @@ def apply_theme(app):
       QLabel[role="keys"] {{ color: {c['muted']}; font-size: 12px; font-weight: 500; }}
       QLabel#iconTile {{ background: rgba(229, 32, 46, 0.16); border: 0; border-radius: 10px; }}
       QLabel#iconTile[big="true"] {{ border-radius: 14px; }}
+      QLabel#iconTile[tone="success"] {{ background: rgba(74, 222, 128, 0.12); }}
+      QLabel#iconTile[tone="warning"] {{ background: rgba(251, 191, 36, 0.12); }}
+      QLabel#iconTile[tone="error"] {{ background: rgba(248, 113, 113, 0.12); }}
       QLabel#tourStop {{ background: {c['border']}; border: 0; border-radius: 7px; }}
       QLabel#tourStop[lit="true"] {{ background: rgba(229, 32, 46, 0.16); }}
       QLabel[role="support-title"] {{ font-size: 17px; font-weight: 600; }}
       QPushButton#pictureEdit {{ background: rgba(20, 12, 13, 0.86); border: 1px solid {c['border']};
-        border-radius: 13px; padding: 0; min-height: 0; }}
+        border-radius: 11px; padding: 0; min-height: 0; }}
       QPushButton#pictureEdit:hover {{ background: {c['accent']}; }}
       QFrame#popover {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 16px; }}
       QLabel[role="guide-tag"] {{ color: #FF5A5F; font-size: 12px; font-weight: 600; background: rgba(229, 32, 46, 0.14);
@@ -4767,10 +5457,12 @@ def apply_theme(app):
       QLabel[role="dialog-title"] {{ font-size: 16px; font-weight: 600; }}
       QLabel[role="section"] {{ font-size: 18px; font-weight: 700; }}
       QLabel[role="row-title"] {{ font-size: 15px; font-weight: 600; }}
-      QLabel[role="panel-title"] {{ font-size: 17px; font-weight: 700; }}
+      QLabel[role="panel-title"] {{ font-size: 18px; font-weight: 700; }}
       QLabel[role="value"] {{ font-size: 18px; font-weight: 500; }}
       QLabel[role="muted"] {{ color: {c['secondary']}; font-size: 14px; }}
       QLabel[role="small"] {{ color: {c['subtle']}; font-size: 12px; }}
+      QLabel[role="link-words"] {{ color: {c['secondary']}; font-size: 13px; font-weight: 500; }}
+      QLabel[role="link-words"][lit="true"] {{ color: {c['text']}; }}
       QLabel[role="caption"] {{ color: {c['subtle']}; font-size: 12px; }}
       QLabel[link="true"]:hover {{ color: {c['text']}; }}
       QLabel[role="group"] {{ color: {c['secondary']}; font-size: 12px; font-weight: 500; }}
@@ -4791,6 +5483,7 @@ def apply_theme(app):
         border-radius: 8px; padding: 1px 7px; font-size: 12px; font-weight: 600; }}
       QLabel[role="field-error"] {{ color: {c['error']}; font-size: 13px; }}
       QLabel[role="menu-caption"] {{ color: rgba(255, 255, 255, 0.60); font-size: 13px; }}
+      QLabel#menuRowText:disabled {{ color: rgba(255, 255, 255, 0.38); }}
       QLabel#menuRowRight {{ color: rgba(255, 255, 255, 0.50); font-size: 13px; }}
       QLabel#menuRowDetail {{ color: rgba(255, 255, 255, 0.55); font-size: 12px; }}
       QLabel#menuBadge {{ color: #FFFFFF; background: #C81723; border-radius: 9px; padding: 0 6px;
@@ -4802,19 +5495,13 @@ def apply_theme(app):
       QLabel[role="pill"][tone="error"] {{ color: {c['error']}; }}
       QLabel[role="pill"][tone="neutral"] {{ color: {c['secondary']}; }}
       QLabel[role="pill"][tone="accent"] {{ color: {c['accentHighlight']}; }}
-      QFrame#pill {{ border: 1px solid {c['border']}; border-radius: 12px; background: transparent; }}
-      QFrame#pill[tone="success"] {{ border-color: #24513A; background: #0D1A12; }}
-      QFrame#pill[tone="warning"] {{ border-color: #5A4614; background: #1A150A; }}
-      QFrame#pill[tone="error"] {{ border-color: #5C2A2A; background: #1C0F10; }}
-      QFrame#pill[card="true"][tone="neutral"] {{ border: 1px solid rgba(255, 255, 255, 0.16);
-        background: rgba(255, 255, 255, 0.04); }}
+      QFrame#pill {{ border: 1px solid transparent; background: transparent; }}
       QFrame#pill[card="true"] QLabel[role="pill"] {{ font-size: 13px; font-weight: 600; }}
-      QFrame#pill[big="true"] {{ border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 21px;
-        background: transparent; }}
       QLabel[role="pill"][big="true"] {{ font-size: 15px; color: {c['text']}; }}
       QWidget#sidebar {{ background: transparent; }}
       QFrame#card {{ background: #171415; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 16px; }}
       QFrame#card[hover="true"] {{ background: {c['surface']}; }}
+      QFrame#headerActions {{ background: transparent; border: none; }}
       QFrame#runningBar {{ background: #171415; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 14px; }}
       QFrame#step {{ background: #1F1A1B; border: none; border-radius: 12px; }}
       QPushButton#captionButton, QPushButton#captionClose {{ background: transparent; border: 0; border-radius: 0;
@@ -4862,6 +5549,7 @@ def apply_theme(app):
       QFrame#updateWarning {{ background: rgba(251, 191, 36, 0.07); border: 1px solid rgba(251, 191, 36, 0.35);
         border-radius: 10px; }}
       QLineEdit#searchField {{ min-height: 46px; font-size: 15px; border-radius: 10px; }}
+      QLineEdit#bigField {{ min-height: 50px; font-size: 20px; font-weight: 600; border-radius: 12px; padding: 0 16px; }}
       QPushButton#result {{ background: transparent; border: 0; border-radius: 10px; padding: 0; text-align: left;
         min-height: 52px; }}
       QPushButton#result:hover {{ background: rgba(255, 255, 255, 0.06); }}
@@ -4884,9 +5572,15 @@ def apply_theme(app):
       QFrame#invite {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 9px; }}
       QFrame#modResult {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 12px; }}
       QLabel#modPicture[big="true"] {{ background: rgba(255, 255, 255, 0.04); border-radius: 10px; }}
-      QWidget#categoryCard {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 14px; }}
-      QWidget#categoryCard:hover {{ background: {c['elevated']}; }}
+
+
       QWidget#settingEditRow {{ border-bottom: 1px solid {c['border']}; }}
+      QWidget#switchTile {{ background: {c['elevated']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+      QWidget#switchTile:hover {{ background: {c['hover']}; }}
+      QWidget#switchTile[on="true"] {{ background: rgba(229, 32, 46, 0.08); border-color: rgba(229, 32, 46, 0.45); }}
+      QWidget#paceCard {{ background: {c['elevated']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+      QWidget#paceCard:hover {{ background: {c['hover']}; }}
+      QWidget#paceCard[chosen="true"] {{ background: rgba(229, 32, 46, 0.12); border-color: {c['accent']}; }}
       QLabel#changedMark {{ color: {c['accentHighlight']}; font-weight: 600; }}
       QPushButton {{
         color: {c['text']}; background: {c['hover']}; border: 1px solid {c['border']};
@@ -5015,7 +5709,8 @@ def apply_theme(app):
       QMenu::icon {{ left: 12px; }}
       QLabel[role="menu-caption"] {{ color: {c['secondary']}; font-size: 13px; }}
       QMenu::item:selected {{ background: rgba(255, 255, 255, 0.06); }}
-      QMenu::item:disabled {{ color: {c['secondary']}; }}
+      QMenu::item:disabled {{ color: rgba(255, 255, 255, 0.45); background: transparent; }}
+      QMenu::item:disabled:selected {{ background: transparent; }}
       QMenu::separator {{ height: 1px; background: rgba(255, 255, 255, 0.10); margin: 5px 8px; }}
       QMenu::indicator {{ width: 14px; height: 14px; left: 6px; }}
     """)
@@ -5032,7 +5727,7 @@ class SwapSlide(QWidget):
     The real widgets swap at once and stay where they end, so a click during the slide already reaches them;
     this layer only draws over them, takes no clicks, and goes away when the run ends. It is made of two
     pictures taken once: what lies under the part (the backdrop and every card it sits on) and the arriving
-    part over transparency. Each frame copies the first and lays the second over it, shifted and faded. A
+    part on it. Each frame copies the first and lays the second over it, shifted and faded. A
     scroll, a resize or another swap ends it at once."""
 
     def __init__(self, backdrop):
@@ -5053,6 +5748,9 @@ class SwapSlide(QWidget):
         self.animation.setEasingCurve(QEasingCurve(QEasingCurve.Type.OutCubic))
         self.animation.valueChanged.connect(self._step)
         self.animation.finished.connect(self.end)
+        self.drawing = QTimer(self)
+        self.drawing.setSingleShot(True)
+        self.drawing.timeout.connect(self._draw_part)
         self.hide()
 
     @classmethod
@@ -5087,44 +5785,94 @@ class SwapSlide(QWidget):
             parent = parent.parentWidget()
         return area
 
-    def picture(self, area, opaque=False):
-        """An empty picture of area: opaque like the window's own (the ground), else over transparency."""
+    def picture(self, area):
+        """An empty picture of area, opaque like the window's own."""
         ratio = self.devicePixelRatioF()
-        image = QImage(area.size() * ratio, QImage.Format.Format_RGB32 if opaque
-                       else QImage.Format.Format_ARGB32_Premultiplied)
+        image = QImage(area.size() * ratio, QImage.Format.Format_RGB32)
         image.setDevicePixelRatio(ratio)
-        image.fill(Qt.GlobalColor.black if opaque else Qt.GlobalColor.transparent)
+        image.fill(Qt.GlobalColor.black)
         return image
 
     def play(self, part, direction):
-        """``part`` has just swapped what it shows; slide it in from ``direction`` (1: from the right)."""
+        """``part`` has just swapped what it shows; slide it in from ``direction`` (1: from the right). The
+        slide is only looks: anything that goes wrong taking its pictures leaves the real part showing, with no
+        slide, and never reaches the click that asked for it (build26: a page's own ``render`` stood in for
+        Qt's and the click on a settings category raised)."""
+        try:
+            self._play(part, direction)
+        except Exception:   # noqa: BLE001  no slide is always fine; a raise into a mouse event never is
+            logging.getLogger(__name__).exception("swap slide skipped")
+            self.give_up()
+
+    def give_up(self):
+        try:
+            self.end()
+        except Exception:   # noqa: BLE001
+            self.part = self.ground = self.shot = None
+
+    def _play(self, part, direction):
         self.end()
         if reduces_motion() or not part.isVisible():
             return
         # The arriving part laid out to the end before the pictures: wrapped text and opened groups settle over a
         # few passes, and a part still growing during the slide had to be taken again mid-run (two missed frames
         # on Settings' Worlds page at 4K).
+        self.settle(part)
+        for child in part.findChildren(QWidget):   # their styles now, not in a picture that is thrown away
+            if child.isVisible():
+                child.ensurePolished()
         for _ in range(3):
-            self.settle(part)
-            try:
-                taken = self.capture(part)
-            except Exception:   # noqa: BLE001 - a slide never breaks the click that asked for it
-                taken = False
-            if not taken:
-                return
-            # Rows drawn for the first time can still change size (their styles apply on that first drawing):
-            # take the pictures again until drawing the part changes nothing.
+            # Its final size before the press ends: whoever opened it scrolls to a row in it right after (the search's
+            # "Support Sharever" stayed under the window's edge while the page was still short, 25 Dec).
             size = part.size()
+            self.lay_out(part)
             self.settle(part)
             if part.size() == size:
                 break
+        if not self.capture(part, ground_only=True):
+            return
         # 0: a fade-through in place (a sub-page such as Review import), else a slide from that side.
         self.shift = 0 if direction == 0 else SWAP_SHIFT * (1 if direction > 0 else -1)
         self.value = 0.0
         self.show()
         self.raise_()
+        # The first frame is the bare ground, what the slide starts from anyway; the part is drawn in the next turn.
+        # Both in the press held it 20 to 30 ms longer (My game at 4K, 25 Dec).
         self.animation.stop()
+        self.drawing.start(0)
+
+    def _draw_part(self):
+        """The arriving part's picture, one turn after the press, and off it goes."""
+        part = self.part
+        if part is None or self.shot is not None:
+            return
+        try:
+            for _ in range(3):
+                # Rows drawn for the first time can still change size (their styles apply on that first drawing):
+                # take the pictures again until drawing the part changes nothing.
+                size = part.size()
+                if not part.isVisible() or not self.capture(part):
+                    self.end()
+                    return
+                self.settle(part)
+                if part.size() == size:
+                    break
+        except Exception:   # noqa: BLE001  the pictures can't be taken, or the part is gone: no slide
+            logging.getLogger(__name__).exception("swap slide skipped")
+            self.give_up()
+            return
         self.animation.start()
+
+    @staticmethod
+    @ends_painters
+    def lay_out(part):
+        """Every layout and style in ``part`` as drawing it would leave them, for the price of one pixel."""
+        dot = QImage(1, 1, QImage.Format.Format_RGB32)
+        painter = QPainter(dot)
+        try:
+            QWidget.render(part, painter, QPoint(0, 0), QRegion(QRect(0, 0, 1, 1)), QWidget.RenderFlag.DrawChildren)
+        finally:
+            painter.end()
 
     @staticmethod
     def settle(part):
@@ -5137,31 +5885,39 @@ class SwapSlide(QWidget):
                 break
 
     @ends_painters
-    def capture(self, part):
-        """Take the two pictures of ``part`` as it is now; False when none of it is seen."""
+    def capture(self, part, ground_only=False):
+        """Take the two pictures of ``part`` as it is now (``ground_only``: only what lies under it); False when none
+        of it is seen."""
         area = self.seen_area(part, self.backdrop)
         if area.isEmpty():
             return False
         # What lies under the part: the backdrop, then each widget between it and the part, without children.
-        ground = self.picture(area, opaque=True)
-        painter = QPainter(ground)
-        chain = []
-        widget = part.parentWidget()
-        while widget is not None and widget is not self.backdrop:
-            chain.append(widget)
-            widget = widget.parentWidget()
-        for widget in [self.backdrop] + chain[::-1]:
-            corner = widget.mapFrom(self.backdrop, area.topLeft())
-            # QWidget.render itself: a view may have its own render() (ModsView did, build26b)
-            QWidget.render(widget, painter, QPoint(0, 0), QRegion(QRect(corner, area.size())),
-                          QWidget.RenderFlag.DrawWindowBackground)
-        painter.end()
-        shot = self.picture(area)
-        painter = QPainter(shot)
-        corner = part.mapFrom(self.backdrop, area.topLeft())
-        QWidget.render(part, painter, QPoint(0, 0), QRegion(QRect(corner, area.size())),
-                       QWidget.RenderFlag.DrawChildren)
-        painter.end()
+        # Qt's own QWidget.render, by name: a widget's class can't stand its own method in for it.
+        ground = self.ground if self.part is part and self.geometry() == area else None   # taken again: as it was
+        if ground is None:
+            ground = self.picture(area)
+            painter = QPainter(ground)
+            try:
+                chain = []
+                widget = part.parentWidget()
+                while widget is not None and widget is not self.backdrop:
+                    chain.append(widget)
+                    widget = widget.parentWidget()
+                for widget in [self.backdrop] + chain[::-1]:
+                    corner = widget.mapFrom(self.backdrop, area.topLeft())
+                    QWidget.render(widget, painter, QPoint(0, 0), QRegion(QRect(corner, area.size())),
+                                   QWidget.RenderFlag.DrawWindowBackground)
+            finally:
+                painter.end()
+        shot = None if ground_only else QImage(ground)   # over the ground, not over transparency: words get the
+        if shot is not None:                              # edges they have on the page
+            painter = QPainter(shot)
+            try:
+                corner = part.mapFrom(self.backdrop, area.topLeft())
+                QWidget.render(part, painter, QPoint(0, 0), QRegion(QRect(corner, area.size())),
+                               QWidget.RenderFlag.DrawChildren)
+            finally:
+                painter.end()
         self.part, self.ground, self.shot = part, ground, shot
         self.anchor = (part.mapTo(self.backdrop, QPoint(0, 0)), part.size())
         self.setGeometry(area)
@@ -5179,8 +5935,13 @@ class SwapSlide(QWidget):
         if moved:   # a scroll, or the page went away: the real part as it is
             self.end()
             return
-        if size != self.anchor[1] and not self.capture(part):   # it filled in (a list that loaded): again
-            self.end()
+        try:
+            taken = size == self.anchor[1] or self.capture(part)   # it filled in (a list that loaded): again
+        except Exception:   # noqa: BLE001  the pictures can't be taken: the real part, no slide
+            logging.getLogger(__name__).exception("swap slide ended")
+            taken = False
+        if not taken:
+            self.give_up()
             return
         self.value = float(value)
         self.update()
@@ -5188,6 +5949,7 @@ class SwapSlide(QWidget):
     def end(self):
         if self.animation.state() != ClockAnimation.State.Stopped:
             self.animation.stop()
+        self.drawing.stop()
         self.part = self.ground = self.shot = None
         self.hide()
 
@@ -5201,14 +5963,19 @@ class SwapSlide(QWidget):
             return
         painter = QPainter(self)
         painter.drawImage(0, 0, self.ground)
-        painter.setOpacity(self.value)
-        painter.drawImage(QPointF(self.shift * (1.0 - self.value), 0), self.shot)
+        if self.shot is not None:
+            painter.setOpacity(self.value)
+            painter.drawImage(QPointF(self.shift * (1.0 - self.value), 0), self.shot)
         painter.end()
 
 
 def slide_in(part, direction):
     """``part`` has just swapped what it shows: slide the arriving one in (see SwapSlide)."""
-    slide = SwapSlide.of(part)
+    try:
+        slide = SwapSlide.of(part)
+    except Exception:   # noqa: BLE001  no slide; the swap itself already happened
+        logging.getLogger(__name__).exception("swap slide skipped")
+        return
     if slide is not None:
         slide.play(part, direction)
 
@@ -5236,22 +6003,42 @@ class Spotlight(QWidget):
         self.wait = QTimer(self)
         self.wait.setSingleShot(True)
         self.wait.timeout.connect(self._start_fade)
+        self.keeper = QTimer(self)   # only while it shows: the page may scroll, resize or change under it
+        self.keeper.setInterval(30)
+        self.keeper.timeout.connect(self._keep_up)
         self.hide()
 
-    def show_on(self, widget):
+    def _place(self):
+        """Around the control as it stands now; False once it isn't on screen any more."""
         from shiboken6 import isValid
-        if widget is None or not isValid(widget) or not widget.isVisible():   # a page rebuilt meanwhile
+        if self.target is None or not isValid(self.target) or not self.target.isVisible():
             return False
-        self.target = widget
-        corner = widget.mapTo(self.parentWidget(), QPoint(0, 0))
+        corner = self.target.mapTo(self.parentWidget(), QPoint(0, 0))
         ring = self.RING
-        self.setGeometry(QRect(corner, widget.size()).adjusted(-ring, -ring, ring, ring))
+        self.setGeometry(QRect(corner, self.target.size()).adjusted(-ring, -ring, ring, ring))
+        return True
+
+    def _keep_up(self):
+        if not self._place():
+            self.hide()
+
+    def hideEvent(self, event):   # noqa: N802
+        super().hideEvent(event)
+        self.keeper.stop()
+        self.wait.stop()
+        self.fade.stop()
+
+    def show_on(self, widget):
+        self.target = widget
+        if not self._place():   # a page rebuilt meanwhile
+            return False
         self.fade.stop()
         self.level = 1.0
         self.show()
         self.raise_()
         self.update()
         self.wait.start(self.HOLD_MS)
+        self.keeper.start()
         return True
 
     def _start_fade(self):

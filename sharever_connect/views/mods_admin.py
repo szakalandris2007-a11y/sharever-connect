@@ -17,15 +17,18 @@ import logging
 import time
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QRadioButton, QScrollArea,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QScrollArea,
                                QVBoxLayout, QWidget)
 
+from .. import list_pictures
 from ..background import read_later
-from ..components import Dialog, IconTile, OneLine, Pill, button, divider, label, set_shown
+from ..components import Dialog, OneLine, Pill, button, confirm, divider, label, set_shown
+from ..plain_buttons import QRadioButton
 from ..theme import TabStrip
 from ..mods_api import HIDE_REASONS, ModsApi, ModsError
 from ..mods_moderation import short_date, split_reason
 from .mods_community import KIND_ICONS, KIND_WORDS, error_text, plural
+from .mods_art import RedTile
 from .mods_parts import ModTile, fill_pictures
 
 log = logging.getLogger("sharever.mods_admin")
@@ -41,7 +44,8 @@ HIDE_WORDS = {"reports": ("The reports are right", "Players reported it for a go
               "rules": ("Against the rules", "What it says or contains isn’t allowed in Community."),
               "spam": ("Spam or advertising", "It is there to advertise, or it repeats other lists.")}
 DONE = {"restore": "Back in Community", "keep_hidden": "Kept hidden", "hide": "Hidden from Community",
-        "block": "Publishing blocked"}
+        "block": "Publishing blocked",
+        "remove_picture": "Picture removed"}
 BLOCK_MAX = 300
 CHECK_EVERY_S = 60
 
@@ -271,7 +275,9 @@ class CaseCard(QFrame):
         column.setSpacing(8)
         top = QHBoxLayout()
         top.setSpacing(14)
-        top.addWidget(IconTile(KIND_ICONS.get(item.kind, "Puzzle"), 44), 0, Qt.AlignmentFlag.AlignTop)
+        self.picture = RedTile(KIND_ICONS.get(item.kind, "Puzzle"), 104 if item.picture else 44)   # large enough to judge
+        list_pictures.shared().want(self.picture, dialog.api, item)
+        top.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
         words = QVBoxLayout()
         words.setSpacing(3)
         head = QHBoxLayout()
@@ -289,7 +295,7 @@ class CaseCard(QFrame):
         column.addLayout(top)
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        actions.addSpacing(44 + 14)
+        actions.addSpacing(self.picture.width() + 14)
         self.buttons = {}
         self.add(actions, "Open the list" if item.kind == "mods" else "Open the profile",
                  lambda: dialog.open_list(case), "secondary", None)
@@ -300,6 +306,8 @@ class CaseCard(QFrame):
                 self.add(actions, "Keep hidden", lambda: dialog.decide(case, "keep_hidden"), "secondary", None)
         else:
             self.add(actions, "Hide", lambda: dialog.decide(case, "hide"), "secondary", "Lock")
+        if item.picture:
+            self.add(actions, "Remove picture", lambda: dialog.remove_picture(case), "secondary", "trash")
         if case.owner_id and not case.owner_blocked:
             self.add(actions, "Block publishing", lambda: dialog.block(case), "ghost", None)
         actions.addStretch()
@@ -354,7 +362,7 @@ class BlockDialog(Dialog):
         super().__init__(parent, f"Block publishing for {who}?",
                          "Their lists leave Community and they can’t publish again. The lists keep working for them, "
                          "their followers and their worlds.", confirm="Block publishing", destructive=True,
-                         header_icon="Stop")
+                         header_icon="Shield")
         self.body.addWidget(label("Reason (only admins see it)", "small"))
         self.words = QLineEdit()
         self.words.setMaxLength(BLOCK_MAX)
@@ -373,7 +381,7 @@ class ReportedLists(Dialog):
 
     def __init__(self, parent, api, toast, pictures=None):
         # Close sits in the footer, always in sight under the scrolling cards (board M13)
-        super().__init__(parent, "Reported lists", ONLY_YOU, confirm="Close", cancel=None, header_icon="Shield")
+        super().__init__(parent, "Reported lists", confirm="Close", cancel=None, header_icon="Shield", why=ONLY_YOU)
         self.api, self.toast, self.pictures = api, toast, pictures
         self.page = None
         self.error = None
@@ -403,7 +411,7 @@ class ReportedLists(Dialog):
         self.cards = []
         self.shown = None
         self.load()
-        self.render()
+        self.redraw()
 
     # Reading ---------------------------------------------------------------------------------------------------
     def load(self):
@@ -422,14 +430,14 @@ class ReportedLists(Dialog):
             else:
                 log.info("modlists/admin-reported failed: %s", error.code)
                 self.error = error_text(error)
-            self.render()
+            self.redraw()
 
         read_later(self, "reported lists", work, done)
 
     def show_tab(self, key):
         self.tab = key
         self.tabs.select(key)
-        self.render()
+        self.redraw()
 
     def set_tab_text(self, key, text):
         tab = self.tabs.tabs[key]
@@ -441,7 +449,7 @@ class ReportedLists(Dialog):
             tab.setMinimumWidth(round(QFontMetricsF(bold).horizontalAdvance(text)) + 2 * 14 + 2)
             self.tabs.follow()
 
-    def render(self):
+    def redraw(self):
         count = self.open_count
         self.set_tab_text("open", f"Open · {count}" if count else "Open")
         self.count.setText(f"{count} waiting for a decision".upper() if count and self.tab == "open" else "")
@@ -479,10 +487,15 @@ class ReportedLists(Dialog):
         holder.layout().activate()
         content = holder.layout().totalHeightForWidth(width - 60) if holder.layout().hasHeightForWidth() \
             else holder.sizeHint().height()
-        rest = layout.totalSizeHint().height() - self.scroll.sizeHint().height()
+        # Everything but the cards, at a height that is known: measured against the area's own hint, a second fit (a
+        # tab, a decision) made the dialog twice the screen's height
+        self.scroll.setFixedHeight(SCROLL_MIN)
+        layout.activate()
+        rest = layout.totalSizeHint().height() - SCROLL_MIN
         most = int(screen.height() * 0.9)
-        scroll = max(SCROLL_MIN, min(content, most - rest))
+        scroll = min(max(SCROLL_MIN, content), max(SCROLL_MIN // 2, most - rest))
         self.scroll.setFixedHeight(scroll)
+        layout.activate()   # else its old, taller minimum still holds and the dialog ends past the screen
         self.resize(width, min(rest + scroll, most))
 
     # Deciding --------------------------------------------------------------------------------------------------
@@ -490,7 +503,7 @@ class ReportedLists(Dialog):
         if list_id in self.busy:
             return False
         self.busy.add(list_id)
-        self.render()
+        self.redraw()
 
         def work():
             try:
@@ -505,7 +518,7 @@ class ReportedLists(Dialog):
                 log.info("A moderation step (%s) failed: %s", key, error.code)
                 self.toast("Couldn’t do that", "Its owner can’t publish now, so it stays hidden."
                            if error.reason == "owner_blocked" else error_text(error))
-                self.render()
+                self.redraw()
                 return
             then()
             self.load()
@@ -522,6 +535,13 @@ class ReportedLists(Dialog):
             reason = ask.reason()
         return self.act(action, item.id, lambda: self.api.admin_action(item.id, action, reason),
                         lambda: self.toast(DONE[action], item.name))
+
+    def remove_picture(self, case):
+        """For good: its owner can't give this list another one."""
+        if not confirm(self, f"Remove the picture of “{case.list.name}”?",
+                       "The list stays. Its owner can’t choose another picture for it.", "Remove", destructive=True):
+            return False
+        return self.decide(case, "remove_picture")
 
     def block(self, case):
         item = case.list

@@ -1,12 +1,16 @@
 """Sharever Connect Windows companion."""
 
+import tempfile
+
+# When Windows refuses to write into a folder, Python takes it for "that name is taken" and tries 2,147,483,647 others:
+# Connect hung for good. A hundred random names are plenty, and then the refusal comes out as the OSError it is.
+tempfile.TMP_MAX = 100
+
 SITE_ORIGIN = "https://sharever.app"
 CONNECT_API_BASE = f"{SITE_ORIGIN}/api/public/connect/v1/"
-# The website pages Connect still opens (21 Dec web cleanup): /link approves a PC (its code prefilled) and has
-# the account's own part after sign-in; /reset-password is where a password-reset e-mail lands.
+# The website page Connect still opens: /link approves a PC with its code prefilled (Google, for older accounts).
 LINK_PATH = "/link"
-ACCOUNT_PATH = "/link?account=1"   # username and Delete account, on the website for now (in-app later)
-RESET_REDIRECT = f"{SITE_ORIGIN}/reset-password"
+ACCOUNT_PATH = LINK_PATH + "?account=1"   # delete the account there, until the app itself can
 
 
 def link_path(code=None):

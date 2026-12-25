@@ -203,6 +203,43 @@ class StructuredLog(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertIn("313dd61d…", text)
         self.assertEqual(event_log.redact("The key was not found"), "The key was not found")
+        for name in ("ServerAdminPassword", "admin_password", "relayTicket", "accessToken", "--api-key", "apiKey",
+                     '"client_secret"', "SHAREVER_KEY"):   # a secret is one under a longer name too
+            for mark in ("=", ": "):
+                self.assertNotIn("Zm9vYmFy", event_log.redact(f"start {name}{mark}Zm9vYmFy done"), name)
+        self.assertNotIn("Zm9vYmFy", event_log.redact("netd --api-key Zm9vYmFy --up"))
+        self.assertEqual(event_log.redact("monkey: 3, turkeys=4"), "monkey: 3, turkeys=4")
+
+    def test_save_diagnostics_works_off_the_window_and_says_how_it_went(self):
+        """0.5.6: full logs took a third of a second to read, clean and pack, and the window stood still."""
+        from sharever_connect.views import diagnostics
+
+        class Save:
+            words, on = "", True
+
+            def setText(self, words):
+                self.words = words
+
+            def setEnabled(self, on):
+                self.on = on
+
+        for error, said in ((None, "Saved"), (OSError("full"), "Couldn’t save")):
+            jobs, opened = [], []
+            view = SimpleNamespace(save_target=lambda: self.folder / "out.zip", diagnostic_sources=dict,
+                                   report_text=lambda: "ok", save=Save())
+            view.diagnostics_saved = lambda *words: diagnostics.DiagnosticsView.diagnostics_saved(view, *words)
+            with patch.object(diagnostics, "read_later", lambda *job: jobs.append(job)), \
+                    patch.object(diagnostics.QDesktopServices, "openUrl", opened.append), \
+                    patch.object(event_log, "collect", side_effect=error) as collect:
+                diagnostics.DiagnosticsView.save_diagnostics(view)
+                self.assertEqual((view.save.words, view.save.on), ("Saving…", False))
+                collect.assert_not_called()   # nothing on the window's own thread
+                _owner, _key, work, done, failed = jobs[0]
+                try:
+                    done(work())
+                except OSError as problem:
+                    failed(problem)
+            self.assertEqual((view.save.words, view.save.on, len(opened)), (said, True, int(error is None)))
 
     def test_the_diagnostics_zip_is_redacted_and_says_what_is_missing(self):
         source = self.folder / "netd.log"

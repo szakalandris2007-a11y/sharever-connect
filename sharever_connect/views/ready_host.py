@@ -25,19 +25,20 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from .. import ready
 
 STEPS = (
-    ("Latest save found", "Connect asks sharever.app which save is the world’s newest one."),
-    ("Copied to this PC", "The newest save comes from the crew PC that has it, through Sharever Network. "
-                          "Usually under a minute; a big world can take a few minutes."),
-    ("Verified", "Connect checks every file of the save against the original, so a damaged "
-                 "copy is never used."),
+    ("Latest save found", "Connect asks Sharever which save is the world’s newest one."),
+    ("Copied to this PC", "The newest save comes from a crew PC that has it. Usually under a minute; a big world "
+                          "can take a few."),
+    ("Verified", "Connect checks the whole save, so a damaged copy is never used."),
     ("Set up on this PC", "The save becomes this PC’s copy of the world. The one it replaces stays as a backup."),
     ("Server files ready", "The ARK server files are downloaded and checked on this PC."),
     ("Mods ready", "The world’s mods are downloaded for the server and up to date with the Steam Workshop."),
     ("Password ready", "The world’s server password came with the save, so friends can join with it."),
     ("This PC can host", "Nothing else runs here that would stop the world from starting."),
 )
+PLACES = (("Save", "search"), ("Copy", "update"), ("Check", "shield"), ("Set up", "save"), ("Server", "pc"),
+          ("Mods", "puzzle"), ("Password", "lock"), ("Ready", "okc"))
 LATEST, COPIED, VERIFIED, IN_PLACE, FILES, MODS, PASSWORD, CAN_HOST = range(len(STEPS))
-TOTAL_TEXT = "Usually 1–3 minutes. Missing mods can take longer the first time."
+TOTAL_TEXT = "Usually 1–3 minutes"
 INTERRUPTED = "Connect was closed before it finished. Press Get ready to host again."
 MODS_UNKNOWN_LIMIT = 3 * 60   # seconds Get ready to host waits to learn a world's mods
 MODS_IDLE_LIMIT = 60          # seconds after a mods download ended without being ready or failing
@@ -162,11 +163,14 @@ class ReadyToHost(QObject):
             if latest is None:
                 self._set(world_id, "working", FILES)   # never saved: nothing to copy, it starts fresh
                 self.tick()
+            elif latest.get("held") is False and crew.lost(world_id, latest):
+                from ..crew_hosting import LOST
+                self._fail(world_id, LATEST, f"{LOST}. Press Start to see what you can do.")
             else:
                 self._copy(world_id, latest)
 
         if not social.call("worlds/snapshots", {"worldId": world_id}, listed, "check this world’s saves"):
-            self._fail(world_id, LATEST, "Sign in to your Sharever account first.")
+            self._fail(world_id, LATEST, "Sign in to Sharever first.")
             return True
         self._ensure_timer()
         return True
@@ -233,12 +237,17 @@ class ReadyToHost(QObject):
             self.timer.stop()
 
     def _advance(self, world_id):
+        from ..social_qt import is_gone
+        if is_gone(getattr(self.ctx, "social", None), world_id):   # deleted, or left: nothing to get ready for
+            self.runs.pop(world_id, None)
+            self.dismiss(world_id)
+            return
         run = self.runs[world_id]
         world, crew = run["world"], self.ctx.crew
         install = crew.install()
         if install is None:
             self._fail(world_id, FILES, "Download the ARK server files on this PC first: press Get this PC ready "
-                                        "on Home.")
+                                        "on Worlds.")
             return
         versions = {}
         if (world.get("modsCount") or 0) > 0:
@@ -268,6 +277,18 @@ class ReadyToHost(QObject):
                     mods.download(world_id, "server")
                 elif server.job is None:
                     # The download ended, yet the mods aren't ready and no error came: it stopped.
+                    offer, coming = getattr(mods, "offer_of", None), getattr(mods, "under_way", None)
+                    if world_id in getattr(mods, "fresh_downloads", ()) or callable(coming) \
+                            and coming(world_id, "server") is True:
+                        if world_id in getattr(mods, "fresh_downloads", ()):
+                            run.setdefault("list_since", self.now())
+                            if self.now() - run["list_since"] > MODS_UNKNOWN_LIMIT:
+                                self._fail(world_id, MODS, "Connect couldn’t find out which mods this world uses. "
+                                                           "Check your connection, then try again.")
+                        return   # it waits its turn, or for the world's newest list
+                    if callable(offer) and offer(world_id, "server"):
+                        self._fail(world_id, MODS, "The mods download is paused. Press Try again to go on with it.")
+                        return
                     run.setdefault("mods_idle", self.now())
                     if self.now() - run["mods_idle"] > MODS_IDLE_LIMIT:
                         self._fail(world_id, MODS, "The mods download stopped before it finished. Try again.")
@@ -278,7 +299,7 @@ class ReadyToHost(QObject):
         self._set_quiet(world_id, PASSWORD)
         if self.needs_password(world_id):
             self._fail(world_id, PASSWORD, "This world has a server password that didn’t come with the save. Set "
-                                           "it in More → Server password and players, then try again.")
+                                           "it on its Settings tab, then try again.")
             return
         reason = self.blocked()
         if reason:

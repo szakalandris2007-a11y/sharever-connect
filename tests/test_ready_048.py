@@ -443,14 +443,12 @@ class ReadyCardTests(QtCase):
         self.assertTrue(card.widget.isHidden())
         self.assertIsNone(ready.state(self.world["worldId"]))
 
-    def test_a_ready_world_says_so_on_its_row(self):
-        from PySide6.QtWidgets import QLabel
+    def test_a_ready_world_has_nothing_left_to_get(self):
+        """Its card says where the newest save is and how its mods stand, as every card does; the menu offers nothing."""
         view = self.view()
         view.ready_host.row_text = lambda world: "Ready to host ✓ · save from 22:14"
         view.signature = None
         view.refresh()
         from PySide6.QtCore import QEvent
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # the rows drawn before
-        texts = [item.text() for item in view.findChildren(QLabel) if item.isVisibleTo(view)]
-        self.assertIn("Ready to host ✓ · save from 22:14", texts)
         self.assertNotIn("Get ready to host", self.menu_texts(view))

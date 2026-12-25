@@ -17,6 +17,7 @@ from sharever_connect import ed25519, updates
 from sharever_connect.updates import (
     PUBLIC_KEY, Update, UpdateError, allowed_url, file_matches, install_after_exit, newer, parse_manifest,
     notes_text, signed_text)
+from tests.test_license_bundle import make_payload
 
 ROOT = Path(__file__).resolve().parents[1]
 SECRET = bytes(range(32))                      # a test key; Connect trusts only the release key
@@ -198,8 +199,8 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(model.summary(), ("Sharever Connect 0.3.7", "You’re up to date."))
         model._checked_as("unpublished")
         self.assertIn("No update published yet", model.summary()[1])
-        model._checked_as("failed", "no connection to sharever.app")
-        self.assertEqual(model.summary()[1], "Couldn’t check for updates: no connection to sharever.app. "
+        model._checked_as("failed", "no connection to Sharever")
+        self.assertEqual(model.summary()[1], "Couldn’t check for updates: no connection to Sharever. "
                                              "Try again in a moment.")
         self.assertFalse(model.accept(b"{}"))
         self.assertIn("wasn’t signed by Sharever", model.summary()[1])
@@ -287,9 +288,7 @@ class InstallerTests(unittest.TestCase):
     def test_an_upgrade_installs_first_and_an_update_reopens_connect(self):
         with tempfile.TemporaryDirectory() as folder:
             payload = Path(folder) / "dist"
-            (payload / "network").mkdir(parents=True)
-            (payload / "Sharever Connect.exe").write_bytes(b"MZ")
-            (payload / "network" / "sharever-netd.exe").write_bytes(b"MZ")
+            make_payload(payload)
             source = Path(folder) / "Connect.wxs"
             result = subprocess.run([sys.executable, str(ROOT / "packaging" / "make-msi.py"), str(payload),
                                      str(source), str(ROOT / "sharever_connect" / "assets" / "sharever.ico")],
@@ -301,10 +300,11 @@ class InstallerTests(unittest.TestCase):
             custom = product.find("w:InstallExecuteSequence/w:Custom", ns)
             self.assertEqual((custom.get("Action"), custom.get("After")), ("LaunchConnect", "InstallFinalize"))
             self.assertEqual(custom.text, 'SC_RELAUNCH = "1" AND NOT REMOVE')
-            # Uninstall keeps what Connect knows about the kept saves; the sign-in goes (0.4.8, TEST2).
+            # Uninstall keeps what Connect knows about the kept saves, and this PC's key, which may be the
+            # only thing that opens the account (0.5.6); the rest of the state goes.
             removed = {item.get("Name") for item in product.iter(f"{{{ns['w']}}}RemoveFile")
                        if item.get("Property") == "SC_STATE"}
-            self.assertIn("device-v2.dpapi", removed)
+            self.assertNotIn("device-v2.dpapi", removed)
             self.assertIn("commands-v2.sqlite3*", removed)
             self.assertFalse(any(name in removed for name in ("ark-local-worlds.json", "handover",
                                                               "world-access.dpapi")))

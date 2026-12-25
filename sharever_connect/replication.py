@@ -26,12 +26,13 @@ import os
 import shutil
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from . import world_handoff
 from .event_log import correlation
+from .preparation_io import PrepareError
 from .world_handoff import HandoffError, StaleHandoff
 
 log = logging.getLogger("sharever_connect.replication")
@@ -64,6 +65,10 @@ class NotReady(Exception):
     """Sharever Network didn't start or join the world in time."""
 
 
+class PackageDamaged(HandoffError):
+    """This PC's own package isn't the file it was when it was packed."""
+
+
 def send_error_text(error):
     """Plain words for a send that failed."""
     if isinstance(error, NotReady):
@@ -75,6 +80,15 @@ def send_error_text(error):
         return ("Connect couldn’t read the save on this PC. Try again; if it keeps failing, save the world again. "
                 "(code T13)")
     return "Sharever Network couldn’t offer the save. Try again in a moment. (code T14)"
+
+
+def pack_error_text(error):
+    """Plain words for a save that couldn't be packed."""
+    if isinstance(error, PrepareError):
+        return str(error)
+    if isinstance(error, OSError):
+        return "Connect couldn’t read or write the save. Check free space on your storage drive."
+    return "Connect couldn’t pack the save."
 
 
 @dataclass
@@ -102,6 +116,7 @@ class Seed:
     everyone: bool = False     # offered to every crew PC that may host (push, or Send save to every PC)
     offered_at: float | None = None
     taken_at: float | None = None   # when a PC was last seen taking the file (a paused download resumes)
+    made: float = field(default_factory=time.monotonic)   # a list of worlds read before this says nothing about it
     verified: bool = False     # the package's SHA-256 and size were checked on this PC
 
 
@@ -148,14 +163,23 @@ class ReplicaSender:
         self.paused = False    # the player turned crew copies off
         self.state = ReplicaState()
         self.recovered = False  # the packages already on disk were read back (after a restart)
+        self.reading = False    # they are being read back right now: until then nothing is known about them
         self.backlog = []       # keys of stopped web worlds hosted here whose last save may not have gone out
         self.seeds = {}         # world id -> Seed: stopped worlds' last saves still on their way to the crew
         self.done = {}          # world id -> sha256 of the last save a crew PC confirmed having
+        # Whether sharever.app's list names a world (SocialModel.listed_world), and the worlds whose save this PC stopped
+        # offering because it doesn't: ready again if the world comes back.
+        self.listed = lambda world_id, since=None: None
+        self.unlisted = set()
         self.reports = None     # save_reports.SaveReports: sharever.app learns of each package (worlds/snapshots)
         self.log = None         # handover_log.HandoverLog: each step, for the Save handover panel
         # world keys whose newest snapshot is held (it looks damaged): nothing of theirs is packed or seeded
         # until the owner clears it (release), and no older save goes out instead.
         self.held = set()
+        # What a leave or a delete must know (save_guard.newest): worlds whose newest save couldn't be packed at the
+        # last try, in plain words, and since when a save asked for with ``want`` waits to be packed.
+        self.pack_failed = {}   # world id -> why, for the player; gone once a pack works
+        self.wanted = {}        # world id -> monotonic time it was first asked for
         # Crew checkpoints (2.14): ``checkpoints()`` is True only while sharever.app takes them. Off, nothing of
         # this runs and every path above is exactly as before.
         self.checkpoints = lambda: False
@@ -209,6 +233,7 @@ class ReplicaSender:
         if world is None:
             return
         if running:
+            self.wanted.pop(str(uuid.UUID(hex=world.key)), None)   # a leave that waited starts anew after this run
             self._mark_final(str(uuid.UUID(hex=world.key)))
             self._checkpoint(world)   # only when sharever.app takes crew checkpoints (2.14); never a final save
             return   # no copies while it runs (0.4.8 final8): its final save is packed, reported and sent at Save and stop
@@ -216,7 +241,8 @@ class ReplicaSender:
         try:
             from . import world_saves
             items = world_saves.snapshots(world)
-        except Exception:
+        except Exception as error:   # noqa: BLE001
+            self.pack_failed[str(uuid.UUID(hex=world.key))] = pack_error_text(error)
             return
         if not items:
             return
@@ -273,7 +299,11 @@ class ReplicaSender:
             self.busy = False
             package, offer_error = result if result is not None else (None, None)
             was_final = world_id in self.finals   # it ran here and just stopped (not a backlog world after a restart)
-            if package is not None:
+            if package is None:
+                self.pack_failed[world_id] = pack_error_text(error)
+            else:
+                self.pack_failed.pop(world_id, None)
+                self.wanted.pop(world_id, None)
                 self.latest[world_id] = fingerprint(package)
                 self.paths[world_id] = package.path
                 self.packed[world_id] = (package.host_epoch, package.seq)
@@ -415,6 +445,30 @@ class ReplicaSender:
         if world_key != self.last_world and world_key not in self.backlog:
             self.backlog.append(world_key)
 
+    def want(self, world_id, again=False):
+        """A leave or a delete waits for ``world_id``'s newest save to be packed (save_guard): queue it like the
+        backlog after a restart, so a save made while the world was stopped (Go back to this save) goes out too.
+        ``again``: its package here is gone, damaged or from an older host epoch, so pack that save anew. No disk
+        work here; tick packs it when no world runs. False when the world isn't on this PC."""
+        world_id = str(world_id).lower()
+        key = uuid.UUID(world_id).hex
+        if key not in self.engine.worlds:
+            return False
+        if again:
+            self.sent.pop(key, None)
+        if key != self.last_world and key not in self.backlog:
+            self.backlog.append(key)
+        if getattr(self.engine, "run", None) is not None:
+            self.wanted[world_id] = self.now()   # another world runs: its wait counts from when that one stops
+        else:
+            self.wanted.setdefault(world_id, self.now())
+        return True
+
+    def transferring(self, world_id):
+        """True while a PC fetches ``world_id``'s save from this one right now (a slow upload isn't a failed one)."""
+        seed = self.sending(world_id)
+        return seed is not None and self._taking(seed)
+
     # Seeds: a stopped world's last save, offered until a crew PC has it ---------------------------
 
     def seed(self, world_id, path, sha256, size, saved_at=None, *, push=True):
@@ -547,13 +601,18 @@ class ReplicaSender:
         except Exception:   # noqa: BLE001
             return False
 
-    def confirmed(self, world_id, sha256):
+    def confirmed(self, world_id, sha256, theirs=False):
         """sharever.app lists a crew copy with this SHA-256: a crew PC has the save. This PC keeps holding it (a
-        third PC may still ask for it with Start) until another PC hosts the world."""
+        third PC may still ask for it with Start) until another PC hosts the world. ``theirs``: that PC is known to
+        be someone else's, not another PC of this account (save_guard.confirmation)."""
         world_id = str(world_id).lower()
         seed = self.seeds.get(world_id)
-        if sha256 and self.done.get(world_id) != sha256 and (self.latest.get(world_id) or {}).get("sha256") == sha256:
-            self._note(world_id, "confirmed", "A crew PC checked it and can host from it", sha256=sha256)
+        if sha256 and (self.latest.get(world_id) or {}).get("sha256") == sha256:
+            if self.done.get(world_id) != sha256:
+                self._note(world_id, "confirmed", "A crew PC checked it and can host from it", sha256=sha256)
+            keep = getattr(self.log, "keep_confirmed", None)
+            if callable(keep):
+                keep(world_id, sha256, theirs is True)
         self.done[world_id] = sha256
         if seed is not None and seed.sha256 != sha256 and sha256 is not None:
             return
@@ -589,15 +648,13 @@ class ReplicaSender:
         Nothing is retried on a timer: a send happens at Save and stop (once), with Send save to…, or when a
         crew PC asks for the save with Start. A seed only rejoins the world's network quietly so that
         such a request can reach it (HOLD_RETRY)."""
+        self._drop_gone(running_world)
         if self.busy or self.transport is None:
             return
         now = self.now()
         for world_id, seed in list(self.seeds.items()):
             if running_world is not None and running_world == uuid.UUID(world_id).hex:
                 self.drop(world_id)   # it runs here again: the host session offers its copies
-                continue
-            if self._gone(world_id):
-                self.drop(world_id)   # another PC took the world over, or it was deleted: nobody needs it from here
                 continue
             if not seed.path.is_file():
                 self.seeds.pop(world_id, None)
@@ -618,6 +675,20 @@ class ReplicaSender:
                 continue
             self._offer(seed)
             return   # one at a time
+
+    def _drop_gone(self, running_world):
+        """Nobody needs a save from here when another PC took the world over, it was deleted, or this account isn't
+        in it any more: not offered, and sharever.app isn't asked who has it. The save itself stays on this PC."""
+        for world_id, seed in list(self.seeds.items()):
+            if self._gone(world_id):
+                self.drop(world_id)
+            elif self.listed(world_id, seed.made) is False:
+                self.unlisted.add(world_id)
+                self.drop(world_id)
+        for world_id in [world_id for world_id in self.unlisted if self.listed(world_id) is True]:
+            self.unlisted.discard(world_id)   # it came back
+            if world_id not in self.seeds and running_world != uuid.UUID(world_id).hex:
+                self._seed_packed(world_id)
 
     def _sent_tick(self, seed, now):
         """An offered seed: end the push window or a manual send's wait. True when it must be offered anew."""
@@ -689,7 +760,7 @@ class ReplicaSender:
             if not seed.verified:
                 digest, length = world_handoff.file_digest(seed.path)
                 if digest != seed.sha256 or length != seed.size:
-                    raise HandoffError("The save on this PC changed or is damaged. Save the world again, then send it.")
+                    raise PackageDamaged("The save on this PC changed or is damaged. Connect tries again.")
                 seed.verified = True
                 log.info("Send save: package checked, SHA-256 and size match")
             if to is None:
@@ -709,6 +780,8 @@ class ReplicaSender:
             if error is not None:
                 with correlation(seed.corr, world=seed.world_id):
                     log.warning("Save offer failed (%s: %s)", type(error).__name__, str(error)[:200])
+                if isinstance(error, PackageDamaged):
+                    self._set_aside(seed)
                 visiting = getattr(transport, "visiting", None)
                 if isinstance(error, NotReady) and callable(visiting) and visiting():
                     state, error = "waiting", None   # a visit began meanwhile: say so, not T11 (F7, 0.4.9)
@@ -742,6 +815,16 @@ class ReplicaSender:
             self._seed_changed()
 
         self.spawn(work, done)
+
+    def _set_aside(self, seed):
+        """The package isn't the file that was packed: it is kept beside the good ones under another name, never
+        sent, and the world's newest save is packed again."""
+        try:
+            os.replace(seed.path, seed.path.with_name("damaged-package.bak"))
+        except OSError:
+            log.warning("A damaged save package couldn’t be set aside")
+        self.pack_failed.pop(seed.world_id, None)
+        self.want(seed.world_id, again=True)
 
     def _not_offered(self, seed, reason):
         """The offer didn't go out. A send (Send save to…) stops with ``reason`` and Try again. The one send at
@@ -851,6 +934,7 @@ class ReplicaSender:
         the heartbeat reports the latest save again and no copy is packed twice. Then queue every
         stopped web world hosted here, so a last save that never went out still does."""
         self.recovered = True
+        self.reading = True
         self.busy = True
         folder = self.folder
         worlds = dict(self.engine.worlds)
@@ -891,7 +975,7 @@ class ReplicaSender:
             return {world_id: (package, held_now(package.key)) for world_id, package in found.items()}
 
         def done(found, error):
-            self.busy = False
+            self.busy = self.reading = False
             if error is not None:
                 log.warning("Crew copies on disk couldn’t be read (%s)", type(error).__name__)
             held = {package.key for package, hold in (found or {}).values() if hold}
@@ -972,8 +1056,8 @@ class ReplicaSender:
         self._clear_final(world_id)
         self._set(ReplicaState(world_id, self.state.last_sent if self.state.world == world_id else None,
                                self.state.seq if self.state.world == world_id else None, self._targets(world_id),
-                               "Connect couldn’t pack this world’s last save for your crew. They continue from "
-                               "the last save that went out. Check free space on your storage drive."))
+                               "Connect couldn’t send this world’s last save to your crew. They go on from the one "
+                               "before. Check free space on this PC."))
         return True
     def final_ready(self, world_id, epoch):
         """True when this PC's reported latest save of ``world_id`` is its newest snapshot at host epoch
@@ -1324,7 +1408,7 @@ class ReplicaStore:
         items = self._index(folder)
         chosen = next((item for item in items if item["sha256"] == str(sha256).lower()), None)
         if chosen is None:
-            raise HandoffError("That copy isn’t kept on this PC anymore.")
+            raise HandoffError("That copy isn’t kept on this PC any more.")
         if world_handoff.file_digest(folder / chosen["file"]) != (chosen["sha256"], chosen["size"]):
             raise HandoffError("That copy is damaged too.")
         kept = [chosen, *(item for item in items if item is not chosen)]

@@ -3,8 +3,8 @@
 
 Only the PC that runs a world can read its player list (sharever.app keeps just the latest list and gives it
 to no other PC yet), so the history lives here: one small file in Connect's state folder, never sent anywhere
-and never written to a log. Per world: up to PLAYER_LIMIT players, newest first, and the bans made from
-Connect, so they can be lifted again.
+and never written to a log. Per world: up to PLAYER_LIMIT players, newest first, and who was banned from
+Connect: the names for the world's own ban list.
 """
 
 import json
@@ -98,6 +98,11 @@ class PlayerHistory:
         players = self.data.get(str(key), {}).get("players", {})
         return [(sid, p["name"], p["lastSeen"]) for sid, p in
                 sorted(players.items(), key=lambda item: -item[1]["lastSeen"]) if sid not in now_ids]
+
+    def names(self, key):
+        """{Steam ID: name} of everyone Connect has seen playing or banned here."""
+        world = self.data.get(str(key), {})
+        return {sid: entry["name"] for kind in ("players", "bans") for sid, entry in world.get(kind, {}).items()}
 
     def bans(self, key):
         """[(steamId, name)] banned from this world from Connect, newest first."""

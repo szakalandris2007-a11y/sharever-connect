@@ -183,7 +183,7 @@ class RagnarokImport(unittest.TestCase):
         provider = Provider({ORDER[0]: "Primal Fear"}, {"2222222222": list(ORDER[:3])})
         dialog = mods_import.ImportSource(None, provider=provider, pickers=picks)
         self.addCleanup(dialog.deleteLater)
-        self.assertEqual([row for row in dialog.rows], ["zip", "folder", "files", "collection"])
+        self.assertEqual([row for row in dialog.rows], ["zip", "folder", "files", "paste", "collection"])
         self.assertFalse(dialog.confirm_button.isEnabled(), "nothing chosen yet")
         for key in ("zip", "folder", "files"):
             dialog.pick(key)
@@ -232,7 +232,8 @@ class RagnarokImport(unittest.TestCase):
         with mock.patch.object(mods_import, "read_later", lambda owner, key, work, done: held.append((work, done))):
             dialog = self.preview(lookup=lambda ids: {ORDER[0]: "Primal Fear", ORDER[-1]: "Awesome Something"})
         self.assertEqual(list(dialog.titles), list(ORDER))
-        self.assertEqual(dialog.titles[ORDER[1]].text(), f"Workshop item {ORDER[1]}", "its ID while names load")
+        unknown = next(mod_id for mod_id in ORDER if not profiles.mod_name(mod_id))
+        self.assertEqual(dialog.titles[unknown].text(), f"Mod {unknown}", "its ID while names load")
         work, done = held[0]
         done(work())
         self.assertEqual(dialog.titles[ORDER[0]].text(), "Primal Fear")
@@ -314,7 +315,6 @@ class RagnarokImport(unittest.TestCase):
         self.assertEqual(dict(draft.edits)["BabyMatureSpeedMultiplier"], 10.0)
         self.assertTrue(draft.pve)
         self.assertEqual(harness.opened, [NEW_WORLD])
-        self.assertEqual(view.step, 0, "the world still needs its name and map")
         self.assertEqual([mod[0] for mod in view.mod_picker.value()], list(ORDER), "and the Mods card shows them")
         self.assertFalse(view.mod_settings_card.isHidden())
         body = request_body(draft)

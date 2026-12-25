@@ -76,6 +76,32 @@ class WakeTests(unittest.TestCase):
     def kinds(self):
         return [note.kind for note in self.notes]
 
+    def test_every_way_a_friends_join_ends_without_the_player_is_said_once(self):
+        """23 Dec: a player who hosts nothing saw "Joining…" vanish and never learned why."""
+        import uuid
+
+        from sharever_connect.ark_join import JoinStage, JoinTarget
+        jobs, notifier = self.make()
+        jobs.join_target = JoinTarget(FRIEND, "Bea's Island", "TheIsland", 7777, 27015, remote=True)
+        for stage in (JoinStage.GAME_CLOSED, JoinStage.ARK_NOT_OPEN, JoinStage.NETWORK_UNAVAILABLE,
+                      JoinStage.STEAM_UNAVAILABLE, JoinStage.NO_LAN_PORT, JoinStage.CLIENT_NOT_FOUND,
+                      JoinStage.CLIENT_INCOMPATIBLE, JoinStage.JOIN_UNCONFIRMED):
+            for _ in range(2):   # and again when the next join ends the same way
+                with self.subTest(stage=stage.name):
+                    self.notes.clear()
+                    jobs.join_id = uuid.uuid4()
+                    jobs._join_status(stage)
+                    notifier.check()
+                    notifier.check()
+                    self.assertEqual([(note.kind, note.body) for note in self.notes], [("join_ended", f"Bea's Island: {stage.message}")])
+                    self.assertTrue(self.notes[0].feedback, "the answer to Join shows with notices off, too")
+        self.notes.clear()
+        for stage in (JoinStage.CHECKING, JoinStage.IN_GAME, JoinStage.STILL_LOADING, JoinStage.CONNECTED,
+                      JoinStage.CANCELLED):
+            jobs._join_status(stage)
+            notifier.check()
+        self.assertEqual(self.notes, [])
+
     def test_a_refusal_that_lasts_is_announced_when_its_grace_ends(self):
         jobs, notifier = self.make()
         self.seen(REFUSED)
@@ -166,7 +192,7 @@ class LeaveTests(unittest.TestCase):
         self.assertTrue(notifier.wake.isActive())
         self.assertEqual(notifier.wake.interval(), notify.LEAVE_RECHECK * 1000)
         notifier.wake.timeout.emit()   # the next read, with nothing changed meanwhile
-        self.assertEqual([n.title for n in notes], ["Ann left your world"])
+        self.assertEqual([(n.title, n.body) for n in notes], [("A friend left your world", "Ann")])
         self.assertFalse(notifier.wake.isActive())
         self.assertIsNotNone(app)
 

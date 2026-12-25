@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from sharever_connect import world_handoff, world_saves
 from sharever_connect.ark_hosting import ArkHosting
@@ -118,6 +119,17 @@ class StartHereTests(unittest.TestCase):
         self.assertEqual(self.answers[-1][2], "copy")
         self.assertEqual(self.social.calls, [])
         self.assertNotIn(KEY, self.engine.worlds)
+
+    def test_a_refused_copy_says_its_own_reason_and_only_the_unnamed_ask_for_free_space(self):
+        """25 Dec, a friend's start: "Check free space" on the screen; the refusal's own words were dropped."""
+        from sharever_connect.preparation_io import PrepareError
+        for failure, words in ((PrepareError("That world is running on this PC."), "That world is running on this PC."),
+                               (OSError(28, "full"), "Connect couldn’t use your copy of this world. Check free space and "
+                                                     "try again.")):
+            with patch.object(self.engine, "import_handover", side_effect=failure):
+                self.crew.start_here(WORLD_ID, self.done)
+            self.assertEqual(self.answers[-1][1:], (words, "copy"))
+        self.assertEqual(self.social.calls, [])
 
     def test_hidden_while_this_pc_hosts_it_or_the_site_doesnt_offer_it(self):
         self.engine.worlds[KEY] = World(KEY, "TheIsland", "Crew Island", str(self.install), studio=True,

@@ -30,7 +30,7 @@ class MenuAnchorTests(Base):
 
     def menu_for(self, more):
         menu = PopMenu(more)
-        for word in ("Rename", "Send save to…", "Delete world"):
+        for word in ("Rename", "Send save to…", "Delete world…"):
             menu.addAction(word)
         more.clicked.connect(menu.open)   # as the Worlds cards wire it
         self.addCleanup(menu.hide_now)

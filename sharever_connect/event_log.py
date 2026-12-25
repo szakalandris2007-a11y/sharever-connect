@@ -16,15 +16,17 @@ Windows user name in a path. ``collect()`` builds the "Save diagnostics" zip fro
 
 import json
 import logging
-import platform
 import re
 import threading
+import time
 import traceback
 import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+from .windows_version import windows_version
 
 FILE = "events.jsonl"
 LIMIT = 1024 * 1024
@@ -33,8 +35,11 @@ LOGGERS = ("sharever_connect", "sharever_network")
 
 _PATTERNS = (
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
-    (re.compile(r"(?i)\b(token|key|password|secret|ticket)\b([\"']?\s*[:=]\s*[\"']?)[^\s\"',;]+"),
+    # also as the end of a longer name: ServerAdminPassword=, relayTicket=, --api-key (but not "monkey: 3")
+    (re.compile(r"(?i)\b([\w-]{0,40}(?:password|passwd|secret|token|ticket|[_-]key|(?-i:Key))|key)\b"
+                r"([\"']?\s*[:=]\s*[\"']?)(?!<removed>|\[hidden\])[^\s\"',;]+"),
      r"\1\2[hidden]"),
+    (re.compile(r"(?i)(--[\w-]*(?:password|passwd|secret|token|ticket|key)\s+)(?!-)[^\s\"',;]+"), r"\1[hidden]"),
     (re.compile(r"(?i)\bbearer\s+[^\s\"',;]+"), "Bearer [hidden]"),
     (re.compile(r"(?i)\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), r"\1…"),
     (re.compile(r"\bshv[a-z]?_[A-Za-z0-9_-]{16,}"), "[token]"),
@@ -182,6 +187,15 @@ def _tail(path):
     return data.decode("utf-8", errors="replace")
 
 
+def _cleaned(lines):
+    """Every line redacted, with a breath after each hundred: thousands in one go keep Python from the window beside
+    them, and whatever moves there stutters (25 Dec, a full log)."""
+    for number, line in enumerate(lines, 1):
+        yield redact(line)
+        if number % 100 == 0:
+            time.sleep(0.001)
+
+
 def collect(target, sources, report=""):
     """Write the "Save diagnostics" zip to ``target``: ``report`` (the Diagnostics checks) and the newest
     2 MiB of each source file, every line redacted. ``sources``: {name in the zip: path}. Missing files are
@@ -190,7 +204,7 @@ def collect(target, sources, report=""):
     missing = []
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         header = [f"Sharever Connect diagnostics · {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
-                  f"Windows {platform.release()} · {platform.machine()}",
+                  "Windows {0} · {2}".format(*windows_version()),
                   "Personal data and secrets are removed from every file in this zip.", ""]
         for name, path in sources.items():
             try:
@@ -198,7 +212,7 @@ def collect(target, sources, report=""):
             except OSError:
                 missing.append(name)
                 continue
-            archive.writestr(name, "\n".join(redact(line) for line in text.splitlines()) + "\n")
+            archive.writestr(name, "\n".join(_cleaned(text.splitlines())) + "\n")
             written.append(name)
         if missing:
             header += ["Not found on this PC: " + ", ".join(sorted(missing)), ""]

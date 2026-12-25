@@ -17,26 +17,23 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..words import pc_words
-from ..components import CheckCircle, Dialog, Meter, button, hinted, icon, label
+from ..components import MEDIUM, CheckCircle, Dialog, Meter, button, hinted, icon, label
 from ..crew_hosting import NO_CREW_COPY, NO_CREW_COPY_TIP
 from ..handover_log import DONE_STEPS, STEP_WORDS, eta_words, size_words
+from .world_dialog import about_world
 
 HOW_IT_WORKS = (
-    "How save copies work: when you save and stop a crew world, the PC that hosted it sends the newest save "
-    "once, to the crew PCs that are on. Nothing is copied while you play. Any other crew PC gets it when you "
-    "press Start there, or when you choose Send save to… on the PC that has it. It moves directly between "
-    "the PCs through Sharever Network, encrypted end to end. A crew PC checks every byte before keeping it, "
-    "keeps the save it had before as a backup and never takes an older save over a newer one. If the "
-    "connection drops, the copy continues where it stopped.")
+    "After Save and stop, the newest save goes to the crew PCs that are on. The others get it when someone presses "
+    "Start there. Every copy is encrypted on the way and checked, and never replaces a newer save.")
 
-WIDTH = 500
+WIDTH = MEDIUM
 HOST_STEPS = ("saved", "packaged", "reported", "offered", "confirmed")   # "sent" had no event behind it (F3)
 CREW_STEPS = ("receiving", "received", "verified", "ready")
 UNDER_WAY = ("receiving",)    # in the log as soon as it starts: done only once a later step is there
 PANEL_WORDS = {
     "saved": "Saved",
     "packaged": "Ready for the crew",
-    "reported": "sharever.app knows the newest save",
+    "reported": "Sharever knows the newest save",
     "offered": "Offered to your crew",
     "confirmed": "Your crew has it",
     "receiving": "Getting it from the host",
@@ -222,8 +219,8 @@ class HandoverDialog(Dialog):
         super().__init__(parent, f"Save copies · {name}", "", confirm="Close", cancel=None)
         self.ctx, self.world_id, self.name, self.web = ctx, str(world_id).lower(), name, web
         self.host_name = host_name
-        self.setMinimumWidth(0)
-        self.setFixedWidth(WIDTH)
+        about_world(self, ctx=ctx, world_id=world_id)
+        self.setMinimumWidth(WIDTH)
         self.side = self.detail            # the role, right under the title
         self.side.setVisible(True)
         strip = QHBoxLayout()
@@ -301,7 +298,7 @@ class HandoverDialog(Dialog):
         return getattr(self.crew, "log", None)
 
     @property
-    def sender(self):
+    def save_sender(self):
         return getattr(self.crew, "sender", None)
 
     def hosting_here(self):
@@ -334,7 +331,7 @@ class HandoverDialog(Dialog):
         self.refresh()
 
     def cancel(self):
-        crew, sender = self.crew, self.sender
+        crew, sender = self.crew, self.save_sender
         stopped = bool(crew is not None and crew.cancel(self.world_id))
         if sender is not None and sender.cancel_send(self.world_id):
             stopped = True
@@ -343,7 +340,7 @@ class HandoverDialog(Dialog):
         self.refresh()
 
     def copying(self):
-        crew, sender = self.crew, self.sender
+        crew, sender = self.crew, self.save_sender
         pulling = crew is not None and crew.starting is not None and str(crew.starting).lower() == self.world_id
         sending = getattr(sender, "sending", None)
         return bool(pulling or (callable(sending) and sending(self.world_id) is not None))
@@ -358,7 +355,7 @@ class HandoverDialog(Dialog):
         self.refresh()
 
     def try_again(self):
-        sender = self.sender
+        sender = self.save_sender
         if self.hosting_here() and sender is not None:
             problem = sender.retry_send(self.world_id)
             if problem:

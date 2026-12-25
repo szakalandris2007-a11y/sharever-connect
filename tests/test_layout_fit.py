@@ -85,8 +85,8 @@ class LayoutFitTests(unittest.TestCase):
             loop.exec()
 
     def states(self, name, view):
-        """(state, problems) for each state of a page worth checking: New world's three steps, its settings
-        editor open, and its last step; each Friends tab; every other page as it opens."""
+        """(state, problems) for each state of a page worth checking: New world from top to bottom, its
+        settings and mods open; each Friends tab; every other page as it opens."""
         if name == "Friends":
             for _ in range(3):
                 self.feed.tick()
@@ -100,38 +100,41 @@ class LayoutFitTests(unittest.TestCase):
         if name != "New world":
             yield "", problems(view)
             return
-        view.show_step(0)
+        view.show_part("name")
         self.settle()
-        yield " step 1", problems(view)
-        view.show_step(1)
+        yield "", problems(view)
+        view.maps.set_open(True, animate=False)
         self.settle()
-        yield " step 2", problems(view)
+        yield ", every map", problems(view)
+        view.maps.set_open(False, animate=False)
         view.adjust.set_expanded(True, animate=False)
         self.settle(150)
-        yield " step 2 with every setting", problems(view)
+        yield " with every setting", problems(view)
         for category in ("Taming", "Stats", "Server"):   # the longest names and Help lines
             view.editor.open_category(category)
             view.editor.rows[next(iter(view.editor.rows))].show_changed(True)   # the Changed tag and the reset
             self.settle(400)
-            yield f" step 2 in {category}", problems(view)
-            view.editor.show_home(animate=False)
+            yield f" in {category}", problems(view)
+        view.editor.show_view("changed")
+        self.settle(400)
+        yield ", Changed", problems(view)
         view.editor.search.setText("multiplier")
-        view.editor.show_list()
+        view.editor.show_search()
         self.settle(150)
-        yield " step 2 searching", problems(view)
+        yield " searching", problems(view)
         view.adjust.set_expanded(False, animate=False)
         view.mods_card.set_expanded(True, animate=False)
         view.mod_picker.lookup = lambda ids: {"731604991": "Structures Plus (S+) with a long Workshop name that wraps"}
         view.mod_picker.field.setText("731604991 889745138 1404697612")
         view.mod_picker.add_pasted()
         self.settle(150)
-        yield " step 2 with mods", problems(view)
+        yield " with mods", problems(view)
         view.mod_picker.set_mods(())
         view.mods_card.set_expanded(False, animate=False)
-        view.show_step(2)
+        view.show_part("who")
         self.settle()
-        yield " step 3", problems(view)
-        view.show_step(0)
+        yield ", who can play", problems(view)
+        view.show_part("name")
 
 
 if __name__ == "__main__":

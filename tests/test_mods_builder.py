@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from PySide6.QtWidgets import QApplication, QBoxLayout, QDialog
+from PySide6.QtWidgets import QApplication, QDialog
 
 from sharever_connect import ark_profiles as profiles
 from sharever_connect import mods_ai, mods_api
@@ -84,6 +84,16 @@ class BuilderTestCase(unittest.TestCase):
         self.api = mods_api.ModsApi(self.server.post)
         self.allowance = mods_ai.Allowance()
         self.toasts, self.saved, self.checked = [], [], []
+        self.removals = []   # the questions before mods go: (title, confirm, ((why, names), ...))
+        asking = mock.patch.object(mods_builder, "ask_removal", self.asked_removal)
+        asking.start()
+        self.addCleanup(asking.stop)
+
+    agrees = True
+
+    def asked_removal(self, _parent, title, confirm, parts, _note=""):
+        self.removals.append((title, confirm, tuple((why, list(names)) for why, names in parts if names)))
+        return self.agrees
 
     def builder(self, lists=(), fetch=None):
         panel = mods_builder.BuilderPanel(self.api, lambda t, b="": self.toasts.append((t, b)), lists=lists,
@@ -126,26 +136,31 @@ class BuilderTests(BuilderTestCase):
         self.assertEqual(panel.pack_name.text(), "Ragnarok Primal Fear")
         rows = [row for row in panel.row_widgets if isinstance(row, mods_builder.PickRow)]
         self.assertEqual(len(rows), 5)
-        self.assertEqual(rows[0].sources_button.text(), "3 sources")
+        self.assertEqual(rows[0].count_label.text(), "3 notes", "its three sources, inside the closed row")
+        self.assertFalse(any(row.expanded for row in rows), "a new pack starts closed")
         self.assertIsNone(rows[0].look_up, "researched picks need no lookup")
         spy = rows[3]
         self.assertEqual(spy.look_up.text(), "Look up sources…")
         self.assertFalse(spy.switch.isChecked(), "optional mods start off: the player chooses")
         self.assertEqual(panel.warnings.count(), 1)
 
-    def test_a_suggestion_fills_the_box_but_never_sends(self):
+    def test_a_suggestion_is_sent_at_once_as_his_message(self):
+        """build27, decided: a click on a suggestion sends it; it is in the chat as the player's own message."""
         panel = self.builder()
         panel.start_button.click()
+        mine = len(panel.findChildren(mods_builder.Bubble, "bubbleMine"))
         panel.suggest("Fewer mods")
-        self.assertEqual(panel.input.text(), "Fewer mods")
-        self.assertEqual(len(self.builds()), 1)
-        panel.send_button.click()
+        self.assertEqual(panel.input.text(), "", "sent, not left in the box")
         self.assertEqual(len(self.builds()), 2)
+        said = panel.findChildren(mods_builder.Bubble, "bubbleMine")
+        self.assertEqual(len(said), mine + 1)
+        self.assertEqual(said[-1].words.text(), "Fewer mods")
         second = self.builds()[1]
         self.assertEqual(second["message"], "Fewer mods")
         self.assertEqual([turn["role"] for turn in second["history"]], ["user", "assistant"])
-        self.assertEqual([m["id"] for m in second["currentPack"]], ["839162288", "893735676", "731604991"],
-                         "the draft goes with the next message")
+        self.assertEqual([(m["id"], m["enabled"]) for m in second["currentPack"]],
+                         [("839162288", True), ("893735676", True), ("731604991", True), ("1404697612", False),
+                          ("1609138312", False)], "the whole pack goes with the next message, the ones that are off too")
 
     def test_optional_mods_switched_on_join_the_saved_list(self):
         panel = self.builder()
@@ -176,6 +191,8 @@ class BuilderTests(BuilderTestCase):
         self.assertEqual(lookup["ids"], ["839162288", "893735676", "731604991"])
         self.assertEqual([(m["id"], m["label"]) for m in save["mods"]],
                          [("839162288", "Primal Fear"), ("731604991", "Structures Plus (S+)")])
+        self.assertEqual(self.removals, [("Save without 1 mod?", "Save", (("Steam doesn’t have", ["ARK Eternal"]),))],
+                         "asked by name before anything is saved")
         self.assertEqual(self.toasts[-1], ("Saved to My lists", "Ragnarok Primal Fear. Left out Workshop mod "
                                            "893735676: Steam doesn’t know it as an ARK mod."))
 
@@ -281,6 +298,8 @@ class BuilderTests(BuilderTestCase):
             spy.look_up.click()
         research = [body for path, body in self.server.calls if path == "mods/research"]
         self.assertEqual(research, [{"gameId": "ark_se", "modIds": ["1404697612"]}])
+        self.assertEqual(spy.count_label.text(), "1 note", "said on the closed row")
+        spy.header.clicked.emit()
         self.assertEqual(spy.claims.count(), 2)
         self.assertEqual(self.allowance.line("research", 0), "5 source lookups left today")
 
@@ -310,7 +329,7 @@ class BuilderTests(BuilderTestCase):
         panel = self.builder()
         panel.start_button.click()
         note = panel.bubbles.itemAt(panel.bubbles.count() - 1).layout().itemAt(0).widget()
-        self.assertIn("The Modpack Builder isn’t on sharever.app yet", note.words.text())
+        self.assertIn("The Modpack Builder isn’t on Sharever yet", note.words.text())
 
     def test_check_with_mod_doctor_checks_the_draft_without_changing_it(self):
         panel = self.builder()
@@ -332,14 +351,19 @@ class BuilderTests(BuilderTestCase):
         self.assertIsNone(panel.pack)
         self.assertTrue(panel.brief.isVisibleTo(panel))
 
-    def test_a_small_window_puts_the_pack_under_the_chat(self):
+    def test_a_small_window_shows_the_chat_or_the_pack_with_tabs(self):
         panel = self.builder()
         panel.start_button.click()
         panel.show()
         panel.resize(760, 900)
-        self.assertEqual(panel.columns.direction(), QBoxLayout.Direction.TopToBottom)
+        self.assertEqual([part.isVisibleTo(panel) for part in (panel.tabs, panel.chat, panel.pack_card)],
+                         [True, True, False])
+        panel.tabs.tabs["pack"].click()
+        self.assertEqual([part.isVisibleTo(panel) for part in (panel.tabs, panel.chat, panel.pack_card)],
+                         [True, False, True])
         panel.resize(1180, 900)
-        self.assertEqual(panel.columns.direction(), QBoxLayout.Direction.LeftToRight)
+        self.assertEqual([part.isVisibleTo(panel) for part in (panel.tabs, panel.chat, panel.pack_card)],
+                         [False, True, True])
 
     def test_the_chat_grows_with_its_messages_without_a_resize(self):
         """22 Dec (shot 09): after the first answer the chat stayed 40 px tall, the question cut and the answer
@@ -401,18 +425,20 @@ class BuilderTests(BuilderTestCase):
         panel = self.builder()
         panel.show()
         panel.start_button.click()
-        for width in (1180, 760):   # beside each other, and the pack under the chat
-            with self.subTest(width=width):
+        for width, side in ((1180, "chat"), (760, "chat"), (760, "pack")):   # beside each other, and one at a time
+            with self.subTest(width=width, side=side):
                 panel.resize(width, 900)
+                panel.show_side(side)
                 for _ in range(3):
                     APP.processEvents()
-                for card_ in (panel.chat, panel.pack_card):
+                for card_ in (part for part in (panel.chat, panel.pack_card) if part.isVisibleTo(panel)):
                     left = card_.mapTo(panel, QPoint(0, 0)).x()
                     right = left + card_.width()
-                    self.assertTrue(left in (0, panel.chat.width() + panel.columns.spacing()),
-                                    f"left edge at {left}")
-                    self.assertTrue(right in (panel.width(), panel.chat.width()), f"right edge at {right}")
-                self.assertEqual(panel.chat.mapTo(panel, QPoint(0, 0)).x(), panel.brief.mapTo(panel, QPoint(0, 0)).x())
+                    beside = panel.chat.width() + panel.columns.spacing()
+                    self.assertTrue(left == 0 or width == 1180 and left == beside, f"left edge at {left}")
+                    self.assertTrue(right == panel.width() or width == 1180 and right == panel.chat.width(),
+                                    f"right edge at {right}")
+                self.assertEqual(panel.work.mapTo(panel, QPoint(0, 0)).x(), panel.brief.mapTo(panel, QPoint(0, 0)).x())
 
     def test_no_words_use_we_or_i(self):
         import re
@@ -514,8 +540,9 @@ class StartScreenTests(BuilderTestCase):
         self.server.limits_live = True
         self.server.conversations.add("earlier")
         panel = self.builder()
-        self.assertEqual(self.visible_texts(panel, "Builder messages"), ["20 of 20 Builder messages left today"])
-        self.assertEqual(self.visible_texts(panel, "packs"), ["2 of 3 packs left today ·"])
+        both = ["2 of 3 packs left today · 20 of 20 Builder messages left today"]   # one line, no dangling dot
+        self.assertEqual(self.visible_texts(panel, "Builder messages"), both)
+        self.assertEqual(self.visible_texts(panel, "packs"), both)
         self.assertIs(panel.start_cost.parentWidget(), panel.start_button.parentWidget())
         self.assertIs(panel.start_button.parentWidget().parentWidget(), panel.brief, "inside the card")
         self.assertEqual(panel.brief.start_layout.contentsMargins().left(), 0, "on the card content's edge")
@@ -528,7 +555,7 @@ class StartScreenTests(BuilderTestCase):
         self.server.limits_live = True
         self.server.conversations.update({"a", "b", "c"})
         panel = self.builder()
-        self.assertEqual(panel.start_packs.text(), "No packs left today ·")
+        self.assertTrue(panel.start_cost.text().startswith("No packs left today · "), panel.start_cost.text())
         self.assertFalse(panel.start_button.isEnabled())
         self.assertFalse(panel.start())
         self.assertEqual(self.builds(), [])
@@ -549,7 +576,6 @@ class MonthlyCapTests(BuilderTestCase):
         self.server.resumes_at = "2027-01-01T00:00:00Z"
         panel = self.builder()
         self.assertEqual(panel.start_cost.text(), "AI is paused until 1 January. Everything else works.")
-        self.assertFalse(panel.start_packs.isVisibleTo(panel))
         self.assertFalse(panel.start_button.isEnabled())
         self.assertFalse(panel.start())
         doctor = mods_doctor.DoctorPanel(SimpleNamespace(name="L", mods=(S_PLUS,), map_id=None, where="list",
@@ -627,6 +653,8 @@ class SourceQuoteTests(BuilderTestCase):
         panel = self.builder()
         panel.start_button.click()
         primal = [row for row in panel.row_widgets if isinstance(row, mods_builder.PickRow)][0]
+        self.assertIsNone(primal.sources, "made when the row is first opened")
+        primal.header.clicked.emit()
         self.assertEqual([quote.text() for quote in primal.sources.quotes], ["“Primal Fear”"] * 3)
         self.assertEqual([link.text() for link in primal.sources.links],
                          ["Workshop page · steamcommunity.com", "ARK wiki · ark.wiki.gg",
@@ -638,6 +666,7 @@ class SourceQuoteTests(BuilderTestCase):
         spy = [row for row in panel.row_widgets if isinstance(row, mods_builder.PickRow)][3]
         with mock.patch.object(mods_builder.ResearchDialog, "exec", return_value=QDialog.DialogCode.Accepted):
             spy.look_up.click()
+        spy.header.clicked.emit()
         line = spy.claims.itemAt(0).widget()
         self.assertEqual(line.chip.words, "Possible issue")
         self.assertEqual(spy.claims.itemAt(1).widget().quotes, [])
@@ -650,6 +679,7 @@ class SourceQuoteTests(BuilderTestCase):
         panel.start_button.click()
         spy = [row for row in panel.row_widgets if isinstance(row, mods_builder.PickRow)][3]
         spy.show_research(research)
+        spy.header.clicked.emit()
         self.assertIsNone(spy.claims.itemAt(0).widget().chip)
         sources = spy.claims.itemAt(1).widget()
         self.assertEqual([quote.text() for quote in sources.quotes], ["“Shows dino levels”"])
@@ -673,6 +703,8 @@ class PackActionTests(BuilderTestCase):
         self.assertEqual(name, "Ragnarok Primal Fear")
         self.assertEqual([(entry.id, entry.label) for entry in entries],
                          [("839162288", "Primal Fear"), ("731604991", "Structures Plus (S+)")])
+        self.assertEqual(self.removals, [("Create a world without 1 mod?", "Create",
+                                          (("Steam doesn’t have", ["ARK Eternal"]),))])
         self.assertEqual(self.toasts[-1], ("Some picks were left out",
                                            "Steam doesn’t know Workshop mod 893735676 as an ARK mod."))
         self.assertNotIn("modlists/save", [path for path, _ in self.server.calls], "nothing is saved for it")
@@ -791,18 +823,19 @@ class PageHookTests(BuilderTestCase):
         self.addCleanup(self.view.deleteLater)
 
     def test_the_head_has_build_a_pack_and_each_list_a_check(self):
-        self.assertEqual(self.view.ai.build_button.text(), "Build a pack · Beta")
+        self.assertEqual(self.view.ai.build_button.text(), "Build a pack")
         self.assertTrue(self.view.ai.build_button.isEnabled())
         self.api.save(name="Starter", mods=[S_PLUS, PRIMAL])
         self.view.show_tab("mine")
         card, = self.view.cards["mine"]
-        self.assertEqual(list(card.buttons), ["Use in a world", "Share", "Check", "More"])
+        self.assertEqual(list(card.buttons), ["Use in a world", "More"])
+        self.assertIn("Check", [words for words, _action in card.more_actions])
         self.assertNotIn("mods/doctor", [path for path, _ in self.server.calls])
 
     def test_check_opens_mod_doctor_in_the_pages_place_and_back_returns(self):
         self.api.save(name="Starter", mods=[S_PLUS, PRIMAL])
         self.view.show_tab("mine")
-        self.view.cards["mine"][0].buttons["Check"].click()
+        self.view.cards["mine"][0].more("Check")
         screen = self.view.ai.screen
         self.assertIsInstance(screen.panel, mods_doctor.DoctorPanel)
         self.assertFalse(self.view.layout().itemAt(0).widget().isVisibleTo(self.view))
@@ -841,7 +874,7 @@ class PageHookTests(BuilderTestCase):
         self.assertNotIn("Fewer mods", [body.get("message") for body in self.builds()])
         self.assertTrue(self.view.layout().itemAt(0).widget().isVisibleTo(self.view))
         self.view.show_tab("mine")
-        self.view.cards["mine"][0].buttons["Check"].click()
+        self.view.cards["mine"][0].more("Check")
         QTest.keyClick(self.view.ai.screen, Qt.Key.Key_Escape, Qt.KeyboardModifier.ControlModifier)
         self.assertIsNotNone(self.view.ai.screen, "only a plain Esc")
         QTest.keyClick(self.view.ai.screen, Qt.Key.Key_Escape)
@@ -863,7 +896,7 @@ class PageHookTests(BuilderTestCase):
 
     def test_before_sharever_app_has_the_routes_nothing_opens(self):
         self.ctx.social.features = SimpleNamespace(has=lambda name: False)
-        self.view.render()
+        self.view.redraw()
         self.view.model.changed.emit()
         self.assertFalse(self.view.ai.build_button.isEnabled())
         self.assertIsNone(self.view.ai.open_builder())
@@ -891,7 +924,7 @@ class Screenshots(BuilderTestCase):
         panel.start_button.click()
         rows = [row for row in panel.row_widgets if isinstance(row, mods_builder.PickRow)]
         rows[3].switch.setChecked(True)
-        rows[0].toggle_sources()
+        rows[0].set_expanded(True, animate=False)
         self.shoot(panel, "builder.png", (1180, 1100))
         small = self.builder()
         small.start_button.click()
@@ -900,7 +933,7 @@ class Screenshots(BuilderTestCase):
                                             allowance=self.allowance)
         self.addCleanup(compact.deleteLater)
         compact.start_button.click()
-        compact.row_widgets[1].toggle_sources()
+        compact.row_widgets[1].set_expanded(True, animate=False)
         self.shoot(compact, "builder-1000x640.png", (1000, 640))
 
 

@@ -9,7 +9,7 @@ from unittest import mock
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from sharever_connect import mod_pictures as mp
@@ -157,7 +157,7 @@ class PicturesTest(unittest.TestCase):
 
     def test_memory_holds_a_bounded_number_of_pixmaps(self):
         for number in range(mp.KEPT + 5):
-            self.pictures.keep((str(100000 + number), 56), object())
+            self.pictures.keep((str(100000 + number), 56), QPixmap(2, 2))
         self.assertEqual(len(self.pictures.pixmaps), mp.KEPT)
 
     def test_a_tall_picture_is_cropped_to_its_middle_not_letterboxed(self):

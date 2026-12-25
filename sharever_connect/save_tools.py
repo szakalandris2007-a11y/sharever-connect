@@ -53,6 +53,19 @@ def _own(crew, world_id):
     return out
 
 
+def _without_newest(crew, world_id, latest, damaged):
+    """The verdict while no PC in the world has the newest save anymore, and this one hasn't either."""
+    from .crew_hosting import LOST, lost_play
+    older = None if damaged else crew.older_copy(world_id)
+    if older is None:
+        state, code, text = ("damaged", "C08", "This PC’s copy is damaged.") if damaged else (
+            "missing", "C06", "This PC has no copy of this world.")
+        return Verdict(state, f"{LOST}. {text} If that PC comes back, its save can be used again.", code)
+    lost = lost_play(latest, older)
+    return Verdict("older", f"{LOST}. This PC’s copy is older: going on from it loses {lost or 'play, and Connect can’t tell how much'}. "
+                            "Start asks you first.", "C07")
+
+
 def check_save(crew, world_id, latest):
     """This PC's copy of ``world_id`` against ``latest`` ({"sha256", "sizeBytes"} from worlds/snapshots, or
     None). Reads every byte of the files it checks: run it off the UI thread."""
@@ -61,12 +74,15 @@ def check_save(crew, world_id, latest):
     copies = _own(crew, world_id)
     if not latest or not latest.get("sha256"):
         if not copies:
-            return _logged(Verdict("unknown", "No save of this world is listed on sharever.app yet, and this PC "
+            return _logged(Verdict("unknown", "No save of this world is listed on Sharever yet, and this PC "
                                    "has none.", "C01"), corr, world_id)
-        return _logged(Verdict("unknown", "sharever.app lists no save of this world yet, so there is nothing to "
-                               "compare this PC’s copy with.", "C02"), corr, world_id)
+        return _logged(Verdict("unknown", "Sharever lists no save of this world yet, so there’s nothing to compare "
+                                          "with.", "C02"), corr, world_id)
     want = (str(latest["sha256"]).lower(), int(latest.get("sizeBytes") or 0))
+    lost = latest.get("held") is False   # no PC in the world has it: Get newest save can't bring it
     if not copies:
+        if lost:
+            return _logged(_without_newest(crew, world_id, latest, False), corr, world_id)
         return _logged(Verdict("missing", "This PC has no copy of this world. Get newest save brings it here.",
                                "C03"), corr, world_id)
     damaged = False
@@ -79,13 +95,14 @@ def check_save(crew, world_id, latest):
             damaged = True
             continue
         if digest == want:
-            return _logged(Verdict("up_to_date", "Up to date: this PC has the newest save, checked byte for byte.",
+            return _logged(Verdict("up_to_date", "Up to date: this PC has the newest save.",
                                    "C00"), corr, world_id)
+    if lost:
+        return _logged(_without_newest(crew, world_id, latest, damaged), corr, world_id)
     if damaged:
-        return _logged(Verdict("damaged", "Damaged: this PC’s copy doesn’t match what was saved. Get newest save "
-                               "replaces it; the damaged one is never used to host.", "C04"), corr, world_id)
-    return _logged(Verdict("older", "Older than the newest: another PC has a newer save. Get newest save brings "
-                           "it here.", "C05"), corr, world_id)
+        return _logged(Verdict("damaged", "Damaged: this PC’s copy isn’t what was saved. Get newest save replaces "
+                                          "it.", "C04"), corr, world_id)
+    return _logged(Verdict("older", "Another PC has a newer save. Get newest save brings it here.", "C05"), corr, world_id)
 
 
 def restorable(crew, world_id, latest):
@@ -119,7 +136,7 @@ def restore(crew, world_id, latest):
             log.warning("Restore previous save failed: %s (code C11)", error)
             return False, f"{error} Nothing was changed.", "C11"
         log.info("Restore previous save: copy %s is this PC's newest again (code C12)", item["sha256"][:12])
-        return True, "Restored: this PC’s copy is the newest save again, checked byte for byte.", "C12"
+        return True, "Restored: this PC’s copy is the newest save again.", "C12"
 
 
 # Resets ---------------------------------------------------------------------------------------------------
@@ -142,8 +159,7 @@ def reset_world(crew, world_id, *, link=None, worker=None, refresh=None):
     with correlation(corr, world=world_id):
         if running_here(crew.engine, world_id):
             log.info("Reset status refused: the world runs on this PC (code X01)")
-            return False, ("This world is running on this PC. Save and stop it first; Reset status never stops a "
-                           "server."), "X01"
+            return False, ("This world is running on this PC. Save and stop it first."), "X01"
         log.info("Reset status started")
         cleared = []
         stopping = False
@@ -175,7 +191,7 @@ def reset_world(crew, world_id, *, link=None, worker=None, refresh=None):
         log.info("Reset status done: cleared %s (code X00)", ", ".join(cleared) or "nothing")
         if refresh is not None:
             refresh()
-        return True, ("Reset. This PC reads the world’s state again from sharever.app and from disk." +
+        return True, ("Reset done." +
                       (" The copy under way is stopping; press Start again once it has." if stopping else "")), "X00"
 
 
@@ -185,7 +201,7 @@ def reset_all(crew, *, link=None, worker=None, refresh=None):
     with correlation(corr):
         if running_here(crew.engine):
             log.info("Reset Connect state refused: a world runs on this PC (code X11)")
-            return False, ("A world is running on this PC. Save and stop it first; a reset never stops a server."), "X11"
+            return False, ("A world is running on this PC. Save and stop it first."), "X11"
         log.info("Reset Connect state started")
         supervisor = getattr(link, "supervisor", None) if link is not None else None
         was = getattr(supervisor, "state", None) if supervisor is not None else None

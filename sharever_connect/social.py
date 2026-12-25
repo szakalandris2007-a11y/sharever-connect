@@ -10,10 +10,12 @@ import json
 import logging
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
 
 from sharever_network.backend import open_without_redirects
+from collections import deque
 from dataclasses import dataclass, field
 
 from jsonschema import Draft202012Validator
@@ -23,7 +25,7 @@ from .device_protocol import _CONTRACT, REQUESTS_MINOR  # noqa: F401  (REQUESTS_
 SOCIAL_MINOR = 4  # the site answers social/* from contract 2.4 on
 PRESENCE_MINOR = 5  # friends carry presence (online, activity, world) from contract 2.5 on
 TIMEOUT = 15
-MAX_REPLY = 512 * 1024
+MAX_REPLY = 1024 * 1024   # worlds/get with two INI texts of 200,000 characters, escaped, and 200 mods
 ENDPOINTS = {
     "social/friends": "SocialFriendsResponse",
     "social/friend-request": "SocialRequestResponse",
@@ -64,8 +66,8 @@ _V26 = {
          "properties": {"ok": {"const": True}, "hostEpoch": {"type": "integer", "minimum": 1, "maximum": 2**53 - 1},
                         "playRunId": _WORLD_ID}}),
 }
-from .parity import SECRET_KEYS, V28, mod_label, repeated_mod  # noqa: E402  contract 2.8, appParity
-_V26 = {**_V26, **V28}
+from .parity import IN_GAME, SECRET_KEYS, TRASH, V28, mod_label, repeated_mod  # noqa: E402  contract 2.8, appParity
+_V26 = {**_V26, **V28, **IN_GAME, **TRASH}
 for _path, (_request, _reply) in _V26.items():
     _REQUESTS[_path] = Draft202012Validator(_request)
     _SCHEMAS[_path] = Draft202012Validator(_reply)
@@ -212,7 +214,9 @@ _FIELD = re.compile(r"[A-Za-z0-9_.\[\]<>-]{1,120}")
 SETTING_KEY_MAX = 160
 REFUSED_KEYS_MAX = 20
 SECRETS_STAY = "Passwords and RCON settings stay on this PC."
-NO_URLS = "Settings ending in URL can’t be saved on sharever.app."
+NO_URLS = "Settings ending in URL can’t be saved on Sharever."
+NO_ADDRESSES = "Settings with a web address can’t be saved on Sharever."
+KEYS_NAMED = 3   # of the settings an answer names, so many are said
 _INI_FILES = {"iniOverrides": "GameUserSettings.ini", "gameIniOverrides": "Game.ini"}
 _TOO_BIG = ("too_large", "too_big", "maxLength", "maxItems")
 # field -> what the sentence names, after "sharever.app didn’t accept" or "Connect couldn’t send"
@@ -273,6 +277,17 @@ def request_problem(validator, body):
     return _path_text(parts) or "body", keyword, keys
 
 
+def _with_names(words, keys):
+    """``words`` with the settings the answer names, by name only: "…stay on this PC: ServerPassword."."""
+    names = [re.sub(r"[^\w .:\[\]/+-]", "", plain(key.split("=", 1)[0], 60)).strip()
+             for key in keys or () if isinstance(key, str)]
+    names = list(dict.fromkeys(filter(None, names)))
+    if not names:
+        return words
+    more = f" and {len(names) - KEYS_NAMED} more" if len(names) > KEYS_NAMED else ""
+    return f"{words[:-1]}: {', '.join(names[:KEYS_NAMED])}{more}."
+
+
 def refusal_words(error):
     """Plain words for a request that was refused with a named field (by Connect before sending, or by
     sharever.app in a 400), or None: then the general line is said."""
@@ -280,12 +295,13 @@ def refusal_words(error):
         return None
     field, why, keys = getattr(error, "field", None), getattr(error, "why", None), getattr(error, "keys", ())
     if why == "forbidden_key":
-        return SECRETS_STAY
+        return _with_names(SECRETS_STAY, keys)
     if why == "remote_url":
-        return NO_URLS
+        named = [key.split("=", 1)[0].strip().casefold() for key in keys or () if isinstance(key, str)]
+        return _with_names(NO_URLS if all(key.endswith("url") for key in named) else NO_ADDRESSES, keys)
     if not field:
         return None
-    who = "Connect couldn’t send" if getattr(error, "local", False) else "sharever.app didn’t accept"
+    who = "Connect couldn’t send" if getattr(error, "local", False) else "Sharever didn’t accept"
     parts = field.split(".")
     head = parts[0]
     if head == "settings":
@@ -314,27 +330,28 @@ def refusal_words(error):
         return f"{who} the mod list. Check it and try again."
     if head in _INI_FILES:
         if why in _TOO_BIG:
-            return f"The extra {_INI_FILES[head]} lines are too long to keep on sharever.app."
+            return f"The extra {_INI_FILES[head]} lines are too long to keep on Sharever."
         return f"{who} the extra {_INI_FILES[head]} lines. Check them and try again."
     if head == "mapId" and why == "unknown_map":
-        return "sharever.app doesn’t know that map. Pick another map."
+        return "Sharever doesn’t know that map. Pick another map."
     if head in _REFUSED_THINGS:
         return f"{who} {_REFUSED_THINGS[head]}"
     if getattr(error, "local", False):   # Connect's own check, and nothing above names it: never the general line
-        return "Connect couldn’t send that: a part of it isn’t one sharever.app takes. Updating Connect may help."
+        return "Connect couldn’t send that. Updating Connect may help."
     return None
 
 
 MESSAGES = {
-    "unauthorized": "This PC is signed out of sharever.app. Sign in again.",
+    "unauthorized": "This PC is signed out of Sharever. Sign in again.",
     "already_friends": "You’re already friends.",
-    "not_found": "Nobody on Sharever has that handle.",
-    "forbidden": "Set a handle on sharever.app first, then friends can find you and you can add them.",
-    "conflict": "That changed on sharever.app a moment ago. Refresh and try again.",
+    "not_found": "Nobody on Sharever has that name.",
+    "forbidden": "Choose your own name first, so friends can find you.",
+    "conflict": "That changed on Sharever a moment ago. Refresh and try again.",
     "rate_limited": "Too many requests at once. Wait a minute and try again.",
     "network": "Couldn’t reach Sharever. Check your internet connection.",
     "bad_answer": "Sharever sent an answer Connect couldn’t read. Updating Connect may help.",
     "invalid_request": "Sharever didn’t accept that. Check it and try again.",
+    "too_big": "That’s too big for Sharever right now, so nothing changed.",
 }
 
 
@@ -361,11 +378,40 @@ def drop_unreadable(schema, doc, where=""):
     return doc
 
 
+def _plain_mods(doc):
+    """A worlds/get reply whose mods hold only what Connect knows: a field sharever.app adds later is left aside,
+    never the mod itself (a save would drop it from the world)."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("mods"), list):
+        return doc
+    mods = []
+    for item in doc["mods"]:
+        if isinstance(item, dict):
+            item = {key: value for key, value in item.items() if key in ("id", "label", "enabled")}
+            if isinstance(item.get("label"), str):
+                item["label"] = item["label"][:80]
+        mods.append(item)
+    return {**doc, "mods": mods}
+
+
+# What sharever.app says about a Steam collection's link, as its reason or its code (worlds/ and modlists/collection)
+COLLECTION_REFUSED = {
+    "not_a_public_collection": "That isn’t a public Steam collection. Open it in Steam, set it to public, then try "
+                               "again.",
+    "wrong_game": "That collection isn’t for ARK: Survival Evolved.",
+    "steam_unavailable": "Steam didn’t answer, so the link couldn’t be checked. Try again in a few minutes."}
+
+
+def collection_refused(error):
+    """The words for a refused collection link (SocialError or mods_api.ModsError), or None."""
+    return next((COLLECTION_REFUSED[word] for word in (getattr(error, "why", None), getattr(error, "reason", None),
+                                                       getattr(error, "code", None)) if word in COLLECTION_REFUSED), None)
+
+
 def message(error, action="", overrides=None):
     """What to tell the player about a SocialError (or any other failure). ``overrides`` maps codes
     whose meaning depends on the call (forbidden on an invite is not about handles)."""
     code = getattr(error, "code", "server_error")
-    words = refusal_words(error)   # a refusal that names what was refused says so, whatever the call
+    words = collection_refused(error) or refusal_words(error)   # one that names what was refused says so
     if words:
         return words
     if overrides and code in overrides:
@@ -420,7 +466,10 @@ def handle_text(value):
 
 
 ACTIVITY = {"idle": "Online", "preparing": "Getting their PC ready", "starting": "Starting a world",
-            "hosting": "Hosting", "playing": "Playing"}
+            "hosting": "Hosting", "playing": "Playing", "connected": "Online"}
+
+
+NOT_KNOWN = "Not known right now"
 
 
 @dataclass(frozen=True)
@@ -434,6 +483,7 @@ class Presence:
     running: bool = False
     can_join: bool = False
     password: bool = False   # the world asks for a password in ARK; Connect never sees it
+    known: bool = True       # False: sharever.app hasn't answered for a while (FriendsFeed.friends)
 
     @classmethod
     def read(cls, item):
@@ -441,13 +491,24 @@ class Presence:
             return None
         world = item.get("world") if isinstance(item.get("world"), dict) else {}
         activity = item.get("activity")
+        if activity == "playing" and world and world.get("running") is not True:
+            activity = "idle"   # nobody plays in a world that doesn't run: the site's word about it is an old one
+        elif activity == "playing" and world.get("playing") is not True:
+            activity = "connected"   # an open connection, which stays after ARK is closed: only their own PC knows more
         return cls(item.get("online") is True, plain(item.get("lastSeenAt"), 40),
                    activity if activity in ACTIVITY else "", (world.get("worldId") or "").lower(),
                    plain(world.get("name")), world.get("running") is True, world.get("canJoin") is True,
                    world.get("passwordProtected") is True)
 
+    @property
+    def seen_online(self):
+        """True, False, or None while it isn't known: what the dot on a person's picture shows."""
+        return self.online if self.known else None
+
     def text(self):
-        """"Hosting Crew Ragnarok", "Playing in TestWorld", "Online" or "Offline"."""
+        """"Hosting Crew Ragnarok", "Playing in TestWorld", "Online", "Offline" or "Not known right now"."""
+        if not self.known:
+            return NOT_KNOWN
         if not self.online:
             return "Offline"
         words = ACTIVITY.get(self.activity, "Online")
@@ -455,6 +516,8 @@ class Presence:
             return f"{words} {self.world_name}" if self.activity == "hosting" else f"Starting {self.world_name}"
         if self.world_name and self.activity == "playing":
             return f"Playing in {self.world_name}"
+        if self.world_name and self.activity == "connected":
+            return f"Connected to {self.world_name}"
         return words
 
 
@@ -492,6 +555,20 @@ class Crew:
     role: str
     members: tuple = ()
     worlds: tuple = ()   # (worldId, name)
+
+
+class CrewList(tuple):
+    """The crews of social/crews. ``whole``: False when a crew or a world in the answer couldn't be read and was left
+    out: good enough to show, not to decide a leave on."""
+
+    whole = True
+
+
+class WorldList(dict):
+    """The answer of worlds/list. ``whole``: False when a world in it couldn't be read and was left out: good enough
+    to show, not to say that a world it doesn't name is gone."""
+
+    whole = True
 
 
 @dataclass(frozen=True)
@@ -534,12 +611,46 @@ def _reply_hint(raw):
     return repr("".join(c if c.isprintable() else " " for c in text)[:60])
 
 
+# Calls that only read: asked once more when the connection breaks, and allowed beside others (social_qt).
+READS = frozenset({"social/friends", "social/crews", "social/blocked", "social/search", "account/profile", "worlds/list",
+                   "worlds/get", "worlds/members", "worlds/snapshots", "worlds/deleted", "devices/list"})
+RETRY_WITHIN = 3      # seconds: a read that took longer to fail isn't asked again (the player waits already)
+# sharever.app counts these together, per PC and minute; every other call of the 2.8 table is in "parity".
+SOCIAL_BUCKET = frozenset({"social/friends", "social/crews", "social/friend-request", "social/friend-respond",
+                           "social/crew-join", "worlds/invite", "worlds/members"})
+BUCKET_MAX = 30
+BUCKET_KEPT = 10      # of those, kept free for what the player presses
+
+
 class SocialClient:
     """``token()`` returns the device token or None; ``opener`` is urllib's (a fake in tests)."""
 
     def __init__(self, base_url, token, opener=open_without_redirects, timeout=TIMEOUT):
         self.base = base_url.rstrip("/") + "/api/public/connect/v1/"
         self.token, self.opener, self.timeout = token, opener, timeout
+        self._mine = threading.local()   # .partial: this thread's last answer had entries that were left out
+        self.sent = {"social": deque(maxlen=BUCKET_MAX), "parity": deque(maxlen=BUCKET_MAX)}   # when, per bucket
+
+    def room(self, bucket):
+        """Whether a read nobody pressed for may go now: it never uses up the calls the player's own next click
+        needs ("Too many requests" after pressing Add friend)."""
+        since = time.monotonic() - 60
+        return sum(1 for at in tuple(self.sent[bucket]) if at > since) < BUCKET_MAX - BUCKET_KEPT
+
+    def _open(self, request, path):
+        """The answer; a read whose connection broke goes once more on a new one. A change never does: it may
+        have arrived."""
+        started = time.monotonic()
+        self.sent["social" if path in SOCIAL_BUCKET else "parity"].append(started)
+        try:
+            return self.opener(request, timeout=self.timeout)
+        except urllib.error.HTTPError:
+            raise
+        except (OSError, http.client.HTTPException):
+            if path not in READS or time.monotonic() - started > RETRY_WITHIN:
+                raise
+            log.info("%s: the connection broke, asked once more", path)
+            return self.opener(request, timeout=self.timeout)
 
     def _post(self, path, body):
         try:
@@ -559,7 +670,7 @@ class SocialClient:
             headers={"Content-Type": "application/json", "Accept": "application/json",
                      "Authorization": f"Device {token}"})
         try:
-            with self.opener(request, timeout=self.timeout) as response:
+            with self._open(request, path) as response:
                 status, raw = response.status, response.read(MAX_REPLY + 1)
         except urllib.error.HTTPError as error:
             try:
@@ -570,6 +681,8 @@ class SocialClient:
             log.info("%s %s %s", path, error.code, code if isinstance(code, str) and len(code) <= 40 else "error")
             if error.code in (401, 429):   # whatever the reason given (revoked, unknown device, rate limit)
                 code = "unauthorized" if error.code == 401 else "rate_limited"
+            elif error.code == 413:   # the site says only invalid_request: the whole request was too long for it
+                code = "too_big"
             # 410: a crew invite code older than 7 days (server batch, 20 Dec), with or without a body.
             refusal = SocialError(code or {403: "forbidden", 404: "not_found", 409: "conflict", 410: "expired"}.get(
                 error.code, "server_error"), error.code, doc.get("latest") if isinstance(doc, dict) else None,
@@ -593,11 +706,23 @@ class SocialClient:
         if isinstance(doc, dict) and doc.get("error"):
             raise SocialError(str(doc["error"]), status, doc.get("latest"), doc.get("reason"), doc.get("waitingFor"),
                               answer=doc)
+        sent = None
+        if path == "worlds/get":
+            doc = _plain_mods(doc)
+            sent = doc.get("mods") if isinstance(doc, dict) else None
         schema = _SCHEMAS[ENDPOINTS.get(path, path)]   # 2.6 paths keep their reply schema under the path
-        if not schema.is_valid(doc):
+        partial = self._mine.partial = not schema.is_valid(doc)
+        if partial:
             doc = drop_unreadable(schema.schema, doc)
         if not schema.is_valid(doc):
             raise SocialError("bad_answer", status)
+        if isinstance(sent, list) and (len(doc.get("mods") or ()) != len(sent) or _odd_mod_ids(sent)):
+            # A list with a mod missing is no list: written back, that mod would be gone from the world.
+            log.warning("A world's mods can't all be read: none are shown or changed")
+            del doc["mods"]
+        if path == "worlds/list":
+            doc = WorldList(doc)
+            doc.whole = not partial   # not self.partial: another thread's answer may have come in between
         return doc
 
     def friends(self):
@@ -617,10 +742,12 @@ class SocialClient:
 
     def crews(self):
         doc = self._post("social/crews", {})
-        return tuple(Crew(item["crewId"].lower(), plain(item["name"]), plain(item.get("role"), 20),
-                          tuple(Person.read(member) for member in item["members"]),
-                          tuple((world["worldId"].lower(), plain(world["name"])) for world in item["worlds"]))
-                     for item in doc["crews"])
+        crews = CrewList(Crew(item["crewId"].lower(), plain(item["name"]), plain(item.get("role"), 20),
+                              tuple(Person.read(member) for member in item["members"]),
+                              tuple((world["worldId"].lower(), plain(world["name"])) for world in item["worlds"]))
+                         for item in doc["crews"])
+        crews.whole = not getattr(self._mine, "partial", False)
+        return crews
 
     def join_crew(self, code):
         code = code.strip() if isinstance(code, str) else ""
@@ -728,11 +855,12 @@ class SocialClient:
     from .mods_api import LIMITS_ROUTE as _LIMITS_ROUTE   # today's AI allowance (free; probed)
     from .mods_api import ADMIN_ROUTES as _MODERATION_ROUTES   # an admin's list review (0078 admin routes)
     from .mods_api import ROUTES as _MODS_ROUTES
-    ROUTES = ("mods/search", "mods/lookup", "roadmap/list", "roadmap/vote") + _MODS_ROUTES + _MODERATION_ROUTES \
+    ROUTES = ("live/topic", "live/leave", "worlds/deleted", "mods/search", "mods/lookup", "roadmap/list", "roadmap/vote") + _MODS_ROUTES + _MODERATION_ROUTES \
         + (_LIMITS_ROUTE,)
     PROBES = {"mods": ("mods/lookup", {"gameId": "ark_se", "ids": ["839162288"]}), "roadmap": ("roadmap/list", {}),
-              "modlists": ("modlists/list", {"scope": "mine", "gameId": "ark_se", "page": 1})}
-    SENT_LIMITS = {"modlists/save": 450_000, "mods/doctor": 65_536, "mods/build": 65_536}
+              "modlists": ("modlists/list", {"scope": "mine", "gameId": "ark_se", "page": 1}),
+              "trash": ("worlds/deleted", {})}   # 7 days to bring a deleted world back (0.5.6)
+    SENT_LIMITS = {"modlists/save": 450_000, "modlists/picture": 170_000, "mods/doctor": 65_536, "mods/build": 65_536}
     SENT_LIMIT = 16_384
     # The AI routes wait on a model: an answer can take far longer than a social call (22 Dec review).
     SLOW_ROUTES = {"mods/doctor": 90, "mods/build": 90, "mods/research": 90, "mods/describe": 60}
@@ -774,6 +902,8 @@ class SocialClient:
             code = doc.get("error") if isinstance(doc, dict) else None
             if error.code in (401, 429):
                 code = "unauthorized" if error.code == 401 else "rate_limited"
+            elif error.code == 413 and code == "invalid_request":
+                code = "payload_too_large"
             raise SocialError(code or {404: "not_found"}.get(error.code, "server_error"), error.code,
                               answer=doc if isinstance(doc, dict) else None) from None
         except (urllib.error.URLError, OSError, TimeoutError, ValueError, http.client.HTTPException):
@@ -786,6 +916,14 @@ class SocialClient:
         if not isinstance(doc, dict) or doc.get("error"):
             raise SocialError("bad_answer", status)
         return doc
+
+    def live_topic(self, hello=False):
+        """Where the live line listens (live.py): {"topic", "url", "key"}. ``hello``: say hello through it."""
+        return self.route("live/topic", {"hello": True} if hello else {})
+
+    def live_leave(self):
+        """Connect closes on this PC: friends see it at once."""
+        self.route("live/leave", {})
 
     def mods_post(self, path, body, limit=MAX_REPLY):
         """mods_api.ModsApi's ``post``: route(), with its failures as ModsError (the site's fields kept)."""
@@ -817,10 +955,11 @@ class SocialClient:
     def parity(self, path, body=None):
         """One contract 2.8 call (parity.V28). ``body`` keys with None are left out; settings never carry a
         password or RCON key. Returns the checked reply."""
-        if path not in V28:
+        if path not in V28 and path not in IN_GAME and path not in TRASH:
             raise SocialError("invalid_request")
         body = {key: value for key, value in (body or {}).items()
-                if value is not None or (path, key) == ("worlds/steam-id", "steamId")}   # null clears it
+                if value is not None or (path, key) in (("worlds/steam-id", "steamId"),
+                                                        ("worlds/collection", "collectionId"))}   # null clears it
         if isinstance(body.get("settings"), dict):
             body["settings"] = {key: value for key, value in body["settings"].items() if key not in SECRET_KEYS}
             # A null takes a stored key away (worlds/update only; anywhere else it is left out).

@@ -12,16 +12,17 @@ Usage = namedtuple("Usage", "total used free")
 class SpaceTests(unittest.TestCase):
     def test_the_drive_what_is_needed_and_what_is_free(self):
         text = space_text("C:\\Users\\me\\Sharever", 36 * GIB, 3.2 * GIB)
-        self.assertEqual(text, "Not enough free space on C: — the ARK server needs about 36 GB (server 22 GB + "
-                               "download 10 GB + 4 GB room for saves and updates); C: has 3.2 GB free. Choose "
-                               "another drive on Home (Get this PC ready), or free up space. (code P01)")
+        self.assertEqual(text, "Not enough free space on C:. The ARK server needs about 36 GB (server 22 GB + "
+                               "download 10 GB + 4 GB room for saves and updates), and 3.2 GB is free. Free up "
+                               "space, or choose another drive under Get this PC ready on Worlds. (code P01)")
 
     def test_require_space_says_it_with_numbers(self):
         with patch("shutil.disk_usage", return_value=Usage(0, 0, 2 * GIB)):
             with self.assertRaises(PrepareError) as raised:
                 _require_space("D:\\Games", 40 * GIB)
         self.assertIn("needs about 40 GB", str(raised.exception))
-        self.assertIn("D: has 2.0 GB free", str(raised.exception))
+        self.assertIn("on D:", str(raised.exception))
+        self.assertIn("2.0 GB is free", str(raised.exception))
 
 
 class SteamReasonTests(unittest.TestCase):
@@ -46,7 +47,7 @@ class SteamReasonTests(unittest.TestCase):
         found, text = self.reason("ERROR! Failed to install app '376030' (Timeout)", free=1 * GIB, needed=40 * GIB)
         self.assertEqual(found, "space")
         self.assertIn("needs about 40 GB", text)
-        self.assertIn("has 1.0 GB free", text)
+        self.assertIn("1.0 GB is free", text)
 
     def test_an_unknown_failure_has_no_made_up_reason(self):
         self.assertEqual(self.reason("ERROR! Something new happened"), (None, ""))

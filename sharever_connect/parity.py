@@ -119,6 +119,7 @@ WORLD_SUMMARY = _reply(
     hostName={"type": ["string", "null"], "maxLength": 80}, revision=REVISION,
     maxPlayers={"type": "integer", "minimum": 1, "maximum": 255}, pve={"type": "boolean"},
     modsCount={"type": "integer", "minimum": 0, "maximum": 1000}, passwordProtected={"type": "boolean"},
+    players={"type": ["integer", "null"], "minimum": 0, "maximum": 255},   # 0093: what its host PC says, null: not known
     updatedAt=WHEN, **MODLIST_LINK, **CHECKPOINT)
 # sharever.app stores a world's raw INI additions up to 200,000 characters each (ParityIni, worlds_ini_size). The
 # client only sends them once server_features says the release is live (SocialModel strips them before that).
@@ -232,4 +233,37 @@ V28 = {
                        "online": {"type": "boolean"}, "agentVersion": {"type": ["string", "null"], "maxLength": 40},
                        "revoked": {"type": "boolean"}}}})),
     "devices/revoke": (_request(["deviceId"], deviceId=ID), OK),
+}
+
+# Deleted worlds stay with sharever.app for 7 days (0.5.6), from db 0089 on; asked only once worlds/deleted answers
+# (social.PROBES). worlds/delete answers restorableUntil from then on.
+TRASH = {
+    "worlds/deleted": (_request(), _reply(["worlds"], worlds={"type": "array", "maxItems": 200, "items": {
+        "type": "object", "required": ["worldId", "restorableUntil"],
+        "properties": {"worldId": WORLD_ID, "name": {"type": ["string", "null"], "maxLength": 60},
+                       "map": {"type": ["string", "null"], "maxLength": 80}, "deletedAt": WHEN,
+                       "restorableUntil": WHEN}}})),
+    "worlds/restore": (_request(["worldId"], worldId=WORLD_ID),
+                       _reply(["worldId"], worldId=WORLD_ID, revision=REVISION)),
+    "worlds/purge": (_request(["worldId"], worldId=WORLD_ID), OK),
+}
+# Not on sharever.app yet (Dec 2026), so not part of the pinned contract. Who may use ARK's admin commands in a
+# world: a 404 on the first means "not there", and the People tab then works with this PC's own list
+# (ingame_admins). No reply has a Steam ID in it, only whether the person's is known. The owner is always on it.
+# (worlds/in-game-admin-ids has the IDs themselves for the hosting PC; Connect gets them with world.admins instead.)
+IN_GAME = {
+    "worlds/in-game-admins": (
+        _request(["worldId"], worldId=WORLD_ID),
+        _reply(["people"], people={"type": "array", "maxItems": 200, "items": {
+            "type": "object", "required": ["userId", "admin", "steamIdSet"],
+            "properties": {"userId": ID, "displayName": {"type": ["string", "null"], "maxLength": 80},
+                           "admin": {"type": "boolean"}, "steamIdSet": {"type": "boolean"},
+                           "owner": {"type": "boolean"},
+                           "you": {"type": "boolean"}}}})),
+    "worlds/in-game-admin": (
+        _request(["worldId", "userId", "admin"], worldId=WORLD_ID, userId=ID, admin={"type": "boolean"}), OK),
+    # The Steam collection with the world's mods, null to take it away. Only sent where worlds/get has the key.
+    "worlds/collection": (
+        _request(["worldId", "collectionId"], worldId=WORLD_ID,
+                 collectionId={"type": ["string", "null"], "pattern": "^[0-9]{5,12}$"}), OK),
 }

@@ -124,23 +124,23 @@ class BrokenPartsTests(Base):
         with patch.object(window.ctx.preparation, "free_bytes_shown", side_effect=OSError("disk gone"), create=True):
             settings.refresh_summaries()
         groups = settings.groups
-        self.assertEqual(groups["Storage and games"].summary.text(), "")
-        self.assertTrue(groups["About"].summary.text())
+        self.assertEqual(groups["ARK and server files"].summary.text(), "")
+        self.assertTrue(groups["Other switches"].summary.text())
         window.hide()
 
     def test_a_group_that_fails_to_build_shows_a_note(self):
-        real = __import__("sharever_connect.views.settings", fromlist=["FoldCard"]).FoldCard
+        real = __import__("sharever_connect.views.settings", fromlist=["TileCard"]).TileCard
         calls = {"n": 0}
 
-        def flaky(glyph, title, rows=(), extra=None, **kwargs):
+        def flaky(glyph, title, rows=(), *args, **kwargs):
             calls["n"] += 1
-            if title == "Notifications" and not any(isinstance(row, BrokenPart) for row in rows):
+            if title == "Setup and checks" and not any(isinstance(row, BrokenPart) for row in rows):
                 raise RuntimeError("broken group")
-            return real(glyph, title, rows=rows, extra=extra, **kwargs)
+            return real(glyph, title, rows, *args, **kwargs)
 
-        with patch("sharever_connect.views.settings.FoldCard", side_effect=flaky):
+        with patch("sharever_connect.views.settings.TileCard", side_effect=flaky):
             window = self.window()
-        group = window.views[SETTINGS].groups["Notifications"]
+        group = window.views[SETTINGS].groups["Setup and checks"]
         self.assertTrue(group.findChildren(BrokenPart))
         window.hide()
 

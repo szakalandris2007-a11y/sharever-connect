@@ -38,7 +38,7 @@ class Chips(BrowseBase):
         for words, tag in CHIPS:
             with self.subTest(chip=words):
                 chip = self.results.chips[tag]
-                self.assertEqual(chip.text(), words)
+                self.assertEqual(chip.text(), words.replace("&", "&&"), "\"&&\" draws one \"&\"")
                 self.assertEqual(chip.toolTip(), mod_tags.tag_tip(tag))
                 self.assertFalse(QtGui.mightBeRichText(chip.toolTip()))
                 chip.click()
@@ -59,7 +59,7 @@ class Chips(BrowseBase):
     def test_there_is_no_mod_chip_and_all_sends_no_tag(self):
         self.open()
         words = [self.results.filters.itemAt(i).widget().text() for i in range(self.results.filters.count())]
-        self.assertEqual(words, ["All"] + [chip for chip, _tag in CHIPS])
+        self.assertEqual(words, ["All"] + [chip.replace("&", "&&") for chip, _tag in CHIPS])
         self.assertNotIn("Mod", self.results.chips)
         self.assertNotIn("Mods", words)
         self.results.chips["Map"].click()
@@ -69,32 +69,55 @@ class Chips(BrowseBase):
         self.assertEqual(self.results.query, ("", "subscribed", ()))
         self.assertNotIn("tags", self.searches()[0])
 
-    def test_the_chip_row_wraps_and_never_cuts_a_chip(self):
+    def test_the_chips_are_one_line_more_shows_the_rest_and_none_is_cut(self):
         self.open()
         row = self.results.filter_row
         chips = [self.results.all_chip] + list(self.results.chips.values())
-        lines = {}
-        # 982 px is the room in a 1024 window at 100%; 640 and 520 are about what it has at 150% and 200%
+        lines, held = {}, {}
+        # 1000 px holds them all; 640 and 520 are about what it has at 150% and 200%
         # (the page itself is never narrower than its search row)
-        for width in (982, 800, 640, 520):
+        for width in (1000, 800, 640, 520):
             with self.subTest(width=width):
                 self.scroll.resize(width + 18, 900)
                 for _ in range(4):
                     APP.processEvents()
                 self.assertLessEqual(row.width(), self.scroll.viewport().width())
-                for chip in chips:
-                    self.assertGreaterEqual(chip.width(), chip.sizeHint().width(), chip.text())
-                    self.assertGreaterEqual(chip.x(), 0)
-                    self.assertLessEqual(chip.geometry().right(), row.width(), chip.text())
-                    self.assertLessEqual(chip.geometry().bottom(), row.height(), chip.text())
-                for index, chip in enumerate(chips):
-                    for other in chips[index + 1:]:
-                        self.assertFalse(chip.geometry().intersects(other.geometry()),
-                                         f"{chip.text()} over {other.text()}")
-                lines[width] = len({chip.y() for chip in chips})
-        self.assertEqual(lines[982], 1)
-        self.assertEqual(lines[640], 2)
-        self.assertGreaterEqual(lines[520], 2)
+                seen = [chip for chip in chips if not chip.isHidden()]
+                held[width] = len(chips) - len(seen)
+                self.assertEqual(row.more.isHidden(), not held[width])
+                lines[width] = len({chip.y() for chip in seen})
+                if held[width]:
+                    seen.append(row.more)
+                    row.more.click()   # all of them, on as many lines as they need
+                    for _ in range(4):
+                        APP.processEvents()
+                    self.assertEqual((row.more.text(), [chip for chip in chips if chip.isHidden()]), ("Less", []))
+                    self.look_at(row, [*chips, row.more])
+                    row.more.click()
+                    for _ in range(4):
+                        APP.processEvents()
+                self.look_at(row, seen)
+        self.assertEqual(lines, dict.fromkeys(lines, 1))
+        self.assertEqual(held[1000], 0)
+        self.assertGreater(held[520], 0)
+        last = chips[-1]
+        last.click()   # a chosen one is always in sight
+        pump(self.settled)
+        self.scroll.resize(538, 900)
+        for _ in range(4):
+            APP.processEvents()
+        self.assertFalse(last.isHidden())
+
+    def look_at(self, row, seen):
+        for chip in seen:
+            self.assertGreaterEqual(chip.width(), chip.sizeHint().width(), chip.text())
+            self.assertGreaterEqual(chip.x(), 0)
+            self.assertLessEqual(chip.geometry().right(), row.width(), chip.text())
+            self.assertLessEqual(chip.geometry().bottom(), row.height(), chip.text())
+        for index, chip in enumerate(seen):
+            for other in seen[index + 1:]:
+                self.assertFalse(chip.geometry().intersects(other.geometry()),
+                                 f"{chip.text()} over {other.text()}")
 
 
 def mods_api_tags_ok(tags):
@@ -197,9 +220,7 @@ class TagWords(unittest.TestCase):
         case.public_list("bence", "Tagged", tags=("pve", "creatures"))
         case.open()
         words = [label.text() for label in case.card("Tagged").findChildren(QLabel)]
-        self.assertIn("PvE", words)
-        self.assertIn("Dinos", words)
-        self.assertNotIn("creatures", words)
+        self.assertFalse({"PvE", "Dinos", "creatures"} & set(words), "its tags are under Details")
 
 
 def engram(mod_id, title, author, subscribers, tags):

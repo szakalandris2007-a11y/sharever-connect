@@ -29,12 +29,12 @@ class RoundTwoFrameTests(test_shell_motion.ShellMotionTests):
             self.fade_through(seen, f"fade into {target}")
             self.assertLess(slowest, FRAME_BUDGET_S, f"page {target}: a frame took {slowest * 1000:.1f} ms")
 
-    def test_a_help_answer_group_folds_open_within_the_budget(self):
+    def test_a_help_answer_folds_open_within_the_budget(self):
         window = self.big_window()
         window.open_view(HELP)
         window.page_enter.tween.finish()
         self.pump(4)
-        group = window.views[HELP].answer_groups[0]
+        group = window.views[HELP].shortcuts
         group.set_expanded(True)
         motion = group._shot or group.motion   # round 3: it folds from pictures (FoldShot)
         self.assertTrue(motion.running)

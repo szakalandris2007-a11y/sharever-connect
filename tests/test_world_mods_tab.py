@@ -5,7 +5,7 @@ import unittest
 from PySide6.QtWidgets import QApplication
 
 from sharever_connect.views.mod_picker import MOD_LIMIT
-from sharever_connect.views.world_mods import READ_ONLY, STALE, WorldModsTab, warnings
+from sharever_connect.views.world_mods import LONGER, READ_ONLY, STALE, WorldModsTab, about, warnings
 from sharever_connect.social_qt import PARITY_ERRORS
 from tests.test_world_settings_tab import WORLD, FakeSocial
 
@@ -37,7 +37,7 @@ class WorldModsTabTests(unittest.TestCase):
         tab = self.tab()
         tab.picker.field.setText("https://steamcommunity.com/sharedfiles/filedetails/?id=880871931")
         tab.picker.add_pasted()
-        tab.picker.move("880871931", -1)
+        tab.picker.shift("880871931", -1)
         tab.picker.toggle("1404697612", True)
         self.assertTrue(tab.save.isEnabled())
         tab.save.click()
@@ -60,7 +60,10 @@ class WorldModsTabTests(unittest.TestCase):
     def test_warnings(self):
         self.assertEqual(warnings(()), [])
         self.assertIn("plain ARK", warnings((("1" * 6, "", False),))[0])
-        self.assertIn("longer to start", warnings(tuple((str(10000 + i), "", True) for i in range(30)))[0])
+        many = tuple((str(10000 + i), "", True) for i in range(30))
+        self.assertEqual(warnings(many), [], "many mods is no warning: the \"?\" says what it means")
+        self.assertIn(LONGER, about(many))
+        self.assertNotIn(LONGER, about(many[1:]))
 
     def test_stale_keeps_the_list(self):
         tab = self.tab(update=(None, PARITY_ERRORS["stale_revision"], "stale_revision"))
@@ -90,10 +93,29 @@ class WorldModsTabTests(unittest.TestCase):
         held[0]({"revision": 6}, None, None)
         self.assertEqual(tab.revision, 6)
 
+    def test_check_for_updates_reads_the_mods_again(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        tab = self.tab()
+        self.assertTrue(tab.recheck.isHidden(), "nothing on this PC to look at")
+        tab.ctx = SimpleNamespace(client_mods=mock.Mock(details={}, states={}, sync=None))
+        tab.load()
+        self.assertFalse(tab.recheck.isHidden())
+        tab.show_more()
+        self.addCleanup(tab.menu.close)
+        tab.menu.trigger_text("Check for updates")
+        tab.ctx.client_mods.check_now.assert_called_once_with(WORLD)
+        self.assertEqual(self.toasts[-1][0], "Checking the mods")
+
     def test_a_player_sees_the_list_only(self):
         tab = self.tab(editable=dict(EDITABLE, role="player", canEdit=False))
         self.assertEqual(tab.status.text(), READ_ONLY)
-        self.assertFalse(tab.picker.isEnabled())
+        picker, row = tab.picker, tab.picker.row_of["731604991"]
+        for control in (picker.search, picker.field, picker.add_button, row.up, row.down, row.remove):
+            self.assertFalse(control.isEnabled())
+        self.assertTrue(row.holder.isHidden(), "no switch on somebody else’s mods")
+        self.assertTrue(row.mod_settings.isEnabled(), "to look at")
+        self.assertTrue(row.details.isEnabled())
         self.assertFalse(tab.bar.isVisibleTo(tab))
 
 

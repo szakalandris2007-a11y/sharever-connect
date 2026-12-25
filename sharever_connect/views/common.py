@@ -12,6 +12,17 @@ from .. import link_path
 from ..device_session import ConnectionState
 from .state import map_name
 
+# One setting, on two pages (Settings → Network and Friends → Crews): the same words and the same way round
+# (24 Dec; Settings asked the opposite). sharever.app keeps it as hostOptOut.
+HOST_TITLE = "Let my PCs host crew worlds"
+HOST_LINE = "On by default. When off, your PCs never host a crew’s world. You can still play in them."
+
+
+def on_world_page(ctx):
+    """Whether a world's own page is in front: it shows its start itself, so nothing is said over it."""
+    stack = getattr(getattr(ctx, "window", None), "stack", None)
+    return stack is not None and stack.currentIndex() == HOSTING
+
 
 @dataclass
 class Context:
@@ -32,6 +43,7 @@ class Context:
     shutdown: Any = None        # shutdown.ShutdownAdapter or None
     social: Any = None          # social_qt.SocialModel or None
     friends: Any = None         # friends_feed.FriendsFeed or None (the Friends page and its sidebar count)
+    live: Any = None            # live.Live or None: sharever.app's "something changed", and refresh_all()
     updates: Any = None         # update_qt.UpdateModel or None
     crew: Any = None            # crew_hosting.CrewHosting or None (Start here on crew copies)
     account: Any = None         # account_settings.AccountSettings or None (Settings > Account and PCs)
@@ -165,8 +177,8 @@ class LinkCard(QWidget):
                            ("Approve this PC on Sharever" if connection.code else "Sign in to Sharever"))
         name = self.ctx.device.account_name if connected else None
         self.detail.setText(connection.detail if not connected else
-                            (f"Signed in as {name}. This PC is linked as {self.ctx.device.device_name}." if name else
-                             f"Linked as {self.ctx.device.device_name}. Worlds you start in Connect can run here."))
+                            (f"Signed in as {name}. This PC shows as {self.ctx.device.device_name}." if name else
+                             f"Linked as {self.ctx.device.device_name}."))
         self.code.setText(connection.code or "")
         self.code.setVisible(bool(connection.code))
         self.copy.setVisible(bool(connection.code))

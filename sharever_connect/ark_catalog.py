@@ -6,8 +6,9 @@ switches' labels. ark-catalog-overrides-v1.json (planning, 15 Dec) then replaces
 it doesn't name keeps the catalog's words. No file is ever written to a game file from here: this module only
 describes, and the Sharever values below are shown, never written.
 
-- 363 settings: 340 can be set on a form, 23 are INI lines only (structured, repeatable). One of the 23,
-  OverridePlayerLevelEngramPoints, has an editor of its own (one line per level, in level order): see ENGRAM_KEY.
+- 363 settings: 339 can be set on a form, 24 are INI lines only (repeatable; all but one structured). Two of the
+  24 have an editor of their own: OverridePlayerLevelEngramPoints (one line per level, in level order), see
+  ENGRAM_KEY, and PreventDinoTameClassNames (one line per creature), see creature_rules.
 - Tiers: 16 quick (Settings tab), the rest in All settings; "advanced" rows sit there too, after a toggle.
 - 12 categories. 5 settings work only on Ragnarok: other maps don't show them.
 - 17 launch switches (Advanced).
@@ -65,6 +66,18 @@ PVP_1000 = {
     "BabyCuddleIntervalMultiplier": 0.001, "BabyImprintAmountMultiplier": 100.0, "LayEggIntervalMultiplier": 0.1,
     "CropGrowthSpeedMultiplier": 100.0, "SupplyCrateLootQualityMultiplier": 5.0, "FishingLootQualityMultiplier": 5.0,
 }
+# ARK's own value of a per-stat row (ark.wiki.gg's stat tables), which the site's catalog leaves blank: 1 unless
+# named here. Every one was once shown as 1, so a tame's normal 0.2 health a level looked five
+# times too low. The starting stats with 0 are the ones the game never raises.
+PER_STAT = ("PerLevelStatsMultiplier_", "PlayerBaseStatMultipliers[")
+STAT_DEFAULTS = {
+    "PerLevelStatsMultiplier_DinoTamed[0]": "0.2", "PerLevelStatsMultiplier_DinoTamed[8]": "0.17",
+    "PerLevelStatsMultiplier_DinoTamed_Add[0]": "0.14", "PerLevelStatsMultiplier_DinoTamed_Add[8]": "0.14",
+    "PerLevelStatsMultiplier_DinoTamed_Affinity[0]": "0.44", "PerLevelStatsMultiplier_DinoTamed_Affinity[8]": "0.44",
+    **{f"PlayerBaseStatMultipliers[{index}]": "0.0" for index in (6, 8, 9, 10, 11)},
+}
+# The catalog's text names two games; this is ARK: Survival Evolved.
+GAME_DEFAULTS = {"HairGrowthSpeedMultiplier": "1.0"}
 TICKS = re.compile(r"`([^`]*)`")
 
 
@@ -86,7 +99,7 @@ class Setting:
 
     @property
     def on_form(self):
-        """Settable on a form; the 22 structured rows are INI lines only."""
+        """Settable on a form; the repeatable rows are INI lines only."""
         return not self.repeatable and self.type != "structured"
 
     def works_on(self, map_id):
@@ -150,7 +163,11 @@ class Catalog:
     extra_labels: tuple       # label rows for keys the server doesn't know
 
     def setting(self, key):
-        return self.settings.get(key)
+        found = self.settings.get(key)
+        if found is None:
+            from .level_lines import SETTINGS   # two numbers ARK keeps as Game.ini lines, not as settings
+            found = SETTINGS.get(key)
+        return found
 
     def form(self, map_id=None):
         """The settings All settings lists: settable on a form, and on ``map_id`` (when given) only those that
@@ -171,6 +188,14 @@ class Catalog:
         return [item for item in self.settings.values() if not item.on_form]
 
 
+def game_default(row):
+    """The game's own default for a catalog row, as text, or None where nothing documents one."""
+    key, given = row["key"], row.get("documentedDefault")
+    if given is None and key.startswith(PER_STAT):
+        return STAT_DEFAULTS.get(key, "1.0")
+    return GAME_DEFAULTS.get(key, given)
+
+
 def build(studio, labels, overrides=None):
     names = {key: dict(row) for key, row in labels.get("settings", {}).items()}
     flags = {flag: dict(row) for flag, row in labels.get("launchFlags", {}).items()}
@@ -184,7 +209,7 @@ def build(studio, labels, overrides=None):
         extra = names.get(key, {})
         settings[key] = Setting(
             key, row["type"], row["file"], row["section"], extra.get("label") or key, extra.get("category", ""),
-            extra.get("tier", "all"), plain(extra.get("help", "")), row.get("documentedDefault"),
+            extra.get("tier", "all"), plain(extra.get("help", "")), game_default(row),
             bool(row.get("repeatable")), tuple(row.get("maps") or ()), tuple(extra.get("suggested") or ()),
             tuple(row.get("engineRange") or extra.get("engineRange") or ()))
     switches = tuple(LaunchSwitch(flag, flags.get(flag, {}).get("label") or flag,

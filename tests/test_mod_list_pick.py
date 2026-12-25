@@ -1,5 +1,5 @@
-"""New world starts from one of my lists (21 Dec; build26: "Use one of my lists", always there, first in the Mods
-card). My lists and the ones I follow, private ones too, world and settings profiles with them, and the profiles
+"""New world starts from one of my lists (21 Dec; build27: "Start from one of your lists", a card of its own at the
+top of How it plays). My lists and the ones I follow, private ones too, world and settings profiles with them, and the profiles
 saved on this PC; one click puts the mods in, in order, and links the world to the list. Fake server only."""
 
 import tempfile
@@ -16,6 +16,7 @@ from sharever_connect.components import apply_theme
 from sharever_connect.mods_api import ModEntry, Settings
 from sharever_connect.views import mod_picker, mods_page
 from tests.fake_mods_server import FakeModsServer
+from tests.test_build26_mods import source_words as said
 
 APP = QApplication.instance() or QApplication([])
 S_PLUS = ModEntry("731604991", "Structures Plus (S+)")
@@ -71,19 +72,14 @@ class ListPickTests(unittest.TestCase):
     def test_my_lists_and_followed_ones_are_offered_mine_first(self):
         self.server.sizes[self.mine.id] = 3 * GB
         picker, _ = self.picker()
-        self.assertFalse(picker.list_row.isHidden())
         self.assertEqual(list(picker.choice_rows), [self.mine.id, self.theirs.id])
         mine, theirs = picker.choice_rows[self.mine.id], picker.choice_rows[self.theirs.id]
-        self.assertEqual((mine.name.text(), mine.line.text(), mine.tag.text.text()),
-                         ("Ascendant base", "Mod list · 3 mods · 3 GB", "In your account"))
-        self.assertEqual((theirs.name.text(), theirs.line.text(), theirs.tag.text.text()),
-                         ("Bence’s pack", "Mod list · 1 mod", "Following"))
+        self.assertEqual((mine.name.text(), mine.line.text()), ("Ascendant base", "3 mods · 3 GB"))
+        self.assertEqual((theirs.name.text(), theirs.line.text()), ("Bence’s pack", "1 mod"))
+        self.assertEqual([head.text() for head in picker.group_heads], ["Mine", "Following"])
         self.assertEqual(mine.use.text(), "Use", "a word, not only an icon")
         self.assertTrue(picker.list_line.isHidden(), "the quiet line is only for when there are none")
-        # First in the card: above the intro, the search and the ID field
-        box = picker.layout()
-        self.assertEqual(box.indexOf(picker.list_row), 0)
-        self.assertLess(box.indexOf(picker.list_row), box.indexOf(picker.empty))
+        self.assertEqual({row.isHidden() for row in picker.source_rows.values()}, {True}, "nothing is in use yet")
 
     def test_one_click_fills_the_mods_in_order_and_links_the_world_following(self):
         picker, names = self.picker()
@@ -91,7 +87,7 @@ class ListPickTests(unittest.TestCase):
         self.assertEqual([m[0] for m in picker.mods], [PRIMAL.id, S_PLUS.id, NAMELESS.id])
         self.assertEqual(picker.mods[2][1], f"Named {NAMELESS.id}", "a missing name comes from Steam")
         self.assertEqual(names, [[NAMELESS.id]])
-        self.assertEqual(picker.list_note.text.text(), "Mods from Ascendant base")
+        self.assertEqual(said(picker, "note"), "Mods from Ascendant base")
         self.assertFalse(picker.follow_row.isHidden(), "Follow updates is a visible switch")
         self.assertTrue(picker.follow.isChecked(), "and on for a list of mine")
         self.assertEqual(picker.list_link(), (self.mine.id, self.mine.revision, "follow"))
@@ -114,49 +110,46 @@ class ListPickTests(unittest.TestCase):
         self.use(picker, self.theirs.id)
         self.assertFalse(picker.follow.isChecked())
         self.assertEqual(picker.list_link(), (self.theirs.id, self.theirs.revision, "pinned"))
-        self.assertEqual(picker.follow_line.text(), mod_picker.FOLLOW_LINE_THEIRS)
-        self.assertIn("owner", picker.follow_line.text())
+        self.assertEqual(picker.follow_hint.tip_text, mod_picker.FOLLOW_LINE_THEIRS)
+        self.assertIn("owner", picker.follow_hint.tip_text)
         picker.follow.setChecked(True)
         self.assertEqual(picker.list_link(), (self.theirs.id, self.theirs.revision, "follow"))
         self.use(picker, self.mine.id)
         self.assertTrue(picker.follow.isChecked(), "a list of his own follows, as before")
-        self.assertEqual(picker.follow_line.text(), mod_picker.FOLLOW_LINE)
+        self.assertEqual(picker.follow_hint.tip_text, mod_picker.FOLLOW_LINE)
 
     def test_editing_the_mods_says_the_world_wont_follow_the_list(self):
         picker, _ = self.picker()
         self.use(picker, self.mine.id)
-        self.assertTrue(picker.changed_note.isHidden())
+        self.assertEqual(said(picker, "changed"), "")
         picker.remove(S_PLUS.id)
         self.assertIsNone(picker.list_link())
-        self.assertEqual(picker.changed_note.text.text(), "Changed from Ascendant base: this world won’t follow it")
-        self.assertFalse(picker.changed_note.isHidden(), "said in the card, never dropped without a word")
-        self.assertTrue(picker.follow_row.isHidden())
-        self.assertEqual(picker.list_note.text.text(), "")
+        self.assertEqual(said(picker, "changed"), "Changed from Ascendant base: this world won’t follow it")
+        self.assertTrue(picker.source_rows["mods"].slot.isHidden())
+        self.assertEqual(said(picker, "note"), "")
         # Turning a mod off is no change to which mods the list has; their order is
         self.use(picker, self.mine.id)
         picker.toggle(PRIMAL.id, False)
         self.assertIsNotNone(picker.list_link())
-        picker.move(PRIMAL.id, 1)
+        picker.shift(PRIMAL.id, 1)
         self.assertIsNone(picker.list_link())
-        picker.move(PRIMAL.id, -1)
+        picker.shift(PRIMAL.id, -1)
         self.assertIsNotNone(picker.list_link(), "back as the list has them: it follows again")
-        self.assertTrue(picker.changed_note.isHidden())
+        self.assertEqual(said(picker, "changed"), "")
 
     def test_with_no_lists_a_quiet_line_says_where_they_come_from(self):
         self.server.lists.clear()
         self.server.follows.clear()
         picker, _ = self.picker()
-        self.assertFalse(picker.list_row.isHidden(), "the row is always there")
         self.assertEqual(picker.choice_rows, {})
         self.assertFalse(picker.list_line.isHidden())
-        self.assertEqual(picker.list_line.text(), "Lists you make under Mods show up here.")
+        self.assertEqual(picker.list_line.text(), "No mod lists yet. Make one under Mods.")
 
     def test_nothing_is_asked_before_the_routes_are_live(self):
         self.features.live = False
         before = len(self.server.calls)
         picker, _ = self.picker()
-        self.assertFalse(picker.list_row.isHidden())
-        self.assertEqual(picker.list_line.text(), mod_picker.NO_LISTS)
+        self.assertEqual(picker.list_line.text(), mod_picker.CHOOSERS["mods"][2])
         self.assertEqual(picker.choice_rows, {})
         self.assertEqual(len(self.server.calls), before)
 
@@ -181,7 +174,7 @@ class ListPickTests(unittest.TestCase):
             done(work())
         row = picker.choice_rows[made.id]
         self.assertEqual((row.name.text(), row.line.text()), ("Primal Fear Ragnarok Edition",
-                                                              "Mod list · 16 mods · 21 GB"))
+                                                              "16 mods · 21 GB"))
         self.assertTrue(picker.list_line.isHidden())
         row.use.click()
         while held:
@@ -190,26 +183,27 @@ class ListPickTests(unittest.TestCase):
         self.assertEqual([m[0] for m in picker.mods], [entry.id for entry in SIXTEEN], "one click, in order")
         # He can still change the mods right there afterwards
         picker.toggle(SIXTEEN[3].id, False)
-        picker.move(SIXTEEN[1].id, -1)
+        picker.shift(SIXTEEN[1].id, -1)
         self.assertEqual(picker.mods[0][0], SIXTEEN[1].id)
         self.assertFalse(picker.value()[3][2])
 
     def test_the_step_asks_again_each_time_it_is_shown(self):
         picker, _ = self.picker()
         late = self.api.save(name="Made a minute ago", mods=[S_PLUS])
-        self.assertNotIn(late.id, picker.choice_rows)
+        self.assertIn(late.id, picker.choice_rows, "0.5.3: every page hears of a new list at once")
+        self.api.delete(late.id)
         picker.source.start(fresh=True)            # what show_step(1) does
-        self.assertIn(late.id, picker.choice_rows)
+        self.assertNotIn(late.id, picker.choice_rows)
 
-    def test_more_than_four_lists_fold_behind_show_all(self):
-        for number in range(5):
+    def test_more_than_twelve_lists_fold_behind_show_all(self):
+        for number in range(12):
             self.api.save(name=f"Extra {number}", mods=[S_PLUS])
         picker, _ = self.picker()
         self.assertEqual(len(picker.choice_rows), mod_picker.SHOWN_LISTS)
-        self.assertEqual(picker.more_lists.text(), "Show all 7")
+        self.assertEqual(picker.more_lists.text(), "Show all 14")
         self.assertFalse(picker.more_lists.isHidden())
         picker.more_lists.click()
-        self.assertEqual(len(picker.choice_rows), 7)
+        self.assertEqual(len(picker.choice_rows), 14)
         self.assertTrue(picker.more_lists.isHidden())
 
     def test_profiles_are_offered_too_and_one_on_this_pc_is_tagged(self):
@@ -222,33 +216,35 @@ class ListPickTests(unittest.TestCase):
         library = profiles.Library(Path(folder.name))
         library.save(profiles.Profile(mods=((S_PLUS.id, "S+", True),)), "mods", "Kept here")
         picker, _ = self.picker(library=lambda: library)
-        picker.show_all_lists()
+        for kind, made, words in (("world", world, "1 mod"), ("settings", rates, "Settings only")):
+            picker.open_lists(kind)
+            self.assertEqual([(key, row.line.text()) for key, row in picker.choice_rows.items()], [(made.id, words)])
+        picker.open_lists("mods")
         rows = picker.choice_rows
-        self.assertEqual(rows[world.id].line.text(), "World profile · 1 mod")
-        self.assertEqual(rows[rates.id].line.text(), "Settings profile")
         local = next(row for key, row in rows.items() if key.startswith("pc:"))
-        self.assertEqual((local.name.text(), local.tag.text.text(), local.line.text()),
-                         ("Kept here", "On this PC", "Mod list · 1 mod"))
-        # quick26: two groups. Mine: the account's first, this PC's after; then Following.
-        self.assertEqual(set(list(rows)[:3]), {self.mine.id, world.id, rates.id})
-        self.assertEqual(list(rows)[3:], [local.choice.key, self.theirs.id])
+        self.assertEqual((local.name.text(), local.line.text()), ("Kept here", "1 mod · on this PC"))
+        # Mine: the account's first, this PC's after; then Following
+        self.assertEqual(list(rows), [self.mine.id, local.choice.key, self.theirs.id])
         self.assertEqual([head.text() for head in picker.group_heads], ["Mine", "Following"])
         used, picked = [], []
         picker.list_used.connect(used.append)
         picker.profile_used.connect(picked.append)
+        picker.open_lists("settings")
         self.use(picker, rates.id)
         self.assertEqual(picker.mods, [], "a settings profile brings no mods")
         self.assertEqual(used[-1].settings.ini, "[ServerSettings]\nTamingSpeedMultiplier=5.0\n")
         self.assertIsNone(picker.list_link())
-        self.assertEqual(picker.list_note.text.text(), "Settings from Rates only")
-        local.use.click()
+        self.assertEqual(said(picker, "note"), "Settings from Rates only")
+        picker.open_lists("mods")
+        next(row for key, row in picker.choice_rows.items() if key.startswith("pc:")).use.click()
         self.assertEqual(picked[0].mods[0][0], S_PLUS.id)
 
     def test_a_list_that_cant_be_read_says_so(self):
         picker, _ = self.picker()
         self.server.offline = True
         self.use(picker, self.theirs.id)
-        self.assertEqual(picker.problem.text(), mod_picker.LIST_FAILED)
+        self.assertEqual(picker.list_problem.text.text(), mod_picker.LIST_FAILED, "said in the lists' own card")
+        self.assertFalse(picker.list_problem.isHidden())
         self.assertEqual(picker.mods, [])
         self.assertTrue(picker.choice_rows[self.theirs.id].use.isEnabled(), "another try is possible")
 

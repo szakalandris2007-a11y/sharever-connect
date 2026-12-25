@@ -294,7 +294,7 @@ class Pages(PagerBase):
         results.field.setText("Test mod")
         self.turn(results.start)
         self.assertFalse(results.best_match.isHidden())
-        self.assertEqual(results.best_match.text(), "Sorted by best match")
+        self.assertEqual(results.best_match.text(), "Best match")
         self.assertEqual(len(results.cards), 24)
         self.assertEqual(self.searches()[-1]["sort"], "popular")
         self.turn(results.pager.next.click)

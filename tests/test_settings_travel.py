@@ -337,20 +337,20 @@ class SettingsTravelTests(unittest.TestCase):
         self.host(self.a, epoch)
         self.assertSettings(self.a)
 
-    def test_mod_lines_only_on_one_pc_are_named_there_and_dont_travel(self):
+    def test_mod_lines_sharever_doesnt_have_are_named_and_move_with_the_save(self):
         self.host(self.a, 1)
         self.a.engine._write(run=None)
         self.a.edit(0, lambda text: text + "[HandMadeMod]\nLimit=3\n")
         self.host(self.a, 1)
         report = travel.local_lines(self.a.install)
         self.assertEqual(report.lines(), ["[HandMadeMod] Limit=3"])
-        self.assertIn("1 line in GameUserSettings.ini lives only on this PC", travel.local_lines_words(report))
+        self.assertIn("1 setting for HandMadeMod is only in the save", travel.local_lines_words(report))
         with self.assertLogs("sharever_connect.ark_hosting", "WARNING") as logs:
             epoch = self.move(self.a, self.b, 1)
         self.assertIn("1 INI line(s) on this PC aren't from sharever.app", logs.output[0])
         self.host(self.b, epoch)
-        self.assertSettings(self.b)
-        self.assertEqual(travel.last_ini_check(self.b.install)["missing"], ["[handmademod] limit"])
+        self.assertSettings(self.b, gus={("handmademod", "limit"): ["3"]})
+        self.assertTrue(travel.last_ini_check(self.b.install)["matched"])
 
     def test_an_outdated_start_and_a_mod_that_isnt_here_never_start_the_world(self):
         self.host(self.a, 1)
@@ -393,6 +393,24 @@ class SettingsTravelTests(unittest.TestCase):
         self.assertEqual(self.b.read, self.a.read)
         self.assertEqual(len(self.b.read[1][(SHOOTER, "configoverrideitemmaxquantity")]), 1400)
 
+    def test_the_players_own_row_beside_one_of_sharevers_is_used_on_every_host(self):
+        row = f'{RATE}=(ClassName="PrimalItemResource_%s_C",Multiplier=%s)\n'
+        self.change(gameIniOverrides=f"[{SHOOTER}]\n" + row % ("Wood", "2.0"))
+        self.host(self.a, 1)
+        self.stop_only(self.a)
+        self.a.edit(1, lambda text: text + row % ("Oil", "9.0"))
+        self.host(self.a, 1)
+        rows = lambda pc: sorted(value.split("Resource_")[1].split("_C")[0] for value in pc.read[1][(SHOOTER, RATE.casefold())])
+        epoch = self.move(self.a, self.b, 1)
+        self.host(self.b, epoch)
+        self.assertEqual(rows(self.b), ["Oil", "Wood"])
+        epoch = self.move(self.b, self.a, epoch)
+        self.host(self.a, epoch)
+        self.assertEqual(rows(self.a), ["Oil", "Wood"])
+
+    def stop_only(self, pc):
+        pc.engine._write(run=None)
+
     def other_world(self, pc):
         """``pc`` hosted another web world before, and stopped it."""
         world_id = self.create("Other", {"TamingSpeedMultiplier": 9, "XPMultiplier": 50}, [MODS[1]], "[OtherMod]\nA=1\n",
@@ -407,11 +425,9 @@ class SettingsTravelTests(unittest.TestCase):
         self.host(self.b, epoch)
         self.assertSettings(self.b)
 
-    @unittest.expectedFailure
     def test_lines_another_world_left_on_the_next_host_dont_leak_in(self):
-        """KNOWN GAP (23 Dec): every web world on a PC shares one pair of INIs (world_config.STUDIO), and only what
-        sharever.app sent for the previous world is taken out again. Lines added there by hand, by ARK or by a mod
-        stay in the files and apply to the next world too. Take the mark off with the fix."""
+        """Lines added to one world's INIs by hand, by ARK or by a mod are that world's: up to 0.5.1 every web world
+        on a PC shared one pair of files, and they applied to the next world too."""
         self.other_world(self.b)
         self.b.edit(0, lambda text: text.replace("[ServerSettings]\n", "[ServerSettings]\nDinoDamageMultiplier=7\n")
                     + "[LeftMod]\nX=1\n")
@@ -475,6 +491,26 @@ class OwnedRowsTests(unittest.TestCase):
         for _ in range(3):
             text, prior = self.apply(text, wood, prior)
             self.assertEqual(sorted(self.rows(text)), ["Stone", "Wood"], "the player's own row stays")
+
+    def test_the_players_one_row_and_the_worlds_one_are_both_used_from_the_first_start(self):
+        for key, mine, sent in ((RATE, '(ClassName="Wood",Multiplier=2.0)', '(ClassName="Stone",Multiplier=2.0)'),
+                                ("DinoSpawnWeightMultipliers", "(DinoNameTag=Bronto,SpawnWeightMultiplier=2)",
+                                 "(DinoNameTag=Rex,SpawnWeightMultiplier=2)")):
+            with self.subTest(key=key):
+                text, prior = self.apply(f"[{SHOOTER}]\n{key}={mine}\n", f"{key}={sent}\n")
+                for _ in range(2):
+                    self.assertTrue(mine in text and sent in text, text)
+                    text, prior = self.apply(text, f"{key}={sent}\n", prior)
+                text, _ = self.apply(text, "", prior)
+                self.assertTrue(mine in text and sent not in text, "the world drops its own row only")
+
+    def test_one_value_stays_one_value(self):
+        for key, mine, sent in ((RATE, '(ClassName="Wood",Multiplier=2.0)', '(ClassName="Wood",Multiplier=9.0)'),
+                                ("ModRule", "(Speed=2,Limit=1)", "(Speed=3,Limit=1)"), ("AllowRule", "Door", "Roof")):
+            with self.subTest(key=key):
+                text, prior = self.apply(f"[{SHOOTER}]\n{key}={mine}\n", f"{key}={sent}\n")
+                self.assertTrue(mine not in text and sent in text, text)
+                self.assertIn(mine, self.apply(text, "", prior)[0])
 
     def test_one_row_the_world_took_over_goes_with_it(self):
         wood, stone = self.ROW % ("Wood", "2.0"), self.ROW % ("Stone", "3.0")

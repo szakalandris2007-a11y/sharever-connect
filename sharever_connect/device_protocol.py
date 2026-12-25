@@ -24,7 +24,7 @@ MAJOR = _CONTRACT["contract"]
 # checked-in v2.2 export. Connect offers them only to a server that answers with contractMinor >= 3.
 MINOR = max(_CONTRACT["contractMinor"], 3)
 ADMIN_MINOR = 3
-AGENT_VERSION = "0.5.2"
+AGENT_VERSION = "0.5.6"
 COMMAND_ENDPOINTS = ("commands/claim", "commands/progress", "commands/result", "commands/reconcile")
 ENDPOINTS = ("pair/start", "pair/redeem", "heartbeat", "credential/rotate", "worlds/report", "snapshots/report",
              "worlds/players", *COMMAND_ENDPOINTS)
@@ -40,6 +40,8 @@ V26_FEATURES = ("worldRequests", "presenceVisibility")
 # 0.5.0 (migration 0078): with this feature the heartbeat and account/profile carry presenceMode (online, invisible
 # or offline). Sent with the 2.6 features: a site that doesn't know it ignores it.
 PRESENCE_FEATURES = ("presenceModes",)
+# 0093: this Connect says itself which friend's world it plays in ("playing"); an older site drops the name and the field.
+PLAYING_FEATURES = ("playingNow",)
 # Contract v2.7 (crew hosting): every crew PC keeps copies of the crew's worlds. The heartbeat says
 # which save this PC hosts last (reported.worlds[id].latestSave) and which copies it keeps
 # (reported.replicas), so sharever.app knows who can continue a world right where it stopped.
@@ -60,6 +62,10 @@ SITE_MINOR = 13
 CHECKPOINT_SITE_MINOR = 14
 V214_FEATURES = ("crewCheckpoints",)
 ADMIN_COMMAND_TYPES = ("world.players", "world.kick", "world.ban", "world.unban", "world.broadcast", "world.admins")
+# This Connect keeps every world's in-game admins apart, and takes a list ahead of a world's first start. The apps
+# before it wrote one list for all their web worlds, so sharever.app sends world.admins only to a PC that says this
+# (capabilities.games.ark_se). An older site ignores it.
+ADMINS_PER_WORLD = "adminsPerWorld"
 
 
 def command_types(server_minor):
@@ -95,7 +101,7 @@ _CONTRACT["endpoints"]["worlds/players"] = ["PlayersReport", "{ok:true}"]
 _REPORTED = _CONTRACT["schemas"]["Heartbeat"]["properties"]["reported"]
 _FEATURES = _REPORTED["properties"]["capabilities"]["properties"]["features"]
 _FEATURES["items"]["enum"] = [*_FEATURES["items"]["enum"],
-                              *(name for name in (*V26_FEATURES, *PRESENCE_FEATURES, *V27_FEATURES, *V28_FEATURES, *V214_FEATURES)
+                              *(name for name in (*V26_FEATURES, *PRESENCE_FEATURES, *PLAYING_FEATURES, *V27_FEATURES, *V28_FEATURES, *V214_FEATURES)
                                 if name not in _FEATURES["items"]["enum"])]
 SAVE_FINGERPRINT = {
     "type": "object", "additionalProperties": False, "required": ["sha256", "sizeBytes", "hostEpoch", "savedAt"],
@@ -107,10 +113,14 @@ SAVE_FINGERPRINT = {
 _REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["latestSave"] = SAVE_FINGERPRINT
 # Contract 2.12: true only on the save a world stopped with, sent with that latestSave by the PC that hosted it.
 _REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["finalSave"] = {"type": "boolean"}
+# 0093, both optional: how many ARK says play in the world here, and the friend's world this PC plays in.
+_REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["players"] = {
+    "type": "integer", "minimum": 0, "maximum": 255}
+_REPORTED["properties"]["playing"] = _REPORTED["properties"]["worlds"]["propertyNames"]
 _REPORTED["properties"]["replicas"] = {
     "type": "object", "maxProperties": 50, "propertyNames": _REPORTED["properties"]["worlds"]["propertyNames"],
     "additionalProperties": SAVE_FINGERPRINT}
-_FEATURES["maxItems"] = max(_FEATURES.get("maxItems", 0), 16)
+_FEATURES["maxItems"] = max(_FEATURES.get("maxItems", 0), 20)
 # Mods 0.5.0 (migration 0078): pair/start may carry this install's id (install_id.py), so signing in again on
 # this PC reuses its own row. The live schema is a plain object: an older server ignores the field.
 _CONTRACT["schemas"]["PairStartRequest"]["properties"]["installId"] = {"type": "string", "pattern": "^[0-9a-f]{32}$"}
@@ -316,6 +326,10 @@ def _decode_reply(endpoint, status, headers, raw, now):
         retry_date = http_date(retry)
         retry_after = max(0, retry_date - (server_date if server_date is not None else now)) if retry_date else 0
     if status == 401:
+        if headers.get("x-sharever-contract") != str(MAJOR):
+            # Not Connect's own part of sharever.app (the hosting before it, a proxy, a hotel's page): it says
+            # nothing about this PC's key.
+            return Reply(status, retry_after=retry_after, server_date=server_date)
         return Reply(status, error="unauthorized", retry_after=retry_after, server_date=server_date,
                      reason=_credential_reason(raw))
     if status == 429:

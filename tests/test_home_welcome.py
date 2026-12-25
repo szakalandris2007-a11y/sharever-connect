@@ -116,27 +116,21 @@ class HomeWelcomeTests(test_ui.ScreenTests):
         rows = [w for w in home.findChildren(QWidget) if getattr(w, "world_key", None) is not None]
         self.assertEqual(rows, [])
 
-    def test_the_running_bar_shows_only_while_a_world_runs(self):
+    def test_a_running_world_gets_the_line_under_the_welcome(self):
         window, home = self.home(test_ui.IDLE)
-        self.assertFalse(home.hero.isVisibleTo(home))
+        self.assertFalse(home.again.isVisibleTo(home))
+        self.assertTrue(home.welcome.isVisibleTo(home), "a first-timer sees the welcome")
         self.observe(test_ui.LIVE)
-        from sharever_connect import components
-        components.Reveal.of(home.hero).finish()
-        self.assertTrue(home.hero.isVisibleTo(home))
-        self.assertEqual(home.hero.objectName(), "runningBar")
-        self.assertLess(home.hero.height(), 90, "a slim bar, not the old hero")
-        # One line (design review): picture, "NAME is running" over the facts, then the tag and Join.
-        self.assertEqual((home.hero_map.width(), home.hero_map.height()), (40, 40))
-        self.assertEqual(home.world_title.text(), "Island Crew is running")
-        self.assertEqual(home.world_title.property("role"), "bar-title")
-        self.assertEqual(home.pill.text.text(), "Running")
-        self.assertEqual(home.world_meta.text().count("playing"), 1, "N playing once")
-        self.assertLess(home.world_title.x(), home.pill.x(), "the tag after the name")
-        self.assertLess(home.pill.x(), home.primary.x())
         for _ in range(4):
             self.app.processEvents()
-        self.assertTrue(home.now_box.isVisibleTo(home))
-        self.assertLess(home.now_box.y(), home.welcome.y(), "at the top")
+        card = home.again.card
+        self.assertTrue(card.isVisibleTo(home))
+        self.assertTrue(home.welcome.isVisibleTo(home) and home.tour.isVisibleTo(home), "the owner, 25 Dec")
+        self.assertFalse(home.hero.isVisibleTo(home), "said once")
+        self.assertLess(home.column.indexOf(home.welcome), home.column.indexOf(home.again))
+        self.assertEqual((card.title.text(), card.go.text()), ("Island Crew", "Join"))
+        self.assertEqual(card.pill.text.text(), "Running")
+        self.assertEqual(card.meta.text().count("playing"), 1, "N playing once")
 
     def test_get_ready_lists_four_steps_with_a_count(self):
         window = self.fresh()
@@ -211,7 +205,10 @@ class HomeWelcomeTests(test_ui.ScreenTests):
         home = window.views[HOME]
         card = home.setup
         self.assertEqual(card.meter.tone, "accent")
-        self.assertEqual({row.height() for row in card.rows} | {row.minimumHeight() for row in card.rows}, {36})
+        self.assertEqual({row.minimumHeight() for row in card.rows}, {36})
+        heights = [row.height() for row in card.rows]   # further apart beside a taller What's coming, all the same
+        self.assertLessEqual(max(heights) - min(heights), 1)
+        self.assertLessEqual(max(heights), 56)
         self.assertFalse([w for w in card.findChildren(QWidget) if w.objectName() == "divider"], "no lines")
         with patch.object(card.progress, "done", side_effect=lambda key: key == "link"):
             card.refresh()
@@ -320,9 +317,8 @@ class HomeWelcomeTests(test_ui.ScreenTests):
         window.page_enter.tween.finish()
         for _ in range(8):
             self.app.processEvents()
-        self.assertTrue(home.hero.isVisible())
-        self.assertTrue(home.roadmap.isHidden(), "the running world's bar takes its room")
-        self.assertEqual(window.stack.currentWidget().verticalScrollBar().maximum(), 0)
+        self.assertTrue(home.again.card.isVisible())
+        self.assertLess(home.again.y() + home.again.height(), 760, "the world and who plays without scrolling")
 
     def test_each_steps_button_fits_its_row_when_current(self):
         window = self.fresh()

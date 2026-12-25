@@ -23,9 +23,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QImage, QPainter, QPen, QPixmap, QRegion
-from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QSizePolicy, QStyle, QStyleOptionComboBox, QStylePainter,
+                               QToolTip, QVBoxLayout, QWidget)
 
 from .painting import ends_painters
+from .plain_buttons import QPushButton
 
 ASSETS = Path(__file__).with_name("assets")
 TOKENS = json.loads((ASSETS / "DESIGN_TOKENS.json").read_text(encoding="utf-8"))
@@ -275,6 +277,7 @@ GLYPHS = {name: chr(point) for name, point in {
     "Moon": 0xE708, "Shield": 0xEA18, "Box": 0xE7B8, "Clock": 0xE823, "Puzzle": 0xEA86, "Chat": 0xE8BD,
     "Lock": 0xE72E, "Activity": 0xEC4A, "Bell": 0xEA8F, "ThumbUp": 0xE8E1, "ThumbDown": 0xE8E0, "Heart": 0xEB51,
     "Key": 0xE8D7, "Cpu": 0xE950, "Sparkle": 0xE734, "Code": 0xE943, "Document": 0xE8A5, "Games": 0xE7FC,
+    "FullScreen": 0xE740, "LeaveFullScreen": 0xE73F,
 }.items()}
 _icon_family = None
 
@@ -293,6 +296,7 @@ def icon_family():
 # The filled icon set (Phosphor Icons 2.1.1, MIT; assets/icons). Connect's names on the left; the line glyphs
 # not listed (chevrons, close, plus, check, more, back, the window buttons) stay thin Segoe glyphs.
 FILLED = {
+    "OpenPane": "sidebar", "ClosePane": "sidebar", "Trash": "trash", "Wrench": "wrench", "Share": "share",
     "Home": "home", "Worlds": "globe", "Hosting": "pc", "Settings": "gear", "Diagnostics": "activity",
     "External": "ext", "Play": "play", "Alert": "alert", "Folder": "folder", "Refresh": "refresh", "Link": "link",
     "Storage": "drive", "Info": "info", "Friends": "users", "Users": "users", "Download": "update",
@@ -312,8 +316,10 @@ _filled_files = {}   # name -> its filled icon file or None: the disk is asked o
 
 def filled_name(name):
     """The filled icon file for ``name`` (Connect's name, or the file's own), or None."""
+    if not name:
+        return None
     if name not in _filled_files:
-        file = FILLED.get(name, name)
+        file = FILLED.get(name, name.lower())   # the files are lower case: found the same on every system
         _filled_files[name] = file if (ICONS / f"{file}.svg").is_file() else None
     return _filled_files[name]
 
@@ -624,7 +630,8 @@ class PageEnter(QWidget):
             self.backdrop.layout().activate()
         if page.size() != self.stack.contentsRect().size():
             page.setGeometry(self.stack.contentsRect())
-        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        from .components import lay_out_now
+        lay_out_now()   # the picture is the page as it stays: after one pass its cards were still short
         self.old = leaving
         self.shot = self.picture(page)
         self.setGeometry(self.stack_area())
@@ -713,6 +720,7 @@ PAGE_MOTION = os.environ.get("SHAREVER_PAGE_MOTION", "column")   # "column" (rou
 # at once, the arriving one fades in over 220 ms while it settles 6 px up, on Mossort's ease (0.25, 0.1, 0.25, 1).
 # (Round 3's fade-through, 70 ms out then 150 ms in over the bare backdrop, is gone.)
 COLUMN_OUT_MS, COLUMN_IN_MS = 0, 220
+COLUMN_RESCUE_MS = 2000   # a fade still up after this long is taken down, whatever its clock does
 PAGE_RISE = 6        # px the arriving page settles up while it fades in (Mossort's EnterPage)
 COLUMN_PAD = 24      # the column's picture reaches this far past its content (card shadows, a pill's glow)
 STRIP_BUDGET_MS = 3.0   # the arriving page is drawn in strips, at most about this long per frame
@@ -764,6 +772,11 @@ class ColumnFade(QWidget):
         self.backdrop = backdrop
         self.stack = stack
         self.tween = _ColumnRun(self)
+        # The clock ends every fade. Should it ever stand still, the page still shows: never a black column.
+        self.rescue = QTimer(self)
+        self.rescue.setSingleShot(True)
+        self.rescue.setInterval(COLUMN_RESCUE_MS)
+        self.rescue.timeout.connect(self.end)
         self.old = None        # the column being left (device pixels, opaque, from the backing store)
         self.shot = None       # the arriving column (device pixels, over transparency), drawn in strips
         self.ground = None     # the backdrop under the column (device pixels)
@@ -879,7 +892,8 @@ class ColumnFade(QWidget):
             self.backdrop.layout().activate()
         if page.size() != self.stack.contentsRect().size():
             page.setGeometry(self.stack.contentsRect())
-        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        from .components import lay_out_now
+        lay_out_now()   # the picture is the page as it stays: after one pass its cards were still short
         ratio = self.devicePixelRatioF()
         if abs(ratio - round(ratio)) > 1e-3:
             self.play_cover(page)
@@ -919,6 +933,7 @@ class ColumnFade(QWidget):
         self.show()
         self.raise_()
         self.watch_scroll(page)
+        self.rescue.start()
         from .frame_clock import clock
         clock().add(self.tween)
 
@@ -987,6 +1002,7 @@ class ColumnFade(QWidget):
         self.unwatch_scroll()   # the real page is already what shows
         from .frame_clock import clock
         clock().add(self.tween)
+        self.rescue.start()   # as in play: it ends by itself, whatever happens to the clock
 
     @ends_painters
     def draw_strips(self, budget_ms, first=False):
@@ -1082,6 +1098,7 @@ class ColumnFade(QWidget):
     def end(self):
         from .frame_clock import clock
         clock().remove(self.tween)
+        self.rescue.stop()
         self.unwatch_scroll()
         was = self.tween.active
         self.tween.active = False
@@ -1100,6 +1117,13 @@ class ColumnFade(QWidget):
         if event.type() in (QEvent.Type.Resize, QEvent.Type.Move) and self.running:
             self.end()
         return False
+
+    def hideEvent(self, event):
+        """The window went to the tray or was minimised in the middle of a page change: it ends there. The clock
+        doesn't tick for a hidden window, so the page would otherwise come back half drawn."""
+        super().hideEvent(event)
+        if self.running:
+            self.end()
 
     @ends_painters
     def paintEvent(self, event):
@@ -1151,10 +1175,12 @@ class SmoothScroll(QObject):
     frame the screen can show, on whole device pixels. Touchpads, which already scroll smoothly, pass straight through."""
 
     LINES = 3
+    _cut = set()   # the pages that lost their place since the last frame
 
     def __init__(self, area):
         super().__init__(area)
         self.area = area
+        self.lost = None   # (where the page stood, the end it was cut to) while it is shorter for a moment
         self.bar = area.verticalScrollBar()
         self.position = float(self.bar.value())
         self.target = self.position
@@ -1165,7 +1191,74 @@ class SmoothScroll(QObject):
         self.tail = None   # (FrameClock time, position) once the glide's last pixels go at the floor speed
         self.ticker = None
         self.bar.valueChanged.connect(self._moved)
+        self.bar.rangeChanged.connect(self._shorter)
         area.viewport().installEventFilter(self)
+
+    def _shorter(self, _low, high):
+        """The page became shorter than where it stands (Qt moves it up right after this)."""
+        value = self.bar.value()
+        if value > high and not self.running:
+            self.lost = (self.lost[0] if self.lost else value, high)
+            self._cut.add(self)
+
+    @classmethod
+    def take_places_back(cls):
+        """Before a frame: a page that was shorter only while it was made again stands where it stood."""
+        while cls._cut:
+            page = cls._cut.pop()
+            if not shiboken6.isValid(page) or page.lost is None:
+                continue
+            (value, cut), page.lost = page.lost, None
+            if page.bar.value() == cut < page.bar.maximum() and not page.running:
+                page.bar.setValue(min(value, page.bar.maximum()))
+
+    @classmethod
+    def to_top(cls, area):
+        """The page starts at its top, also when it was cut to there a moment ago."""
+        for page in list(cls._cut):
+            if shiboken6.isValid(page) and page.area is area:
+                page.lost = None
+        area.verticalScrollBar().setValue(0)
+
+    SETTLED_MS = 420   # by then a page that was still being built has everything in its place
+
+    @classmethod
+    def bring(cls, area, widget, margin=24):
+        """Glide the page until ``widget`` shows with ``margin`` around it, the shortest way; its top when it is
+        taller than the page. Looked at once more when the page has settled (rows above it can still be on their way),
+        unless the player has scrolled meanwhile."""
+        page = area.widget()
+        if page is None or not page.isAncestorOf(widget):
+            return False
+
+        def place():
+            top = widget.mapTo(page, QPoint(0, 0)).y() - margin
+            tall, room, bar = widget.height() + 2 * margin, area.viewport().height(), area.verticalScrollBar()
+            now = bar.value()
+            wanted = top if tall > room or top < now else max(now, top + tall - room)
+            return max(bar.minimum(), min(bar.maximum(), wanted))
+
+        def go():
+            wanted, bar = place(), area.verticalScrollBar()
+            if wanted == bar.value():
+                return wanted
+            smooth = next((child for child in area.children() if isinstance(child, cls)), None)
+            if smooth is None or not area.isVisible() or duration("scroll") <= 0:
+                bar.setValue(wanted)
+            else:
+                smooth.glide(wanted)
+            return wanted
+
+        left = go()
+
+        def again():
+            if shiboken6.isValid(widget) and shiboken6.isValid(area) and page.isAncestorOf(widget) \
+                    and abs(area.verticalScrollBar().value() - left) <= 1:
+                go()
+
+        if area.isVisible():
+            QTimer.singleShot(cls.SETTLED_MS, widget, again)
+        return True
 
     @property
     def running(self):
@@ -1379,9 +1472,10 @@ class Switch(QPushButton):
         add_grip(self)
 
     def setChecked(self, on):
+        """Set under blocked signals, ``toggled`` never comes: the knob is moved here, also in mid-glide."""
         super().setChecked(on)
-        if not self.knob.running:
-            self.knob.to(1.0 if on else 0.0, animate=False)
+        if self.knob.target != (place := 1.0 if self.isChecked() else 0.0):
+            self.knob.to(place, animate=False)
 
     def hitButton(self, pos):
         return self.rect().contains(pos)
@@ -1400,6 +1494,8 @@ class Switch(QPushButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.isEnabled():
             painter.setOpacity(DISABLED_OPACITY)
+        elif getattr(self, "quiet", False):   # it only shows a default nobody set (views/mod_form)
+            painter.setOpacity(0.6)
         t = self.knob.value
         track = QRectF((self.width() - 40) / 2, (self.height() - 20) / 2, 40, 20)
         off_fill = mix("rgba(255,255,255,0.08)", "rgba(255,255,255,0.14)", self.hover.value)
@@ -1449,6 +1545,18 @@ class TabStrip(QWidget):
         self.tabs[key] = tab
         self.row.addWidget(tab)
         return tab
+
+    def rename(self, key, text):
+        """Another text on a tab ("Changed · 3"), with room for it; the chosen background follows."""
+        tab = self.tabs[key]
+        if tab.text() == text:
+            return
+        tab.setText(text)
+        bold = QFont(tab.font())
+        bold.setWeight(QFont.Weight.DemiBold)
+        tab.setMinimumWidth(round(QFontMetricsF(bold).horizontalAdvance(text)) + 2 * 14 + 2)
+        self.row.activate()
+        self.follow()
 
     def selected_rect(self):
         """The chosen tab's place; none while it is greyed out (22 Dec: Browse's sorts during a word search,
@@ -1617,6 +1725,33 @@ class Select(QComboBox):
         self.chevron = Chevron(12, parent=self)
         self._list = None
 
+    def shown_text(self):
+        """The chosen entry as the field shows it: with "…" where there is no room for all of it."""
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        room = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                           QStyle.SubControl.SC_ComboBoxEditField, self).width() - 2
+        words = self.currentText() if self.currentIndex() >= 0 else self.placeholderText()   # "Pick a crew"
+        return self.fontMetrics().elidedText(words, Qt.TextElideMode.ElideRight, max(0, room))
+
+    @ends_painters
+    def paintEvent(self, _event):   # noqa: N802
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        option.currentText = self.shown_text()
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+        painter.end()
+
+    def event(self, event):
+        """A shortened entry says all of itself in the tooltip, unless the field has one of its own."""
+        if event.type() == QEvent.Type.ToolTip and not self.toolTip() and self.shown_text() != self.currentText():
+            from .components import plain_tip
+            QToolTip.showText(event.globalPos(), plain_tip(self.currentText()), self)
+            return True
+        return super().event(event)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.chevron.move(self.width() - 10 - self.chevron.width(), (self.height() - self.chevron.height()) // 2)
@@ -1629,6 +1764,12 @@ class Select(QComboBox):
         return self._list
 
     _items = None   # the items the list was built for: rebuilt only when they change
+    WHY = Qt.ItemDataRole.UserRole + 53   # why an entry can't be chosen (refuse)
+
+    def refuse(self, index, why=""):
+        """Turn an entry off and say why, on a line under it; with no ``why`` it can be chosen again."""
+        self.setItemData(index, why, self.WHY)
+        self.model().item(index).setEnabled(not why)
 
     def sync_list(self):
         """The list's rows for the present items, built only when the items changed; the tick follows the
@@ -1636,14 +1777,16 @@ class Select(QComboBox):
         menu = self.popup_list()
         model = self.model()
         item = getattr(model, "item", None)
-        items = tuple((self.itemText(index), item is None or model.item(index) is None or model.item(index).isEnabled())
-                      for index in range(self.count()))
+        items = tuple((self.itemText(index), item is None or model.item(index) is None or model.item(index).isEnabled(),
+                       self.itemData(index, self.WHY) or "") for index in range(self.count()))
         if items != self._items:
             self._items = items
             menu.clear()
-            for index, (text, enabled) in enumerate(items):
+            from .popover import refuse
+            for index, (text, enabled, why) in enumerate(items):
                 action = menu.addAction(text)
                 action.setCheckable(True)
+                refuse(action, why)
                 action.setEnabled(enabled)
                 action.triggered.connect(lambda _checked=False, i=index: self.choose(i))
         for index, action in enumerate(menu.actions()):

@@ -117,7 +117,7 @@ class HostingFrameTests(Stepping, test_ui.ScreenTests):
         window.open_view(HOSTING)
         self.pump(6)
         page = window.views[HOSTING]
-        for card in (page.state_card, page.technical):
+        for card in (page.glance, page.technical):
             self.assertTrue(card.isVisible(), card)
             motion = components.Reveal.of(card)
             motion.finish()

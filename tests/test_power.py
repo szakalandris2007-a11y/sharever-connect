@@ -1,7 +1,10 @@
 """Then shut down this PC: the decision after an idle auto-stop, and Windows' countdown (fake runner)."""
 
+import ast
+import re
 import subprocess
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from sharever_connect import power
@@ -28,6 +31,7 @@ class DecisionTests(unittest.TestCase):
             "running": dict(enabled=True, stop_verified=True, evidence=evidence(running=True)),
             "handover": dict(enabled=True, stop_verified=True,
                              evidence=evidence(handovers=[SimpleNamespace(state="sending")])),
+            "working": dict(enabled=True, stop_verified=True, working=True),
             "transfer": dict(enabled=True, stop_verified=True, evidence=evidence(transfers=[{"state": "running"}])),
         }
         for name, arguments in cases.items():
@@ -59,30 +63,37 @@ class PowerOffTests(unittest.TestCase):
             return code
         self.power = power.PowerOff(runner, self.states.append)
 
-    def test_start_runs_a_visible_cancelable_countdown_never_forced(self):
-        self.assertTrue(self.power.start())
-        self.assertEqual(self.calls, [["/s", "/t", "60", "/c", power.COMMENT]])
-        self.assertNotIn("/f", self.calls[0])
-        self.assertEqual(self.power.state, "pending")
-        self.assertTrue(self.power.start())          # already counting down: nothing more
-        self.assertEqual(len(self.calls), 1)
-        self.assertLessEqual(len(power.COMMENT), 512)  # shutdown /c limit
-
-    def test_cancel(self):
-        self.assertTrue(self.power.cancel())           # nothing pending
-        self.assertEqual(self.calls, [])
+    def test_the_countdown_is_connects_own_and_cancel_never_asks_windows(self):
+        self.power.cancel()                            # nothing pending
         self.power.start()
-        self.assertTrue(self.power.cancel())
-        self.assertEqual(self.calls[-1], ["/a"])
-        self.assertEqual(self.states, ["pending", "cancelled"])
+        self.assertEqual(self.power.state, "pending")
+        self.power.cancel()
+        self.assertEqual((self.states, self.calls), (["pending", "cancelled"], []))
+
+    def test_windows_is_asked_once_with_no_time_and_no_force(self):
+        self.assertTrue(self.power.ask())
+        self.assertEqual((self.calls, self.power.state), ([["/s", "/t", "0"]], "asked"))
 
     def test_failures(self):
-        self.codes = [1]
-        self.assertFalse(self.power.start())
-        self.assertEqual(self.power.state, "failed")
-        self.codes = [OSError("missing"), subprocess.TimeoutExpired("shutdown", 15)]
-        self.assertFalse(self.power.start())
-        self.codes = [0, 1]
-        self.assertTrue(self.power.start())
-        self.assertFalse(self.power.cancel())          # Windows didn't confirm: still pending
-        self.assertEqual(self.power.state, "pending")
+        self.codes = [1, OSError("missing"), subprocess.TimeoutExpired("shutdown", 15)]
+        for _ in range(3):
+            self.assertFalse(self.power.ask())
+            self.assertEqual(self.power.state, "failed")
+
+    def test_nothing_in_connect_can_close_programs_by_force(self):
+        """Windows' help: a /t above 0 implies /f, and /f closes programs with unsaved work (24 Dec)."""
+        root = Path(power.__file__).parent.parent
+        callers = []
+        for folder in ("sharever_connect", "sharever_network"):
+            for path in (root / folder).rglob("*.py"):
+                text = path.read_text(encoding="utf-8")
+                if re.search(r"shutdown\.exe|ExitWindowsEx|Initiate(System)?Shutdown", text, re.I):
+                    callers.append(path.name)
+        self.assertEqual(callers, ["power.py"])
+        tree = ast.parse(Path(power.__file__).read_text(encoding="utf-8"))
+        words = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                 and re.fullmatch(r"[/-]\w+", node.value)]
+        self.assertEqual(sorted(words), ["/s", "/t"])
+        lists = [ast.literal_eval(node) for node in ast.walk(tree) if isinstance(node, ast.List)
+                 and all(isinstance(item, ast.Constant) for item in node.elts)]
+        self.assertEqual(lists, [["/s", "/t", "0"]])

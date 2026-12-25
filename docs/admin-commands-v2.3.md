@@ -61,8 +61,16 @@ admins and keeps only the latest list (no history). The public player counters s
   Connect swaps both files with the world's settings. `world.admins` writes the list to disk when
   the Studio world's settings are on disk, and otherwise to its saved copy.
   To check: confirm both file locations on a real ARK SE server before the release.
-- All Studio worlds on one install share a single Studio settings slot, as `StudioEngine` already
-  does, so they also share one ban list.
+- sharever.app's list (`world.admins`, with `beforeStart: true` ahead of a start) is the whole list on every PC but
+  the creator's. There it replaces only what came from sharever.app before (`admin_sources.py`): people the
+  creator added on that PC stay until removed on People. Once sharever.app has listed someone, it decides about
+  them, except for the Steam account the creator confirmed as theirs on that PC, which is never dropped. A person's
+  Steam account goes to sharever.app only when they press the button on People that names it.
+- A save package keeps the lists it was packed with. After a later change, a host without sharever.app's list (an
+  older Connect) uses the old one until the world has run on an up-to-date PC again. Connect says so after a change
+  and doesn't pack again: a new package would make every crew copy outdated until it is sent once more.
+- Each web world has its own settings files, ban list and in-game admins. Connect puts the files of the
+  world that starts in place, and keeps the others apart.
 - Contract: the checked-in v2.2 export is unchanged. `device_protocol` adds the v2.3 parts: the
   `PlayersReport` schema, the `worlds/players` endpoint, `MINOR = 3`, and the admin command types,
   which Connect advertises only to a server that answers with `contractMinor >= 3`. Replace them with

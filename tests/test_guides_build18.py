@@ -129,9 +129,9 @@ class InviteTests(Build18Window, test_ui.ScreenTests):
         self.assertEqual(window.stack.currentIndex(), HOSTING)
         self.assertEqual(page.tab, "people")
         self.assertEqual(window.tour.index, 3, "opening the People tab checks the step off")
-        self.settle(lambda: getattr(g.find(window, "guide-invite"), "text", lambda: "")() == "Invite")
+        self.settle(lambda: getattr(g.find(window, "guide-invite"), "text", lambda: "")() == "Invite friends")
         invite = self.lit(window, 3)
-        self.assertEqual(invite.text(), "Invite")
+        self.assertEqual(invite.text(), "Invite friends")
         self.assertTrue(page.people_tab.isAncestorOf(invite))
 
     def test_a_crew_world_invites_with_the_crews_code(self):
@@ -139,10 +139,10 @@ class InviteTests(Build18Window, test_ui.ScreenTests):
         route = g.invite_route(window.ctx)
         self.assertEqual((route.kind, route.crew.name), ("crew", "Friday crew"))
         guide = self.walk(window, "invite")
-        self.assertEqual([s.title for s in guide.walk][2:], ["Open Crews", "Copy the invite code"])
+        self.assertEqual([s.title for s in guide.walk][2:], ["Open your crew", "Copy the invite code"])
         self.assertNotIn("People", " ".join(s.text for s in guide.walk))
-        tab = self.lit(window, 2)
-        self.assertTrue(tab.text().startswith("Crews"), tab.text())
+        row = self.lit(window, 2)
+        self.assertTrue(row.accessibleName().startswith("Friday crew"), row.accessibleName())
         self.click_light(window)
         self.assertEqual(window.views[FRIENDS].tab, "crews")
         self.assertEqual(window.tour.index, 3)
@@ -166,7 +166,7 @@ class InviteTests(Build18Window, test_ui.ScreenTests):
         self.assertEqual((route.kind, route.world), ("local", "Island Crew"))
         guide = self.walk(window, "invite")
         self.assertEqual([s.title for s in guide.walk], ["Friends", "Add a friend", "Make a world to share"])
-        self.assertIn("Island Crew lives only on this PC", guide.walk[2].text)
+        self.assertIn("Island Crew is only on this PC", guide.walk[2].text)
         self.assertNotIn("People tab", " ".join(s.text for s in guide.walk))
         self.assertEqual(guide.caption, "Island Crew lives only on this PC. Make a world friends can join.")
         button = self.lit(window, 2)
@@ -176,7 +176,7 @@ class InviteTests(Build18Window, test_ui.ScreenTests):
         window = self.build(web=[account_world()], friends=False)
         guide = self.walk(window, "invite")
         self.assertEqual(guide.tag, "Guide · 3 of 4 steps left")
-        self.assertEqual(guide.caption, "Add a friend by their username, then invite them.")
+        self.assertEqual(guide.caption, "Add a friend by their name, then invite them.")
         self.assertEqual(window.tour.index, 0)
         add = self.lit(window, 1)
         self.assertEqual(add.text(), "Add friend")
@@ -202,7 +202,7 @@ class StartWorldTests(Build18Window, test_ui.ScreenTests):
         self.assertEqual(window.tour.index, 3, "the world's page open: Press Start lights up")
         start = self.lit(window, 3)
         self.assertIs(start, page.main)
-        self.assertEqual(start.text(), "Start")
+        self.assertEqual(start.text(), "Start and join")
         self.assertEqual(window.tour.next.text(), "Done")
         window.tour.next.click()   # Done closes, as before
         self.assertFalse(window.tour.isVisible())
@@ -254,7 +254,7 @@ class LocalPeopleTests(test_ui.ScreenTests):
         frame = world_people.local_people(layout, lambda: pressed.append(True))
         holder.show()
         self.addCleanup(holder.deleteLater)
-        self.assertIn("nobody can be invited", world_people.LOCAL_ONLY)
+        self.assertIn("nobody can be invited", world_people.LOCAL_WHY)
         make = frame.new_world
         self.assertEqual(make.text(), "New world")
         self.assertFalse(make.icon().isNull(), "words and an icon")
@@ -262,7 +262,7 @@ class LocalPeopleTests(test_ui.ScreenTests):
         self.assertTrue(make.isVisible())
         make.click()
         self.assertEqual(pressed, [True])
-        self.assertNotIn(" we ", f" {world_people.LOCAL_ONLY.lower()} ")
+        self.assertNotIn(" we ", f" {world_people.LOCAL_WHY.lower()} ")
 
     def test_the_world_pages_people_tab_uses_it_for_a_world_on_this_pc(self):
         from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget

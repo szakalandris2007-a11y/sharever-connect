@@ -4,7 +4,7 @@ from sharever_connect import world_state
 
 from sharever_connect.world_state import (ATTENTION, NO_HOST, NOT_READY, NOT_RUNNING, READY, RUNNING_ELSEWHERE,
                                           RUNNING_HERE, STARTING, STATES, STOPPING, WAITING, Facts, header,
-                                          state_of)
+                                          right_now, state_of)
 
 
 def made(**values):
@@ -26,19 +26,21 @@ class StateTests(unittest.TestCase):
     def test_the_boards_words_and_buttons(self):
         boards = [
             (made(status="draft"), "No host PC yet", "Host on this PC",
-             "No PC hosts this world yet. Host it here and it runs on this PC."),
+             "Host it here and it runs on this PC."),
             (made(status="not_started", files_ready=False, download="18.4 GB to download, about 12 minutes"),
              "Not ready on this PC yet", "Get this PC ready",
              "The game server files aren’t on this PC yet. 18.4 GB to download, about 12 minutes."),
             (made(status="stopped", save_on="here"), "Ready", "Start",
-             "The newest save is on this PC. Start it and your friends can join."),
-            (made(status="starting", step=2), "Starting", "Cancel", "Step 2 of 4 · Getting the newest save"),
+             "Newest save on this PC"),
+            (made(status="starting", host="Bence", step=2), "Starting", "Cancel", "On Bence’s PC · Getting the newest save"),
             (made(status="running", host_here=True, playing=2, running_for="1 h 12 min",
-                  last_saved="4 minutes ago"), "Running on this PC", "Save and stop",
-             "2 playing · running for 1 h 12 min · last saved 4 minutes ago"),
-            (made(status="running", host="Bence", playing=1, running_for="25 minutes"), "Running on Bence’s PC",
-             "Join", "1 playing · running for 25 minutes"),
+                  last_saved="4 minutes ago"), "Running", "Save and stop",
+             "On this PC · 2 playing · running for 1 h 12 min · last saved 4 minutes ago"),
+            (made(status="running", host="Bence", playing=1, running_for="25 minutes"), "Running",
+             "Join", "On Bence’s PC · 1 playing · running for 25 minutes"),
             (made(status="stopping", host_here=True), "Saving and stopping", "", ""),
+            (made(status="stopping", host="Bence"), "Saving and stopping", "",
+             "On Bence’s PC"),
             (made(status="needs_attention", save_on="here"), "Needs attention", "Check and repair",
              "Connect couldn’t check the server. Your world files are safe and can be recovered."),
         ]
@@ -68,16 +70,24 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state_of(made(status="stopped", save_on="here", files_ready=False)), NOT_READY)
 
 
+class RightNowTests(unittest.TestCase):
+    def test_join_is_only_promised_while_it_can_be_pressed(self):
+        there = Facts(status="running", host="ALEX-PC")
+        self.assertEqual(right_now(there), ("Running on ALEX-PC", "Join and ARK opens by itself."))
+        self.assertEqual(right_now(there, joinable=False), ("Running on ALEX-PC", ""))
+        self.assertEqual(right_now(there, "14:02", joinable=False)[1], "Since 14:02.")
+
+
 class MenuTests(unittest.TestCase):
     def words(self, facts):
         return [(item.text, item.enabled, item.why) for item in header(facts).menu]
 
     def test_your_world_not_running_and_running(self):
         self.assertEqual(self.words(made(status="stopped", save_on="here")),
-                         [("Rename", True, ""), ("Send save to…", True, ""), ("Delete world", True, "")])
+                         [("Rename", True, ""), ("Send save to…", True, ""), ("Delete world…", True, "")])
         self.assertEqual(self.words(made(status="running", host_here=True, save_on="here")),
                          [("Rename", True, ""), ("Send save to…", False, ""),
-                          ("Delete world", False, "Stop the world first.")])
+                          ("Delete world…", False, "Stop the world first.")])
 
     def test_the_save_elsewhere_brings_it_here_instead_of_sending(self):
         items = self.words(made(status="stopped", save_on="other", save_pc="Bence", save_pc_on=True))
@@ -87,8 +97,7 @@ class MenuTests(unittest.TestCase):
     def test_a_friends_world_and_a_crew_world(self):
         self.assertEqual(self.words(made(mine=False, role="player")), [("Leave world", True, "")])
         crew = self.words(made(mine=False, role="player", crew="Friday crew"))
-        self.assertEqual(crew[0], ("Leave world", False,
-                                   "You are in this world through Friday crew. To leave it, leave the crew."))
+        self.assertEqual(crew[0], ("Leave crew…", True, ""))
         self.assertEqual(crew[1][0], "Open Friday crew")
 
     def test_delete_is_marked_as_danger(self):

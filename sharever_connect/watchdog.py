@@ -179,7 +179,7 @@ def busy_check(sender_of, reports_of, web_of, monotonic=time.monotonic):
         reports = reports_of()
         if reports is not None and deadline.expired("reports", bool(getattr(reports, "sending", False))):
             reports.sending = False
-            yield "W06", "Freed save reports to sharever.app, which had been busy for 10 minutes"
+            yield "W06", "Freed save reports to Sharever, which had been busy for 10 minutes"
         web = web_of()
         starting = set(getattr(web, "starting", None) or ()) if web is not None else set()
         crew_busy = getattr(getattr(web, "ctx", None), "crew", None)

@@ -82,6 +82,41 @@ class Fallback(ws.WorkshopProvider):
         return {"111111": "From Steam"}
 
 
+class LongCollectionTests(unittest.TestCase):
+    """sharever.app names at most 50 mods of a collection; a longer one comes whole, from Steam itself."""
+
+    def make(self, count, whole):
+        ids, asked = [str(700000000 + n) for n in range(count)], []
+        route = FakeRoute({"mods/lookup": {"items": [], "collection": ids[:50]}})
+        workshop = ws.ServerWorkshop(route, Fallback(), whole_collection=lambda number: asked.append(number) or whole)
+        return workshop, ids, asked
+
+    def test_a_long_collection_comes_whole(self):
+        ids = [str(700000000 + n) for n in range(95)]
+        workshop, _ids, asked = self.make(95, ids)
+        self.assertEqual(workshop.collection("2087587842"), ids)
+        self.assertEqual(asked, ["2087587842"])
+
+    def test_a_short_one_asks_nothing_more(self):
+        workshop, ids, asked = self.make(49, None)
+        self.assertEqual((workshop.collection("2087587842"), asked), (ids, []))
+
+    def test_without_steam_the_first_fifty_stay(self):
+        workshop, ids, _asked = self.make(95, None)
+        self.assertEqual(workshop.collection("2087587842"), ids[:50])
+
+    def test_steams_answer_is_read_in_the_collections_order_without_inner_collections(self):
+        from sharever_connect.client_mods import parse_collection
+        children = [{"publishedfileid": "222222", "sortorder": 2, "filetype": 0},
+                    {"publishedfileid": "333333", "sortorder": 3, "filetype": 2},
+                    {"publishedfileid": "111111", "sortorder": 1, "filetype": 0}]
+        doc = {"response": {"collectiondetails": [{"publishedfileid": "900001", "result": 1, "children": children}]}}
+        self.assertEqual(list(parse_collection(doc, "900001")), ["111111", "222222"])
+        self.assertIsNone(parse_collection(doc, "900002"))
+        self.assertIsNone(parse_collection({"response": {"collectiondetails": [
+            {"publishedfileid": "900001", "result": 9}]}}, "900001"))
+
+
 class ServerWorkshopTests(unittest.TestCase):
     def make(self, replies):
         route, fallback = FakeRoute(replies), Fallback()
@@ -205,7 +240,7 @@ class RoadmapVoteTests(unittest.TestCase):
         self.assertTrue(all(tile.vote is None for tile in card.tiles.values()))
         self.assertTrue(all(tile.top_badge.isHidden() and tile.share.target == 0.0 for tile in card.tiles.values()))
         self.assertTrue(card.voters.isHidden())
-        self.assertIn("No vote buttons here right now? Tell me on Discord", card.footer_labels["games"].text())
+        self.assertIn("Your pick? Tell me on Discord", card.footer_labels["games"].text())
 
     def test_a_toggle_per_game_names_as_given_and_no_count_while_hidden(self):
         from sharever_connect.views.roadmap import VoteButton
@@ -323,7 +358,7 @@ class RoadmapVoteTests(unittest.TestCase):
         self.assertTrue(all(tile.top_badge.isHidden() and tile.share.target == 0.0 for tile in card.tiles.values()))
         self.assertTrue(card.voters.isHidden())
         self.assertEqual(card.tiles["Minecraft"].title_label.text(), "Minecraft")
-        self.assertIn("No vote buttons here right now? Tell me on Discord", card.footer_labels["games"].text())
+        self.assertIn("Your pick? Tell me on Discord", card.footer_labels["games"].text())
         card = self.card()
         card.votes_live(FakeSocial([SocialError("not_found", 404)]))
         self.assertTrue(all(tile.vote is None for tile in card.tiles.values()))

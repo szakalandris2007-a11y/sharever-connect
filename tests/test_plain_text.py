@@ -279,10 +279,7 @@ class WorldsPageTips(test_ui.ScreenTests):
                              "mapId": "TheIsland", "status": "stopped", "role": "member", "hostName": NAME,
                              "hostDeviceId": "pc-2", "revision": 1})
         self.addCleanup(line.deleteLater)
-        crew = [tip for tip in tips(line) if tip_words_of(tip).startswith("Crew: ")]
-        self.assertEqual(len(crew), 1, "the crew name has its tooltip")
-        check(self, crew[0], NAME)
-        for tip in tips(line):
+        for tip in tips(line):   # 0.5.6: the crew's name is on the world's page (Overview's People), not on the card
             check(self, tip)
         row = view.world_row(World("k" * 32, "TheIsland", TITLE, "x"), False, "Stopped", "")
         self.addCleanup(row.deleteLater)
@@ -293,7 +290,7 @@ class WorldsPageTips(test_ui.ScreenTests):
             check(self, tip)
         copy = CrewCopy("c" * 32, TITLE, "Ragnarok", None, 3, 4)
         window.ctx.crew = SimpleNamespace(available=True, starting=None, pulling=None, copies=lambda: [copy])
-        self.assertFalse(view.web.available, "no sharever.app worlds here: crew copies show")
+        self.assertFalse(view.web.available, "no Sharever worlds here: crew copies show")
         view.crew_signature = None
         view.refresh_crew()
         continues = [tip for tip in tips(view.crew_card) if tip_words_of(tip).startswith("Continue ")]
@@ -314,16 +311,16 @@ class TooltipGuard(unittest.TestCase):
         ("components.py", "text"): "set_tip: the helper; its callers pass plain_tip(...) or constants",
         ("components.py", "words"): "Search and icon buttons: the app's own words",
         ("components.py", "tip"): "LinkLine: the app's own words (Roadmap's share line)",
-        ("popover.py", "action.toolTip() if action.toolTip() != action.text() else ''"):
+        ("popover.py", "tip if tip != words and tip != QAction(words).toolTip() else ''"):
             "copies a tooltip already set (escaping again would show the escape)",
+        ("views/settings_board.py", "self.DEFAULT"): "a row's own words: Back to the game's default",
+        ("views/settings_editor.py", "self.BACK"): "a row's own words: Undo this change",
+        ("views/settings_editor.py", "self.BACK if changed else self.DEFAULT"): "the same two",
         ("title_bar.py", "name"): "caption buttons: Minimize, Maximize, Restore, Close",
         ("views/admin_reports.py", "when(at)"): "a time the app formats",
         ("views/guide.py", "tip"): "the guide's own words",
-        ("views/help.py", "line"): "Help's built-in answers",
         ("views/home.py", "self.line.text()"): "the tour's own words",
         ("views/home.py", "name"): "the tour's stops",
-        ("views/hosting.py", "self.amount.text()"): "a percent and a speed the app formats",
-        ("views/hosting.py", "tip"): "CPU, Memory and Disk hints",
         ("views/mods_admin.py", "f'Reported lists: {gate.open} waiting' if gate.open else 'Reported lists'"):
             "a count",
         ("views/network.py", "detail"): "warnings_text: the app's warning words and numbers",
@@ -336,14 +333,9 @@ class TooltipGuard(unittest.TestCase):
         ("views/settings.py", "sponsors_url"): "a fixed link (SUPPORT_LINKS)",
         ("views/settings.py", "tip"): "the auto stop hint",
         ("views/support.py", "f'Copy my Discord name ({name})'"): "the app's fixed Discord name",
-        ("views/support.py", "f'{detail}. Opens {url}'"): "SUPPORT_LINKS and OPTIONS: fixed words and links",
-        ("views/support.py", "f'Copy {SITE_LINK} to send to a friend'"): "a fixed link",
-        ("views/support.py", "f'Opens {SOURCE_URL}'"): "a fixed link",
         ("views/world_page.py", "action.toolTip()"): "copies a tooltip already set",
-        ("views/world_page.py", "item.why"): "the menu's own reasons",
         ("views/worlds.py", "tip"): "WhereRow: the delete dialog's own words",
         ("views/worlds.py", "mods.check.toolTip()"): "copies a tooltip already set",
-        ("views/worlds.py", "blocked"): "delete_blocked_reason: the app's own words",
         ("views/worlds.py", "hint"): "PLAY_SWITCHES and quick fact hints: the app's own words",
         ("window.py", "f'Reported lists: {count} waiting' if count else 'Reported lists'"): "a count",
         ("window.py", "f'Worlds · {word} on this PC' if live else 'Worlds'"): "the app's status word",

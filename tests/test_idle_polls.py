@@ -53,7 +53,20 @@ class HostingPollTests(unittest.TestCase):
 
     def poll(self, jobs):
         jobs.poll()
-        self.assertTrue(wait_until(self.app, lambda: not jobs.pending))
+        self.assertTrue(wait_until(self.app, lambda: not jobs.pending and jobs.game_look.done()))
+
+    def test_only_the_step_that_starts_a_world_ends_as_a_start(self):
+        jobs = self.make()
+        jobs.preparation = SimpleNamespace(busy=False, root=Path("x"), manual=())
+        jobs.engine.start = jobs.engine.restore_damaged = lambda *args, **more: None
+        ends = []
+        jobs.completed.connect(lambda _worlds, _error, action: action and ends.append(jobs.ended_start))
+        for step, start in ((lambda: jobs.start("a" * 32, None), True), (lambda: jobs.save(), False),
+                            (lambda: jobs.restore_damaged("a" * 32, 1, start=True), True),
+                            (lambda: jobs.restore_damaged("a" * 32, 1), False)):
+            self.assertTrue(step())
+            self.poll(jobs)
+            self.assertEqual(ends.pop(), start)
 
     def test_polls_that_find_nothing_new_change_nothing(self):
         jobs = self.make()

@@ -17,7 +17,7 @@ from .tour import WalkStep
 
 FILES_SIZE = "about 36 GB"   # server_preparation's own estimate (server 22 GB + download 10 GB + room)
 DONE_TAG = "Done ✓"
-FRIENDS_CHOICE = "Me and friends I invite"   # create_world.FRIENDS_CHOICE's title
+FRIENDS_CHOICE = "Friends"   # create_world.FRIENDS_CHOICE
 
 
 @dataclass(frozen=True)
@@ -110,7 +110,7 @@ def _invited(ui):
 
 
 def crew_world(summary):
-    return summary.get("privacy") == "crew" or bool(summary.get("crewId") or summary.get("crewName"))
+    return bool(summary.get("crewId") or summary.get("crewName"))   # "crew" without one: its crew was deleted
 
 
 def invite_route(ctx):
@@ -197,8 +197,7 @@ def setup_guide(ctx, ui):
     ready = prep is None or bool(prep.ready)
     busy = prep is not None and bool(prep.busy)
     walk = (
-        WalkStep("ready", HOME, "Find ARK", "Connect looks for ARK: Survival Evolved from Steam on this PC. "
-                 "Install it from Steam if it isn't there yet.", done=lambda: prep is None or prep.client_found() is True),
+        WalkStep("ready", HOME, "Find ARK", "Install ARK: Survival Evolved from Steam if it isn’t there yet.", done=lambda: prep is None or prep.client_found() is True),
         WalkStep("ready", HOME, "Get the server files",
                  f"Press Get ready on this card: Connect downloads the ARK server files ({FILES_SIZE}).",
                  done=lambda: prep is None or bool(prep.ready) or bool(prep.busy)),
@@ -262,7 +261,7 @@ def _invite_steps(ctx, ui, route):
         crew = route.crew
         crew_name = getattr(crew, "name", "") or "your crew"
         world = f" {route.world}" if route.world else " the crew’s worlds"
-        steps = [WalkStep("guide-crews", FRIENDS, "Open Crews", f"{crew_name} and its members are here.",
+        steps = [WalkStep("guide-crews", FRIENDS, "Open your crew", f"{crew_name} and its members are here.",
                           done=lambda: (getattr(_friends_view(window), "tab", "") == "crews"
                                         and getattr(window, "stack", None) is not None
                                         and window.stack.currentIndex() == FRIENDS) or _invited(ui))]
@@ -273,12 +272,11 @@ def _invite_steps(ctx, ui, route):
                                   done=lambda: _invited(ui)))
         else:
             steps.append(WalkStep("guide-crew-code", FRIENDS, "Ask for the invite code",
-                                  f"Only {owner or 'the crew’s owner'} can invite people to {crew_name}. "
-                                  "Ask them for its invite code.", done=lambda: _invited(ui)))
+                                  f"Only {owner or 'the crew’s owner'} can invite people to {crew_name}. Ask them "
+                                  "for the invite code.", done=lambda: _invited(ui)))
         return tuple(steps)
     if route.kind == "local":
-        text = (f"{route.world} lives only on this PC, so nobody can be invited to it. Press New world and pick "
-                f"{FRIENDS_CHOICE}.")
+        text = (f"{route.world} is only on this PC, so nobody can be invited to it. Press New world and pick {FRIENDS_CHOICE}.")
         return (WalkStep("new-world", WORLDS, "Make a world to share", text,
                          done=lambda: invite_route(ctx).kind == "account" or _invited(ui)),)
     return (WalkStep("new-world", WORLDS, "Make a world", f"Press New world, pick {FRIENDS_CHOICE} and tick "
@@ -291,7 +289,7 @@ def invite_guide(ctx, ui):
     route = invite_route(ctx)
     walk = (
         WalkStep("guide-friends", FRIENDS, "Friends", "Everyone you play with is here."),
-        WalkStep("guide-add-friend", FRIENDS, "Add a friend", "Press Add friend and type their Sharever username.",
+        WalkStep("guide-add-friend", FRIENDS, "Add a friend", "Press Add friend and type their Sharever name.",
                  done=lambda: _friends(ctx) > 0),
     ) + _invite_steps(ctx, ui, route)
     left = 0 if invited else (len(walk) - 2 + (0 if friends else 1))
@@ -304,7 +302,7 @@ def invite_guide(ctx, ui):
         caption = f"You have {friends} friend{'s' if friends != 1 else ''}. Invite one to " + \
             (f"{target}." if target else "a world.")
     else:
-        caption = "Add a friend by their username, then invite them."
+        caption = "Add a friend by their name, then invite them."
     return Guide("invite", "icon:userplus", "Invite your friends", caption, left, len(walk), walk)
 
 
@@ -317,7 +315,7 @@ def guides(ctx, ui):
 
 # What a step lights up ---------------------------------------------------------------------------------------
 def _visible_button(root, text):
-    from PySide6.QtWidgets import QPushButton
+    from ..plain_buttons import QPushButton
     if root is None:
         return None
     return next((b for b in root.findChildren(QPushButton) if b.text() == text and b.isVisible()), None)
@@ -353,37 +351,30 @@ def press_start(window):
 
 
 def _invite_spot(window):
-    """The People tab's first Invite, else its invite card, else the People tab itself."""
+    """The People tab's Invite friends, else the People tab itself."""
     page = _world_page(window)
     if page is None:
         return world_card(window, lambda s: s[0] == "web") or getattr(window, "nav", {}).get(WORLDS)
     people = getattr(page, "people_tab", None)
-    invite = _visible_button(people, "Invite")
+    invite = _visible_button(people, "Invite friends")
     if invite is not None:
         return invite
-    frame = getattr(people, "invite_frame", None)
-    if frame is not None and frame.isVisible():
-        return frame
     tab = getattr(getattr(page, "tabs", None), "tabs", {}).get("people")
     return tab if tab is not None and tab.isVisible() else getattr(page, "banner", None)
 
 
 def _crew_spot(window, key):
     friends = _friends_view(window)
-    tabs = getattr(getattr(friends, "tabs", None), "tabs", {})
-    crews_tab = tabs.get("crews")
-    if key == "guide-crews":
-        return crews_tab or getattr(window, "nav", {}).get(FRIENDS)
     panel = getattr(friends, "crews_panel", None)
     if panel is None or not panel.isVisible():
-        return crews_tab or getattr(window, "nav", {}).get(FRIENDS)
-    copy = _visible_button(panel, "Copy invite code")
+        return getattr(window, "nav", {}).get(FRIENDS)
+    copy = _visible_button(panel, "Copy invite code") if key != "guide-crews" else None
     if copy is not None:
         return copy
     from PySide6.QtWidgets import QWidget
     header = next((w for w in panel.findChildren(QWidget) if w.isVisible()
                    and getattr(w, "crew_header", None) is not None), None)
-    return getattr(header, "crew_header", None) or crews_tab
+    return getattr(header, "crew_header", None) or getattr(window, "nav", {}).get(FRIENDS)
 
 
 def find(window, key):

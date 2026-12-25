@@ -5,7 +5,6 @@ The fake below is tests/fake_mods_server.FakeModsServer (reports that hide a lis
 limit, the account-age rule, the admin's routes) with several accounts, and a 404 for the admin's moderation
 routes (mods_api.ADMIN_ROUTES) until they are live. Nothing here reaches the network."""
 
-import os
 import re
 import time
 import unittest
@@ -14,7 +13,7 @@ from unittest import mock
 
 from PySide6.QtCore import QEvent
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QWidget
 
 from sharever_connect import mods_api, mods_moderation, presence
 from sharever_connect.components import Dialog, apply_theme
@@ -122,14 +121,13 @@ class CommunityTests(CommunityBase):
         cards = self.open()
         self.assertEqual({card.item.name for card in cards}, {"Primal Fear, the full set", "Cozy builders"})
         card = self.card("Primal Fear, the full set")
-        self.assertEqual(card.by.text(), "Mod list by Bence")
-        self.assertEqual(card.followers.text(), "0")
-        self.assertRegex(card.facts.text(), r"^3 mods · published \d+ Dec$")
-        tags = [w.text() for w in card.findChildren(QLabel) if w.property("role") == "chip"]
-        self.assertEqual(tags, ["Dinos", "Building", "Hardcore"])
-        self.assertEqual(set(card.buttons), {"Follow", "Save a copy", "Report"})
+        self.assertEqual(card.by.text(), "by Bence · 0 followers")
+        self.assertEqual(card.line.text(), "3 mods")
+        self.assertEqual((card.picture.text(), card.more.text()), ("Follow", "Details"))
+        chips = [w.text() for w in card.findChildren(QLabel) if w.property("role") == "chip"]
+        self.assertEqual(chips, [], "its tags, Save a copy and Report are under Details")
         scopes = [body["scope"] for path, body in self.server.calls if path == "modlists/list"]
-        self.assertIn("mine", scopes)   # your own lists, for the strip above
+        self.assertIn("mine", scopes)   # your own lists, for the page to know which are yours
 
     def test_search_kind_tag_and_sort_go_to_sharever_app(self):
         self.public_list("bence", "Primal pack", tags=("pve",))
@@ -138,16 +136,19 @@ class CommunityTests(CommunityBase):
         self.panel.search.returnPressed.emit()
         body = [b for p, b in self.server.calls if p == "modlists/list" and b["scope"] == "community"][-1]
         self.assertEqual((body["q"], body["sort"]), ("primal", "followers"))
-        self.panel.pick_kind("world")
         self.panel.pick_tag("pve")
         body = [b for p, b in self.server.calls if p == "modlists/list" and b["scope"] == "community"][-1]
-        self.assertEqual((body["kind"], body["tag"]), ("world", "pve"))
+        self.assertEqual(body["tag"], "pve")
+        self.server.offline = False
+        self.panel.search.setText("nothing has this name")
+        self.panel.search.returnPressed.emit()
         self.assertEqual((self.panel.state.title.text(), self.panel.state.detail.text()),
                          mods_community.NOTHING_FOUND[1:])
         self.assertTrue(self.panel.state.isVisibleTo(self.panel))
-        self.assertEqual(self.panel.tag_buttons["pve"].property("kind"), "primary")
+        self.assertEqual(self.panel.tag_buttons["pve"].on, True)
         self.panel.pick_tag("pve")   # again: no tag
-        self.assertEqual(self.panel.tag_buttons["pve"].property("kind"), "secondary")
+        self.assertEqual(self.panel.tag_buttons["pve"].on, False)
+        self.assertTrue(self.panel.all_chip.on)
         self.panel.next_sort()
         body = [b for p, b in self.server.calls if p == "modlists/list" and b["scope"] == "community"][-1]
         self.assertEqual(body["sort"], "newest")
@@ -165,23 +166,24 @@ class CommunityTests(CommunityBase):
         self.panel.model.others_changed.connect(heard.append)
         self.open()
         card = self.card("Primal pack")
-        self.assertEqual([(words, control.property("glyph")) for words, control in card.buttons.items()],
-                         [("Follow", "Users"), ("Save a copy", "Copy"), ("Report", "Flag")])   # board M11: a flag
-        card.buttons["Follow"].click()
+        card.picture.click()
         self.assertIn(("me", made.id), self.server.follows)
         card = self.card("Primal pack")
-        self.assertEqual(card.buttons["Following"].property("glyph"), "Users")
-        self.assertEqual(card.followers.text(), "1")
+        self.assertEqual((card.picture.text(), card.by.text()), ("Following", "by Bence · 1 follower"))
         self.assertEqual(heard, [("following",)])
-        card.buttons["Following"].click()
+        opened = []
+        self.panel.open_list = opened.append
+        card.picture.click()   # a second press opens it; it never unfollows by a slip
+        self.assertEqual([item.id for item in opened], [made.id])
+        self.panel.model.unfollow(card.item)
         self.assertNotIn(("me", made.id), self.server.follows)
-        self.assertIn("Follow", self.card("Primal pack").buttons)
+        self.assertEqual(self.card("Primal pack").picture.text(), "Follow")
         self.assertNotIn("worlds/modlist", [path for path, _ in self.server.calls])   # never touches a world
 
     def test_save_a_copy_makes_a_list_of_your_own(self):
         self.public_list("bence", "Primal pack")
         self.open()
-        self.card("Primal pack").buttons["Save a copy"].click()
+        self.panel.save_copy(self.card("Primal pack").item)
         mine = self.api.lists("mine").lists
         self.assertEqual([item.name for item in mine], ["Primal pack (copy)"])
         self.assertEqual(self.toasts[-1][0], "Copy saved")
@@ -228,21 +230,25 @@ class CommunityTests(CommunityBase):
             self.api.report(made.id, "Misleading name or text")
         self.as_user("me")
         self.open()
-        self.assertEqual(self.panel.cards, [])   # out of Community while it is checked
-        own, = self.panel.own_cards
-        self.assertEqual(own.state.text.text(), "Under review")
-        self.assertEqual(own.line.text(), "Out of Community while it is checked. Players reported it. It still works "
+        own, = self.panel.cards   # only you still see it here, marked
+        self.assertIn("Under review", own.accessibleName())
+        self.assertEqual(mods_community.own_line(own.item), "Out of Community while it is checked. Players reported it. It still works "
                                           "for you, your followers and your worlds.")
         self.assertEqual(self.server.lists[made.id]["hidden"]["reason"], "reports")   # 0078: what the server keeps
-        self.assertIn("Ask for review", own.buttons)
+        with mock.patch.object(mods_community.CommunityPanel, "ask_review") as ask:
+            own.more.click()
+        ask.assert_called_once_with(own.item)
         dialog = mods_community.ReviewDialog(self.panel, self.panel.model, own.item, self.panel.toast)
         dialog.note.setPlainText("The name says exactly what is in it.")
         self.assertEqual(dialog.counter.text(), "36 / 300")
         dialog.confirm_button.click()
         self.assertEqual(self.server.review_notes[made.id], "The name says exactly what is in it.")
-        own, = self.panel.own_cards
-        self.assertRegex(own.line.text(), r"^Review asked \d+ Dec\. A notice arrives when it is decided\.$")
-        self.assertEqual(own.buttons, {})
+        own, = self.panel.cards
+        self.assertRegex(mods_community.own_line(own.item), r"^Review asked \d+ Dec\. A notice arrives when it is decided\.$")
+        opened = []
+        self.panel.open_list = opened.append
+        own.more.click()
+        self.assertEqual(len(opened), 1, "asked already: Details is just the list")
         again = mods_community.ReviewDialog(self.panel, self.panel.model, made, self.panel.toast)
         again.confirm_button.click()   # asked already: said in place
         self.assertEqual(again.problem.text(), "A review is asked already. A notice arrives when it is decided.")
@@ -251,8 +257,8 @@ class CommunityTests(CommunityBase):
         made = self.public_list("me", "Starter")
         self.server.lists[made.id]["hidden"] = {"reason": None, "at": "2026-12-21T10:00:00Z", "reviewAsked": False}
         self.open()
-        own, = self.panel.own_cards
-        self.assertEqual(own.line.text(), "Out of Community while it is checked. It still works for you, your "
+        own, = self.panel.cards
+        self.assertEqual(mods_community.own_line(own.item), "Out of Community while it is checked. It still works for you, your "
                                           "followers and your worlds.")
         mods_community.ReviewDialog(self.panel, self.panel.model, own.item, self.panel.toast).confirm_button.click()
         self.assertEqual(self.server.review_notes[made.id], mods_community.NO_NOTE)
@@ -262,7 +268,7 @@ class CommunityTests(CommunityBase):
         good = self.api.save(name="Island weekend", mods=[S_PLUS, PRIMAL, ETERNAL])
         bad = self.api.save(name="Odd pack", mods=[S_PLUS, NOT_ARK])
         self.open()
-        self.assertTrue(self.panel.yours.isVisibleTo(self.panel))
+        self.assertTrue(self.panel.publish_button.isVisibleTo(self.panel))
         dialog = mods_community.PublishDialog(self.panel, self.panel.model, self.panel.toast)
         names = sorted(b.text().split("  ·  ")[0] for b in dialog.choices.buttons())
         self.assertEqual(names, ["Island weekend", "Odd pack"])
@@ -275,9 +281,8 @@ class CommunityTests(CommunityBase):
         dialog.confirm_button.click()
         self.assertEqual(self.toasts[-1], ("In Community", "Island weekend"))
         self.assertEqual(self.server.lists[good.id]["visibility"], "public")
-        self.assertIn("Island weekend", [card.item.name for card in self.panel.cards])
-        self.assertTrue(self.card("Island weekend").item.mine)
-        self.assertNotIn("Report", self.card("Island weekend").buttons)   # never your own
+        self.assertEqual({card.item.name: card.picture.text() for card in self.panel.cards},
+                         {"Island weekend": "Yours", "Already out": "Yours"})
 
     def test_quick_actions_on_different_lists_each_run_and_answer(self):
         # Community's actions are keyed by list (and one per list at a time): none replaces another.
@@ -310,22 +315,22 @@ class CommunityTests(CommunityBase):
     def test_unpublish_asks_then_takes_it_out(self):
         made = self.public_list("me", "Island weekend")
         self.open()
-        own, = self.panel.own_cards
-        self.assertEqual(own.state.text.text(), "In Community")
+        own, = self.panel.cards
+        self.assertEqual(own.picture.text(), "Yours")
         with accept_dialogs(QDialog.DialogCode.Rejected):
-            own.buttons["Unpublish"].click()
+            self.panel.unpublish(own.item)
         self.assertEqual(self.server.lists[made.id]["visibility"], "public")
         with accept_dialogs():
-            own.buttons["Unpublish"].click()
+            self.panel.unpublish(own.item)
         self.assertEqual(self.server.lists[made.id]["visibility"], "link")
         self.assertEqual(self.toasts[-1], ("Out of Community", "Island weekend"))
-        self.assertEqual(self.panel.own_cards, [])
+        self.assertEqual(self.panel.cards, [])
 
     def test_before_the_routes_are_live_nothing_is_asked(self):
         self.features.live = False
         self.panel.model.load()
         self.assertEqual(self.panel.state.detail.text(), mods_community.NOT_YET)
-        self.assertEqual(self.panel.state.title.text(), "Not on sharever.app yet")
+        self.assertEqual(self.panel.state.title.text(), "Not on Sharever yet")
         self.assertFalse(self.panel.skeleton.isVisibleTo(self.panel))
         self.assertFalse(self.panel.search.isEnabled())
         self.assertEqual(self.server.calls, [])
@@ -344,7 +349,7 @@ class CommunityTests(CommunityBase):
     def test_loading_shows_the_pages_skeleton(self):
         self.panel.model.lists = None
         self.panel.model.error = None
-        self.panel.render()
+        self.panel.redraw()
         self.assertTrue(self.panel.skeleton.isVisibleTo(self.panel))
         self.assertFalse(self.panel.state.isVisibleTo(self.panel))
         self.open()
@@ -360,16 +365,17 @@ class CommunityTests(CommunityBase):
         self.assertEqual(len(self.panel.cards), 26)
         self.assertTrue(self.panel.more.isHidden())
 
-    def test_two_columns_on_a_wide_page_one_on_a_narrow_one(self):
+    def test_the_columns_follow_the_width(self):
         self.public_list("bence", "One")
         self.public_list("lilla", "Two")
         self.open()
         self.panel.resize(1100, 900)
         self.panel.place_cards()
-        self.assertEqual(self.panel.columns, 2)
-        self.panel.resize(640, 900)
+        wide = self.panel.columns
+        self.assertGreaterEqual(wide, 4)
+        self.panel.resize(560, 900)
         self.panel.resizeEvent(QResize(self.panel))
-        self.assertEqual(self.panel.columns, 1)
+        self.assertLess(self.panel.columns, wide)
 
     def test_no_words_use_we_or_speak_as_i(self):
         texts = [value for name, value in vars(mods_community).items() if isinstance(value, str) and name.isupper()]
@@ -418,7 +424,7 @@ class PageHookTests(Base):
         view.show_tab("community")
         self.assertTrue(view.community.isVisibleTo(view))
         view.community.model.load()
-        view.community.cards[0].buttons["Follow"].click()
+        view.community.cards[0].picture.click()
         following = [b for p, b in self.server.calls if p == "modlists/list" and b["scope"] == "following"]
         self.assertTrue(following)   # the page's Following tab reads again
 
@@ -739,7 +745,7 @@ class PublishFieldsTests(Base):
             self.api.publish(self.made.id)
         self.assertEqual((caught.exception.field, caught.exception.reason), ("description", "no_links"))
         self.assertEqual(mods_community.publish_error(caught.exception),
-                         "sharever.app found a link in the name or description. Take it out, then publish.")
+                         "Sharever found a link in the name or description. Take it out, then publish.")
 
     def test_a_refusal_for_a_link_names_the_field_that_has_it(self):
         # sharever.app says field "description" even when the link is in the name: Connect says where it is
@@ -847,11 +853,11 @@ class HiddenNoticeTests(NoticeBase):
         self.panel.model.load()
         note, = self.notes
         self.assertEqual((note.kind, note.title, note.body, note.tone, note.action),
-                         ("mods_review", "Lost Island starter is under review",
-                          "It’s hidden from Community until a moderator looks.", "warning", "Ask for review"))
+                         ("mods_review", "Your list is under review",
+                          "Lost Island starter is hidden from Community until a moderator looks.", "warning", "Ask for review"))
         self.assertEqual(note.page, mods_community.MODS)
-        own, = self.panel.own_cards
-        self.assertEqual(own.state.text.text(), "Under review")   # the page's own line stays
+        own, = self.panel.cards
+        self.assertIn("Under review", own.accessibleName())   # the page's own mark stays
         self.panel.model.load()
         self.panel.model.load_mine()
         self.assertEqual(len(self.notes), 1, "not on every refresh")
@@ -928,10 +934,8 @@ class BoardCommunityTests(CommunityBase):
         self.public_list("bence", "Primal pack")
         self.open()
         self.shown()
-        under_tags = self.panel.tag_host.geometry().bottom()
-        self.assertLess(self.panel.yours.geometry().top() - under_tags, 40)
-        own, = self.panel.own_cards
-        self.assertLess(own.height(), 120, "your list's card is as tall as its words")
+        self.assertLess(self.panel.grid_host.geometry().top() - self.panel.tag_host.geometry().bottom(), 40)
+        self.assertEqual({card.height() for card in self.panel.cards}, {self.panel.cards[0].height()})
         self.server.offline = True
         offline = mods_community.CommunityPanel(self.ctx)
         offline.resize(1180, 1000)
@@ -956,106 +960,30 @@ class BoardCommunityTests(CommunityBase):
         self.assertEqual(body["sort"], "newest")
         self.assertEqual(sort.currentText(), "Newest")
 
-    def test_no_action_sits_alone_on_its_own_row(self):
-        """22 Dec (shot 08): Report wrapped alone onto a third row under Follow, Save a copy and See mods. Report is
-        a quiet flag with its word at the card's top right; the actions under the tags never leave one button alone
-        on a row, as wide as a card is at a 1280 and a 1024 window."""
-        from types import SimpleNamespace
-
-        from PySide6.QtCore import QPoint
-        from PySide6.QtWidgets import QPushButton
-        self.public_list("bence", "Primal pack", tags=("pve", "qol"))
-        self.open()
-        item = self.card("Primal pack").item
-        panel = SimpleNamespace(model=self.panel.model, save_copy=lambda _i: None, report=lambda _i: None,
-                                open_list=lambda _i: None)
-        for width in (441, 671):   # the card at a 1280 window (two a row) and at 1024 (one a row)
-            with self.subTest(width=width):
-                card = mods_community.CommunityCard(item, panel)
-                self.addCleanup(card.deleteLater)
-                card.resize(width, card.heightForWidth(width) if card.hasHeightForWidth() else 260)
-                card.show()
-                for _ in range(3):
-                    APP.processEvents()
-                card.resize(width, max(card.height(), card.layout().totalHeightForWidth(width)))
-                APP.processEvents()
-                self.assertIn("See mods", card.buttons)
-                rows = {}
-                for control in card.findChildren(QPushButton):
-                    if control.isVisibleTo(card):
-                        rows.setdefault(control.mapTo(card, QPoint(0, 0)).y(), []).append(control.text())
-                report = card.buttons["Report"]
-                top = report.mapTo(card, QPoint(0, 0)).y()
-                # Under the name, which has the card's whole top line (22 Dec, shot 08: "Scorched survival hard m…"
-                # beside the followers and Report), and above the facts: still in the card's head
-                self.assertGreaterEqual(top, card.name.mapTo(card, QPoint(0, card.name.height())).y(),
-                                        "Report under the name")
-                self.assertLess(top, card.facts.mapTo(card, QPoint(0, 0)).y(), "Report above the facts")
-                self.assertGreater(report.mapTo(card, QPoint(0, 0)).x(), card.name.mapTo(card, QPoint(0, 0)).x(),
-                                   "right of the name")
-                actions = [words for y, words in rows.items() if y != top]
-                self.assertTrue(all(len(words) > 1 for words in actions) or len(actions) == 1,
-                                f"a button alone on its row: {rows}")
-
-    def test_a_long_name_is_never_cut_beside_the_followers_and_report(self):
-        """22 Dec (shot 08): "Scorched survival hard m…" was cut because Report and the follower count shared its
-        line. The name has the card's whole top line and wraps; the count and Report sit on the line under it."""
-        from types import SimpleNamespace
-
-        from PySide6.QtCore import QPoint
+    def test_a_long_name_ends_in_dots_and_is_whole_in_its_tip(self):
         name = "Scorched survival hard mode with the friends"
         self.public_list("bence", name, tags=("pve",))
         self.open()
-        item = self.card(name).item
-        panel = SimpleNamespace(model=self.panel.model, save_copy=lambda _i: None, report=lambda _i: None,
-                                open_list=lambda _i: None)
-        for width in (441, 671):
-            with self.subTest(width=width):
-                card = mods_community.CommunityCard(item, panel)
-                self.addCleanup(card.deleteLater)
-                card.resize(width, 300)
-                card.show()
-                APP.processEvents()
-                card.resize(width, card.layout().totalHeightForWidth(width))
-                APP.processEvents()
-                self.assertTrue(card.name.wordWrap())
-                self.assertEqual(card.name.text(), name)
-                self.assertGreaterEqual(card.name.height(), card.name.heightForWidth(card.name.width()),
-                                        "every line of the name shows")
-                self.assertLessEqual(card.name.heightForWidth(card.name.width()),
-                                     2 * card.name.fontMetrics().lineSpacing() + 4, "two lines at most")
-                name_bottom = card.name.mapTo(card, QPoint(0, card.name.height())).y()
-                for widget in (card.followers, card.buttons["Report"]):
-                    self.assertGreaterEqual(widget.mapTo(card, QPoint(0, 0)).y(), name_bottom)
-
-    def test_report_is_a_small_flag_with_its_word(self):
-        self.public_list("bence", "Primal pack")
-        self.open()
-        report = self.card("Primal pack").buttons["Report"]
-        self.assertEqual((report.text(), report.property("glyph"), report.property("scale")),
-                         ("Report", "Flag", "small"))
-
-    def test_followers_show_with_their_icon(self):
-        self.public_list("bence", "Primal pack")
-        self.open()
-        card = self.card("Primal pack")
-        people = [w for w in card.findChildren(QLabel) if w.pixmap() is not None and not w.pixmap().isNull()]
-        self.assertTrue(people, "an icon by the count")
-        self.assertEqual(card.followers.text(), "0")
-
+        card = self.card(name)
+        self.assertEqual(card.name.text(), name)
+        self.panel.show()
+        self.addCleanup(self.panel.hide)
+        APP.processEvents()
+        card.name.resize(120, card.name.height())
+        self.assertTrue(card.name.shown_text().endswith("…"))
+        self.assertIn("Scorched", card.name.toolTip())
     def test_nothing_matches_offers_clear_the_filters(self):
         self.public_list("bence", "Primal pack", tags=("pve",))
         self.open()
         self.panel.search.setText("zzz")
         self.panel.search.returnPressed.emit()
-        self.panel.pick_kind("world")
         self.panel.pick_tag("pvp")
         self.assertEqual(self.panel.state.title.text(), "Nothing matches")
         self.panel.state.buttons["Clear the filters"].click()
         body = [b for p, b in self.server.calls if p == "modlists/list" and b["scope"] == "community"][-1]
         self.assertFalse({"q", "kind", "tag"} & set(body))
         self.assertEqual(self.panel.search.text(), "")
-        self.assertEqual(self.panel.kinds.current, "")
+        self.assertTrue(self.panel.all_chip.on)
         self.assertEqual([card.item.name for card in self.panel.cards], ["Primal pack"])
         self.assertTrue(self.panel.state.isHidden())
 
@@ -1079,8 +1007,8 @@ class BoardReportsTests(NoticeBase):
         self.panel.model.load()
         back = self.notes[-1]
         self.assertEqual((back.kind, back.title, back.tone, back.page),
-                         ("mods_restored", "Lost Island starter is back in Community", "success", mods_community.MODS))
-        self.assertEqual(back.body, mods_community.BACK_IN_LINE)
+                         ("mods_restored", "Back in Community", "success", mods_community.MODS))
+        self.assertEqual(back.body, mods_community.BACK_IN_LINE.format(name="Lost Island starter"))
         self.panel.model.load()
         mods_page.ModsModel(self.ctx).load("mine")
         self.assertEqual(len(self.notes), 2, "once per restore")
@@ -1179,8 +1107,7 @@ class BoardAdminTests(AdminBase):
         APP.processEvents()
         screen = dialog.screen().availableGeometry()
         self.assertLessEqual(dialog.height(), int(screen.height() * 0.9))
-        close = dialog.confirm_button
-        self.assertEqual(close.text(), "Close")
+        close = dialog.close_x
         self.assertTrue(close.isVisible())
         self.assertTrue(dialog.rect().contains(close.geometry()), "Close is never cut off")
         self.assertGreater(dialog.scroll.verticalScrollBar().maximum(), 0, "the cards scroll")
@@ -1199,31 +1126,32 @@ class ListSizeTests(CommunityBase):
 
     def facts(self, name):
         self.open()
-        return self.card(name).facts.text()
+        return self.card(name).line.text()
 
     def test_community_cards_show_the_size_only_when_it_is_known(self):
         self.public_list("bence", "Primal pack")
-        self.assertRegex(self.facts("Primal pack"), r"^3 mods · published \d+ Dec$")   # absent: as before
+        self.assertRegex(self.facts("Primal pack"), r"^3 mods$")   # absent: as before
         self.server.steam_sizes = dict(self.SIZES)
-        self.assertRegex(self.facts("Primal pack"), r"^3 mods · 7.6 GB · published \d+ Dec$")   # present
+        self.assertRegex(self.facts("Primal pack"), r"^3 mods · 7.6 GB$")   # present
         del self.server.steam_sizes[PRIMAL.id]
-        self.assertRegex(self.facts("Primal pack"), r"^3 mods · published \d+ Dec$")   # null: one size unknown
+        self.assertRegex(self.facts("Primal pack"), r"^3 mods$")   # null: one size unknown
         self.assertIsNone(self.card("Primal pack").item.size_bytes)
 
     def test_my_lists_cards_show_it_too_and_get_never_has_it(self):
+        from sharever_connect.views.mods_parts import list_line
         made = self.api.save(name="Island weekend", mods=[S_PLUS])
         self.server.steam_sizes = dict(self.SIZES)
         model = mods_page.ModsModel(self.ctx)
         model.load("mine")
         item, = model.lists["mine"].lists
         self.assertEqual(item.size_bytes, 7 * 1024 ** 3)
-        self.assertIn("· 7 GB ·", mods_page.list_line(item))
+        self.assertIn("· 7 GB ·", list_line(item))
         card = mods_page.ListCard(item, ())
         self.assertIn("7 GB", card.line.text())
         self.assertIsNone(self.api.get(made.id).size_bytes)   # modlists/get doesn't carry it
         self.server.steam_sizes = None
         model.load("mine")
-        self.assertNotIn("GB", mods_page.list_line(model.lists["mine"].lists[0]))
+        self.assertNotIn("GB", list_line(model.lists["mine"].lists[0]))
 
     def test_zero_says_empty_only_where_nothing_else_says_so(self):
         from sharever_connect.views.mods_parts import size_part
@@ -1428,7 +1356,7 @@ class AccountMenuTests(unittest.TestCase):
         window.invisible_action.trigger()
         self.assertFalse(window.invisible_action.isEnabled())   # one change at a time
         self.settle()
-        self.assertEqual(self.fake.calls[-1], ("set_presence_mode", "invisible"))
+        self.assertEqual([c for c in self.fake.calls if c[0] == "set_presence_mode"][-1], ("set_presence_mode", "invisible"))
         self.assertEqual(self.model.session.presence_mode, "invisible")
         self.assertIs(self.model.session.appear_offline, False)
         self.assertTrue(window.invisible_action.isChecked())
@@ -1438,12 +1366,12 @@ class AccountMenuTests(unittest.TestCase):
         self.assertEqual(window.presence_text.text(), presence.DETAILS["invisible"])
         window.change_appear_offline(True)                     # "Go offline" from elsewhere: the mode
         self.settle()
-        self.assertEqual(self.fake.calls[-1], ("set_presence_mode", "offline"))
+        self.assertEqual([c for c in self.fake.calls if c[0] == "set_presence_mode"][-1], ("set_presence_mode", "offline"))
         self.assertTrue(window.appearing_offline())
         self.assertEqual(window.account_detail.text(), "Offline")
         window.online_action.trigger()
         self.settle()
-        self.assertEqual(self.fake.calls[-1], ("set_presence_mode", "online"))
+        self.assertEqual([c for c in self.fake.calls if c[0] == "set_presence_mode"][-1], ("set_presence_mode", "online"))
         self.assertEqual(window.account_dot.tone, "success")
 
     def test_the_reported_lists_row_stays_hidden_for_a_player(self):
@@ -1471,7 +1399,7 @@ class AccountMenuTests(unittest.TestCase):
             player.show_account_menu()
             self.assertFalse(player.reported_action.isVisible(), "a player never sees the row")
             self.assertFalse(player.reported_action.property("badge"), "nor a count")
-            self.assertEqual(asked, [], "a player's menu asks sharever.app nothing")
+            self.assertEqual(asked, [], "a player's menu asks Sharever nothing")
             player.account_menu.close_popup(animate=False)
 
             admin = self.make()

@@ -13,12 +13,20 @@ LICENSES = ROOT / "packaging" / "Third-party licenses"
 WIX = "{http://schemas.microsoft.com/wix/2006/wi}"
 
 
+def make_payload(payload):
+    """The folders and files make-msi.py counts on, all empty."""
+    for name in ("Sharever Connect.exe", "network/sharever-netd.exe", "_internal/python312.dll",
+                 "_internal/PySide6/plugins/tls/qschannelbackend.dll",
+                 "_internal/PySide6/plugins/tls/qopensslbackend.dll", "_internal/sharever_connect/assets/sharever.ico",
+                 "_internal/sharever_connect/assets/hero/hero.jpg", "_internal/sharever_connect/assets/scenes/tour.jpg"):
+        (payload / name).parent.mkdir(parents=True, exist_ok=True)
+        (payload / name).write_bytes(b"")
+
+
 class LicenseBundleTests(unittest.TestCase):
     def build(self, folder, extra=()):
         payload = Path(folder) / "payload"
-        (payload / "network").mkdir(parents=True)
-        (payload / "Sharever Connect.exe").write_bytes(b"")
-        (payload / "network" / "sharever-netd.exe").write_bytes(b"")
+        make_payload(payload)
         for name in extra:
             (payload / name).write_bytes(b"")
         out = Path(folder) / "connect.wxs"
@@ -42,6 +50,52 @@ class LicenseBundleTests(unittest.TestCase):
             result, _payload, _out = self.build(folder, extra=("wintun.dll",))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"Wintun", result.stderr)
+
+    def test_an_update_removes_exactly_the_named_files_of_older_versions(self):
+        """24 Dec: 8 files of older installers stayed in Connect's folder after every update, two old OpenSSL
+        libraries among them, which Qt went on loading."""
+        with tempfile.TemporaryDirectory() as folder:
+            result, payload, out = self.build(folder)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+            root = ET.parse(out).getroot()
+            shipped = {Path(item.get("Source")).relative_to(payload.resolve()).as_posix()
+                       for item in root.iter(WIX + "File")}
+        found = set()
+
+        def walk(node, place):
+            for item in node:
+                if item.tag == WIX + "Directory":
+                    inside = item.get("Id") == "INSTALLFOLDER" or place is not None
+                    walk(item, None if not inside else "" if place is None else f"{place}{item.get('Name')}/")
+                elif item.tag == WIX + "Component":
+                    for gone in item.iter(WIX + "RemoveFile"):
+                        if gone.get("On") == "install":
+                            self.assertIsNotNone(place, "never outside Connect's own folder")
+                            self.assertIsNone(gone.get("Property") or gone.get("Directory"))
+                            found.add(place + gone.get("Name"))
+
+        walk(root.find(WIX + "Product"), None)
+        hero = "_internal/sharever_connect/assets/hero/signin-scene-"
+        self.assertEqual(found, {
+            "_internal/libcrypto-3-x64.dll", "_internal/libssl-3-x64.dll",
+            "_internal/PySide6/plugins/tls/qopensslbackend.dll",
+            "_internal/sharever_connect/assets/ark-creatures-v1.json", "_internal/sharever_connect/assets/sharever-mark.svg",
+            hero + "1920.jpg", hero + "2880.jpg", hero + "3840.jpg",
+            *(f"_internal/sharever_connect/assets/hero/art-{page}-dusk@{size}x.png"
+              for page in ("home", "support") for size in ("1", "1.5", "2", "3")),   # 0.5.2's
+            *(f"_internal/sharever_connect/assets/scenes/vote-{game}.jpg"
+              for game in ("minecraft", "palworld", "terraria", "valheim")),
+            "Third-party licenses/pyside6_essentials-6.12.1-LicenseRef-Qt-Commercial.txt.txt",
+            "Third-party licenses/shiboken6-6.12.1-LicenseRef-Qt-Commercial.txt.txt"})
+        self.assertFalse([name for name in found if "*" in name or "?" in name], "by name, never by pattern")
+        self.assertEqual(found & shipped, set())
+        self.assertIn("_internal/PySide6/plugins/tls/qschannelbackend.dll", shipped)
+
+    def test_a_file_that_is_shipped_again_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result, _payload, _out = self.build(folder, extra=("_internal/sharever_connect/assets/sharever-mark.svg",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"shipped again", result.stderr)
 
     def test_the_repository_has_its_license_notice_and_readme_line(self):
         self.assertEqual((ROOT / "LICENSE").read_bytes(), (LICENSES / "GPL-3.0.txt").read_bytes())

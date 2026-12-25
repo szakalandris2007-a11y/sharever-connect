@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from sharever_connect import ark_profiles, ini_safety, mods_api, travel
-from sharever_connect.ini_safety import SECRET_KEY, ini_problem, is_secret, profile_problem, secret_names
+from sharever_connect.ini_safety import ini_problem, is_secret, profile_problem, secret_names
 from sharever_connect.mods_api import ModsError, Settings, settings_problem
 from sharever_connect.views import create_world, local_lines, mods_kinds, mods_parts
 from tests.test_mods_follow import INI, ProfileSite
@@ -42,7 +42,8 @@ class SecretPattern(unittest.TestCase):
         for key in ("XPMultiplier", "PassiveTameIntervalMultiplier", "bPassiveDefensesDamageRiderlessDinos",
                     "TeleportCooldown", "AutoSavePeriodMinutes", "DifficultyOffset", "MaxPlayers", "ActiveMods"):
             self.assertFalse(is_secret(key), key)
-        self.assertIs(travel.SECRET, SECRET_KEY, "one pattern, not three")
+        for module in (travel, ark_profiles):
+            self.assertIs(module.is_secret, is_secret, "one check, not three")
 
     def test_names_only_never_values(self):
         self.assertEqual(secret_names([MOD_SECTION, "[x]\napikey=other\n"]),
@@ -150,7 +151,7 @@ class UseInAWorldPreview(Base):
         self.assertIn("Refused: Port", lines)
         self.assertIn("Refused: ServerAdminPassword", lines, "a password line too, by its name only")
         self.assertFalse([line for line in lines if "7777" in line or "hunter2" in line], lines)
-        self.assertTrue(any(line.startswith("Added: HarvestAmountMultiplier") for line in lines), lines)
+        self.assertTrue(any("Harvest amount: 1 → 3" in line for line in lines), lines)
         status = dialog.status.text.text()
         self.assertEqual(status, "GameUserSettings.ini: Port is set by the host PC itself. Remove that line from "
                                  "the profile to use it.")
@@ -160,7 +161,7 @@ class UseInAWorldPreview(Base):
         full = self.bad_profile(INI)
         self.view.use_in_world(full)
         dialog = self.last(mods_kinds.UseProfileInWorld)
-        self.assertEqual(dialog.when_line.text.text(), "When: at the world’s next start.")
+        self.assertEqual(dialog.when_line.text.text(), "From the world’s next start.")
         self.assertIn("mods", mods_kinds.when_words("world"), "a world profile sets mods: it says so")
 
     def test_the_world_it_was_opened_for_is_the_one_picked(self):

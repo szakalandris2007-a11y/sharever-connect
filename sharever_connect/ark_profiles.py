@@ -6,7 +6,7 @@ Workshop IDs or links, and sharever.world files v1 to v3 all become one ``Profil
 - the mods in load order;
 - the general settings Sharever's catalog knows, as text exactly as read;
 - the HarvestResourceItemAmountClassMultipliers rows;
-- the sections of mods that ark-mod-settings-v1.json describes;
+- the sections of mods that the mod settings files describe (mod_descriptor);
 - any other INI line, kept as text;
 - what was left out, and why.
 
@@ -32,21 +32,23 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 
 from .ark_catalog import SECRETS, catalog, same_value, typed_value
-from .ini_safety import is_secret
-from .ark_studio_config import Ini, SAFE_INI_SIZE
+from .ini_safety import is_secret, whole_lines
+from .ark_studio_config import Ini, SAFE_INI_SIZE, typed_names
+from .mod_descriptor import (ModField, ModInfo, described, games_section, line_infos, section_infos,   # noqa: F401
+                             section_name)
+from .mod_lines import edited, switch_shows, written   # noqa: F401 - read from here by the views and tests
 
 log = logging.getLogger("sharever_connect.ark_profiles")
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 GROUPS_ASSET = ASSETS / "ark-profile-groups-v1.json"
-MODS_ASSET = ASSETS / "ark-mod-settings-v1.json"
 
 FORMAT = "sharever.world"
 VERSION = 3
 SUFFIX = ".sharever.world"
 KINDS = {"mods": "Mod list", "settings": "Settings profile", "world": "World profile"}
 MOD_LIMIT = 200
-LINE_LIMIT = 2000               # INI lines a profile keeps as text (mod sections, resources, others)
+LINE_LIMIT = 5000               # INI lines a profile keeps as text (mod sections, resources, others)
 ZIP_LIMIT = 8 * 1024 ** 2
 ZIP_MEMBERS = 64
 ZIP_TEXT_LIMIT = 8 * 1024 ** 2   # what a ZIP's INIs and ModID text files may unpack to, all together
@@ -55,7 +57,8 @@ GUS, GAME = "GameUserSettings.ini", "Game.ini"
 GAME_SECTION = "/script/shootergame.shootergamemode"
 SERVER_SECTION = "ServerSettings"
 RESOURCES = "HarvestResourceItemAmountClassMultipliers"
-GATED = "Saved in your profile. The world gets them once Sharever’s server can store them."
+UNTAMEABLE = "PreventDinoTameClassNames"
+GATED = "Saved in your profile. The world gets them once Sharever can store them."
 MOD_ID = re.compile(r"(?<![0-9])([0-9]{5,12})(?![0-9])")
 LINK_ID = re.compile(r"[?&]id=([0-9]{5,12})")
 INI_LINE = re.compile(r"^\s*(\[[^\]\r\n]+\]|[+\-.!]?[A-Za-z_][\w.\[\]]*\s*=)", re.MULTILINE)
@@ -101,100 +104,42 @@ class Profile:
                 "other": len(self.other)}
 
 
-# The mod descriptor -------------------------------------------------------------------------------
-@dataclass(frozen=True)
-class ModField:
-    key: str
-    section: str
-    type: str                           # "bool" or "int"
-    label: str
-    hint: str
-    write: dict
-    invert: bool = False
-    unit: str = ""
-    low: int = 0
-    soft_high: int | None = None
-    zero_means: str = ""
-    default: object = None              # the source's value, for "Changed" only where baseline is true
-    baseline: bool = False
-    depends_on: tuple = ()              # ((key, value), ...)
-
-
-@dataclass(frozen=True)
-class ModInfo:
-    workshop_id: str
-    name: str
-    section: str
-    fields: tuple
-    in_game_note: str = ""
-    requires: tuple = ()                # workshop ids
-
-
-@lru_cache(maxsize=1)
+# The mods Connect knows (mod_descriptor) -----------------------------------------------------------
 def mod_infos():
-    """{section (casefolded): ModInfo} from ark-mod-settings-v1.json."""
-    try:
-        doc = json.loads(MODS_ASSET.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        log.warning("Couldn't read the mod descriptor")
-        return {}
+    """{its own section (casefolded): ModInfo} of every mod the mod settings files describe. A mod without a
+    section of its own, or with one that another mod has too, is there under its Workshop number."""
     found = {}
-    for workshop_id, mod in (doc.get("mods") or {}).items():
-        fields = []
-        for item in mod.get("settings") or ():
-            span = item.get("range") or {}
-            default = item.get("default") or {}
-            fields.append(ModField(
-                item["key"], item.get("section") or mod["section"], item.get("type", "bool"),
-                item.get("label") or item["key"], item.get("hint") or "", dict(item.get("write") or {}),
-                bool(item.get("invert")), item.get("unit") or "", int(span.get("min") or 0), span.get("softMax"),
-                span.get("zeroMeans") or "", default.get("value"), bool(default.get("baseline")),
-                tuple((dep["key"], dep.get("is")) for dep in item.get("dependsOn") or ())))
-        found[mod["section"].casefold()] = ModInfo(
-            str(workshop_id), mod.get("name") or mod["section"], mod["section"], tuple(fields),
-            mod.get("inGameNote") or "", tuple(req.get("workshopId") for req in mod.get("requires") or ()))
+    for info in described().values():
+        key = info.section.casefold()
+        found[key if key and key not in found else info.workshop_id] = info
     return found
 
 
 def mod_name(workshop_id):
-    return next((info.name for info in mod_infos().values() if info.workshop_id == workshop_id), "")
-
-
-def switch_shows(field, text):
-    """True/False: what a mod field's switch shows for ``text`` (inverted fields show the opposite)."""
-    on = str(text).strip().casefold() in ("true", "1", "yes", "on")
-    return (not on) if field.invert else on
-
-
-def written(field, value, old=None):
-    """The text to write for ``value`` (a switch's position, or a number). An existing line keeps its form:
-    1/0 stays digits, True/true/TRUE keeps its case. write.* is used only for a new line."""
-    if field.type == "bool":
-        state = (not value) if field.invert else bool(value)
-        if old is not None:
-            word = str(old).strip()
-            if word in ("0", "1"):
-                return "1" if state else "0"
-            if word.casefold() in ("true", "false"):
-                new = "true" if state else "false"
-                return new.upper() if word.isupper() else new.capitalize() if word[:1].isupper() else new
-        return field.write["true" if state else "false"]
-    number = int(float(value))
-    if number < field.low:
-        raise ValueError(f"Keep it at {field.low} or more.")
-    return str(number)
+    info = described().get(workshop_id)
+    return info.name if info is not None else ""
 
 
 def field_changed(field, text):
     """Whether a mod field's value counts as Changed: only where the source's default may be the baseline."""
+    from .mod_lines import shown
     if not field.baseline or field.default is None:
         return False
     if field.type == "bool":
         return switch_shows(field, text) != ((not field.default) if field.invert else bool(field.default))
-    try:
-        return int(float(text)) != int(field.default)
-    except (TypeError, ValueError):
-        return True
+    default = field.default
+    return shown(field, text) != (tuple(default) if isinstance(default, list) else default)
+
+
+def field_words(field, text):
+    """What a mod's line has, in words: "On", "30 seconds", a choice's label."""
+    from .mod_lines import shown
+    if field.type == "bool":
+        return "On" if switch_shows(field, text) else "Off"
+    if field.type == "choice":
+        value = shown(field, text)
+        return next((name for choice, name in field.choices if choice == value), text)
+    return text + (f" {field.unit}" if field.unit else "")
 
 
 # Reading ----------------------------------------------------------------------------------------
@@ -310,7 +255,6 @@ def read_ini(text, file_name="", source=""):
     current = catalog()
     known = {(item.section.casefold(), item.key.casefold()): item for item in current.settings.values()}
     by_key = {item.key.casefold(): item for item in current.settings.values()}
-    infos = mod_infos()
     settings, mods, resources, sections, other, left = {}, [], [], {}, [], []
     lines = 0
     for line in Ini(text).lines:
@@ -328,7 +272,8 @@ def read_ini(text, file_name="", source=""):
         if fold == "activemods":
             mods.extend(mod_id for mod_id in workshop_ids(value) if mod_id not in mods)
             continue
-        if fold in HOST_KEYS or plain in SECRETS or fold.endswith("url") or "password" in fold or is_secret(plain):
+        if fold in HOST_KEYS or plain in SECRETS or fold.endswith("url") or "password" in fold \
+                or is_secret(plain, value):
             left.append((plain, "The host PC keeps this itself."))
             continue
         if re.search(r"https?://", value, re.IGNORECASE):
@@ -337,14 +282,20 @@ def read_ini(text, file_name="", source=""):
         if fold == RESOURCES.casefold():
             resources.append(value)
             continue
-        info = infos.get(section.casefold())
-        if info is not None:
-            sections.setdefault(info.section, []).append((plain, value))
+        # A mod's own section: in GameUserSettings.ini unless the mod has it in Game.ini (there its lines are
+        # kept with the other lines, which know their file).
+        if section_infos(section, GAME) and (not section_infos(section) or file_name.casefold() == GAME.casefold()):
+            other.append((GAME, section, key, value))
+            continue
+        if section_infos(section):
+            sections.setdefault(section_name(GUS, section), []).append((plain, value))
             continue
         item = known.get((section.casefold(), fold)) or (by_key.get(fold) if not section else None)
         if item is not None and item.on_form and key == plain:
             settings[item.key] = value                      # the last of repeated lines wins, as in the game
             continue
+        if item is not None and not section:                # a list's line pasted without its header
+            section = item.section
         other.append((_file_for(section, file_name), section, key, value))
     if len(other) > LINE_LIMIT:
         left.append((f"{len(other) - LINE_LIMIT} other lines", f"A profile keeps up to {LINE_LIMIT} lines."))
@@ -376,7 +327,7 @@ def read_world_file(text, name=""):
     if kind == "world" and version < 3 and not map_id:
         raise ImportProblem("That sharever world file names a map Connect doesn’t know.")
     left = []
-    settings = []
+    settings, lists = [], []
     known = {key.casefold(): key for key in catalog().settings}
     for key, value in (doc.get("settings") or {}).items() if isinstance(doc.get("settings"), dict) else ():
         real = known.get(str(key).casefold())
@@ -385,6 +336,10 @@ def read_world_file(text, name=""):
             continue
         if str(real) in SECRETS:
             left.append((real, "The host PC keeps this itself."))
+            continue
+        if real == UNTAMEABLE:   # one value up to 0.5.4, a line per creature since
+            item = catalog().settings[real]
+            lists.extend((item.file, item.section, real, f'"{class_name}"') for class_name in typed_names(value))
             continue
         if not catalog().settings[real].on_form:   # engram points per level and other lists: never one value
             left.append((real, "It is a list of lines, not one value."))
@@ -400,7 +355,8 @@ def read_world_file(text, name=""):
         else:
             left.append(("A mod entry", "It has no valid Workshop ID."))
     profile = Profile(kind=kind, name=str(doc.get("name") or "")[:NAME_LIMIT], map_id=map_id,
-                      settings=tuple(settings), mods=tuple(mods[:MOD_LIMIT]), source=name or "sharever world file")
+                      settings=tuple(settings), mods=tuple(mods[:MOD_LIMIT]), other=tuple(lists),
+                      source=name or "sharever world file")
     lines = [str(doc.get("iniOverrides") or ""), str(doc.get("gameIniOverrides") or "") if version >= 2 else ""]
     for file_name, text_part in zip((GUS, GAME), lines):
         if text_part.strip():
@@ -409,7 +365,9 @@ def read_world_file(text, name=""):
             except ImportProblem:
                 continue
             profile = merge(profile, replace(part, mods=()))
-    return replace(profile, left_out=tuple(left) + profile.left_out)
+    # The file says what it is: merging its INI texts made a settings file with a mod's section a world profile
+    # without mods, and using that emptied a world's mod list (24 Dec).
+    return replace(profile, kind=kind, left_out=tuple(left) + profile.left_out)
 
 
 def merge(first, second):
@@ -541,7 +499,7 @@ def read_paths(paths):
 def section_values(text, section):
     """{key: text} of ``section`` in INI ``text`` (the last of repeated keys, as the game reads them)."""
     found, inside = {}, False
-    for line in str(text or "").splitlines():
+    for line in whole_lines(str(text or "")):
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             inside = stripped[1:-1].strip().casefold() == section.casefold()
@@ -565,51 +523,12 @@ def with_section(text, section, values):
     ``section_values`` read the last, so a value written into the first copy would never count. Nothing else in
     the text changes, so pass only the keys that changed (``changed_values``): every other key keeps all its
     lines."""
-    lines = str(text or "").splitlines()
-    left = dict(values)
-    by_fold = {key.casefold(): key for key in left}
-    inside, last, found = False, None, False
-    copies = {}   # key -> the indexes of its lines in the section, in order
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            inside = stripped[1:-1].strip().casefold() == section.casefold()
-            if inside:
-                found, last = True, index
-        elif inside and stripped:
-            last = index
-            if "=" in stripped and not stripped.startswith((";", "#")):
-                key = by_fold.get(stripped.split("=", 1)[0].strip().casefold())
-                if key is not None:
-                    copies.setdefault(key, []).append(index)
-    for key, indexes in copies.items():
-        written = lines[indexes[-1]].strip().split("=", 1)[0].strip()
-        lines[indexes[-1]] = f"{written}={left.pop(key)}"
-        for index in indexes[:-1]:
-            lines[index] = None   # an earlier copy: dropped once the new lines are in place
-    new = [f"{key}={value}" for key, value in left.items()]
-    if found:
-        lines[last + 1:last + 1] = new
-    elif new:
-        if lines and lines[-1].strip():
-            lines.append("")
-        lines += [f"[{section}]"] + new
-    lines = [line for line in lines if line is not None]
-    return "\n".join(lines) + ("\n" if lines else "")
+    return edited(text, {(section, key): value for key, value in values.items()})
 
 
 def without_key(text, section, key):
     """INI ``text`` without ``key`` in ``section`` (every line of it); nothing else changes."""
-    lines, kept, inside = str(text or "").splitlines(), [], False
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            inside = stripped[1:-1].strip().casefold() == section.casefold()
-        elif inside and "=" in stripped and not stripped.startswith((";", "#")) \
-                and stripped.split("=", 1)[0].strip().casefold() == key.casefold():
-            continue
-        kept.append(line)
-    return "\n".join(kept) + ("\n" if kept else "")
+    return edited(text, {(section, key): None})
 
 
 # Review -----------------------------------------------------------------------------------------
@@ -686,7 +605,7 @@ def review(imported, current=None):
         now_ids = [mod_id for mod_id, _label, _on in current.mods]
         for index, (mod_id, label, on) in enumerate(imported.mods):
             rows.append(Row(mod_id, label or mod_name(mod_id) or f"Workshop mod {mod_id}",
-                            f"{index + 1}." + ("" if on else " Off"), "In your list" if mod_id in now_ids else "",
+                            f"{index + 1}." + ("" if on else " (off)"), "In your list" if mod_id in now_ids else "",
                             mod_id not in now_ids, False))
         used = sum(1 for _id, _label, on in imported.mods if on)
         groups.append(Group("mods", "Mods", "puzzle", tuple(rows), f"{used} mod" + ("" if used == 1 else "s") +
@@ -714,25 +633,26 @@ def review(imported, current=None):
                      for i, text in enumerate(imported.resources))
         groups.append(Group("resources", "Resources", "leaf", rows,
                             f"Harvest amounts · {resource_words(len(rows))}", gated=True))
-    infos = mod_infos()
-    for name, pairs in imported.sections:
-        info = infos.get(name.casefold())
-        fields = {f.key.casefold(): f for f in info.fields} if info else {}
-        now = current.section(name)
-        rows = []
-        for key, text in pairs:
-            item = fields.get(key.casefold())
-            if item is not None and item.type == "bool":
-                words = "On" if switch_shows(item, text) else "Off"
-            else:
-                words = text + (f" {item.unit}" if item is not None and item.unit else "")
-            rows.append(Row(key, item.label if item else key, words, now.get(key, ""), now.get(key) != text,
-                            field_changed(item, text) if item else True))
-        groups.append(Group(f"section:{name}", info.name if info else name, "puzzle", tuple(rows),
-                            f"{len(rows)} mod setting" + ("" if len(rows) == 1 else "s"), gated=True,
-                            note=info.in_game_note if info else ""))
-    if imported.other:
-        rows = tuple(Row(f"other:{i}", key, text, "", True, True) for i, (_f, _s, key, text) in enumerate(imported.other))
+    game_lines, rest = _by_game_section(imported.other)
+    now_game = dict(_by_game_section(current.other)[0])
+    for prefix, file_name, found, held in (("section", GUS, imported.sections, current.section),
+                                           ("gamesection", GAME, game_lines, lambda name: dict(now_game.get(name, ())))):
+        for name, pairs in found:
+            infos = section_infos(name, file_name)
+            info = infos[0] if infos else None
+            fields = {f.key.casefold(): f for one in infos for f in one.fields
+                      if (f.file, f.section.casefold()) == (file_name, name.casefold())}
+            now = held(name)
+            rows = []
+            for key, text in pairs:
+                item = fields.get(key.casefold())
+                rows.append(Row(key, item.label if item else key, field_words(item, text) if item else text,
+                                now.get(key, ""), now.get(key) != text, field_changed(item, text) if item else True))
+            groups.append(Group(f"{prefix}:{name}", " and ".join(one.name for one in infos) or name, "puzzle",
+                                tuple(rows), f"{len(rows)} mod setting" + ("" if len(rows) == 1 else "s"), gated=True,
+                                note=info.in_game_note if info else ""))
+    if rest:
+        rows = tuple(Row(f"other:{i}", key, text, "", True, True) for i, (_f, _s, key, text) in enumerate(rest))
         groups.append(Group("other", "Other INI lines", "file", rows,
                             f"{len(rows)} line" + ("" if len(rows) == 1 else "s") + " Sharever has no switch for",
                             gated=True))
@@ -766,10 +686,61 @@ def apply(current, imported, keep):
         if f"section:{name}" in keep:
             sections[name] = pairs
     result = replace(result, sections=tuple(sections.items()))
-    if "other" in keep and imported.other:
+    game_lines, rest = _by_game_section(imported.other)
+    for name, pairs in game_lines:
+        if f"gamesection:{name}" in keep:   # in place of the section's lines, as with sections above
+            result = replace(result, other=tuple(
+                line for line in result.other if (line[0], line[1].casefold()) != (GAME, name.casefold()))
+                + tuple((GAME, name, key, text) for key, text in pairs))
+    if "other" in keep and rest:
         seen = set(result.other)
-        result = replace(result, other=result.other + tuple(line for line in imported.other if line not in seen))
+        result = replace(result, other=result.other + tuple(line for line in rest if line not in seen))
     return result
+
+
+def _by_game_section(other):
+    """(((section, ((key, text), ...)), ...), the rest) of a profile's other lines: first those in a Game.ini
+    section of a mod Connect knows."""
+    found, rest = {}, []
+    for line in other:
+        file_name, section, key, text = line
+        if file_name == GAME and section_infos(section, GAME):
+            found.setdefault(section_name(GAME, section), []).append((key, text))
+        else:
+            rest.append(line)
+    return tuple((name, tuple(pairs)) for name, pairs in found.items()), tuple(rest)
+
+
+def with_changes(profile, changes):
+    """``profile`` with what a mod's form changed ({(file, section, key): text, or None to take the line out}). A
+    line that is there keeps its place and its key's spelling, and never becomes two."""
+    sections = [(name, list(pairs)) for name, pairs in profile.sections]
+    other = list(profile.other)
+
+    def put(rows, matches, line, value, spelled):
+        places = [index for index, row in enumerate(rows) if matches(row)]
+        if value is None:
+            rows[:] = [row for index, row in enumerate(rows) if index not in places]
+        elif places:
+            rows[places[-1]] = spelled(rows[places[-1]])
+            rows[:] = [row for index, row in enumerate(rows) if index not in places[:-1]]
+        else:
+            rows.append(line)
+
+    for (file_name, section, key), value in changes.items():
+        pairs = next((held for name, held in sections if name.casefold() == section.casefold()), None)
+        if file_name == GUS and (pairs is not None or not games_section(file_name, section)):
+            if pairs is None:
+                pairs = []
+                sections.append((section_name(file_name, section), pairs))
+            put(pairs, lambda row: row[0].casefold() == key.casefold(), (key, value), value,
+                lambda row: (row[0], value))
+        else:
+            put(other, lambda row: (row[0], row[1].casefold(), row[2].casefold()) ==
+                (file_name, section.casefold(), key.casefold()), (file_name, section, key, value), value,
+                lambda row: (*row[:3], value))
+    return replace(profile, sections=tuple((name, tuple(pairs)) for name, pairs in sections if pairs),
+                   other=tuple(other))
 
 
 def set_field(profile, section, field, value):

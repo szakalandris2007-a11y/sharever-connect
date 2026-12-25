@@ -2057,6 +2057,14 @@
                   "passwordProtected": {
                     "type": "boolean"
                   },
+                  "players": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 255
+                  },
                   "updatedAt": {
                     "type": "string",
                     "maxLength": 40

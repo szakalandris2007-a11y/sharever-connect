@@ -921,7 +921,7 @@
   },
   "HairGrowthSpeedMultiplier": {
    "label": "Hair growth",
-   "help": "How fast hair grows. Higher is faster. Default: 1.0 (ASE), 0 (ASA)."
+   "help": "How fast hair grows. Higher is faster. Default: 1.0."
   },
   "HarvestResourceItemAmountClassMultipliers": {
    "label": "Harvest amount per resource",

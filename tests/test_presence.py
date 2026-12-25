@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from sharever_connect.ark_hosting import Phase
+from sharever_connect.ark_hosting import Evidence, Phase
 from sharever_connect.command_execution import START_WAIT, start_wait
 from sharever_connect.command_worker import NEEDS_REVIEW
 from sharever_connect.estimates import Estimate
@@ -91,10 +91,10 @@ class NeedsReviewTests(unittest.TestCase):
             self.skipTest("Windows only")
         jobs.timer.stop()
         hosting.web_notice = NEEDS_REVIEW
-        hosting.evidence = SimpleNamespace(phase=Phase.RUNNING)
+        hosting.evidence = Evidence(phase=Phase.RUNNING)
         jobs.tick()
         self.assertEqual(hosting.web_notice, NEEDS_REVIEW)   # still loading: keep it
-        hosting.evidence = SimpleNamespace(phase=Phase.READY)
+        hosting.evidence = Evidence(phase=Phase.READY)
         jobs.tick()
         self.assertEqual(hosting.web_notice, "")
         hosting.web_notice = "Another message"
@@ -110,7 +110,7 @@ class NetworkWordsTests(unittest.TestCase):
         self.assertEqual(_world_problem(None, "unauthorized"), PROBLEMS["unauthorized"])
         for code in ("forbidden", "not_running", "world_not_running"):
             self.assertNotIn("Sign in", _world_problem(None, code))
-        self.assertIn("Waiting for sharever.app", _world_problem(None, "not_running"))
+        self.assertIn("as soon as Sharever sees", _world_problem(None, "not_running"))
         self.assertIn("doesn’t let this PC into this world", _world_problem(None, "forbidden"))
 
     def test_a_late_heartbeat_keeps_the_network_token(self):
@@ -153,14 +153,14 @@ class ReportedWorldsTests(unittest.TestCase):
         jobs.fence_identity = "device-1"
         web = "313dd61d-1683-4022-a691-4919f2d121f2"   # a real sharever.app world id (v4)
         hosting.engine.run = SimpleNamespace(studio_scope=Scope(web, 3, 2))
-        hosting.evidence = SimpleNamespace(phase=Phase.RUNNING)
+        hosting.evidence = Evidence(phase=Phase.RUNNING)
         self.assertEqual(jobs.reported_worlds(), {web: {"process": "starting", "appliedRevision": 3}})
-        hosting.evidence = SimpleNamespace(phase=Phase.PLAYING)
+        hosting.evidence = Evidence(phase=Phase.PLAYING)
         worlds = jobs.reported_worlds()
         self.assertEqual(worlds[web]["process"], "running")
         validate("Heartbeat", {"contract": 2, "agentVersion": "0.3.5", "reported": {"worlds": worlds}})
         hosting.engine.run = None
-        hosting.evidence = SimpleNamespace(phase=Phase.STOPPED)
+        hosting.evidence = Evidence(phase=Phase.STOPPED)
         # Stopped here: said so, so the site doesn't keep showing it running (0.3.7).
         self.assertEqual(jobs.reported_worlds(), {web: {"process": "stopped", "appliedRevision": 3}})
 
@@ -209,6 +209,19 @@ class PresenceParsingTests(unittest.TestCase):
 
     def test_activity_words(self):
         self.assertEqual(Presence(True, activity="playing", world_name="X").text(), "Playing in X")
+        # 24 Dec, the owner: a friend was "Playing in" a stopped world. Only a world that runs is played in.
+        said = {"online": True, "activity": "playing", "world": {"worldId": "a" * 8, "name": "X", "running": True,
+                                                                 "playing": True}}
+        self.assertEqual(Presence.read(said).text(), "Playing in X")
+        # 25 Dec, the owner: "Playing in" beside ARK's own 0 / 5. An open connection alone (a friend's older Connect,
+        # an older site) is no playing.
+        del said["world"]["playing"]
+        self.assertEqual(Presence.read(said).text(), "Connected to X")
+        for running in (False, None):
+            said["world"]["running"] = running
+            self.assertEqual((Presence.read(said).text(), Presence.read(said).activity), ("Online", "idle"))
+        said["world"] = None   # a world you can't see: the site names none
+        self.assertEqual(Presence.read(said).text(), "Online")
         self.assertEqual(Presence(True, activity="starting", world_name="X").text(), "Starting X")
         self.assertEqual(Presence(True, activity="preparing").text(), "Getting their PC ready")
         self.assertEqual(Presence(True, activity="idle").text(), "Online")

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 from sharever_connect import ark_profiles as profiles
 from sharever_connect import mod_pictures, mods_ai
 from sharever_connect import workshop_search as ws
-from sharever_connect.components import Dialog
+from sharever_connect.components import Dialog, Hint
 from sharever_connect.mods_api import ModEntry, Settings
 from sharever_connect.views import create_world, mod_picker, profiles_view
 from tests import test_build26_mods as b26
@@ -282,7 +282,7 @@ class DraftKept(q26.WorldCase):
     sheet = q26.QuickSheet.sheet
 
     def half_done(self):
-        """A New world left on its second step: a name, a map, PvP, a list of his (linked) and a crew name."""
+        """A New world left half done: a name, a map, PvP, a list of his (linked) and a crew name."""
         self.mine = self.api.save(name="My pack", mods=[S_PLUS, TELEPORTERS])
         self.view.name_field.setText("Half done")
         self.view.tiles["Ragnarok"].setChecked(True)
@@ -290,15 +290,14 @@ class DraftKept(q26.WorldCase):
         self.view.pve.setChecked(False)
         self.picker.follow.setChecked(False)
         self.view.crew_name.setText("Night shift")
-        self.assertEqual(self.view.step, 1)
         self.assertEqual(self.picker.list_link(), (self.mine.id, self.mine.revision, "pinned"))
         return self.view.draft
 
     def same(self, before):
         view = self.view
         self.assertEqual(view.draft, before)
-        self.assertEqual((view.name_field.text(), view.step, view.pve.isChecked(), view.crew_name.text()),
-                         ("Half done", 1, False, "Night shift"))
+        self.assertEqual((view.name_field.text(), view.pve.isChecked(), view.crew_name.text()),
+                         ("Half done", False, "Night shift"))
         self.assertTrue(view.tiles["Ragnarok"].isChecked())
         self.assertEqual([mod[0] for mod in self.picker.value()], [S_PLUS.id, TELEPORTERS.id])
         self.assertEqual(self.picker.list_link(), (self.mine.id, self.mine.revision, "pinned"),
@@ -375,8 +374,8 @@ class FollowSwitch(q26.WorldCase):
         self.assertEqual(dialog.follow.focusPolicy(), Qt.FocusPolicy.NoFocus)
         words = [made.text() for made in dialog.findChildren(QLabel)]
         self.assertIn("Follow updates to this list", words)
-        self.assertTrue(any(line.startswith("On: the world takes this list’s changes at its next start.")
-                            for line in words))
+        self.assertTrue(any(mark.tip_text.startswith("On: the world takes this list’s changes at its next start.")
+                            for mark in dialog.findChildren(Hint)))
         dialog.confirm_button.click()
         self.assertEqual(self.server.worlds[NEW_ID]["modlistSync"], "follow")
 
@@ -443,7 +442,7 @@ class DoctorSavedTimes(doctor_tests.DoctorTestCase):
         result = self.answer(panel, ai="used")
         self.assertFalse(panel.saved)
         self.assertEqual(panel.ai_at, result.checked_at)
-        self.assertIn("AI checked", panel.meta.text())
+        self.assertIn("AI checked", panel.meta.text(), "a server that sends no times for its checks")
 
     def test_a_rules_only_run_takes_the_saved_line_and_the_ai_time_away(self):
         panel = self.doctor()
@@ -471,7 +470,7 @@ class DoctorSavedTimes(doctor_tests.DoctorTestCase):
         self.answer(panel, ai="unavailable", aiReason="provider_error")
         self.answer(panel, ai="used", checks={"quick": "2026-12-23T11:00:00Z"})
         self.assertEqual(panel.ai_at, "2026-12-23T11:00:00Z")
-        self.assertIn("AI checked", panel.meta.text())
+        self.assertIn("Quick check", panel.ran.text())
 
 
 # 9: no Next after the last page -----------------------------------------------------------------------------
@@ -580,7 +579,7 @@ class RefusedProfileKeepsTheList(q26.WorldCase):
         self.assertIsNone(self.picker.list_link())
         self.assertIsNone(self.picker.from_list)
         self.assertEqual([mod[0] for mod in self.view.draft.mods], [PRIMAL.id])
-        self.assertIn("Mods from Old server", self.note())
+        self.assertEqual(self.note(), "Mods and settings from Old server")
 
     def test_a_mod_list_from_this_pc_ends_the_link_too(self):
         mine = self.api.save(name="My pack", mods=[S_PLUS, TELEPORTERS])

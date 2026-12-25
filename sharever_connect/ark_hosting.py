@@ -1,6 +1,7 @@
 """Own one local ARK run and recover it across Connect restarts."""
 
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -17,7 +18,7 @@ from threading import Lock
 import psutil
 
 from . import ark_firewall as firewall
-from . import world_handoff, world_saves
+from . import admin_sources, world_handoff, world_saves
 from .ark_join import JoinStage, JoinTarget
 from .ark_network import reachability as probe_reachability
 from .ark_local_protocol import (
@@ -38,7 +39,12 @@ from .server_preparation import edit_server_settings, install_lock, windows_supp
 from .world_access import (Access, DEFAULT_LOCAL_PLAYERS, FILE_NAME as ACCESS_FILE, NEEDS_PASSWORD, NEW_LOCAL_WORLD,
                            WorldAccess, arrived, file_password, play_settings, secret, travelling, valid_password,
                            valid_players)
-from .world_config import STUDIO, WorldConfigs, local_owner, restore_access, world_settings_text
+from .world_config import (ADMINS, NAMES, WorldConfigs, _steam_ids, local_owner, receive_settings, restore_access,
+                           web_owner, world_owner, world_settings_text)
+from .world_memory import WorldMemory, precheck_words
+from .wild_wipe_host import FILE_NAME as RESPAWN_FILE, PACKAGE_KEY, RespawnKeeper
+
+NO_TITLE = "Sharever world"   # a web world whose name sharever.app didn't send
 
 
 class Phase(Enum):
@@ -101,6 +107,10 @@ class Evidence:
     transfers: tuple = ()
     # ARK's part of the newest confirmed save in seconds (SaveWorld sent → map file first changed), or None.
     save_seconds: float | None = None
+    # While nothing runs: the world ``message`` is about (its run ended with a problem). ``world`` is None then.
+    ended_world: str | None = None
+    # The planned respawn of wild creatures (wild_wipe.View), or None.
+    respawn: object | None = None
 
 
 @dataclass(frozen=True)
@@ -226,12 +236,14 @@ SAVE_TIMEOUT_SECONDS = 60
 # How often LAN/Tailscale reachability is re-checked while a world is ready.
 REACH_SECONDS = 15
 EXIT_TIMEOUT_SECONDS = 60
+# How often the firewall rules are checked while a world runs, and how long to wait after Windows didn't say.
+FIREWALL_SECONDS, FIREWALL_RETRY_SECONDS = 15, 60
 
 LOADED = "Your world has already loaded. Use Save and stop so nothing is lost."
-WORLD_SILENT = ("Your world has stopped answering. Give it a few minutes. If it doesn’t come back, try Save and stop. "
-                "End server is the last resort: it doesn’t save.")
-MODS_DIFFER = ("The world is running, but ARK names other mods than this world’s list. If friends can’t join, save and "
-               "stop the world, then start it again.")
+WORLD_SILENT = ("Your world has stopped answering. Give it a few minutes, then try Save and stop. End server is the "
+                "last resort: it doesn’t save.")
+MODS_DIFFER = ("ARK runs other mods than this world’s list. If friends can’t join, save and stop the world, then "
+               "start it again.")
 RCON_GRACE_S = 90
 SERVER_LOG_BYTES = 256 * 1024
 _SECRET_ARGUMENT = re.compile(r"((?:ServerAdminPassword|ServerPassword|SpectatorPassword)=)[^?\s\"]*",
@@ -248,9 +260,8 @@ STALL_CPU = 0.05          # of one core, on average
 STALL_MEMORY = 64 * 2 ** 20
 STALL_DISK = 16 * 2 ** 20  # bytes read or written: a PC short of memory loads mostly from disk (0.4.9 laptop)
 STALL_FAULTS = 10_000      # page faults: paging is slow progress, never "stuck"
-STALLED = ("ARK stopped making progress loading your world for 15 minutes, so Connect ended this start. Nobody "
-           "played and nothing was saved: your world’s last save is exactly as it was. Try again. If it happens "
-           "again, open the server log in Hosting and close other programs to free memory.")
+STALLED = ("ARK made no progress for 15 minutes, so Connect stopped this start. Your last save is as it was. Close "
+           "other programs to free memory, then try again. If it happens again, open the server log.")
 def stalled_text(windows=()):
     """Why the watchdog ended a start, naming any window ARK had open (a dialog waiting for a click)."""
     if not windows:
@@ -277,6 +288,21 @@ def launch_report(arguments, opted, raised, shown=False):
 
 
 CLOSED_UNEXPECTEDLY = "ARK closed unexpectedly. Your saves are safe."
+LOAD_CLOSED = "ARK closed while loading your world"
+LOW_FREE_GIB = 1.5   # this little memory free while a world loads: likely why ARK closed
+
+
+def load_closed_text(free=None, mods=False, earlier=False):
+    """ARK closed by itself before the world was up, and what to try, the likeliest first (the world's page shows the
+    first sentence only). ``free``: the least memory (GB) that was free meanwhile. sharever.app shows it too, so it
+    stays under its 300 characters."""
+    low = f" with only {free:.1f} GB of memory free" if free is not None and free < LOW_FREE_GIB else ""
+    text = f"{LOAD_CLOSED}{low}: close other programs, then start it again. Your saves are safe."
+    if mods:
+        text += " If it closes again, switch off the mod you added last."
+    if earlier:
+        text += " You can also go back to an earlier save on the world’s Saves tab."
+    return text
 
 
 def ended_log(code, why, run=None):
@@ -288,12 +314,20 @@ def ended_log(code, why, run=None):
     logging.getLogger("sharever_connect.ark_hosting").warning("ARK ended (code %s): %s%s", code, why, minutes)
 
 
+# How LOAD_STOPPED and STALLED began before 0.5.6 shortened them. The record on this PC keeps the note of its last
+# start, so the first opening after an update still reads the words of the Connect before it (25 Dec review: a
+# start cancelled on 0.5.5 opened as "Needs attention" in 0.5.6, until a world was started again).
+EARLIER_PASSING = ("You stopped this start. The world never finished loading",
+                   "ARK stopped making progress loading your world for 15 minutes")
+
+
 def passing_note(last):
     """True for a note that only says how a server that is gone ended (nothing to check or fix later)."""
-    return last in (CLOSED_UNEXPECTEDLY, EMERGENCY_STOPPED, LOAD_STOPPED) or last.startswith(STALLED[:60])
+    return last in (CLOSED_UNEXPECTEDLY, EMERGENCY_STOPPED, LOAD_STOPPED) or last.startswith(
+        (STALLED[:60], LOAD_CLOSED) + EARLIER_PASSING)
 
 
-LOAD_STOPPED = "You stopped this start. The world never finished loading, so its last save is exactly as it was."
+LOAD_STOPPED = "You stopped this start. Your last save is as it was."
 SLOW_LOAD = "ARK is running, but your world hasn’t answered yet. Big maps can take a few minutes."
 LOW_MEMORY_GIB = 12   # ARK SE's server needs about 6 GB free to load a world
 
@@ -310,30 +344,38 @@ def memory_gib(memory=None):
         return None
 
 
-def memory_precheck(memory=None):
+def memory_precheck(memory=None, world=None):
     """Before Start on this PC: (title, words) of a calm check when free memory is below what ARK needs,
-    or None when there is enough (0.4.9: an 8 GB laptop with 1.2 GB free found out only while loading)."""
+    or None when there is enough (0.4.9: an 8 GB laptop with 1.2 GB free found out only while loading).
+    ``world`` (world_memory.Known): what this world used here before, instead of the usual 6 GB."""
     known = memory_gib(memory)
-    if known is None or known[1] >= NEEDS_FREE_GIB:
+    if known is None:
+        return None
+    if world is not None and world.last:
+        words = precheck_words(world, int(known[0] * 2 ** 30), int(known[1] * 2 ** 30))
+        return ("Little free memory for this world", words) if words else None
+    if known[1] >= NEEDS_FREE_GIB:
         return None
     total, free = known
     return ("Little free memory for ARK",
-            f"This PC has {free:.1f} GB of memory free (of {total:.0f} GB). ARK usually needs about "
-            f"{NEEDS_FREE_GIB} GB free to load a world, so loading may be slow or stop. Close other programs, like "
-            f"browsers and games, then start, or start anyway.")
+            f"This PC has {free:.1f} GB of memory free (of {total:.0f} GB). ARK usually needs about {NEEDS_FREE_GIB} "
+            "GB to load a world. Close other programs first, or start anyway.")
 
 
-def low_memory_note(memory=None):
-    """Before a start on a PC with little memory: what to expect, or "" when there is plenty."""
+def low_memory_note(memory=None, world=None):
+    """Before a start on a PC with little memory: what to expect, or "" when there is plenty. ``world`` as in
+    memory_precheck: both go by the same number."""
     try:
         memory = memory or psutil.virtual_memory()
         total, free = memory.total / 2 ** 30, memory.available / 2 ** 30
     except (psutil.Error, OSError, AttributeError):
         return ""
+    if world is not None and world.last:
+        return (f"Low memory: {free:.1f} GB free of {total:.0f} GB. Close other programs, like browsers and games.") if precheck_words(world, memory.total, memory.available) else ""
     if total >= LOW_MEMORY_GIB and free >= 6:
         return ""
-    return (f"Low memory: {free:.1f} GB free of {total:.0f} GB. ARK usually needs about 6 GB free, so loading "
-            f"can be slow or stop. Close other programs, like browsers and games.")
+    return (f"Low memory: {free:.1f} GB free of {total:.0f} GB. ARK usually needs about 6 GB. Close other programs, "
+            "like browsers and games.")
 
 
 def slow_load_text(memory=None):
@@ -345,9 +387,8 @@ def slow_load_text(memory=None):
         return SLOW_LOAD
     if total >= LOW_MEMORY_GIB:
         return SLOW_LOAD
-    return (f"{SLOW_LOAD} This PC has {total:.0f} GB of memory and {free:.1f} GB free; ARK usually needs about "
-            f"6 GB free to load a world. Close other programs, like browsers and games, or host from a PC with "
-            f"more memory. Open server log shows what ARK is doing.")
+    return (f"{SLOW_LOAD} This PC has {free:.1f} GB of memory free (of {total:.0f} GB); ARK usually needs about 6 "
+            "GB. Close other programs, or host from a PC with more memory.")
 
 
 def _server_logs(server, started):
@@ -387,17 +428,27 @@ def read_server_log(server, started, limit=SERVER_LOG_BYTES):
     return redact_log(text)
 
 
-RCON_WAIT = "Almost ready: the world is up and Connect is connecting to it so it can save. Usually under a minute."
-RCON_STUCK = ("Your world is running, but Connect can’t reach it yet, so Save now won’t work. If this lasts "
-              "more than a few minutes, choose Save and stop, then start the world again.")
+RCON_WAIT = "Almost ready. Usually under a minute."
+RCON_STUCK = ("Your world is running, but Connect can’t reach it yet, so Save now won’t work. If this lasts more "
+              "than a few minutes, use Save and stop, then start it again.")
 
 STOP_SAVED = "World saved and stopped."
 SAVED_BY_ARK = "ARK saved the world and closed."   # closed from inside the game (DoExit), with a save at the end
-DELETED_ON_WEB = "This world was deleted on sharever.app. Its saves stay on this PC, but the website can’t run it anymore."
-STOP_UNCONFIRMED = "Stopped, but the last save couldn’t be confirmed. Your earlier saves are safe."
+DELETED_ON_WEB = "This world was deleted. Its saves stay on this PC."
+STOP_UNCONFIRMED = "Stopped, but Connect couldn’t confirm the last save. Your earlier saves are safe."
 EMERGENCY_STOPPED = "Your world was stopped without saving. Anything since the last save may be lost."
+UNPROTECTED_SAVED = ("Windows Firewall stopped protecting this world, so Connect saved and stopped it. Check your "
+                     "firewall before you start it again.")
+UNPROTECTED_UNSAVED = ("Windows Firewall stopped protecting this world, so Connect stopped it. Anything since the "
+                       "last save may be lost. Check your firewall before you start it again.")
 
 
+SAVES_TO_BRING = "saves-to-bring.json"   # next to the hosting records: see ArkHosting.expect_save
+SAVE_NOT_BROUGHT = ("The world didn’t start: Connect couldn’t bring its save in. Press Start again to choose the "
+                    "save.")
+# How long the start a save was chosen for may take to come. After a yes its first command comes within minutes of Connect
+# running, also when the answer was lost; an hour leaves room for a restart of the PC. Later it may be any other start.
+BRING_WITHIN = 3600
 HOST_ERRORS = (OSError, ValueError, TypeError, KeyError, psutil.Error, CredentialStorageError,
                PrepareError, ObservationError, subprocess.SubprocessError)
 
@@ -427,9 +478,9 @@ def remove_world_folder(world):
         for name in folders + files:
             path = Path(base) / name
             if path.is_symlink() or os.path.isjunction(path):
-                raise PrepareError("The world folder contains a link. Its files need to be reviewed first.")
+                raise PrepareError("The world folder contains a shortcut to another place, so Connect left it alone.")
     if directory.is_symlink() or os.path.isjunction(directory):
-        raise PrepareError("The world folder is a link. Its files need to be reviewed first.")
+        raise PrepareError("The world folder is a shortcut to another place, so Connect left it alone.")
     shutil.rmtree(directory, ignore_errors=True)
     return not directory.exists()
 
@@ -455,9 +506,13 @@ class ArkHosting:
         self.run = None
         self.child = None
         self.last = ""
+        self.ended_world = None   # the world ``last`` is about, for as long as ``last`` is shown
+        self._creators_owed, self._creators_for = False, None   # keep_creators: a world waits; for whom it ran last
         self.saved_stop = False
         self.storage_available = True
-        self.protection_ok = False
+        self.protection_ok = False        # proven by the latest check (Diagnostics shows it)
+        self.protection_off = False       # Windows' last certain answer: not protected
+        self.protection_unknown = False   # the latest check got no answer
         self.protection_checked = -60.0
         self.evidence = Evidence()
         self.build_note = ""
@@ -465,6 +520,7 @@ class ArkHosting:
         self._sampled_process = None
         self._fence_lock = Lock()
         self._retired_epochs = {}
+        self._web_marked = {}         # world id -> when this PC heard of it (monotonic)
         self._web_deleted = {}        # world id -> when sharever.app deleted it; saves stay, commands don't
         self.next_auto_save = None
         self._autosave_seen = None   # (stamp, monotonic) of a save ARK wrote on its own
@@ -484,6 +540,7 @@ class ArkHosting:
         self._reach = {}
         self._reach_checked = None
         self.startup = StartupHistory(Path(path).parent / "startup-times.json")
+        self.world_memory = WorldMemory(Path(path).parent / "world-memory.json")   # each world's peak, last 3 starts
         self._expected = {}        # install -> Estimate, cached until the next measured start
         self._timed_nonce = None   # the run this process launched and has not timed yet
         self._stall = None         # the loading watchdog's last sign of progress (see _stalled)
@@ -499,13 +556,27 @@ class ArkHosting:
         # The last start refused because ARK's save looked damaged (world_saves.SuspectSave), for the UI to ask
         # whether to start from the newest good copy. HostingJobs takes it (take_suspect_save).
         self.suspect_save = None
+        self.respawns = RespawnKeeper(self, Path(path).parent / RESPAWN_FILE)
+        self.step_waiting = lambda: False   # HostingJobs: a step the player asked for runs or waits
 
     def mark_web_deleted(self, worlds):
         """Note worlds deleted on sharever.app. Returns True when one is new."""
         with self._fence_lock:
             new = set(worlds) - set(self._web_deleted)
             self._web_deleted.update(worlds)
+            self._web_marked.update({world: time.monotonic() for world in new})
             return bool(new)
+
+    def unmark_web_deleted(self, worlds, asked_at=None):
+        """sharever.app names these as there. The ones that were marked as deleted and aren't any more. ``asked_at``
+        (monotonic): when that was asked; an answer from before the delete was heard of says nothing."""
+        with self._fence_lock:
+            back = [world for world in worlds if world in self._web_deleted
+                    and (asked_at is None or self._web_marked.get(world, 0.0) < asked_at)]
+            for world in back:
+                self._web_deleted.pop(world)
+                self._web_marked.pop(world, None)
+            return back
 
     def web_deleted(self, world_id):
         with self._fence_lock:
@@ -541,11 +612,20 @@ class ArkHosting:
             else:
                 cpu = self._sampled_process.cpu_percent(None)
                 cpu = round(cpu / (psutil.cpu_count() or 1), 1) if isinstance(cpu, (int, float)) else None
-            memory = process.memory_info().rss
+            used = process.memory_info()
+            memory = used.rss
+            self._note_peak(getattr(used, "peak_wset", None))
             return cpu, memory if type(memory) is int else None
         except (psutil.Error, OSError, AttributeError, TypeError, ValueError):
             # Resource figures are informational; they never affect readiness.
             return None, None
+
+    def _note_peak(self, peak):
+        """Keep what the world used at most since it answered (a start that never loaded says nothing)."""
+        run = self.run
+        if type(peak) is int and run is not None and run.ready is True:
+            known = memory_gib()
+            self.world_memory.saw(run.world, run.started, peak, None if known is None else int(known[1] * 2 ** 30))
 
     def _emit(self, phase, running=False, *, query=None, message="", studio_mods=None, reachability=None):
         run = self.run
@@ -569,6 +649,8 @@ class ArkHosting:
                             if current and phase in (Phase.STARTING, Phase.RUNNING) else None),
             loading=bool(run is not None and run.ready is False and phase not in (Phase.READY, Phase.PLAYING)),
             save_seconds=self._save_times[-1] if self._save_times else None,
+            ended_world=self.ended_world if run is None else None,
+            respawn=self.respawns.shown(run, phase),
         )
         self.publish(self.evidence)
 
@@ -580,16 +662,49 @@ class ArkHosting:
             estimate = estimate.with_mods(len(world_mods(world.install, str(uuid.UUID(hex=world.key)))))
         return estimate
 
+    def take_names(self, names):
+        """{world key: name} as sharever.app has them now, into this PC's record. Only its own worlds, and nothing is
+        written while nothing changed. A world that runs is known by its run (Run), never by this name."""
+        worlds = {key: replace(self.worlds[key], title=name) for key, name in names.items()
+                  if key in self.worlds and self.worlds[key].studio and self.worlds[key].title != name
+                  and isinstance(name, str) and 1 <= len(name) <= 64}
+        if not worlds or not self.storage_available:
+            return
+        before = {key: self.worlds[key] for key in worlds}
+        self.worlds.update(worlds)
+        try:
+            self._write(run=self.run, last=self.last)
+        except BaseException:
+            self.worlds.update(before)
+            raise
+
     def note_web_world(self, install, scope, map_id, title):
         """List a world sharever.app is preparing on this PC before its first start ("Not started yet").
 
-        Adds nothing when the world is already here, the map is unknown or the record can't be written.
+        Adds nothing when the world is already here, the map is unknown or the record can't be written. A world that
+        is here but never started follows the server files to another folder, as long as no file of it is anywhere.
         """
         key = uuid.UUID(scope.world_id).hex
-        if (not self.storage_available or key in self.worlds or map_id not in MAPS or len(self.worlds) >= 64
-                or self._superseded(scope) or self.web_deleted(scope.world_id)):
+        if not self.storage_available or self._superseded(scope) or self.web_deleted(scope.world_id):
             return False
-        title = title if isinstance(title, str) and 1 <= len(title) <= 64 else "Sharever world"
+        known = self.worlds.get(key)
+        if known is not None:
+            if Path(known.install) == Path(install).absolute() or self.web_world_folder(scope.world_id) is not None:
+                return False
+            self.worlds[key] = replace(known, install=str(Path(install).absolute()))
+            try:
+                self._write(run=self.run, last=self.last)
+            except BaseException:
+                self.worlds[key] = known
+                raise
+            return True
+        if map_id not in MAPS or len(self.worlds) >= 64:
+            return False
+        if any(item[0].key == key for item in self.deleted_worlds([str(Path(install).absolute())])):
+            # Removed from this PC with its save kept: an empty record here would hide it from Recently deleted and
+            # refuse Bring back. The start itself brings it back (start_studio).
+            return False
+        title = title if isinstance(title, str) and 1 <= len(title) <= 64 else NO_TITLE
         self.worlds[key] = World(key, map_id, title, str(Path(install).absolute()), studio=True)
         try:
             self._write(run=self.run, last=self.last)
@@ -598,12 +713,56 @@ class ArkHosting:
             raise
         return True
 
+    def web_world_folder(self, world_id):
+        """The server folder a web world has to stay in, because its saves are there or can't be ruled out (its drive
+        is away). None when the world isn't here, or never started and has no file: then any folder will do."""
+        world = self.worlds.get(uuid.UUID(world_id).hex)
+        if world is None:
+            return None
+        install = Path(world.install)
+        if not world.studio or world.managed_epoch is not None or world.has_verified_save:
+            return install
+
+        def unread(error):
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        try:
+            if not Path(install.anchor).is_dir():
+                return install
+            if any(files for folder in (world.directory, install / "worlds" / world.key)
+                   for _, _, files in os.walk(folder, onerror=unread)):
+                return install
+        except OSError:
+            return install
+        return None
+
+    def relocate(self, old, new):
+        """The server folder ``old`` is at ``new`` now (storage_move): its worlds are there."""
+        self._need_idle()
+        moved = {key: replace(world, install=str(new)) for key, world in self.worlds.items()
+                 if Path(world.install) == Path(old)}
+        before = {key: self.worlds[key] for key in moved}
+        self.worlds.update(moved)
+        try:
+            self._write(run=self.run, last=self.last)
+        except BaseException:
+            self.worlds.update(before)
+            raise
+        self._expected.clear()   # another drive loads a world in another time
+
     def _write(self, *, run, last=""):
         write_record(self.path, {"version": 1, "worlds": [asdict(world) for world in self.worlds.values()],
                                  "run": asdict(run) if run else None, "last": last})
+        if run is not None or not last:
+            self.ended_world = None
+        elif self.run is not None:
+            # A stop the player asked for is no problem of the world's.
+            self.ended_world = self.run.world if last not in (LOAD_STOPPED, EMERGENCY_STOPPED) else None
         self.run, self.last = run, last
 
     def restore(self):
+        self.world_memory.load()
         try:
             document = read_record(self.path, {"version": 1, "worlds": [], "run": None, "last": ""})
             if document["version"] != 1 or not isinstance(document["worlds"], list) or len(document["worlds"]) > 64:
@@ -627,7 +786,8 @@ class ArkHosting:
             self.run, self.last = run, last
         except HOST_ERRORS:
             self.storage_available = False
-            self._emit(Phase.ATTENTION, None, message="Couldn’t read your hosting info. Check that Connect can use your user folder, then start again.")
+            self._emit(Phase.ATTENTION, None, message=("Connect couldn’t read this PC’s hosting records. Check that "
+                                                       "it can write to your Windows user folder, then start again."))
             return
         self.observe()
 
@@ -643,11 +803,20 @@ class ArkHosting:
             return None
 
     def _safe_firewall(self, world, ports, force=False):
-        now = time.monotonic()
-        if force or now - self.protection_checked >= 15:
-            self.protection_ok = firewall.protected(world.executable, ports)
-            self.protection_checked = now
-        return self.protection_ok
+        """False only when Windows' last certain answer was that this world isn't protected. No answer (a busy PC)
+        changes nothing, and Windows is asked again FIREWALL_RETRY_SECONDS later, not sooner: each try can take 20 s.
+        The rules were proven before the start, so a run found after a restart of Connect counts as protected."""
+        since = time.monotonic() - self.protection_checked
+        if since >= FIREWALL_RETRY_SECONDS or not self.protection_unknown and (force or since >= FIREWALL_SECONDS):
+            answer = firewall.check(world.executable, ports)
+            self.protection_checked = time.monotonic()
+            self.protection_ok, self.protection_unknown = answer is True, answer is None
+            if answer is None:
+                logging.getLogger("sharever_connect.ark_hosting").warning(
+                    "Windows didn’t say whether its firewall protects the world: asked again in a minute")
+            else:
+                self.protection_off = not answer
+        return not self.protection_off
 
     def start(self, install, world_key=None, map_name="TheIsland", *, manual=(), allow_steam_family_sharing=None):
         self._need_idle()
@@ -681,8 +850,8 @@ class ArkHosting:
         with install_lock(install):
             executable = check_install(install, world.map, manual=manual)
             if uses_executable(executable):
-                raise PrepareError("An ARK server is already running from these server files. Stop it first, then "
-                                   "start this world.")
+                raise PrepareError("Another ARK server is already running on this PC. Stop it first, then start "
+                                   "this world.")
             if world_key is not None:
                 self._check_save(world)
             # Finish an interrupted Studio apply, then put this world's own INIs on disk.
@@ -696,20 +865,20 @@ class ArkHosting:
         """Start only from the caller's authorized, current Studio command scope."""
         self._need_idle()
         if self._superseded(scope):
-            raise PrepareError("This PC’s copy of your Studio world is out of date.")
+            raise PrepareError("This PC’s copy of this world is out of date.")
         if self.web_deleted(scope.world_id):
             raise PrepareError(DELETED_ON_WEB)
         request = Start.parse(scope, payload)
         if not windows_supported() or not isinstance(title, str) or not 1 <= len(title) <= 64:
-            raise PrepareError("To start a Studio world, this PC must pass the hosting checks and the world needs a name.")
+            raise PrepareError("This PC isn’t ready to start this world yet. Press Get this PC ready on Worlds.")
         install = Path(install)
         check_install(install, request.preparation.map_id)
         key = uuid.UUID(scope.world_id).hex
-        world = self.worlds.get(key)
+        world = self._back_from_delete(install, key) or self.worlds.get(key)
         if world is None:
             if len(self.worlds) >= 64:
-                raise PrepareError("This PC already holds as many worlds as it can. Delete a world you don’t need, "
-                                   "then try again.")
+                raise PrepareError("This PC holds as many worlds as it can. Delete one you don’t need, then try "
+                                   "again.")
             world = World(key, request.preparation.map_id, title, str(install), studio=True, managed_epoch=scope.epoch)
         elif (not world.studio or world.map != request.preparation.map_id or Path(world.install) != install
               or world.managed_epoch not in (None, scope.epoch)):
@@ -717,18 +886,20 @@ class ArkHosting:
         elif world.managed_epoch is None:
             # Received through a host handover: its first start here sets the new host epoch.
             world = replace(world, managed_epoch=scope.epoch)
-        if title != "Sharever world" and world.title != title:
+        if title != NO_TITLE and world.title != title:
             world = replace(world, title=title)  # the site's current name for this world
         with install_lock(install):
             executable = check_install(install, world.map)
             if uses_executable(executable):
-                raise PrepareError("An ARK server is already running from these server files. Stop it first, then "
-                                   "try again.")
+                raise PrepareError("Another ARK server is already running on this PC. Stop it first, then try "
+                                   "again.")
             self._check_save(world)
             from . import travel
             if travel.prove(self.worlds.get(key) or world):   # the first start after a takeover: files are the save
                 travel.ini_check(install, scope.world_id)      # and the settings match the last host's (Diagnostics)
-            WorldConfigs(install).activate(STUDIO)
+            WorldConfigs(install).activate(web_owner(world.key))
+            admin_sources.keep_creator(world, Path(self.path).parent)
+            self.started_admins = (world.key, self._admins_of(world))
             engine = StudioEngine(install)
             engine.restore_applied(request, locked=True)   # ARK's own rewrite never fails a start (code S10)
             engine.require_start(request)
@@ -742,6 +913,39 @@ class ArkHosting:
             self._emit(Phase.STARTING, message="Checking your world’s settings…")
             self._launch(world, executable, studio=request, guard=guard)
         self.observe()
+
+    @staticmethod
+    def _never_started(world):
+        """A web world listed before its first start ("Not started yet"): no host epoch, no save and no folder."""
+        return (world.studio and world.managed_epoch is None and not world.has_verified_save
+                and not world.directory.exists())
+
+    def keeps_save_of(self, world_id, installs):
+        """True when a start here goes on from a save this PC has of the web world itself: it ran or came in here, or its
+        save was kept when it was removed from this PC (start_studio brings that back). False: it would start empty."""
+        key = uuid.UUID(str(world_id)).hex
+        world = self.worlds.get(key)
+        if world is not None and not self._never_started(world):
+            return True
+        return any(item[0].key == key for item in self.deleted_worlds(installs))
+
+    def _back_from_delete(self, install, key):
+        """A web world that was removed from this PC ("Remove from this PC") and is started here again, while this PC
+        still is its host: its kept save comes back first, so the start goes on from it. Without this the start was
+        refused with "The world folder could not be verified" for good, and once listed again the world couldn't be
+        brought back from Recently deleted either. Returns the World, or None when there is nothing to bring back."""
+        listed = self.worlds.get(key)
+        if listed is not None and not self._never_started(listed):
+            return None
+        if listed is not None:
+            self.worlds.pop(key)   # listed again by an earlier start that was refused: the kept save goes first
+        try:
+            if any(item[0].key == key for item in self.deleted_worlds([str(Path(install))])):
+                return self._restore_deleted(str(Path(install)), key)
+        finally:
+            if listed is not None and key not in self.worlds:
+                self.worlds[key] = listed
+        return None
 
     def _check_save(self, world):
         """Before a start: refuse (world_saves.SuspectSave) when ARK's live save looks damaged next to the
@@ -762,13 +966,15 @@ class ArkHosting:
         self._reach, self._reach_checked = {}, None
         if studio is not None:
             if self._superseded(studio.preparation.scope):
-                raise PrepareError("This PC’s copy of your Studio world is out of date.")
+                raise PrepareError("This PC’s copy of this world is out of date.")
             StudioEngine(Path(world.install)).require_applied(studio)
         previous = self.worlds.get(world.key)
         # A web world listed before its first start ("Not started yet") has no folder yet either.
         new = previous is None or (previous.studio and previous.managed_epoch is None
                                    and not previous.has_verified_save and not world.directory.exists())
-        if world.session_name is None:
+        # ARK lists the world under its name of now: a rename counts from the next start. A web world whose name
+        # sharever.app didn't send keeps the one it had.
+        if world.session_name is None or not (world.studio and world.title == NO_TITLE):
             world = replace(world, session_name=session_name(world.title, world.key))
         if new:
             own_world_directory(world, allow_create=True)
@@ -787,9 +993,11 @@ class ArkHosting:
         with reserve:
             # One Windows prompt at most: allow this run's UDP game/query ports,
             # block the control port from other machines, drop legacy rules.
-            firewall.ensure_rules(executable, Ports(game, query, rcon))
+            firewall.ensure_rules(executable, Ports(game, query, rcon),
+                                  lambda: self._emit(Phase.STARTING, message=firewall.ASKING))
             guard()
             self.protection_checked, self.protection_ok = time.monotonic(), True
+            self.protection_off = self.protection_unknown = False
             password = secrets.token_hex(24)
             protected_key = b64encode(self.protection.protect(password.encode("ascii"))).decode("ascii")
             server_key = (b64encode(self.protection.protect(access.password.encode("ascii"))).decode("ascii")
@@ -822,6 +1030,11 @@ class ArkHosting:
                 else:
                     self.worlds[world.key] = previous
                 raise
+        if access.password_unsent:   # sharever.app hears from this run whether the world has a password
+            try:
+                self.access.set(world.key, replace(access, password_unsent=False))
+            except (OSError, ValueError):
+                pass
         # The intent is durable before execution. If Connect exits here, only
         # a process with exactly these per-run arguments can be recovered.
         try:
@@ -843,8 +1056,7 @@ class ArkHosting:
                                           **quiet)
         except (OSError, PrepareError):
             self._write(run=None, last="Windows couldn’t start the ARK server. Restart your PC and try again. If it "
-                                       "keeps happening, open "
-                                       "Help & more → Diagnostics.")
+                                       "keeps happening, open ☰ → Diagnostics.")
             raise
         opted, raised = unthrottle(self.child.pid)   # before ARK starts loading, not only at the first check
         self._report_launch(run.arguments(world, password, access.password), opted, raised, shown)
@@ -956,7 +1168,8 @@ class ArkHosting:
                     self._emit(Phase.STOPPED, message=STOP_SAVED + (" " + self.save_notice if self.save_notice else ""))
                     return
                 message = ("Your last save was confirmed, but the server didn’t close cleanly."
-                           if run.exit_requested else CLOSED_UNEXPECTEDLY)
+                           if run.exit_requested else self._load_closed(world, run) if run.ready is False
+                           else CLOSED_UNEXPECTEDLY)
                 ended_log("H05", "ARK closed on its own" + ("" if run.exit_requested else
                           f" (it had {'answered' if run.ready else 'not answered yet'})"), run)
                 self._write(run=None, last=message)
@@ -975,9 +1188,9 @@ class ArkHosting:
             if not self._safe_firewall(world, run.ports):
                 # Windows can refresh firewall policy while a world is running.
                 # Never leave a process with RCON enabled on an unprotected host.
-                if not self._safe_firewall(world, run.ports, force=True):
+                if not self._safe_firewall(world, run.ports, force=True) and not self.protection_unknown:
                     self._containment_lost(world, run)
-                return
+                    return
             if run.exit_requested:
                 self._emit(Phase.ATTENTION, True, message="Your world is taking a while to stop. You can try Save and stop again.")
                 return
@@ -1015,6 +1228,8 @@ class ArkHosting:
                 names = getattr(playing, "names", None)
                 self._online = (run.nonce, tuple(names)) if isinstance(names, tuple) else None
                 playing = int(playing) if isinstance(playing, int) else playing   # the count only from here
+                # The page shows the lower of the two counts; the planned respawn believes the higher.
+                online = max(query.players or 0, playing) if isinstance(playing, int) else None
                 query = replace(query, players=min(query.players, playing))
                 observation, note = None, ""
                 if run.studio_scope is not None:
@@ -1029,6 +1244,8 @@ class ArkHosting:
                     observation = RuntimeMods(run.studio_scope, True, run.mods if known else observed or ())
                     note = "" if known or observed is None else MODS_DIFFER
                 if run.ready is not True:   # None: started by 0.4.6, and from here on it never counts as loading
+                    if run.ready is False:
+                        self.respawns.loaded(run)   # seen from its start: nobody was in yet
                     run = replace(run, ready=True)
                     self._write(run=run, last=self.last)
                 self._stall = self._silent = None
@@ -1040,6 +1257,7 @@ class ArkHosting:
                 self._emit(Phase.PLAYING if query.players else Phase.READY, True, query=query, studio_mods=observation,
                            message=self.save_notice or note, reachability=self._reachability(run))
                 self._automatic(run, world, query.players)
+                self.respawns.tick(run, world, online)   # last: a save above comes first
             elif run.ready is True and self._silent_since(run) < RCON_GRACE_S and self._pausing(run):
                 return
             elif run.ready is True and self._silent_since(run) >= RCON_GRACE_S:
@@ -1104,14 +1322,27 @@ class ArkHosting:
                 "Mods: ARK named %s of %d (%s)", "none" if observed is None else len(observed), len(run.mods),
                 "matches" if known else "no answer" if observed is None else "differs")
 
+    def _load_closed(self, world, run):
+        try:
+            earlier = sum(not item.held for item in world_saves.snapshots(world)) > 1
+        except (*HOST_ERRORS, KeyError, TypeError):
+            earlier = False
+        started, free = getattr(self, "_least_memory", None) or (None, None)
+        return load_closed_text(free if started == run.started else None, bool(run.mods), earlier)
+
     def _log_memory(self, run, every=60):
-        """While a world loads: this PC's free memory at the start and every minute (events.jsonl)."""
+        """While a world loads: this PC's free memory at the start and every minute (events.jsonl), and the least of
+        it, for the words when ARK closes."""
         now = time.monotonic()
+        measured = memory_gib()
+        if measured is not None:
+            started, least = getattr(self, "_least_memory", None) or (None, None)
+            self._least_memory = (run.started, min(measured[1], least) if started == run.started else measured[1])
         last = getattr(self, "_memory_logged", None)
         if last is not None and last[0] == run.started and now - last[1] < every:
             return
         self._memory_logged = (run.started, now)
-        known = memory_gib()
+        known = measured
         if known is not None:
             logging.getLogger("sharever_connect.ark_hosting").info("Loading the world: %.1f GB of %.0f GB memory free, %d s since start", known[1], known[0],
                      int(time.time() - run.started))
@@ -1136,12 +1367,11 @@ class ArkHosting:
             # What was played here since the last save isn't lost: it is saved and kept as a "fork" on this PC
             # only (never shared or started), then the server stops (0.4.8).
             try:
-                _, stamp = self._save(run, world, lambda: None)
-                self._snapshot(self.worlds.get(world.key, world), "fork", stamp)
-                forked = True
+                _, stamp = self._save(run, world, moved=True)
+                forked = self._snapshot(self.worlds.get(world.key, world), "fork", stamp)
             except Exception:   # noqa: BLE001  the old server must stop whatever happens
                 logging.getLogger("sharever_connect.ark_hosting").warning("A fork save couldn’t be kept")
-            ended_log("H04", "sharever.app moved this world to another host (it was released here), so Connect "
+            ended_log("H04", "Sharever moved this world to another host (it was released here), so Connect "
                              "stopped the copy here", run)
             process.kill()
             process.wait(15)
@@ -1150,7 +1380,7 @@ class ArkHosting:
             self.child.poll()
             self.child = None
         self._emit(Phase.STOPPED, message="Your world moved to another PC. " + (
-            "What was played here since is kept on this PC as a separate save (Details)." if forked
+            "What was played here since is kept on this PC as a separate save." if forked
             else "The old copy here was stopped without a new save."))
         return True
 
@@ -1169,21 +1399,34 @@ class ArkHosting:
         return tuple(keys)
 
     def _containment_lost(self, world, run):
+        """Windows said twice that the firewall doesn't protect this world: one last save over 127.0.0.1, then the
+        server stops, saved or not."""
         process = self._process(run, world)
+        last = UNPROTECTED_UNSAVED
         if process is not None:
+            try:
+                _, stamp = self._save(run, world, unprotected=True)
+                last = UNPROTECTED_SAVED
+                if not self._snapshot(self.worlds.get(world.key, world), "pre-stop", stamp):
+                    last += " " + self.save_notice
+            except Exception as error:   # noqa: BLE001  the server must stop whatever happens
+                logging.getLogger("sharever_connect.ark_hosting").warning(
+                    "The last save before an unprotected world stopped wasn’t proven (%s)", type(error).__name__)
             ended_log("H06", "Windows Firewall settings for this world changed", run)
             process.kill()
             process.wait(15)
-        self._write(run=None, last="Windows Firewall settings for this world changed, so Connect stopped the server. Check your firewall and your last save before starting again.")
+        self._write(run=None, last=last)
         self._emit(Phase.CRASHED, message=self.last)
 
-    def _command(self, run, world, operation, *, refresh_firewall=True, steam_account=None):
-        if not self._safe_firewall(world, run.ports, force=refresh_firewall):
+    def _command(self, run, world, operation, *, refresh_firewall=True, steam_account=None, send=None):
+        if refresh_firewall is not None and not self._safe_firewall(world, run.ports, force=refresh_firewall):
             raise PrepareError("Windows Firewall is off for this world. Turn it back on, then try again.")
         process = self._process(run, world)
         if process is None or not sockets_owned(process, run.ports, require_rcon=True):
             raise PrepareError("The server isn’t answering Connect yet. Try again in a minute.")
         password = self._password(run)
+        if send is not None:   # the creator's own command (server_commands); admin() never passes it
+            return send(run.ports.rcon, password)
         if isinstance(operation, AdminCommand):
             return execute_admin(run.ports.rcon, password, operation)
         if steam_account is not None:
@@ -1224,23 +1467,29 @@ class ArkHosting:
             raise CredentialStorageError
         return password
 
-    def _save(self, run, world, guard=lambda: None):
+    def _save(self, run, world, guard=lambda: None, *, moved=False, unprotected=False):
         """Ask ARK to save and return (run, stamp) only once the save is proven on disk.
 
         Proof: ARK acknowledged SaveWorld over the local control channel, the
         map file then changed, every earlier save file is still present, and
         the files stayed unchanged for SAVE_STABLE_SECONDS.
+
+        Only for a last save right before the server stops: ``moved`` saves although another PC has the world
+        (_retire), ``unprotected`` although the firewall rules are gone (_containment_lost).
         """
         self._emit(Phase.SAVING, True)
         before = save_stamp(world)
         check_disk(world, before)
         retained = {name.casefold() for name, *_ in before}
         guard()
-        if self._superseded(run.studio_scope):
-            raise PrepareError("This PC’s copy of your Studio world is out of date.")
+        if not moved and self._superseded(run.studio_scope):
+            raise PrepareError("This PC’s copy of this world is out of date.")
         sent = time.monotonic()   # SaveWorld goes out: ARK's part of the save is from here to the first change
         try:
-            self._command(run, world, LocalOperation.SAVE)
+            if unprotected:
+                self._command(run, world, LocalOperation.SAVE, refresh_firewall=None)
+            else:
+                self._command(run, world, LocalOperation.SAVE)
         except NoReply:
             # Sent, but no answer: the files say whether it was saved.
             logging.getLogger("sharever_connect.ark_hosting").warning("ARK gave no answer to a save: checking the files")
@@ -1276,7 +1525,8 @@ class ArkHosting:
                     self._played = False
                     return run, current
             time.sleep(0.35)
-        raise PrepareError("ARK didn’t confirm a full save. Your world is still running. Check free space and try Save again.")
+        raise PrepareError(("ARK didn’t confirm the save. Your world is still running. Check free space, then press "
+                            "Save again."))
 
     def _saved_on_exit(self, world, run):
         """The save stamp ARK wrote as it closed by itself, or None: a complete save written after the run
@@ -1297,6 +1547,11 @@ class ArkHosting:
         None when unknown."""
         online = self._online
         return online[1] if online is not None and run is not None and online[0] == run.nonce else None
+
+    def players_online(self):
+        """The names ARK gave last for the players in the world running here, None while they aren't known."""
+        names = self._players_now(self.run)
+        return tuple(names) if names is not None else None
 
     def _snapshot(self, world, reason, stamp):
         """Keep a verified copy of a confirmed save. A failure never undoes the save itself. A timed or manual
@@ -1479,8 +1734,7 @@ class ArkHosting:
         found = server_console(process, world.slot, show)
         self.console_visible = bool(show and found)
         if show and not found:
-            raise PrepareError(f"This server has no console window. It runs in the background: Task Manager "
-                               f"shows it as {SERVER_PROCESS}.")
+            raise PrepareError(f"This server has no window. Task Manager shows it as {SERVER_PROCESS}.")
         return found
 
     def server_log(self, limit=SERVER_LOG_BYTES):
@@ -1491,8 +1745,7 @@ class ArkHosting:
         if world is None:
             raise PrepareError("No world is running here.")
         if not run.log:
-            raise PrepareError("This server was started by an older Connect, without a log. The next start "
-                               "writes one.")
+            raise PrepareError("This server was started by an older Connect, without a log.")
         return read_server_log(Path(world.server), run.started, limit)
 
     def _stalled(self, run, world, process, now=None):
@@ -1679,7 +1932,7 @@ class ArkHosting:
             raise PrepareError("Couldn’t find that world on this PC.")
         chosen = next((item for item in world_saves.snapshots(world) if item.seq == seq), None)
         if chosen is None or chosen.held:
-            raise PrepareError("That saved copy could not be found.")
+            raise PrepareError("Connect couldn’t find that saved copy.")
         install = Path(world.install)
         with install_lock(install):
             if uses_executable(world.executable):
@@ -1704,7 +1957,7 @@ class ArkHosting:
             raise PrepareError("Couldn’t find that world on this PC.")
         chosen = next((item for item in world_saves.snapshots(world) if item.seq == seq), None)
         if chosen is None or chosen.held:
-            raise PrepareError("That saved copy could not be found.")
+            raise PrepareError("Connect couldn’t find that saved copy.")
         install = Path(world.install)
         with install_lock(install):
             if uses_executable(world.executable):
@@ -1737,25 +1990,40 @@ class ArkHosting:
                                                                "held" if held else "cleared", 6 if held else 7)
         return changed
 
+    def _keep_for_delete(self, world):
+        """The verified "pre-delete" copy of a stopped world's save (None: it has no save). Inside install_lock."""
+        if uses_executable(world.executable):
+            raise PrepareError("Stop your world before deleting it.")
+        if not world.directory.exists():
+            return None
+        own_world_directory(world, allow_create=False)
+        stamp = save_stamp(world)
+        if current_map_file(world, stamp) is None:
+            return None
+        return world_saves.take(world, "pre-delete", server_build=server_build(Path(world.install)), stamp=stamp,
+                                thin=False)[0]
+
+    def keep_before_delete(self, world_key):
+        """The first step of deleting a world everywhere: only the backup. delete_world uses the same one later, as
+        long as the save hasn't changed."""
+        self._need_idle()
+        world = self.worlds.get(world_key)
+        if world is None:
+            raise PrepareError("Couldn’t find that world on this PC.")
+        with install_lock(Path(world.install)):
+            self._keep_for_delete(world)
+
     def delete_world(self, world_key):
         """Remove a stopped world from this PC. Its saves are first kept as a verified "pre-delete"
-        snapshot, and a deleted.json note beside the snapshots lets restore_deleted bring it back."""
+        snapshot, and a deleted.json note beside the snapshots lets restore_deleted bring it back. True when there
+        was a save to keep."""
         self._need_idle()
         world = self.worlds.get(world_key)
         if world is None:
             raise PrepareError("Couldn’t find that world on this PC.")
         install = Path(world.install)
         with install_lock(install):
-            if uses_executable(world.executable):
-                raise PrepareError("Stop your world before deleting it.")
-            kept = None
-            directory = world.directory
-            if directory.exists():
-                own_world_directory(world, allow_create=False)
-                stamp = save_stamp(world)
-                if current_map_file(world, stamp) is not None:
-                    kept, _ = world_saves.take(world, "pre-delete", server_build=server_build(install),
-                                               stamp=stamp, thin=False)
+            kept = self._keep_for_delete(world)
             note = deleted_note(world)
             note.parent.mkdir(parents=True, exist_ok=True)
             write_record(note, {"version": 1, "world": asdict(world), "deleted_at": utc_now(),
@@ -1768,12 +2036,15 @@ class ArkHosting:
                 note.unlink(missing_ok=True)
                 raise
             removed = remove_world_folder(world)
+            self.world_memory.forget(world.key)
             if world.studio:   # its last known good mod versions are ordinary old versions now
                 from .host_updates import forget_world
                 forget_world(install, str(uuid.UUID(hex=world.key)))
         self.saved_stop = False
-        self._emit(Phase.STOPPED, message=f"Deleted {world.title}. Its backup is kept on this PC."
+        self._emit(Phase.STOPPED, message=f"Deleted {world.title}."
+                   + (" Its backup is kept on this PC." if kept else "")
                    + ("" if removed else " Some of its files were in use and stay until Connect starts again."))
+        return kept is not None
 
     def deleted_worlds(self, installs):
         """Worlds deleted from this PC that can still come back, newest first: (World, deleted_at, seq)."""
@@ -1817,11 +2088,14 @@ class ArkHosting:
     def restore_deleted(self, install, world_key):
         """Bring a deleted world back from its pre-delete snapshot. Only while no world runs."""
         self._need_idle()
+        world = self._restore_deleted(install, world_key)
+        self._emit(Phase.STOPPED, message=f"{world.title} is back. Start it to play.")
+
+    def _restore_deleted(self, install, world_key):
         if world_key in self.worlds:
             raise PrepareError("That world is already on this PC.")
         if len(self.worlds) >= 64:
-            raise PrepareError("This PC already holds as many worlds as it can. Delete a world you don’t need, then "
-                               "try again.")
+            raise PrepareError("This PC holds as many worlds as it can. Delete one you don’t need, then try again.")
         match = [item for item in self.deleted_worlds([install]) if item[0].key == world_key]
         if not match:
             raise PrepareError("Couldn’t find that deleted world on this PC.")
@@ -1839,7 +2113,7 @@ class ArkHosting:
                 self.worlds.pop(world.key)
                 raise
             deleted_note(world).unlink(missing_ok=True)
-        self._emit(Phase.STOPPED, message=f"{world.title} is back. Start it to play.")
+        return self.worlds[world.key]
 
     def purge_deleted(self, install, world_key):
         """Delete a deleted world's backups from this PC for good: its whole worlds/<key> folder.
@@ -1859,12 +2133,13 @@ class ArkHosting:
                 for name in folders + files:
                     path = Path(base) / name
                     if path.is_symlink() or os.path.isjunction(path):
-                        raise PrepareError("The world’s backups contain a link. Its files need to be reviewed first.")
+                        raise PrepareError(("The world’s backups contain a shortcut to another place, so Connect "
+                                            "left them alone."))
             if folder.is_symlink() or os.path.isjunction(folder):
-                raise PrepareError("The world’s backups folder is a link. Its files need to be reviewed first.")
+                raise PrepareError("The world’s backups folder is a shortcut to another place, so Connect left it alone.")
             shutil.rmtree(folder, ignore_errors=True)
             if folder.exists():
-                raise PrepareError("Some of its backup files are in use. Try again after restarting Connect.")
+                raise PrepareError("Some of its backup files are in use. Restart Connect, then try again.")
         self._emit(Phase.STOPPED, message=f"Deleted {world.title} and its backups from this PC for good.")
 
     # Host handover -------------------------------------------------------------------------------
@@ -1896,12 +2171,79 @@ class ArkHosting:
                                             mods=self.travelling_mods(world_key),
                                             ini_lines=self.travelling_ini(world_key))
 
+    @staticmethod
+    def _admins_of(world):
+        """The Steam IDs on the world's admin list, or None when it can't be read. Never logged."""
+        try:
+            configs = WorldConfigs(world.install)
+            return frozenset(_steam_ids(configs.read_access(world_owner(world), ADMINS)))
+        except Exception as error:   # noqa: BLE001 - only what a page says hangs on it: it never stops a start
+            logging.getLogger("sharever_connect.ark_hosting").info("The admin list wasn't read (%s)", type(error).__name__)
+            return None
+
+    def admin_now(self, world_id, steam_id):
+        """Whether ARK, running here, was started with ``steam_id`` on its admin list: "now", "next" (from the next
+        start), "unlisted" (not on this PC's list yet), or None when this world doesn't run here or it isn't known."""
+        run = self.run
+        try:
+            key = uuid.UUID(str(world_id)).hex
+        except ValueError:
+            return None
+        world = self.worlds.get(key)
+        if run is None or world is None or run.world != key or not steam_id:
+            return None
+        listed, started = self._admins_of(world), getattr(self, "started_admins", None)
+        if listed is None:
+            return None
+        if started is not None and started[0] == key and started[1] is not None:
+            return "now" if str(steam_id) in started[1] else "next" if str(steam_id) in listed else "unlisted"
+        if str(steam_id) not in listed:
+            return "unlisted"
+        try:   # Connect was restarted while the world ran: was the list there before ARK?
+            written = WorldConfigs(world.install).paths[NAMES.index(ADMINS)].stat().st_mtime
+        except OSError:
+            return None
+        return "now" if run.created is not None and written <= run.created else "next"
+
+    def keep_creators(self):
+        """sharever.app said whose worlds these are: their creator keeps a right from the time all web worlds here
+        shared one admin list (admin_sources.keep_creator). A world that can't take it now does at its start."""
+        from .ark_join import active_steam_account
+        folder, self._creators_for, self._creators_owed = Path(self.path).parent, active_steam_account(), False
+        for world in list(self.worlds.values()):
+            try:
+                if admin_sources.owed(world, folder):
+                    self._creators_owed = True
+                    with install_lock(Path(world.install)):
+                        admin_sources.keep_creator(world, folder)
+            except (OSError, ValueError, KeyError, PrepareError) as error:
+                logging.getLogger("sharever_connect.ark_hosting").warning(
+                    "The creator's right in the game waits for the world's next start (%s)", type(error).__name__)
+
+    def keep_creators_later(self):
+        """With each look at the server: Connect often starts before Steam. Once another account than at the last try
+        is signed in there, ``keep_creators`` runs again while a world still waits for it."""
+        from .ark_join import active_steam_account
+        if self._creators_owed and active_steam_account() not in (None, self._creators_for):
+            self.keep_creators()
+
+    def note_hosted(self, world_ids):
+        """sharever.app's list of worlds came. ``world_ids``: those this PC hosted last (WorldConfigs.note_listed)."""
+        for install in {world.install for world in list(self.worlds.values())}:
+            try:
+                with install_lock(Path(install)):
+                    WorldConfigs(install).note_listed(world_ids)
+            except (OSError, ValueError, KeyError, PrepareError) as error:
+                logging.getLogger("sharever_connect.ark_hosting").warning(
+                    "Which worlds ran here before the update isn't kept yet (%s)", type(error).__name__)
+
     def travelling(self, key):
         """The world's settings for a package. Unreadable: say it has a password, so the next host asks."""
         try:
-            return travelling(self.access.get(key))
+            play = travelling(self.access.get(key))
         except ValueError:
-            return {"maxPlayers": None, "pve": None, "gamma": None, "damage": None, "passwordProtected": True}
+            play = {"maxPlayers": None, "pve": None, "gamma": None, "damage": None, "passwordProtected": True}
+        return play | self.respawns.travelling(key)
 
     def travelling_mods(self, key):
         """The mods (Workshop id, version) this PC last prepared for the world, for its package, or None."""
@@ -1914,7 +2256,7 @@ class ArkHosting:
     def travelling_ini(self, key):
         """The mod sections and per-class rows last applied for the world, for its package (a cross-check the
         next host compares; sharever.app stays the source), or None. Lines sharever.app never sent are logged:
-        they stay on this PC."""
+        they move with the world on their own (world_config.own_settings)."""
         world = self.worlds.get(key)
         if world is None or not world.studio:
             return None
@@ -1924,7 +2266,7 @@ class ArkHosting:
         kept = travel.local_only(world.install, world_id)
         if kept:
             logging.getLogger("sharever_connect.ark_hosting").warning(
-                "%d INI line(s) on this PC aren't from sharever.app and won't move with the world", len(kept))
+                "%d INI line(s) on this PC aren't from sharever.app: they move with the world's save", len(kept))
         return lines
 
     def travelling_secret(self, key):
@@ -1933,6 +2275,80 @@ class ArkHosting:
             return secret(self.access.get(key))
         except ValueError:
             return None
+
+    # A start that goes on from an older save brings it in only after sharever.app's yes (CrewHosting.start_here). Until
+    # then this note says which package it is: Connect may close in between, or the yes may never arrive, and the start
+    # sharever.app then sends must never run without that save, or with an older one that is here.
+    def _saves_to_bring(self):
+        try:
+            notes = read_record(Path(self.path).parent / SAVES_TO_BRING, {})
+        except ValueError:
+            return {}
+        return notes if isinstance(notes, dict) else {}
+
+    def expected_save(self, world_id):
+        """{"path", "sha256", "size", "hostEpoch"} of the save the player chose for this world's next start here, or None.
+        "at": when, "here": this PC's own save then (_save_here), "void": another Start was pressed since."""
+        note = self._saves_to_bring().get(str(world_id).lower())
+        return note if isinstance(note, dict) and {"path", "sha256", "size", "hostEpoch", "at", "here"} <= note.keys() \
+            else None
+
+    def _save_here(self, world_id):
+        """What tells this PC's save of the world from any later one, or None without a save here. Reads only."""
+        world = self.worlds.get(uuid.UUID(str(world_id)).hex)
+        if world is None or not world.directory.is_dir():
+            return None
+        files = [list(entry) for entry in world_saves.live_files(world)]
+        return {"epoch": world.managed_epoch, "seq": world_saves.last_seq(world), "files": files} if files else None
+
+    def expect_save(self, world_id, note):
+        """Keep ``note`` (see expected_save) for the world, or forget it (None). A new one gets its time and the save here."""
+        if note is not None and "at" not in note:
+            note = {**note, "at": time.time(), "here": self._save_here(world_id)}
+        notes, world_id = self._saves_to_bring(), str(world_id).lower()
+        if notes.get(world_id) == note:
+            return
+        notes.pop(world_id, None)
+        if note is not None:
+            notes[world_id] = note
+        path = Path(self.path).parent / SAVES_TO_BRING
+        if notes:
+            write_record(path, notes)
+        else:
+            path.unlink(missing_ok=True)
+
+    def bring_expected(self, install, scope):
+        """A web start begins: first bring in the save the player chose for it, when that hasn't happened yet. True when it
+        came in now. Only for that start: another Start pressed since, another save here since, or BRING_WITHIN over, and it
+        never comes in anymore. Then the start goes on from the save here, or raises when that isn't one for it: never an
+        empty or a wrong world. The note stays then, and Start (CrewHosting.start_here) asks sharever.app anew and ends it."""
+        note = self.expected_save(scope.world_id)
+        if note is None or scope.epoch <= note["hostEpoch"] or self.run is not None:
+            return False
+        world = self.worlds.get(uuid.UUID(scope.world_id).hex)
+        if world is not None and world.managed_epoch is not None and world.managed_epoch >= scope.epoch:
+            self.expect_save(scope.world_id, None)   # it started here since: the save here is the newer one
+            return False
+        here = self._save_here(scope.world_id)
+        since = {item.reason for item in world_saves.snapshots(world)
+                 if item.seq > (note["here"] or {"seq": 0})["seq"]} if here is not None else set()
+        halfway = bool(since) and since <= {"pre-import", "handoff"}   # only an import of it that stopped changed the files
+        other = note.get("void") is True or here not in (None, note["here"]) and not halfway
+        if other and here is not None and not halfway and world.managed_epoch is None:
+            self.expect_save(scope.world_id, None)
+            return False
+        if other or not 0 <= time.time() - note["at"] <= BRING_WITHIN:
+            raise PrepareError(SAVE_NOT_BROUGHT)
+        try:
+            package = world_handoff.read_package(note["path"], sha256=note["sha256"], size=note["size"])
+        except (OSError, PrepareError):
+            raise PrepareError(SAVE_NOT_BROUGHT) from None
+        try:
+            self.import_handover(install, package, latest=True)
+        except world_handoff.StaleHandoff:
+            self.expect_save(scope.world_id, None)   # this PC already holds a newer save of it
+            return False
+        return True
 
     def import_handover(self, install, package, *, key=None, latest=False):
         """Make a verified handover package this PC's copy of the world (world_handoff.install_package).
@@ -1952,6 +2368,8 @@ class ArkHosting:
         key = key or package.key
         if self.run is not None and self.run.world == key:
             raise PrepareError("That world is running on this PC.")
+        if key == package.key and package.studio and self.web_deleted(package.world_id):
+            raise world_handoff.HandoffError(DELETED_ON_WEB)   # deleted while its save was on its way: it doesn't come back
         if not latest and self._epoch_retired(package.world_id, package.host_epoch) and key == package.key:
             raise world_handoff.HandoffError("This PC already has a newer version of that world.")
         previous = self.worlds.get(key)
@@ -1962,6 +2380,7 @@ class ArkHosting:
             if latest and previous.studio:
                 adopted = self._adopt(previous, package)
                 if adopted is not None:
+                    self.expect_save(package.world_id, None)
                     return adopted
             if (not latest and previous.studio and previous.managed_epoch is not None
                     and previous.managed_epoch >= package.host_epoch):
@@ -1971,8 +2390,8 @@ class ArkHosting:
                             allow_steam_family_sharing=package.allow_shared_connections)
         else:
             if len(self.worlds) >= 64:
-                raise PrepareError("This PC already holds as many worlds as it can. Delete a world you don’t need, "
-                                   "then try again.")
+                raise PrepareError("This PC holds as many worlds as it can. Delete one you don’t need, then try "
+                                   "again.")
             world = World(key, package.map, package.title, str(Path(install).absolute()),
                           allow_steam_family_sharing=package.allow_shared_connections, studio=package.studio,
                           session_name=package.session_name)
@@ -1980,18 +2399,26 @@ class ArkHosting:
         with install_lock(install):
             if self.run is not None and self.run.world == key:
                 raise PrepareError("That world is running on this PC.")
-            own_world_directory(world, allow_create=previous is None)
+            WorldConfigs(install)._settle()   # before the save leaves a trace of the world here
+            admin_sources.keep_creator(world, Path(self.path).parent)
+            # A web world listed before its first start has no folder yet either (as in _launch): without this its
+            # first save from another PC was refused with "The world folder could not be verified", every time.
+            own_world_directory(world, allow_create=previous is None or self._never_started(previous))
             world_handoff.install_package(world, package, server_build=server_build(install), latest=latest)
             from . import travel
             travel.arrived(install, package, local_build=server_build(install))   # mods and build that came with it
             if package.access is not None:
-                restore_access(world, package.access)
+                # First: its lines say that everything arrived. Without lines it is 0.5.1's or older.
+                admin_sources.importing(world, package.access.get("admins", ()), getattr(package, "admins_from_site", None))
+                restore_access(world, package.access, getattr(package, "own_ini", None) is None)
+            self._receive_settings(world, package)
             if package.play is not None:
                 try:
                     mine = self.access.get(key)
                 except ValueError:
                     mine = Access()        # unreadable here: a protected world waits for its password
                 self.access.set(key, arrived(mine, package.play, getattr(package, "secret", None)))
+            self.respawns.arrived(key, package.play)
             self.worlds[key] = replace(world, has_verified_save=True)
             try:
                 self._write(run=self.run, last=self.last)
@@ -2001,7 +2428,19 @@ class ArkHosting:
                 else:
                     self.worlds[key] = previous
                 raise
+        if key == package.key:
+            self.expect_save(package.world_id, None)   # it is here now, or a newer choice replaced it
         return self.worlds[key]
+
+    @staticmethod
+    def _receive_settings(world, package, access=None):
+        """The world's own INI lines that came with ``package`` (world_config.receive_settings), and ``access``,
+        its bans and admins, when they weren't written yet."""
+        if getattr(package, "own_ini", None) is None or not world.studio:
+            return
+        StudioEngine(Path(world.install))._recover_config()   # an interrupted apply first: both change these files
+        if receive_settings(world, package, access=access):
+            logging.getLogger("sharever_connect.ark_hosting").info("The world's own INI lines came with its save")
 
     def _adopt(self, previous, package):
         """Make this PC's own files of a Studio world (exactly ``package``) ready for a new host epoch.
@@ -2014,6 +2453,11 @@ class ArkHosting:
             world_handoff.log_adopt(previous, package)
             from . import travel
             travel.arrived(previous.install, package, local_build=server_build(previous.install))
+            # The same save, but maybe not what came with it: an import that stopped after the save files, or a
+            # list the other host changed without anyone playing.
+            self._receive_settings(previous, package, package.access)
+            if isinstance(package.play, dict) and PACKAGE_KEY in package.play:   # 0.5.3's own says nothing about it
+                self.respawns.arrived(previous.key, package.play)
             world = replace(previous, managed_epoch=None, has_verified_save=True,
                             session_name=package.session_name or previous.session_name)
             self.worlds[previous.key] = world

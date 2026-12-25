@@ -17,6 +17,7 @@ import uuid
 
 from sharever_connect.ark_catalog import catalog, typed_value
 from sharever_connect.ark_worlds import MAPS
+from sharever_connect.parity import IN_GAME
 
 UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 SECRET = re.compile(r"password|rcon", re.I)
@@ -193,7 +194,10 @@ def _privacy(body, crews):
 class FakeParityServer:
     """An opener for SocialClient. ``worlds``: worldId -> the stored world; ``requests``: (path, body) as sent."""
 
-    def __init__(self, crews=None, detail=True, owner=True, nulls=True):
+    def __init__(self, crews=None, detail=True, owner=True, nulls=True, later=False):
+        # later: the site once the in-game admins and Steam collections are published (web branch, 23 Dec)
+        self.later, self.members, self.steam_ids, self.queued = later, {}, {}, []
+        self.collections = {"900000001": ["731604991"]}   # public ARK collections the fake Steam knows
         self.crews = {key.lower(): name for key, name in (crews or {}).items()}
         self.detail, self.owner, self.nulls = detail, owner, nulls
         self.worlds, self.requests, self.running = {}, [], set()
@@ -205,6 +209,8 @@ class FakeParityServer:
         try:
             if not isinstance(body, dict):
                 raise Refused("body", "invalid_type")
+            if path in IN_GAME and not self.later:   # not on sharever.app yet
+                raise Refused("route", "not_found", status=404, error="not_found")
             answer = getattr(self, path.replace("/", "_").replace("-", "_"))(body)
         except Refused as refusal:
             doc = {"error": refusal.error}
@@ -293,7 +299,38 @@ class FakeParityServer:
 
     def worlds_get(self, body):
         _strict(body, {"worldId"})
-        return dict(self.world(body))
+        return {**self.world(body), **({"collectionId": self.world(body).get("collectionId")} if self.later else {})}
+
+    # Published later. ``members``: worldId -> {userId: {displayName, admin}}; the caller is "me", the world's owner.
+    def worlds_in_game_admins(self, body):
+        _strict(body, {"worldId"})
+        world = self.world(body)["worldId"]
+        return {"people": [{"userId": user, "displayName": facts["displayName"], "admin": user == "me" or facts["admin"],
+                            "owner": user == "me", "steamIdSet": user in self.steam_ids, "you": user == "me"}
+                           for user, facts in self.members.get(world, {}).items()]}
+
+    def worlds_in_game_admin(self, body):
+        _strict(body, {"worldId", "userId", "admin"})
+        world = self.world(body)["worldId"]
+        if not self.owner:
+            raise Refused("worldId", "forbidden", status=403, error="forbidden")
+        if body["userId"] == "me":
+            raise Refused("userId", "owner")
+        if body["userId"] not in self.members.get(world, {}):
+            raise Refused("userId", "not_found", status=404, error="not_found")
+        self.members[world][body["userId"]]["admin"] = body["admin"]
+        return {"ok": True, "commandId": None}
+
+    def worlds_collection(self, body):
+        _strict(body, {"worldId", "collectionId"})
+        world = self.world(body)
+        if not self.owner:
+            raise Refused("worldId", "forbidden", status=403, error="forbidden")
+        number = body["collectionId"]
+        if number is not None and number not in self.collections:
+            raise Refused("collectionId", "not_a_public_collection")
+        world["collectionId"] = number
+        return {"ok": True, "collectionId": number, "items": list(self.collections.get(number, []))}
 
     def worlds_list(self, body):
         _strict(body, set())
