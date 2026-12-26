@@ -11,7 +11,7 @@ import shiboken6
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
-from .. import level_lines, matching
+from .. import battleye, level_lines, matching
 from ..ark_catalog import catalog, engram_in_text, text_with_engram
 from ..components import button, label, set_shown
 from ..parity import SECRET_KEYS
@@ -70,6 +70,7 @@ class WorldSettingsTab(SettingsBoard):
         # Engram points per level are raw Game.ini lines, not a setting: the world's own text, what it holds
         # now, and the change waiting for Save (None: no change).
         self.game_ini, self.lines_storable = "", False
+        self.launch = None   # the world's start options (battleye); None: sharever.app didn't say, so no switch
         self.engram_start, self.engram_edit = [], None
         self.revision = None
         self.can_edit = False
@@ -187,6 +188,7 @@ class WorldSettingsTab(SettingsBoard):
         # The field is only in the reply once sharever.app stores INI lines (server_features); until then the
         # engram editor shows and says so, and nothing is sent.
         self.lines_storable = GAME_INI in reply
+        self.read_launch(reply.get("launch"))
         self.engram_edit = None
         self.read_lines(reply.get(GAME_INI) or "")
         self.build()
@@ -199,9 +201,17 @@ class WorldSettingsTab(SettingsBoard):
         if self.lines_storable:
             self.base.update(level_lines.in_text(text))
 
+    def read_launch(self, launch):
+        """BattlEye is a start option, not a setting; the board shows it like one."""
+        self.launch = launch if isinstance(launch, dict) else None
+        self.base.pop(battleye.KEY, None)
+        if self.launch is not None:
+            self.base[battleye.KEY] = battleye.in_launch(self.launch)
+
     def settings(self):
         return [item for item in shared_catalog().form(self.map_id) if item.key not in SECRET_KEYS] \
-            + (list(level_lines.SETTINGS.values()) if self.lines_storable else [])
+            + (list(level_lines.SETTINGS.values()) if self.lines_storable else []) \
+            + ([battleye.SETTING] if self.launch is not None else [])
 
     def build(self):
         """The board for a world just read."""
@@ -325,7 +335,7 @@ class WorldSettingsTab(SettingsBoard):
         values = {key: value for key, value in values.items() if value is not REMOVED}
         return Profile(settings=tuple((key, ("True" if value else "False") if isinstance(value, bool) else str(value))
                                       for key, value in values.items()
-                                      if key not in SECRET_KEYS and key not in level_lines.KEYS))
+                                      if key not in SECRET_KEYS and key not in (*level_lines.KEYS, battleye.KEY)))
 
     def review(self, imported):
         """Review import as this tab's sub-page: Back returns, Use turns the kept settings into changes to save
@@ -467,16 +477,21 @@ class WorldSettingsTab(SettingsBoard):
             self.load()
             return
         sent = dict(self.edits)
+        launch = None
+        if battleye.KEY in sent and self.launch is not None:   # put back (REMOVED): without it, like a new world
+            launch = battleye.launch_with(self.launch, sent[battleye.KEY] is True)
         # An emptied field goes as null: sharever.app takes the stored key away.
         changes = {key: None if value is REMOVED else value for key, value in sent.items()
-                   if key not in SECRET_KEYS and key not in levels}
+                   if key not in SECRET_KEYS and key not in levels and key != battleye.KEY}
         for key, value in levels.items():
             cap = level_lines.CAPS[key]
             if value is not None and (cap in self.base or changes.get(cap) is not None):
                 changes[cap] = level_lines.cap(key, value)   # typed, it would win over the line and hold them back
         body = {"worldId": self.world_id, "expectedRevision": self.revision}
-        if changes or lines is None and not levels:
+        if changes or lines is None and not levels and launch is None:
             body["settings"] = changes
+        if launch is not None:
+            body["launch"] = launch
         text = None
         if lines is not None or levels:
             # The world's Game.ini lines with the engram and the level lines replaced, in order: never settings.
@@ -493,12 +508,12 @@ class WorldSettingsTab(SettingsBoard):
         self.saving = True
         self.show_changes()
         if not self.call("worlds/update", body, lambda reply, error, code=None: self.saved_reply(
-                changes, reply, error, code, sent, (lines, text)), "save this world’s settings"):
+                changes, reply, error, code, sent, (lines, text), launch), "save this world’s settings"):
             self.saving = False
             self.toast("Settings weren’t saved", NOT_CONNECTED, "error")
             self.show_changes()
 
-    def saved_reply(self, changes, reply, error, code=None, sent=None, lines=(None, None)):
+    def saved_reply(self, changes, reply, error, code=None, sent=None, lines=(None, None), launch=None):
         if not shiboken6.isValid(self):   # the world's page was rebuilt meanwhile
             return
         self.saving = False
@@ -531,6 +546,8 @@ class WorldSettingsTab(SettingsBoard):
         for key, value in (sent if sent is not None else dict(self.edits)).items():
             if self.edits.get(key) == value:
                 self.edits.pop(key)
+        if launch is not None:
+            self.read_launch(launch)
         if lines[1] is not None:
             self.read_lines(lines[1])
             if lines[0] is not None and self.engram_edit == lines[0]:
@@ -555,13 +572,15 @@ class WorldSettingsTab(SettingsBoard):
         self.map_id = body.get("mapId") or self.map_id
         if isinstance(body.get(GAME_INI), str):
             self.read_lines(body[GAME_INI])
+        if self.launch is not None and isinstance(body.get("launch"), dict):
+            self.read_launch(body["launch"])
         revision = reply.get("revision") if isinstance(reply, dict) else None
         if type(revision) is int and body.get("expectedRevision") == self.revision:
             self.revision = revision   # else something changed that this tab never read: its Save reads again
         self.edits = {key: value for key, value in self.edits.items() if self.base.get(key, REMOVED) != value}
         if moved:   # another map has other settings: the board is made again
             self.build()
-        elif settings or GAME_INI in body:
+        elif settings or GAME_INI in body or "launch" in body:
             self.outdated = True
             if self.isVisible():
                 self.showEvent(None)
@@ -590,6 +609,8 @@ class WorldSettingsTab(SettingsBoard):
                     # The newest lines with it: an engram change is written into them. With the lines read
                     # before, the next save took back what was changed meanwhile (the world's creatures).
                     self.read_lines(reply.get(GAME_INI) or "")
+                if self.launch is not None and "launch" in reply:
+                    self.read_launch(reply["launch"])
                 self.say(STALE)
             self.show_changes()
 

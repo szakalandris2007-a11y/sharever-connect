@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .battleye import HELP as BATTLEYE_HELP, KEY as BATTLEYE
 from .level_lines import CHARACTER, SETTINGS, TAME, USUAL
 from .setting_ranges import Spec, help_without_default, shown_default
 
@@ -254,7 +255,8 @@ GROUPS = (
         one("MaxPlayers", "Players at once", "users", "More than 20 needs a strong PC and fast internet.",
             low=1, high=70, step=1, normal=70),
         switch("AllowSharedConnections", "Steam Family Sharing", "share",
-               "Off: only people who own ARK can join.", "Shared copies of ARK can join"))),
+               "Off: only people who own ARK can join.", "Shared copies of ARK can join"),
+        switch(BATTLEYE, "BattlEye anti-cheat", "shield", BATTLEYE_HELP))),
     ("Rules", (
         switch("serverPVE", "Players can’t attack each other", "shield",
                "On: players can’t hurt each other or their buildings. ARK calls it PvE.\nOff: everyone can fight "

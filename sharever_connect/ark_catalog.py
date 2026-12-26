@@ -165,8 +165,8 @@ class Catalog:
     def setting(self, key):
         found = self.settings.get(key)
         if found is None:
-            from .level_lines import SETTINGS   # two numbers ARK keeps as Game.ini lines, not as settings
-            found = SETTINGS.get(key)
+            from . import battleye, level_lines   # Game.ini lines and a start option, not settings of ARK's
+            found = {**level_lines.SETTINGS, battleye.KEY: battleye.SETTING}.get(key)
         return found
 
     def form(self, map_id=None):

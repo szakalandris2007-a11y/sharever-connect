@@ -1,0 +1,1 @@
+Worlds run without BattlEye unless you turn it on, so it can't kick friends while their mods load.

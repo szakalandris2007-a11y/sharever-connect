@@ -1,0 +1,12 @@
+{
+ "new": [
+  "BattlEye anti-cheat has a switch: open your world, then Settings, then Server."
+ ],
+ "improved": [
+  "Worlds run without BattlEye unless you turn it on. Only people you invite can join anyway.",
+  "Mod cards are about the same size in every window. A wide window fits more in a row."
+ ],
+ "fixed": [
+  "BattlEye could kick a friend with \"Client not responding\" while their mods were still loading."
+ ]
+}

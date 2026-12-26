@@ -4,7 +4,7 @@ import unittest
 
 from PySide6.QtWidgets import QApplication
 
-from sharever_connect import level_lines
+from sharever_connect import battleye, level_lines
 from sharever_connect.ark_catalog import PRESETS, catalog, plain, typed_value
 from sharever_connect.simple_settings import (COMFORT, GROUPS, PACES, POSITIVE, ROWS, hours, name_of, pace_of, pace_values,
                                               why_of)
@@ -18,16 +18,17 @@ ALL_ROWS = [row for _title, rows in GROUPS for one in rows for row in (one, *one
 class RowTests(unittest.TestCase):
     def test_every_key_is_a_setting_the_site_takes(self):
         form = {item.key: item for item in catalog().form(None)}
+        own = {**form, battleye.KEY: battleye.SETTING}
         for row in ALL_ROWS:
             for key, value in row.write(True if row.switch else row.normal).items():
-                if key not in level_lines.KEYS:   # Game.ini lines, never sent as settings
+                if key not in (*level_lines.KEYS, battleye.KEY):   # lines and a start option, never settings
                     self.assertIn(key, form, row.label)
                 typed_value(catalog().setting(key), value)   # never refused
         for key in POSITIVE:
             self.assertEqual(form[key].type, "boolean", key)
         for row in ALL_ROWS:
             for part in row.parts if row.switch else ():
-                self.assertEqual(typed_value(form[part.key], form[part.key].default), part.game, part.key)
+                self.assertEqual(typed_value(own[part.key], own[part.key].default), part.game, part.key)
                 self.assertIs(part.is_on(None), part.is_on(part.game), part.key)
 
     def test_every_row_has_its_picture(self):

@@ -1,7 +1,7 @@
 """The ARK settings search (0.5.6): other words, typing mistakes and the likeliest setting first."""
 import unittest
 
-from sharever_connect import level_lines
+from sharever_connect import battleye, level_lines
 from sharever_connect.ark_catalog import catalog
 from sharever_connect.settings_search import SAME, find_settings
 from sharever_connect.views.settings_editor import engram_matches
@@ -47,7 +47,7 @@ class SettingsSearch(unittest.TestCase):
     def test_every_key_it_names_exists(self):
         known = set(catalog().settings) if isinstance(catalog().settings, dict) \
             else {item.key for item in catalog().settings}
-        self.assertFalse({key for _words, keys in SAME for key in keys} - known - set(level_lines.KEYS))
+        self.assertFalse({key for _words, keys in SAME for key in keys} - known - {*level_lines.KEYS, battleye.KEY})
 
     def test_engram_points_per_level_is_found_by_its_words(self):
         self.assertTrue(engram_matches("engram points"))

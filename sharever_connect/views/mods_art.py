@@ -369,8 +369,10 @@ class PictureCard(PressCard):
 
 
 def columns_for(width, most=6):
-    """How many cards a grid this wide holds beside each other. Whole rows of each fit Browse's blocks of twelve."""
-    return next((count for count in (6, 4, 3, 2) if count <= most and
+    """How many cards a grid this wide holds beside each other: as many as fit at their least width, so a card is
+    about the same size in every window. (Without five, a maximised window had four cards 283 px wide where a
+    smaller window had them at 230: the owner's friend, 25 Dec, "a bit big".)"""
+    return next((count for count in (6, 5, 4, 3, 2) if count <= most and
                  (width + GAP) // (PictureCard.WIDTH + GAP) >= count), 1)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.7
+
+- **BattlEye is a switch.** A world's Settings, under Server, has "BattlEye anti-cheat". Worlds run without it unless you
+  turn it on: BattlEye takes a PC that is busy loading many mods for one that hangs, and could kick a friend with "Client
+  not responding". The change counts from the world's next start.
+- **Mod cards are about the same size in every window.** A wide window fits five in a row, where four big ones stood.
+
 ## 0.5.6
 
 The first public version after 0.5.2: everything under 0.5.3 to 0.5.5 below is in it too.

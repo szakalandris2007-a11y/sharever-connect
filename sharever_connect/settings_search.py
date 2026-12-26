@@ -53,6 +53,8 @@ SAME = (
      ("AllowThirdPersonPlayer",)),
     ("gamma|brightness|too dark",
      ("DisablePvEGamma", "EnablePvPGamma")),
+    ("battleye|battle eye|anticheat|anti cheat|cheaters|kicked|client not responding",
+     ("@BattlEye",)),
     ("admin|cheats|commands",
      ("AdminLogging", "UpdateAllowedCheatersInterval")),
     ("players|max players|player limit|slots|how many players",

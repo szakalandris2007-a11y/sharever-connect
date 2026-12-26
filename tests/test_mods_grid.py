@@ -132,7 +132,7 @@ class Browsing(Base):
         return not self.results.queue and not self.results.loading and self.results.cards
 
     def test_the_cards_a_row_follow_the_room(self):
-        for width, columns in ((1144, 4), (760, 3), (600, 2), (1144, 4)):
+        for width, columns in ((1144, 4), (1240, 5), (760, 3), (600, 2), (1144, 4)):
             with self.subTest(width=width):
                 self.scroll.resize(width, 640)
                 pump(lambda: False, 0.2)
@@ -141,6 +141,25 @@ class Browsing(Base):
                 tops = {card.y() for card in self.results.cards[:columns]}
                 self.assertEqual(len(tops), 1)
                 self.assertEqual(len({card.height() for card in self.results.cards[:columns]}), 1, "one height a row")
+
+    def test_every_row_lines_up_also_the_last_one(self):
+        """Cards lie in blocks of whole rows; a last block with less than one row kept no room for its empty columns."""
+        for cards in (24, 21):
+            while len(self.results.cards) > cards:
+                card = self.results.cards.pop()
+                self.results.block_of(card).removeWidget(card)
+                card.hide()
+                card.deleteLater()
+            self.results.place_cards()
+            for width, columns in ((1240, 5), (2400, 6), (1144, 4), (760, 3)):
+                with self.subTest(cards=cards, columns=columns):
+                    self.scroll.resize(width, 860)
+                    pump(lambda: False, 0.2)
+                    self.assertEqual((len(self.results.cards), self.results.columns), (cards, columns))
+                    lefts = [card.mapTo(self.results, QPoint()).x() for card in self.results.cards]
+                    self.assertEqual(lefts, [lefts[at % columns] for at in range(cards)])
+                    widths = {card.width() for card in self.results.cards}
+                    self.assertLessEqual(max(widths) - min(widths), 1, widths)
 
     def test_one_category_at_a_time(self):
         chips = self.results.chips

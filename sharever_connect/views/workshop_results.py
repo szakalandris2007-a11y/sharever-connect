@@ -1056,6 +1056,8 @@ class WorkshopResults(QWidget):
             self.stretch_columns(grid)
         for index, card in enumerate(self.cards):
             self.place(card, index)
+        for host, grid in self.blocks[1:]:
+            host.setVisible(grid.count() > 0)   # fewer blocks than before: an empty one takes no room
 
     # The grid is a column of blocks of BLOCK cards, each its own QGridLayout with the same columns and spacing:
     # a batch of cards lays out only the last block (22 Dec review: with ~1,200 cards in one grid, every batch
@@ -1081,10 +1083,19 @@ class WorkshopResults(QWidget):
         return next((grid for block, grid in self.blocks if block is host), self.grid)
 
     def place(self, card, index):
-        number, at = divmod(index, BLOCK)
+        number, at = divmod(index, self.block_cards())
         while len(self.blocks) <= number:
             self.make_block()
-        self.blocks[number][1].addWidget(card, at // self.columns, at % self.columns)
+        if number and self.blocks[number][0].isHidden():
+            self.blocks[number][0].show()
+        grid = self.blocks[number][1]
+        grid.addWidget(card, at // self.columns, at % self.columns)
+        # Qt leaves out the gaps beside empty columns: a block with less than one row had wider cards than the others.
+        grid.setContentsMargins(0, 0, max(0, self.columns - 1 - at) * grid.horizontalSpacing(), 0)
+
+    def block_cards(self):
+        """Cards in a block: whole rows, so the rows line up across blocks."""
+        return BLOCK - BLOCK % max(1, self.columns)
 
     def watch_scroll(self):
         """Join the scroll area the page sits in (the window wraps every page in one)."""
