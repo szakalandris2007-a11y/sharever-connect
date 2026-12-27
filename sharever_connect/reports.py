@@ -28,6 +28,14 @@ MAX_EXPECTED = 1000
 MAX_DIAGNOSTICS = 20_000
 KEEP = 50   # reports listed under My reports
 NOT_KEPT = "Connect couldn’t save the report on this PC. Free some disk space and try again."
+# Why it couldn't be sent. The form stays open with everything in it: 0.5.7 closed it and said "saved on this PC", and
+# only the first line was (26 Dec).
+NOT_SENT = {
+    "network": "Couldn’t send it. Check your internet connection, then press Send again.",
+    "unauthorized": "Couldn’t send it: this PC is signed out of Sharever. Sign in, then send it again.",
+    "rate_limited": "That’s a lot of reports in one hour. Try again a little later.",
+}
+NOT_NOW = "Couldn’t send it: Sharever didn’t take it just now. Press Send again in a minute."
 STATUSES = {"saved": "Saved on this PC, not sent", "sent": "Sent", "seen": "Seen", "fixed": "Fixed"}
 _STATUS_OK = set(STATUSES)
 _ID = re.compile(r"[A-Za-z0-9_-]{6,64}")
@@ -204,7 +212,8 @@ class Reports:
         return self.client is not None
 
     def send(self, draft):
-        """Returns (entry, error words or None). Without a client the report is kept here, not sent."""
+        """Returns (entry, error words or None), entry None when it couldn't be sent. Without a client the report is
+        kept here, not sent."""
         problem = draft.problem()
         if problem:
             return None, problem
@@ -212,15 +221,18 @@ class Reports:
         status, report_id, error = "saved", "local-" + uuid.uuid4().hex[:12], None
         if self.client is not None:
             try:
-                sent = self.client.send(body)
-            except Exception:   # the words only: no report text in the log
-                sent = None
-            if isinstance(sent, str) and _ID.fullmatch(sent):
-                status, report_id = "sent", sent
-            else:
-                error = "Couldn’t send it. It’s saved on this PC; try again later."
+                sent, why = self.client.send(body), ""
+            except Exception as failure:   # the words only: no report text in the log
+                sent, why = None, str(failure)
+            if not isinstance(sent, str) or not _ID.fullmatch(sent):
+                return None, NOT_SENT.get(why, NOT_NOW)
+            status, report_id = "sent", sent
+        left_out = body.get("left_out", 0) if status == "sent" else 0
+        if left_out:
+            error = "Sent, but without the picture." if left_out == 1 == len(body["images"]) else (
+                "Sent, but not every picture went along.")
         entry = Entry(report_id, float(self.now()), title_of(draft.text, self.names) or "Report", status,
-                      len(body["images"]), "diagnostics" in body)
+                      len(body["images"]) - left_out, "diagnostics" in body)
         try:
             self.store.add(entry)
         except OSError:   # disk full: say so in the dialog instead of an error escaping from Send

@@ -1,61 +1,60 @@
-"""Render the Sharever installer bitmaps used by packaging/make-msi.py.
+"""Render the pictures in the installer's windows (packaging/installer_ui.py uses them).
 
 Run from the repository root:  .venv\\Scripts\\python.exe scripts\\make_installer_art.py
 
-WiX draws its own black text on the right side of these images, so only the
-left panel (dialog) and the right edge (banner) carry the obsidian/crimson brand.
+Each window is one picture with Windows Installer's own words on it, so nothing here draws any; the buttons stand below
+it. There's one for each of the usual display scales, in exactly the pixels it gets there: a window is 35 times as wide
+as the system font is high, its picture 20 times as high.
 """
 
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QLinearGradient, QPainter
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QLinearGradient, QPainter
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from sharever_connect import brand  # noqa: E402
 OUT = ROOT / "packaging/installer-art"
-OBSIDIAN, SURFACE, CRIMSON, TEXT, MUTED = "#080809", "#151518", "#E63946", "#F5F5F7", "#A1A1AA"
+SCENES = ROOT / "sharever_connect/assets/scenes"
+OBSIDIAN = "#101012"
+WIDTH, HEIGHT = 560, 320           # at 100 %: 420 by 240 of Windows Installer's own units
+FONTS = (16, 20, 25, 29, 32)       # the system font's height at 100, 125, 150, 175 and 200 %
+PICTURE = 222                      # how far down the scene goes before it's all dark
+LOGO = (28, 178, 56)               # left, top, size
+WINDOWS = {"welcome": ("guide-welcome.jpg", 0.66), "done": ("tour-done.jpg", 0.5)}   # scene, where its middle is
 
 
-def mark(painter, rect):
-    """The Sharever icon at this size, from the drawing made for it (sharever_connect.brand, Mossort step 6)."""
-    painter.drawImage(rect, brand.render(round(rect.width())))
-
-
-def dialog():
-    """493x312 Welcome/Finish background: brand panel on the left 164 px, white page on the right."""
-    image = QImage(493, 312, QImage.Format.Format_RGB32)
-    image.fill(QColor("white"))
+def window(scene, middle, font):
+    ratio = font / FONTS[0]
+    image = QImage(round(WIDTH * ratio), round(HEIGHT * ratio), QImage.Format.Format_RGB32)
+    image.fill(QColor(OBSIDIAN))
     painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    gradient = QLinearGradient(0, 0, 0, 312)
-    gradient.setColorAt(0, QColor(SURFACE))
-    gradient.setColorAt(1, QColor(OBSIDIAN))
-    painter.fillRect(0, 0, 164, 312, gradient)
-    painter.fillRect(163, 0, 1, 312, QColor(CRIMSON))
-    mark(painter, QRectF(50, 86, 64, 64))
-    painter.setPen(QColor(TEXT))
-    painter.setFont(QFont("Segoe UI", 13, QFont.Weight.DemiBold))
-    painter.drawText(QRectF(0, 166, 164, 26), Qt.AlignmentFlag.AlignCenter, "Sharever")
-    painter.setPen(QColor(MUTED))
-    painter.setFont(QFont("Segoe UI", 8))
-    painter.drawText(QRectF(0, 192, 164, 20), Qt.AlignmentFlag.AlignCenter, "Connect for Windows")
-    painter.drawText(QRectF(0, 280, 164, 20), Qt.AlignmentFlag.AlignCenter, "Play together. Host together.")
+    painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    source = QImage(str(SCENES / scene))
+    height = round(PICTURE * ratio)
+    source = source.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
+    left = min(max(round(source.width() * middle - image.width() / 2), 0), source.width() - image.width())
+    painter.drawImage(0, 0, source, left, 0, image.width(), height)
+    fade = QLinearGradient(0, 0, 0, height)
+    dark = QColor(OBSIDIAN)
+    for at, alpha in ((0, 0), (0.45, 0.05), (0.7, 0.55), (0.9, 0.95), (1, 1)):
+        dark.setAlphaF(alpha)
+        fade.setColorAt(at, dark)
+    painter.fillRect(QRectF(0, 0, image.width(), height + 1), fade)
+    x, y, size = (round(value * ratio) for value in LOGO)
+    painter.drawImage(x, y, brand.render(size))
     painter.end()
     return image
 
 
 def banner():
-    """493x58 top banner of inner pages: white for WiX's title text, brand mark at the right."""
+    """493x58 top of the few windows that stay Windows Installer's own: white for its text, the mark at the right."""
     image = QImage(493, 58, QImage.Format.Format_RGB32)
     image.fill(QColor("white"))
     painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.fillRect(435, 0, 58, 58, QColor(OBSIDIAN))
-    painter.fillRect(434, 0, 1, 58, QColor(CRIMSON))
-    mark(painter, QRectF(448, 13, 32, 32))
+    painter.drawImage(446, 11, brand.render(36))
     painter.end()
     return image
 
@@ -63,10 +62,14 @@ def banner():
 def main():
     QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, image in (("dialog.bmp", dialog()), ("banner.bmp", banner())):
-        if not image.save(str(OUT / name), "BMP"):
+    pictures = {"banner.bmp": banner()}
+    for name, (scene, middle) in WINDOWS.items():
+        for font in FONTS:
+            pictures[f"{name}-{font}.jpg"] = window(scene, middle, font)
+    for name, image in pictures.items():
+        if not image.save(str(OUT / name), quality=94):
             raise SystemExit(f"Could not write {name}")
-    print(f"Wrote {OUT.relative_to(ROOT)}/dialog.bmp and banner.bmp")
+        print(name, image.width(), image.height(), (OUT / name).stat().st_size)
 
 
 if __name__ == "__main__":

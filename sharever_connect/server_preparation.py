@@ -20,7 +20,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from .ark_dependencies import ensure_dependencies
 from .game_discovery import APPS, ASE_SERVER, MANAGED_MARK, MANAGED_MARKER, managed_marker_matches, manifest_branch, pe_machine, read_manifest
 from .ini_safety import whole_lines
-from .preparation_io import PrepareError, check_cancel, download, extract_bootstrap, require_publisher, run_tool
+from .preparation_io import (PrepareError, check_cancel, download, extract_bootstrap, require_publisher, run_tool,
+                             trouble)
 from .steam_vdf import parse_vdf
 
 BRANCH = "public"
@@ -756,8 +757,7 @@ def prepare_server(root, *, protected=(), allow_steam_family_sharing=False, canc
                 raise PrepareError("Stop the server before preparing its files.")
             return _prepare(root, allow_steam_family_sharing, cancel, report, seed)
     except OSError as error:
-        raise PrepareError(("Connect couldn’t use this folder or finish the download. Check free space, then try "
-                            "again.")) from error
+        raise PrepareError(trouble(error, "Connect couldn’t use this folder or finish the download.")) from error
 
 
 def _prepare(root, allow_steam_family_sharing, cancel, report, seed=None):

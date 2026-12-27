@@ -287,6 +287,34 @@ def whose(rows, sha256, roles=("crew_replica",)):
     return YOURS if any(_yours(row) for row in rows) else NOBODY
 
 
+def crew_copy_now(rows, sha256):
+    """Who has exactly this save now besides the PC that made it, from the worlds/snapshots ``rows`` just read:
+    (crew, yours) = the ids of the PCs of other accounts that sharever.app still counts as having it ("" for one it
+    didn't name), and how many crew copies are on this account's own PCs. None while that can't be said: nothing was
+    read, or the save isn't the newest one in the list (it has 10 rows, so an older save's copies may be cut off).
+
+    The same rows count as for ``whose``: a PC that left the world, was removed, or has another save since has
+    nothing ("available" false)."""
+    if rows is None or not sha256:
+        return None
+    sha256 = str(sha256).lower()
+    last = _last_source(rows)
+    if last is None or str(last.get("sha256") or "").lower() != sha256:
+        return None
+    crew, yours = [], 0
+    for row in rows:
+        if (row.get("role") != "crew_replica" or str(row.get("sha256") or "").lower() != sha256
+                or _available(row) is False):
+            continue
+        if _yours(row) is True:
+            yours += 1
+            continue
+        device = str(row.get("deviceId") or "").lower()
+        if not device or device not in crew:
+            crew.append(device)
+    return tuple(crew), yours
+
+
 def confirmation(crew, seed, rows):
     """(a crew PC has the save of this replication.Seed, that PC is surely someone else's), from the worlds/snapshots
     ``rows`` read now. On the UI thread, with what is known of the account's PCs already."""

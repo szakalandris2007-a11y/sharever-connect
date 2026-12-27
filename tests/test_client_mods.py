@@ -755,12 +755,14 @@ class HostModelTests(QtCase):
     def test_get_ready_now_downloads_into_the_server(self):
         from sharever_connect.client_mods_qt import server_status
         model = self.make()
+        self.server.gate = threading.Event()   # the line is read while the download runs, however fast this PC is
         self.assertTrue(model.download(WORLD, "server"))
         self.assertEqual(model.server(WORLD).job.kind, "server")
         line = server_status(model.server(WORLD))
         self.assertTrue(line.startswith("Downloading the server’s own copy… "), line)
         self.assertNotIn("Downloading mods", line)
         self.assertIsNone(model.world(WORLD).job)          # the playing line doesn't show the server's job
+        self.server.gate.set()
         self.settle(lambda: model.job is None and model.server(WORLD).ready)
         self.assertEqual(self.server.installs, [SPYGLASS])
         self.assertEqual(self.game.installs, [])

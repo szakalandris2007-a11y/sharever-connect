@@ -32,6 +32,9 @@ WHY = ("One for every time the world is saved.\nGoing back never deletes the new
 NONE_YET = ("No save yet", "The first one comes when the world has run.")   # what is so, and what its "?" says
 NOT_HERE = ("No saves on this PC", "The world’s newest save is with its host.")
 NONE_LISTED = ("No saves on this PC yet", "The next one comes when the world stops.")   # a world only this PC has
+# This PC keeps the world's newest save as one file (it came from the crew, or its server folder is gone), with none to
+# go back to. "No saves on this PC" beside Check save's "this PC has the newest save" read as a fault (26 Dec).
+NEWEST_ONLY = ("This PC has the newest save", "Saves to go back to come when the world runs on this PC.")
 PROTECTION_WHY = "On by default. Saves every 5 minutes while people play."
 BY_OWNER = "Connect saves every 5 minutes while people play, so a crash costs you little.\nOnly the world’s owner can change it."
 ORDINARY = ("automatic", "autosave")   # nothing to say about these: they come by themselves
@@ -286,7 +289,19 @@ class SavesTab(QWidget):
         if not callable(why) or why() == "No save yet":
             return NONE_YET
         kind, world = self.page.source()
+        if self.newest_is_here():
+            return NEWEST_ONLY
         return NOT_HERE if kind == "web" or world.studio else NONE_LISTED
+
+    def newest_is_here(self):
+        """True when the save sharever.app lists as the world's newest is on this PC as a file: a copy from the crew, or
+        the one this PC packed as host. By fingerprint and size only, as the save menu does: no file is read."""
+        crew, world_id = getattr(self.ctx, "crew", None), self.world_id()
+        try:
+            latest = (crew.known.get(world_id) or {}).get("latest") if world_id else None
+            return bool(latest and latest.get("sha256") and crew.has_save(world_id, latest["sha256"]))
+        except (AttributeError, TypeError, ValueError, OSError):
+            return False
 
     def turn(self):
         self.all_shown = not self.all_shown

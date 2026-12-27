@@ -13,8 +13,10 @@ import tempfile
 import unittest
 import uuid
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from sharever_connect import world_handoff, world_saves
 from sharever_connect.ark_hosting import ArkHosting
@@ -22,6 +24,7 @@ from sharever_connect.ark_worlds import World, own_world_directory, save_stamp
 from sharever_connect.command_journal import CommandJournal
 from sharever_connect.device_protocol import HANDOVER_FEATURES, Reply, decode_reply, encode_request
 from sharever_connect.handover import HandoverWorker, MemoryTransport
+from sharever_connect.preparation_io import PrepareError
 from sharever_connect.world_handoff import HandoffError, StaleHandoff
 
 WORLD_ID = "313dd61d-1683-4022-a691-4919f2d121f2"
@@ -291,6 +294,74 @@ class HandoverTests(unittest.TestCase):
         self.assertIn(items[0].reason, ("pre-stop", "pre-import"))                 # B's own save stays
         self.assertEqual(items[-1].reason, "handoff")
         self.assertEqual(len({item.seq for item in items}), len(items))             # no number used twice
+
+    @staticmethod
+    def after_a_restart(pc):
+        engine = ArkHosting(pc.engine.path, lambda evidence: None)
+        engine.restore()
+        return engine
+
+    def arriving(self, epoch=2):
+        """The world's newest save, packed by the other PC."""
+        world = self.host_world(self.a, epoch=epoch, content=b"map-2")
+        return world_handoff.export_package(world, world_saves.take(world, "autosave")[0], self.root / f"out{epoch}",
+                                            world_id=WORLD_ID, host_epoch=epoch)
+
+    def test_a_world_whose_server_folder_is_gone_comes_in_as_new(self):
+        """26 Dec, a friend's start: the PC had hosted the world, its folder was gone since, and every start stopped at
+        code S05 with 180 GB free."""
+        package = self.arriving()
+        today = self.root / "b" / "today"
+        (today / "server").mkdir(parents=True)
+        for case in ("whole folder", "its files", "listed only", "older epoch"):
+            with self.subTest(case):
+                before = self.host_world(self.b, epoch=1)
+                install = self.b.install
+                if case == "its files":
+                    shutil.rmtree(before.directory)
+                    shutil.rmtree(before.server.parent / "worlds" / KEY)
+                    self.assertTrue(install.is_dir())
+                else:
+                    shutil.rmtree(install)
+                if case != "older epoch":
+                    self.b.engine.worlds[KEY] = replace(before, managed_epoch=None,
+                                                        has_verified_save=case != "listed only")
+                self.assertIsNone(self.b.engine.web_world_folder(WORLD_ID))
+                self.assertFalse(self.b.engine.keeps_save_of(WORLD_ID, [str(today)]), "its save has to come in first")
+                world = self.b.engine.import_handover(today, package, latest=case != "older epoch")
+                self.assertTrue(self.b.engine.keeps_save_of(WORLD_ID, [str(today)]))
+                self.assertEqual((Path(world.install), world.managed_epoch, world.has_verified_save), (today, None, True))
+                self.assertEqual((world.directory / "TheIsland.ark").read_bytes(), b"map-2" * 1000)
+                self.assertEqual(self.after_a_restart(self.b).worlds[KEY], world)
+                for folder in (world.directory, today / "worlds" / KEY):
+                    shutil.rmtree(folder)
+                (install / "server").mkdir(parents=True, exist_ok=True)
+
+    def test_a_world_on_a_drive_that_is_away(self):
+        package = self.arriving()
+        today = self.root / "b" / "today"
+        (today / "server").mkdir(parents=True)
+        before = self.host_world(self.b, epoch=2)
+        with patch.object(ArkHosting, "_drive_here", return_value=False):
+            with self.assertRaisesRegex(HandoffError, "drive that isn’t connected"):   # this PC ran it last
+                self.b.engine.import_handover(today, package, latest=True)
+            with self.assertRaisesRegex(PrepareError, "drive that isn’t connected"):
+                self.b.engine.delete_world(KEY)
+            self.assertEqual(self.b.engine.worlds[KEY], before)
+            self.assertEqual(self.b.engine.web_world_folder(WORLD_ID), self.b.install)
+            self.assertTrue(self.b.engine.keeps_save_of(WORLD_ID, [str(today)]))
+            self.b.engine.worlds[KEY] = replace(before, managed_epoch=1)               # another PC ran it since
+            world = self.b.engine.import_handover(today, package, latest=True)
+        self.assertEqual(Path(world.install), today)
+        self.assertEqual((before.directory / "TheIsland.ark").read_bytes(), b"map-1" * 1000, "left alone")
+
+    def test_a_world_whose_server_folder_is_gone_can_be_removed(self):
+        self.host_world(self.b)
+        shutil.rmtree(self.b.install)
+        self.b.engine.keep_before_delete(KEY)
+        self.assertIs(self.b.engine.delete_world(KEY), False)
+        self.assertNotIn(KEY, self.after_a_restart(self.b).worlds)
+        self.assertFalse(self.b.install.exists(), "no folder is made for it")
 
     def test_superseded_world_is_never_packed_or_replicated(self):
         self.host_world(self.a)
@@ -785,6 +856,53 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(StaleHandoff):                  # played on since: never put back
             world_handoff.install_package(copy, package)
         self.assertEqual((copy.directory / "TheIsland.ark").read_bytes(), b"newer" * 1000)
+
+    def test_a_first_import_that_stops_anywhere_can_be_done_again(self):
+        """A drill on Windows (26 Dec): stopped between the players' files and the map, every later try was refused with
+        "The world hasn't been saved yet"."""
+        from unittest.mock import patch
+        for name in ("111.arkprofile", "222.arktribe", "Zed.arkprofile"):
+            (self.world.directory / name).write_bytes(name.encode() * 50)
+        self.snapshot, _ = world_saves.take(self.world, "manual")
+        package = self.export()
+        files = {path.name: path.read_bytes() for path in self.world.directory.iterdir() if path.suffix != ".json"}
+        real, stops, at, partial = os.replace, True, 0, 0
+        while stops:
+            at += 1
+            copy = World("b" * 32, "TheIsland", "Copy", str(self.root / f"hosting-{at}"))
+            own_world_directory(copy, allow_create=True)
+            count = [0]
+
+            def replace(source, target, count=count, at=at):
+                count[0] += 1
+                if count[0] == at:
+                    raise OSError("stopped here")
+                return real(source, target)
+
+            with patch.object(os, "replace", replace):
+                try:
+                    world_handoff.install_package(copy, package)
+                    stops = False
+                except OSError:
+                    pass
+            there = {path.name for path in copy.directory.iterdir() if path.name in files}
+            partial += bool(there) and "TheIsland.ark" not in there
+            with self.subTest(stopped_at=at):
+                world_handoff.install_package(copy, package)
+                self.assertEqual({path.name: path.read_bytes() for path in copy.directory.iterdir()
+                                  if path.suffix != ".json"}, files)
+        self.assertGreaterEqual(partial, 2, "it did stop between the players' files and the map")
+
+    def test_files_that_are_not_the_received_ones_are_never_replaced_without_a_copy(self):
+        package = self.export()
+        copy = World("b" * 32, "TheIsland", "Copy", str(self.root / "hosting"))
+        write_saves(copy, b"other")
+        world_handoff.install_package(copy, package)
+        (copy.directory / "TheIsland.ark").unlink()
+        (copy.directory / "999.arkprofile").write_bytes(b"someone new")
+        with self.assertRaises(PrepareError):
+            world_handoff.install_package(copy, package, latest=True)
+        self.assertEqual((copy.directory / "999.arkprofile").read_bytes(), b"someone new")
 
     def test_snapshot_report_contract(self):
         payload = {"contract": 2, "worldId": WORLD_ID, "hostEpoch": 4, "role": "replica",

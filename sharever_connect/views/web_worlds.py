@@ -1791,9 +1791,12 @@ class WebWorlds(QObject):
                     copies = crew_copies(reply)
                     latest = newest_save(reply)
                     mine = sender.latest.get(seed.world_id) or {}
-                    has, theirs = (save_guard.confirmation(crew, seed, (reply or {}).get("snapshots"))
+                    rows = (reply or {}).get("snapshots")
+                    has, theirs = (save_guard.confirmation(crew, seed, rows)
                                    if seed.sha256.lower() in copies else (False, False))
-                    if has and (getattr(sender, "done", None) or {}).get(seed.world_id) != seed.sha256:
+                    said = (getattr(sender, "done", None) or {}).get(seed.world_id) == seed.sha256
+                    lost = (getattr(sender, "lost", None) or {}).get(seed.world_id) == seed.sha256
+                    if has and (not said or lost):
                         # once: the seed stays, held for requests
                         sender.confirmed(seed.world_id, seed.sha256, **({"theirs": True} if theirs else {}))
                         name = (self.by_id().get(seed.world_id) or {}).get("name")
@@ -1801,6 +1804,17 @@ class WebWorlds(QObject):
                                        "Any crew PC can start it now and continue where you stopped.", "success")
                     elif latest is not None and latest["hostEpoch"] > int(mine.get("hostEpoch") or 0):
                         sender.drop(seed.world_id)   # someone continued it elsewhere since
+                    elif said:
+                        # "crew has a copy ✓" is said from the answer that confirmed it: every later answer is held
+                        # against it, so the line never outlives the copy (that PC left, or has another save since).
+                        now = save_guard.crew_copy_now([row for row in rows if isinstance(row, dict)]
+                                                       if isinstance(rows, list) else None, seed.sha256)
+                        seen = getattr(getattr(crew, "log", None), "crew_seen", None)
+                        if now is not None and not now[0] and not has:
+                            if callable(getattr(sender, "not_there_now", None)):
+                                sender.not_there_now(seed.world_id, seed.sha256)
+                        elif has and callable(seen):
+                            seen(seed.world_id, seed.sha256)
                 step()
 
             if not social.call("worlds/snapshots", {"worldId": seed.world_id}, listed, "check this world’s saves"):

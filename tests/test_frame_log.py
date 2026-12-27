@@ -37,6 +37,30 @@ class FrameLogTests(unittest.TestCase):
         self.assertEqual(late.call_count, 1)
         self.assertAlmostEqual(late.call_args.args[1], 34, places=0)
 
+    def test_a_late_menu_says_which_one_it_was_and_no_words_of_it(self):
+        """A friend's log had 46 lines of "popup took" and nothing told which (26 Dec)."""
+        from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+        from sharever_connect.popover import PopMenu
+        app = QApplication.instance() or QApplication([])
+
+        class FriendRow(QWidget):
+            pass
+
+        FriendRow.__module__ = "sharever_connect.views.friends"
+        window = QWidget()
+        window.resize(400, 300)
+        row = FriendRow(window)
+        button = QPushButton("More for Kestrel", QWidget(row))
+        window.show()
+        app.processEvents()
+        for menu, name in ((PopMenu(button), "popup in FriendRow"), (PopMenu(button, "main"), "popup main"),
+                           (PopMenu(QPushButton("Kestrel", window)), "popup")):
+            menu.addAction("Remove Kestrel")
+            menu.open()
+            self.assertEqual(menu.motion.name, name)
+            menu.close_popup(animate=False)
+        window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

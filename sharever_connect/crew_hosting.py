@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import world_handoff
-from .preparation_io import PrepareError
+from .preparation_io import PrepareError, trouble
 from .handover import _transfers, transfer_delivered, transfer_progress
 from .handover_log import live_text, size_words
 from .event_log import correlation
@@ -42,6 +42,7 @@ NOT_READY = "Get this PC ready first: it needs the ARK server files."
 NO_PEER = "No crew PC with the newest save is online right now."
 NEWER_AGAIN = ("The world was saved again meanwhile. Try again to get that save. (code R34)")
 NO_CREW_COPY = "no copy for your crew yet"
+CREW_LOST_COPY = "no crew PC has it now"   # one had (it was confirmed), and sharever.app's list no longer counts any
 NO_CREW_COPY_TIP = ("The newest save is still only on the PC that hosted last. Press Start while that PC is online, "
                     "or choose Send save to… there.")
 PULL_STALL = 3 * 60      # seconds without progress before Connect stops waiting for a crew PC
@@ -83,10 +84,20 @@ class Mismatch(Exception):
 CANCELLED = "Cancelled. Nothing changed on this PC. (code R27)"
 # 2.14: sharever.app accepted the start from a crew checkpoint, then the checkpoint couldn’t be put in place here.
 CANT_WRITE = ("Connect couldn’t write the save to this PC’s drive. Check free space, then press Start again.")
-COPY_NOT_PLACED = ("This PC hosts the world now, but Connect couldn’t bring its save in. Check free space, then start "
-                   "it again.")
-CHECKPOINT_NOT_PLACED = ("This PC hosts the world now, but Connect couldn’t bring the checkpoint in. Check free "
-                         "space, then start it again.")
+# Why it couldn't is said after these (preparation_io.trouble): free space only when the drive is full.
+COPY_NOT_PLACED = "This PC hosts the world now, but Connect couldn’t bring its save in."
+CHECKPOINT_NOT_PLACED = "This PC hosts the world now, but Connect couldn’t bring the checkpoint in."
+def not_placed(package, failure):
+    """sharever.app made this PC the host, and the save didn't get into the world's folder: what is so, then why. A
+    refusal keeps its own words after it (they say what to do); ``failure`` None: Connect was busy with another step."""
+    words = CHECKPOINT_NOT_PLACED if getattr(package, "kind", None) == "checkpoint" else COPY_NOT_PLACED
+    if failure is None:
+        return f"{words} Start it again."
+    if isinstance(failure, (PrepareError, world_handoff.HandoffError)) and str(failure):
+        return f"{words} {failure}"
+    return trouble(failure, words)
+
+
 # Seconds Start waits for the PC with the newest save to answer its request. A PC holding many stopped
 # worlds' saves gives each its turn in Sharever Network (network_link.HOLD_TURN), so a request may take a
 # few turns to reach it.
@@ -361,8 +372,8 @@ class CrewHosting:
         except world_handoff.HandoffError as failure:
             self._note(world_id, "failed", str(failure))
             raise
-        except Exception:
-            self._note(world_id, "failed", "Connect couldn’t keep the save. Check free space and try again. (code R25)")
+        except Exception as failure:
+            self._note(world_id, "failed", trouble(failure, "Connect couldn’t keep the save.") + " (code R25)")
             raise
         finally:
             if self.log is not None:
@@ -724,8 +735,9 @@ class CrewHosting:
             elif isinstance(failure, world_handoff.HandoffError):
                 callback(str(failure), "copy")
             else:
-                log.warning("The latest crew save couldn’t be fetched (%s)", type(failure).__name__)
-                callback("Connect couldn’t get the newest save. Check free space and try again.", "copy")
+                log.warning("The latest crew save couldn’t be fetched (%s)", type(failure).__name__,
+                            exc_info=(type(failure), failure, failure.__traceback__))
+                callback(trouble(failure, "Connect couldn’t get the newest save."), "copy")
 
         self.pulling = (world_id, None)
         self.spawn(lambda: self._pull(world_id, latest, request, quiet), got)
@@ -973,6 +985,8 @@ class CrewHosting:
         saved = f"Saved {when}" if when else "Saved"
         if state == "confirmed":
             return f"{saved} · crew has a copy ✓"
+        if state == "lost":
+            return f"{saved} on this PC · {CREW_LOST_COPY}"
         if state == "sending":
             return f"{saved} · checking the save and connecting…"
         if state == "sent":
@@ -1190,8 +1204,9 @@ class CrewHosting:
                 elif isinstance(failure, world_handoff.HandoffError):
                     finish(None, str(failure), "copy")
                 else:
-                    log.warning("The latest crew save couldn’t be fetched (%s)", type(failure).__name__)
-                    finish(None, "Connect couldn’t get the newest save. Check free space and try again.", "copy")
+                    log.warning("The latest crew save couldn’t be fetched (%s)", type(failure).__name__,
+                                exc_info=(type(failure), failure, failure.__traceback__))
+                    finish(None, trouble(failure, "Connect couldn’t get the newest save."), "copy")
 
             self.pulling = (world_id, None)   # nothing is claimed unless the save arrives intact
             self.spawn(lambda: self._pull(world_id, save, True, corr=corr), got)
@@ -1230,14 +1245,31 @@ class CrewHosting:
             package = claim_state["package"]
             if not error and not code and package is not None and (
                     getattr(package, "kind", None) == "checkpoint"
-                    or continue_from_last and package.sha256 != target[0]):
-                place(epoch)   # sharever.app said yes: only now does the checkpoint, or the older save, become the
-                return         # world's save here
+                    or continue_from_last and package.sha256 != target[0]
+                    or nothing_here(package)):
+                place(epoch)   # sharever.app said yes: only now does the checkpoint, the older save, or this PC's own
+                return         # last save while no file of the world is here, become the world's save here
             if error:
                 refused(code)
             elif callable(getattr(engine, "expect_save", None)):
                 engine.expect_save(world_id, None)   # this start goes on from what is here: no earlier choice counts
             finish(epoch, error, code)
+
+        def nothing_here(package):
+            """True when ``package`` is this PC's own last save as host, it wasn't brought in before the claim because
+            sharever.app doesn't name it the latest (it never heard of it), and this PC has no file of the world where the
+            start looks: its folder is gone, or only an old copy is there. The start went on "from what is here" then, was
+            refused for having nothing, and so was every later one. sharever.app says yes to that claim only for the PC
+            that hosted the world last, so its own last save is the one to go on from."""
+            look = getattr(engine, "keeps_save_of", None)
+            if (continue_from_last or getattr(package, "kind", None) == "checkpoint" or package.sha256 == target[0]
+                    or not callable(look) or self._own_package(world_id, package.sha256) is None):
+                return False
+            try:
+                return look(world_id, [str(install)]) is False
+            except Exception:   # noqa: BLE001
+                log.exception("Start here: whether this PC keeps the world's save couldn't be read")
+                return False
 
         def place(epoch):
             """Bring the claimed checkpoint (or the older save) in (a worker), then end the Start. Its host epoch may be a
@@ -1266,8 +1298,9 @@ class CrewHosting:
 
             def placed(_, failure):
                 if failure is not None:
-                    log.warning("Start here: the save couldn’t be brought in (%s)", type(failure).__name__)
-                    finish(None, CHECKPOINT_NOT_PLACED if package.kind == "checkpoint" else COPY_NOT_PLACED, "copy")
+                    log.warning("Start here: the save couldn’t be brought in (%s)", type(failure).__name__,
+                                exc_info=(type(failure), failure, failure.__traceback__))
+                    finish(None, not_placed(package, failure), "copy")
                     return
                 if package.kind != "checkpoint":
                     finish(epoch, None, None)
@@ -1291,7 +1324,7 @@ class CrewHosting:
                 finish(epoch, None, None)
 
             if not self.submit(work, placed):
-                finish(None, CHECKPOINT_NOT_PLACED if package.kind == "checkpoint" else COPY_NOT_PLACED, "copy")
+                finish(None, not_placed(package, None), "copy")
 
         def again(*_):
             if str(world_id).lower() in self.cancelled:   # cancelled during the pause: no further claim
@@ -1301,11 +1334,11 @@ class CrewHosting:
 
         def brought_in(package, error):
             if error is not None:
-                # A refusal says itself what is wrong; "Check free space" is only for what has no words of its own (25 Dec:
-                # on a friend's screen it hid the reason).
-                text = str(error) if isinstance(error, (world_handoff.HandoffError, PrepareError)) and str(error) else (
-                    "Connect couldn’t use your copy of this world. Check free space and try again.")
-                log.warning("Start here: this PC’s copy couldn’t be used (%s)", type(error).__name__)
+                # A refusal says itself what is wrong; anything else goes to the log whole, so a report shows the reason.
+                text = str(error) if isinstance(error, world_handoff.HandoffError) and str(error) else trouble(
+                    error, "Connect couldn’t use your copy of this world.")
+                log.warning("Start here: this PC’s copy couldn’t be used (%s)", type(error).__name__,
+                            exc_info=(type(error), error, error.__traceback__))
                 finish(None, text, "copy")
                 return
             claim_state["package"] = package

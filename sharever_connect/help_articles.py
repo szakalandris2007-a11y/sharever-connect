@@ -15,6 +15,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 FILE = Path(__file__).resolve().parent / "assets" / "help-articles-v1.json"
+CODES_FILE = FILE.with_name("short-codes-v1.json")   # what "(code S05)" in a message means, and what to do
 MAX_STEPS = 5
 
 
@@ -83,6 +84,31 @@ def parse(data):
 
     version = data.get("version") if isinstance(data, dict) else None
     return Library(version if isinstance(version, int) else 0, articles, links("codeArticle"), links("topicArticle"))
+
+
+def parse_codes(data):
+    """{"S05": Article}: each short code as an answer of its own, ``footer`` the slug of the article behind it."""
+    found = {}
+    for code, item in (data.get("codes") or {}).items() if isinstance(data, dict) else ():
+        if not isinstance(item, dict) or not _text(item.get("title")):
+            log.warning("short code skipped: no words")
+            continue
+        steps = tuple(step for step in item.get("steps") or () if isinstance(step, str))[:MAX_STEPS]
+        meaning = item["title"]
+        if len(steps) == 1:   # one thing to do reads as a sentence, not as a list
+            meaning, steps = f"{meaning} {steps[0]}", ()
+        found[code] = Article(f"code-{code}", f"Code {code}", "Codes", meaning, steps,
+                              footer=_text(item.get("article")), codes=(code,))
+    return found
+
+
+@lru_cache(maxsize=1)
+def short_codes():
+    try:
+        return parse_codes(json.loads(CODES_FILE.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        log.exception("The short codes couldn't be read")
+        return {}
 
 
 @lru_cache(maxsize=1)

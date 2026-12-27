@@ -23,6 +23,7 @@ crew PCs that can host receive it), optionally ``status()["transfers"]`` entries
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -32,7 +33,7 @@ from pathlib import Path
 
 from . import world_handoff
 from .event_log import correlation
-from .preparation_io import PrepareError
+from .preparation_io import PrepareError, trouble
 from .world_handoff import HandoffError, StaleHandoff
 
 log = logging.getLogger("sharever_connect.replication")
@@ -82,12 +83,30 @@ def send_error_text(error):
     return "Sharever Network couldn’t offer the save. Try again in a moment. (code T14)"
 
 
+def kept_saves(folder, world_id):
+    """[(own, host epoch, seq)] of the saves of ``world_id`` this PC keeps as files outside the world's server folder:
+    the packages it made itself as host (``folder``/replicas-out, ``own`` True) and the copies from its crew
+    (``folder``/replicas). ``folder`` is state/handover. By file names and the index only: no package is opened.
+    Raises OSError when a folder that is there can't be read."""
+    world_id = str(uuid.UUID(str(world_id)))
+    found = []
+    mine = Path(folder) / "replicas-out" / world_id
+    if mine.is_dir():
+        for item in mine.iterdir():
+            named = re.fullmatch(rf"{world_id}-e(\d{{1,9}})-s(\d{{1,9}}){re.escape(world_handoff.SUFFIX)}", item.name)
+            if named:
+                found.append((True, int(named[1]), int(named[2])))
+    for copy in ReplicaStore(Path(folder) / "replicas").copies(world_id):
+        found.append((False, copy["hostEpoch"], copy["seq"]))
+    return found
+
+
 def pack_error_text(error):
     """Plain words for a save that couldn't be packed."""
     if isinstance(error, PrepareError):
         return str(error)
     if isinstance(error, OSError):
-        return "Connect couldn’t read or write the save. Check free space on your storage drive."
+        return trouble(error, "Connect couldn’t read or write the save.")
     return "Connect couldn’t pack the save."
 
 
@@ -167,6 +186,9 @@ class ReplicaSender:
         self.backlog = []       # keys of stopped web worlds hosted here whose last save may not have gone out
         self.seeds = {}         # world id -> Seed: stopped worlds' last saves still on their way to the crew
         self.done = {}          # world id -> sha256 of the last save a crew PC confirmed having
+        # world id -> sha256 of such a save that sharever.app's list, read since, no longer counts on any crew PC: "crew
+        # has a copy ✓" was true once and isn't said any more (not_there_now). Gone with the next confirmation or send.
+        self.lost = {}
         # Whether sharever.app's list names a world (SocialModel.listed_world), and the worlds whose save this PC stopped
         # offering because it doesn't: ready again if the world comes back.
         self.listed = lambda world_id, since=None: None
@@ -541,6 +563,7 @@ class ReplicaSender:
                     to=to, names=tuple(str(n) for n in names)[:16], corr=uuid.uuid4().hex, mode="manual",
                     everyone=not to)
         self.done.pop(world_id, None)
+        self.lost.pop(world_id, None)
         self.seeds[world_id] = seed
         if self.log is not None:
             begin = getattr(self.log, "begin", None)
@@ -608,18 +631,32 @@ class ReplicaSender:
         world_id = str(world_id).lower()
         seed = self.seeds.get(world_id)
         if sha256 and (self.latest.get(world_id) or {}).get("sha256") == sha256:
-            if self.done.get(world_id) != sha256:
+            if self.done.get(world_id) != sha256 or self.lost.get(world_id) == sha256:
                 self._note(world_id, "confirmed", "A crew PC checked it and can host from it", sha256=sha256)
             keep = getattr(self.log, "keep_confirmed", None)
             if callable(keep):
                 keep(world_id, sha256, theirs is True)
         self.done[world_id] = sha256
+        self.lost.pop(world_id, None)
         if seed is not None and seed.sha256 != sha256 and sha256 is not None:
             return
         if seed is not None and seed.state in ("sent", "failed") and seed.mode != "hold":
             seed.mode, seed.everyone, seed.to, seed.names = "hold", False, (), ()
             seed.state = "sending" if seed.opened else "held"   # narrow the offer to nobody: requests only
         self._seed_changed()
+
+    def not_there_now(self, world_id, sha256):
+        """sharever.app's list, read just now, no longer counts a crew PC as having this confirmed save: that PC left
+        the world, was removed, or has another save since. Only what Connect says changes ("crew has a copy ✓" was true
+        once): nothing is sent, and the crew gets the save with Start or Send save to…, as any held one. True when this
+        is news."""
+        world_id = str(world_id).lower()
+        if not sha256 or self.done.get(world_id) != sha256 or self.lost.get(world_id) == sha256:
+            return False
+        self.lost[world_id] = sha256
+        log.info("No crew PC is listed with the last save of %s any more", world_id)
+        self._seed_changed()
+        return True
 
     def drop(self, world_id):
         """Another PC hosts the world now: its old save isn't needed anymore."""
@@ -629,12 +666,16 @@ class ReplicaSender:
             self._seed_changed()
 
     def copy_state(self, world_id):
-        """("sending" | "sent" | "held" | "failed" | "confirmed", text) of a stopped world's last save, or
-        (None, "") when this PC holds none. Text: who it goes to, or the plain reason it stopped."""
+        """("sending" | "sent" | "held" | "failed" | "confirmed" | "lost", text) of a stopped world's last save, or
+        (None, "") when this PC holds none. Text: who it goes to, or the plain reason it stopped. "confirmed": a crew
+        PC had it at sharever.app's last answer in this run of Connect; "lost": it had, and a later answer says that
+        none has now."""
         world_id = str(world_id).lower()
         seed = self.seeds.get(world_id)
         latest = self.latest.get(world_id)
         if latest is not None and self.done.get(world_id) == latest.get("sha256"):
+            if self.lost.get(world_id) == latest.get("sha256"):
+                return "lost", ""
             return "confirmed", ""    # a crew PC has it (a send started later clears this)
         if seed is not None and seed.state in ("sending", "sent", "failed"):
             return seed.state, seed.error

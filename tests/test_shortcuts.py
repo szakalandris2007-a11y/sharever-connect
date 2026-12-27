@@ -395,7 +395,8 @@ class ShortcutTests(Keys):
         window = self.app_window()
         words = [w.text() for w in window.views[HELP].shortcuts.findChildren(QLabel)]
         for shortcut in window.findChildren(QShortcut):
-            self.assertIn(shortcut.key().toString(), " ".join(words))
+            key = shortcut.key().toString().replace("Left", "←").replace("Right", "→")   # "Left" read as the left Alt
+            self.assertIn(key, words if key != "Ctrl+F" else " ".join(words))
         self.assertIn("Esc", words)
 
 

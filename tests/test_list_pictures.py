@@ -10,7 +10,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtGui import QColor, QColorSpace, QImage, QPixmap
 
 from sharever_connect import list_pictures as lp
 from sharever_connect.mods_api import ModsApi, ModsError
@@ -76,6 +76,34 @@ class Prepare(Folder):
         image.fill(Qt.GlobalColor.transparent)
         made = QImage.fromData(lp.prepare(self.path(image)))
         self.assertEqual((made.width(), QColor(made.pixel(9, 9)).lightness() < 40), (512, True))
+
+    def test_a_picture_with_a_colour_profile(self):
+        """26 Dec, the owner's own picture: Paint, phones and most editors write one into the file, and it failed with
+        "Something went wrong on Sharever"."""
+        spaces, formats = QColorSpace.NamedColorSpace, QImage.Format
+        for space in (spaces.SRgb, spaces.DisplayP3, spaces.AdobeRgb, spaces.ProPhotoRgb):
+            for kind in (formats.Format_RGBA8888, formats.Format_RGB32, formats.Format_RGBA64):
+                for name in ("a.png", "a.jpg"):
+                    with self.subTest(space=space.name, kind=kind.name, name=name):
+                        image = QImage(377, 367, kind)
+                        image.fill(QColor("#FF7F27"))
+                        image.setColorSpace(QColorSpace(space))
+                        path = self.path(image, name)
+                        self.assertTrue(QImage(path).colorSpace().isValid(), "the file has it")
+                        data = lp.prepare(path)
+                        made = QImage.fromData(data)
+                        self.assertEqual((made.width(), made.height()), (512, 512))
+                        colour = QColor(made.pixel(256, 256))
+                        self.assertTrue(colour.red() > 240 and 90 < colour.green() < 170 and colour.blue() < 80,
+                                        colour.name())
+                        self.assertTrue(set(markers(data)) <= {0xE0, 0xDB, 0xC0, 0xC2, 0xC4, 0xDD}, "it doesn't go along")
+
+    def test_a_fault_of_connects_own_never_blames_sharever(self):
+        image = noisy(40, 40)
+        with mock.patch.object(lp, "square", side_effect=AttributeError("width")), \
+                self.assertLogs("sharever.own_pictures", "WARNING"), self.assertRaises(ValueError) as caught:
+            lp.prepare(self.path(image))
+        self.assertEqual(str(caught.exception), lp.CANNOT_READ)
 
     def test_what_is_no_picture_is_refused_in_words(self):
         path = self.folder / "a.jpg"

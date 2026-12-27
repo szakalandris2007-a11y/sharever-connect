@@ -264,6 +264,13 @@ def check_install(root, map_name, *, manual=()):
     return executable
 
 
+# A world folder without its own marker, or one that can't be made. The plain sentence is for everything that isn't a
+# start (Send save, Remove from this PC, the Saves list, a save coming in): until 0.5.8 each of them also said "so
+# it didn’t start the world", though nothing was being started. A start still says it (ark_hosting.says_not_started).
+FOLDER_UNCHECKED = "Connect couldn’t check the world’s folder."
+NOT_STARTED = "Connect couldn’t check the world’s folder, so it didn’t start the world."
+
+
 def own_world_directory(world, *, allow_create):
     directory = world.directory
     _check_path(directory)
@@ -272,7 +279,7 @@ def own_world_directory(world, *, allow_create):
     if read_record(marker) == expected:
         return
     if marker.exists() or not allow_create or (directory.exists() and any(directory.iterdir())):
-        raise PrepareError("Connect couldn’t check the world’s folder, so it didn’t start the world.")
+        raise PrepareError(FOLDER_UNCHECKED)
     directory.mkdir(parents=True, exist_ok=True)
     write_record(marker, expected)
 

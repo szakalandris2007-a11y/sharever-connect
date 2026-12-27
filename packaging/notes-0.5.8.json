@@ -1,0 +1,16 @@
+{
+ "new": [
+  "Help understands whole questions, typing mistakes and Hungarian, and answers error codes.",
+  "\"Check this PC and answer again\" under an AI answer looks for the cause on this PC. It changes nothing.",
+  "A new installer: one button instead of a wizard."
+ ],
+ "improved": [
+  "From the next update on you see a small window of Connect's own instead of Windows Installer's."
+ ],
+ "fixed": [
+  "A world didn't start (code S05) when its server folder had been moved or deleted. Now its newest save comes in.",
+  "Move the server folder by hand and choose it in Settings: worlds, saves and Recently deleted are there again.",
+  "Reports with a picture arrive again. Any picture works, there and on a mod list, from a phone or Paint too.",
+  "A save was held as damaged when a base had been taken down shortly before."
+ ]
+}

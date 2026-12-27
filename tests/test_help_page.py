@@ -7,7 +7,7 @@ from unittest.mock import patch
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from sharever_connect.help_articles import library
+from sharever_connect.help_articles import library, short_codes
 from sharever_connect.views import help as help_view, help_answers
 from sharever_connect.views.common import DIAGNOSTICS, GAMES, HELP, SETTINGS, WORLDS
 from tests import test_ui
@@ -41,6 +41,72 @@ class AnswerSearchTests(test_ui.unittest.TestCase):
     def test_an_error_code_finds_its_article(self):
         for typed in ("SV-WORLD-050", "sv world 50", "world 50", "World-50"):
             self.assertEqual([a.slug for a in help_answers.find(typed)], ["connect-cant-reach-sharever"], typed)
+
+    def test_a_short_code_says_what_it_means_and_what_to_do(self):
+        for typed in ("s05", "S05", "code S05", "S-05", "it says Try again. (code S05)", "mi az az s05?"):
+            with self.subTest(typed=typed):
+                self.assertEqual([a.slug for a in help_answers.find(typed)][:2], ["code-S05", "my-world-wont-start"])
+                self.assertEqual(help_view.answers(typed)[0].title, "Code S05")
+        meaning = help_answers.find("s05")[0]
+        self.assertIn("save", meaning.short)
+        self.assertTrue(meaning.steps)
+        self.assertEqual(help_answers.find("why SV-WORLD-050")[0].slug, "connect-cant-reach-sharever")
+        self.assertEqual([a.slug for a in help_answers.find("s05 then f01")][:2], ["code-S05", "code-F01"])
+        for typed in ("c4", "s99", "i have 21 mods"):   # no code of Connect's
+            self.assertFalse([a for a in help_answers.find(typed) if a.slug.startswith("code-")], typed)
+
+    def test_whole_questions_mistakes_and_hungarian_find_the_answer(self):
+        for question, slug in (
+                ("stuck on starting", "starting-takes-long"), ("how do I save", "save-and-stop"),
+                ("kicked from server", "kicked-by-battleye"), ("how to become admin", "admin-in-ark"),
+                ("unban", "kick-or-ban"), ("lost my character", "restore-a-backup"), ("virus", "windows-warns-about-connect"),
+                ("import my singleplayer world", "old-ark-saves"), ("minecraft", "which-games-work"),
+                ("transfer dino between maps", "move-between-worlds"), ("24/7 server", "play-while-host-is-offline"),
+                ("turn off notifications", "turn-off-notifications"), ("ragnarok", "which-map"),
+                ("does my friend need the mods", "mod-mismatch"), ("change map", "which-map"), ("uninstal", "remove-connect"),
+                ("sevrer wont strat", "my-world-wont-start"), ("restroe backup", "restore-a-backup"),
+                ("nem indul a szerver", "my-world-wont-start"), ("mentés visszaállítása", "restore-a-backup"),
+                ("jelszó", "world-password"), ("meghívás", "invite-friends"), ("lassú", "connection-slow-relay")):
+            with self.subTest(question=question):
+                self.assertEqual(self.first(question), slug)
+
+    def test_a_question_about_a_setting_names_the_setting(self):
+        for question, words in (("how do I change the taming speed?", "Taming speed"), ("max wild dino level", "creature level"),
+                                ("decay", "Buildings stay forever"), ("harvest multiplier", "Harvest amount")):
+            with self.subTest(question=question):
+                answer = help_view.answers(question)[0]
+                self.assertIn(words, answer.title)
+                self.assertIsNotNone(help_view.article_place(answer))
+        for question in ("how many players", "change map", "pvp", "is it free", "join a friend"):
+            self.assertFalse([a for a in help_view.answers(question) if getattr(a, "slug", "").startswith("setting-")], question)
+
+    def test_every_short_code_has_words_and_an_article(self):
+        codes = short_codes()
+        self.assertGreater(len(codes), 70)
+        for code, article in codes.items():
+            with self.subTest(code=code):
+                self.assertTrue(article.short.endswith("."))
+                self.assertIsNotNone(library().article(article.footer))
+                self.assertNotEqual(len(article.steps), 1)   # Answer shows a list only from two steps on
+
+    def test_every_code_a_player_can_see_is_explained(self):
+        """"(code X00)" in a message that isn't a log line has its words in short-codes-v1.json."""
+        import ast
+        import re
+        missing = {}
+        for path in Path(help_view.__file__).resolve().parents[1].rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            quiet = {id(inner) for node in ast.walk(tree) if isinstance(node, (ast.Call, ast.Expr))
+                     and (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                          or isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                          and node.func.attr in ("debug", "info", "warning", "error", "exception", "log", "critical"))
+                     for inner in ast.walk(node)}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in quiet:
+                    for code in re.findall(r"\(code ([A-Z]\d{2})\)", node.value):
+                        if code not in short_codes():
+                            missing.setdefault(code, path.name)
+        self.assertEqual(missing, {})
 
     def test_every_article_is_found_by_its_own_title(self):
         for article in library().articles.values():

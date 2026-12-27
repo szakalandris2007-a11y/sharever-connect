@@ -53,8 +53,8 @@ Exact module versions are pinned in `sharever_network/netd/go.mod` and `go.sum`.
 ## Sharever's own artwork
 
 The map pictures (`sharever_connect/assets/maps/`), the hero pictures (`sharever_connect/assets/hero/`), the pages' own
-pictures (`sharever_connect/assets/scenes/`) and the creature drawings (`sharever_connect/assets/emblems/creature-*.svg`)
-are Sharever's own artwork, made by its owner, also with the help of AI tools.
+pictures (`sharever_connect/assets/scenes/`), the creature drawings (`sharever_connect/assets/emblems/creature-*.svg`)
+and the installer's pictures made from them (`packaging/installer-art/`) are Sharever's own artwork, made by its owner, also with the help of AI tools.
 These pictures are not covered by the GPL. You may pass them on unchanged as part of Sharever Connect;
 all other rights are reserved.
 

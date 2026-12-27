@@ -12,6 +12,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from sharever_connect import reports
+from sharever_connect.report_client import ReportsUnavailable
 from sharever_connect.views import reports_view
 
 SECRETS = {
@@ -156,14 +157,20 @@ class SendTests(unittest.TestCase):
         self.assertTrue(model.is_admin())
         self.assertEqual([e.title for e in model.everyone()], ["Someone else's"])
 
-    def test_a_failing_server_keeps_the_report_here(self):
+    def test_a_report_that_could_not_go_is_never_called_saved(self):
+        """0.5.7 closed the form and said "It’s saved on this PC": only its first line was."""
         class Down(FakeServer):
             def send(self, body):
-                raise OSError("down")
-        model = reports.Reports(self.store, Down(), names=set())
-        entry, error = model.send(reports.Draft(text="x"))
-        self.assertEqual(entry.status, "saved")
-        self.assertIn("saved on this PC", error)
+                raise ReportsUnavailable(self.why)
+        server = Down()
+        model = reports.Reports(self.store, server, names=set())
+        for server.why, words in (("network", "internet connection"), ("unauthorized", "signed out"),
+                                  ("rate_limited", "a lot of reports"), ("server_error", "in a minute")):
+            entry, error = model.send(reports.Draft(text="x"))
+            self.assertIsNone(entry, "the form stays open with everything in it")
+            self.assertIn(words, error)
+            self.assertNotIn("saved", error)
+        self.assertEqual(self.store.load(), [])
 
     def test_a_damaged_list_reads_as_empty(self):
         self.store.path.write_text("{not json", encoding="utf-8")

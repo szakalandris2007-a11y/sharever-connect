@@ -435,18 +435,12 @@ def extras(app, sweep, problems):
             problems.append(f"icon button: {name} could not be built ({error!r})\n{traceback.format_exc()}")
 
     def picture_thumb():
-        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
         from PySide6.QtGui import QImage
 
         from sharever_connect.views import reports_view
         image = QImage(64, 48, QImage.Format.Format_RGB32)
         image.fill(0x335577)
-        data = QByteArray()
-        buffer = QBuffer(data)
-        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        image.save(buffer, "PNG")
-        buffer.close()
-        return reports_view.Thumb(bytes(data), lambda *_a: None)
+        return reports_view.Thumb(image, None, lambda *_a: None)
 
     def friends_more():
         from sharever_connect.views.friends import more_button

@@ -146,7 +146,7 @@ class HelpArticlesTests(unittest.TestCase):
 
     def test_the_data_file_loads(self):
         self.assertEqual(self.library.version, 1)
-        self.assertEqual(len(self.library.articles), 78)
+        self.assertEqual(len(self.library.articles), 91)
         self.assertEqual(len(self.library.groups()), 10)
         for article in self.library.articles.values():
             self.assertTrue(article.title and article.short, article.slug)

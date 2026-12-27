@@ -8,6 +8,10 @@ again" after a failure.
 
 A compact dialog, as tall as what it shows: the role, one status line with its "?" and a thin bar, then
 the steps with a mark and a time each. No word is shown twice.
+
+That the crew has the save is said only from what sharever.app lists now (0.5.8): the dialog asks worlds/snapshots
+when it opens and once a minute after. Until the answer is here, and while sharever.app can't be reached, the line
+says what this PC last saw and when ("your crew had it on Dec 26, 15:10"), never that they have it.
 """
 
 import time
@@ -18,7 +22,8 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..words import pc_words
 from ..components import MEDIUM, CheckCircle, Dialog, Meter, button, hinted, icon, label
-from ..crew_hosting import NO_CREW_COPY, NO_CREW_COPY_TIP
+from .. import save_guard
+from ..crew_hosting import CREW_LOST_COPY, NO_CREW_COPY, NO_CREW_COPY_TIP, saved_ago
 from ..handover_log import DONE_STEPS, STEP_WORDS, eta_words, size_words
 from .world_dialog import about_world
 
@@ -35,7 +40,7 @@ PANEL_WORDS = {
     "packaged": "Ready for the crew",
     "reported": "Sharever knows the newest save",
     "offered": "Offered to your crew",
-    "confirmed": "Your crew has it",
+    "confirmed": "Your crew got it",   # a step with its time: what happened then, never a claim about now (0.5.8)
     "receiving": "Getting it from the host",
     "received": "Received",
     "verified": "Checked: identical to the original",
@@ -52,6 +57,34 @@ def clock_text(at, now=None):
     # "Today 02:01", never "02:01:39": seconds read like a duration.
     return f"Today {when.strftime('%H:%M')}" if when.date() == today else (
         f"{when.strftime('%b')} {when.day}, {when.strftime('%H:%M')}")
+
+
+ASK_AGAIN = 60.0   # seconds between two looks at sharever.app's list while the dialog stays open
+CANT_CHECK_NOW = "Connect can’t check it right now."
+CREW_LOST_TIP = "Your crew gets it when someone presses Start there, or send it now with Send save to…"
+
+
+def had_words(at, now=None):
+    """What an old note may say: "your crew had it today, 15:10", "… on Dec 26, 15:10", or "… earlier" without a
+    time. Never "has"."""
+    try:
+        when = datetime.fromtimestamp(float(at))
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "your crew had it earlier"
+    today = datetime.fromtimestamp(now if now is not None else time.time()).date()
+    if when.date() == today:
+        return f"your crew had it today, {when.strftime('%H:%M')}"
+    return f"your crew had it on {when.strftime('%b')} {when.day}, {when.strftime('%H:%M')}"
+
+
+def has_words(devices, names=None):
+    """Who has it now, from the PCs sharever.app lists: "Anna’s PC has it ✓", "Anna’s PC and Laptop have it ✓",
+    "a crew PC has it ✓", "3 crew PCs have it ✓". ``names``: device id -> name, for the ones this PC knows."""
+    known = [str((names or {}).get(device) or "").strip() for device in devices]
+    if devices and all(known) and len(devices) <= 2:
+        who = [pc_words(name) for name in known]
+        return f"{who[0]} has it ✓" if len(who) == 1 else f"{who[0]} and {who[1]} have it ✓"
+    return "a crew PC has it ✓" if len(devices) <= 1 else f"{len(devices)} crew PCs have it ✓"
 
 
 def step_line(step, now=None):
@@ -282,6 +315,11 @@ class HandoverDialog(Dialog):
             self.actions.insertWidget(at, item)
             at += 1
         self.shape = None
+        # What sharever.app's list said of the crew's copy of this PC's newest save, and of which save: ``now`` is
+        # save_guard.crew_copy_now's answer, None while it isn't known (not asked yet, or it couldn't be).
+        self.alive, self.asking, self.asked_at = True, False, None
+        self.now, self.now_of, self.cant_ask, self.seen_at = None, None, False, None
+        self.pc_names = {}
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self.refresh)
@@ -364,6 +402,117 @@ class HandoverDialog(Dialog):
             self.get_latest()
         self.refresh()
 
+    # Who has it now ---------------------------------------------------------------------------
+    def own_save(self):
+        """This PC's newest save of the world, as its sender knows it ({"sha256", "savedAt", …}), or None."""
+        latest = (getattr(self.save_sender, "latest", None) or {}).get(self.world_id)
+        return latest if isinstance(latest, dict) and latest.get("sha256") else None
+
+    def copy_state(self):
+        state = getattr(self.save_sender, "copy_state", None)
+        try:
+            return state(self.world_id)[0] if callable(state) else None
+        except Exception:   # noqa: BLE001
+            return None
+
+    def ask_now(self):
+        """Ask sharever.app who has this PC's newest save of the world now. The answer comes on the UI thread, later.
+        False when nothing is asked: not the host's side, no save, or an answer is on its way."""
+        latest = self.own_save()
+        if latest is None or self.asking or not self.alive or not self.hosting_here():
+            return False
+        social = getattr(self.web, "social", None) or getattr(self.crew, "social", None)
+        sha256 = latest["sha256"]
+        self.asked_at = time.monotonic()
+
+        def listed(reply, error, _code=None):
+            self.asking = False
+            if not self.alive:
+                return
+            rows = (reply or {}).get("snapshots") if not error else None
+            rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
+            self.took(sha256, rows)
+
+        if social is None or not callable(getattr(social, "call", None)):
+            self.took(sha256, None)
+            return False
+        self.asking = True
+        try:
+            sent = social.call("worlds/snapshots", {"worldId": self.world_id}, listed, "check this world’s saves")
+        except Exception:   # noqa: BLE001  not known then
+            sent = False
+        if not sent:
+            self.asking = False
+            self.took(sha256, None)
+        return bool(sent)
+
+    def took(self, sha256, rows):
+        """sharever.app's list for the save asked about (``rows`` None: it couldn't be read)."""
+        now = save_guard.crew_copy_now(rows, sha256)
+        self.cant_ask = rows is None
+        self.now, self.now_of = now, sha256
+        sender, kept = self.save_sender, self.log
+        if now is not None and now[0]:
+            self.seen_at = time.time()
+            seen = getattr(kept, "crew_seen", None)
+            if callable(seen):
+                seen(self.world_id, sha256)
+            self.name_them(now[0])
+        elif now is not None and callable(getattr(sender, "not_there_now", None)):
+            sender.not_there_now(self.world_id, sha256)   # the world's row and Details stop saying it too
+        if self.alive:
+            self.refresh()
+
+    def name_them(self, devices):
+        """Names for the PCs that have it, where this PC knows them without joining anything: the ones chosen in
+        Send save to…, and the world's network while this PC is in it. sharever.app's list has ids only."""
+        sender, crew = self.save_sender, self.crew
+        seed = (getattr(sender, "seeds", None) or {}).get(self.world_id)
+        for device, name in zip(getattr(seed, "to", ()) or (), getattr(seed, "names", ()) or ()):
+            if name:
+                self.pc_names[str(device).lower()] = str(name)
+        transport, spawn = getattr(sender, "transport", None), getattr(crew, "spawn", None)
+        joined, members = getattr(transport, "joined", None), getattr(transport, "members", None)
+        if all(str(device) in self.pc_names for device in devices) or not callable(spawn) or not callable(members):
+            return
+        try:
+            if not callable(joined) or not joined(self.world_id):
+                return
+        except Exception:   # noqa: BLE001  names are an extra
+            return
+        world_id = self.world_id
+
+        def done(found, error):
+            if error is not None or not self.alive:
+                return
+            for member in found or ():
+                if isinstance(member, dict) and member.get("deviceId") and member.get("name"):
+                    self.pc_names[str(member["deviceId"]).lower()] = str(member["name"])
+            self.refresh()
+
+        spawn(lambda: members(world_id), done)
+
+    def crew_line(self, words):
+        """The host's status line with only what is true of the crew's copy now. ``words``: the line as the world's
+        row has it. A crew PC "has it" from the list just read; an older note says "had it" and when."""
+        latest, state = self.own_save(), self.copy_state()
+        if latest is None or not words.startswith("Saved") or state in ("sending", "sent", "failed"):
+            return words   # running, stopping, or a send under way: its own words are about now
+        sha256 = latest["sha256"]
+        when = saved_ago(latest.get("savedAt"))
+        saved = f"Saved {when}" if when else "Saved"
+        now = self.now if self.now_of == sha256 else None
+        if now is not None and now[0]:
+            return f"{saved} · {has_words(now[0], self.pc_names)}"
+        if now is not None:
+            return f"{saved} on this PC · {CREW_LOST_COPY}" if state in ("confirmed", "lost") else words
+        at = getattr(self.log, "confirmed_at", lambda *_: False)(self.world_id, sha256)
+        if self.seen_at is not None and self.now_of == sha256:
+            at = max(self.seen_at, at or 0.0)   # this dialog saw it there since
+        if state not in ("confirmed", "lost") and at is False:
+            return words   # nothing was ever said of a crew copy of this save
+        return f"{saved} · {had_words(None if at is False else at)}" + (f". {CANT_CHECK_NOW}" if self.cant_ask else "")
+
     # Showing ----------------------------------------------------------------------------------
     def status_text(self, live):
         if live is not None:
@@ -375,11 +524,18 @@ class HandoverDialog(Dialog):
                 status = crew.status(self.world_id)
             except Exception:   # noqa: BLE001  a copy being written right now: the next second shows it
                 status = ""
+        if status and self.hosting_here():
+            status = self.crew_line(status)
         return status or "No save has been copied yet."
 
     def refresh(self):
         log = self.log
         here = self.hosting_here()
+        if here and not self.asking:
+            since = None if self.asked_at is None else time.monotonic() - self.asked_at
+            another = (self.own_save() or {}).get("sha256") != self.now_of   # saved again while the dialog is open
+            if since is None or since >= ASK_AGAIN or (another and since >= ASK_AGAIN / 12):
+                self.ask_now()
         live = log.live.get(self.world_id) if log is not None else None
         side = side_title(here, self.host_name)
         if side != self.side.text():
@@ -390,7 +546,11 @@ class HandoverDialog(Dialog):
         steps = log.steps(self.world_id) if log is not None else []
         if steps and live is None and callable(getattr(log, "earlier", None)) and log.earlier(self.world_id):
             steps = []   # from before Connect restarted: what is true now is the status line, read live
-        self.why.setVisible(live is None and not steps and NO_CREW_COPY in words)
+        lost = here and live is None and CREW_LOST_COPY in words
+        tip = CREW_LOST_TIP if lost else NO_CREW_COPY_TIP
+        if tip != self.why.text():
+            self.why.setText(tip)
+        self.why.setVisible(live is None and (lost or not steps and NO_CREW_COPY in words))
         self.meter.setVisible(live is not None and live.fraction is not None)
         if live is not None and live.fraction is not None:
             self.meter.set_value(live.fraction)
@@ -405,13 +565,16 @@ class HandoverDialog(Dialog):
         self.fetch.setEnabled(not busy)
         self.retry.setEnabled(here or not busy)
         rows = plan(steps, here, self.host_name)
+        if lost:   # it was true then: no check for it now. Nothing is on its way either, so the step waits
+            rows = [(key, text, "waiting" if key == "confirmed" else state, None if key == "confirmed" else at)
+                    for key, text, state, at in rows]
         self.draw(rows)
         ticks = tiles_done(rows, here)
         for tile, done in zip(self.tiles, ticks):
             tile.set_done(done)
         under_way = any(state in ("current", "failed") for _k, _w, state, _a in rows)
         self.more.setVisible(under_way)
-        no_crew = live is None and NO_CREW_COPY in words
+        no_crew = live is None and (NO_CREW_COPY in words or lost)
         self.status.setProperty("role", "warning" if no_crew else "small")
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
@@ -455,5 +618,6 @@ class HandoverDialog(Dialog):
         self.fit()
 
     def done(self, result):
+        self.alive = False
         self.timer.stop()
         super().done(result)

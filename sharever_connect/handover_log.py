@@ -1,7 +1,7 @@
 """The save handover of each crew world, step by step, for the "Save copies" panel and notifications.
 
 On the PC that hosts the world:  Saved on host → Packaged (size) → Offered to your crew → Sent in full
-→ Your crew has it ✓.  On a crew PC:  Getting it from X's PC (45%, speed, time left) → Received →
+→ Your crew got it ✓.  On a crew PC:  Getting it from X's PC (45%, speed, time left) → Received →
 Verified ✓ → Ready to host here.  A failure is a step too ("Stopped at 45%: connection lost"), and so is
 each retry. A new save starts a new handover; the last one is kept on disk, so it survives a restart.
 
@@ -20,13 +20,14 @@ log = logging.getLogger("sharever_connect.handover_log")
 
 KEEP_STEPS = 40       # steps kept per world (the newest); each send starts anew (begin)
 KEEP_WORLDS = 50
+SEEN_EVERY = 10 * 60   # seconds between two writes of "a crew PC still has it" (crew_seen): a time, not a counter
 STEP_WORDS = {
     "saved": "Saved on the host PC",
     "packaged": "Ready for the crew",
     "reported": "Sharever knows the newest save",
     "offered": "Offered to your crew",
     "sent": "Sent in full to a crew PC",
-    "confirmed": "Your crew has it ✓",
+    "confirmed": "Your crew got it ✓",
     "receiving": "Getting it from the host",
     "received": "Received",
     "verified": "Checked ✓: identical to the original",
@@ -106,8 +107,10 @@ class HandoverLog:
         self.clock, self.on_change = clock, on_change
         self.worlds = {}      # world id -> {"sha256", "side", "title", "steps": [{"step", "at", "detail"}]}
         self.live = {}        # world id -> Live, while a copy is on its way
-        # world id -> {"sha256", "theirs"}: the last save made here that another PC confirmed. It outlives the steps
-        # (the next host's save starts those anew). "theirs": that PC is known to be someone else's.
+        # world id -> {"sha256", "theirs", "at"}: the last save made here that another PC confirmed. It outlives the
+        # steps (the next host's save starts those anew). "theirs": that PC is known to be someone else's. "at": when
+        # sharever.app last listed a crew PC with it, as far as this PC saw (0.5.8; a note of 0.5.7 has none). A note of
+        # then, never a claim about now: what is said from it is "had it on …" (views/handover_panel).
         self.confirmed = {}
         self._seen = {}       # world id -> (monotonic time, bytes) of the last progress look
         self._lock = threading.Lock()
@@ -129,14 +132,46 @@ class HandoverLog:
         world_id = str(world_id).lower()
         with self._lock:
             before = self.confirmed.get(world_id) or {}
-            theirs = bool(theirs) or (before.get("sha256") == sha256 and before.get("theirs") is True)
-            now = {"sha256": sha256, "theirs": theirs}
+            same = before.get("sha256") == sha256
+            theirs = bool(theirs) or (same and before.get("theirs") is True)
+            at = before.get("at") if same and isinstance(before.get("at"), (int, float)) else self.clock()
+            now = {"sha256": sha256, "theirs": theirs, "at": at}
             if before == now:
                 return
             self.confirmed = {**{k: v for k, v in self.confirmed.items() if k != world_id}, world_id: now}
             while len(self.confirmed) > KEEP_WORLDS:
                 self.confirmed.pop(next(iter(self.confirmed)))
             self._save()
+
+    def crew_seen(self, world_id, sha256):
+        """sharever.app's list, read just now, still names a crew PC with this confirmed save: keep when that was, for
+        "had it on …". Written at most every SEEN_EVERY seconds, and only for the save the note is about."""
+        world_id = str(world_id).lower()
+        with self._lock:
+            before = self.confirmed.get(world_id) or {}
+            at, now = before.get("at"), self.clock()
+            if before.get("sha256") != sha256 or not sha256:
+                return False
+            if isinstance(at, (int, float)) and 0 <= now - at < SEEN_EVERY:
+                return False
+            self.confirmed = {**self.confirmed, world_id: {**before, "at": now}}
+            self._save()
+        return True
+
+    def confirmed_at(self, world_id, sha256):
+        """When a crew PC was last known to have this save made here, in seconds, or None when no time is known.
+        ``False`` when nothing here says a crew PC ever had it."""
+        world_id = str(world_id).lower()
+        kept = self.confirmed.get(world_id) or {}
+        if sha256 and kept.get("sha256") == sha256:
+            at = kept.get("at")
+            if isinstance(at, (int, float)):
+                return float(at)
+        entry = self.worlds.get(world_id) or {}
+        steps = [step for step in entry.get("steps") or () if step.get("step") == "confirmed"]
+        if sha256 and entry.get("sha256") == sha256 and steps:
+            return float(steps[-1]["at"])   # a note of 0.5.7: its step still has the time
+        return None if sha256 and kept.get("sha256") == sha256 else False
 
     def begin(self, world_id, side, sha256=None):
         """A new send or receive of ``world_id`` starts: its steps start from an empty list, so a step of an
@@ -253,7 +288,10 @@ class HandoverLog:
         kept = data.get("confirmed")
         for world_id, entry in list(kept.items())[-KEEP_WORLDS:] if isinstance(kept, dict) else ():
             if isinstance(entry, dict) and isinstance(entry.get("sha256"), str):
-                self.confirmed[str(world_id).lower()] = {"sha256": entry["sha256"], "theirs": entry.get("theirs") is True}
+                at = entry.get("at")
+                self.confirmed[str(world_id).lower()] = {
+                    "sha256": entry["sha256"], "theirs": entry.get("theirs") is True,
+                    **({"at": float(at)} if isinstance(at, (int, float)) and not isinstance(at, bool) else {})}
         for world_id, entry in list(data["worlds"].items())[-KEEP_WORLDS:]:
             if not isinstance(entry, dict) or not isinstance(entry.get("steps"), list):
                 continue

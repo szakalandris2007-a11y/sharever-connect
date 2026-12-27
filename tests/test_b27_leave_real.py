@@ -246,7 +246,7 @@ class Decision(Base):
         self.save(world)
         self.engine.run = None
         key = self.ask_leave()
-        with patch.object(world_handoff, "export_package", side_effect=OSError("disk full")):
+        with patch.object(world_handoff, "export_package", side_effect=OSError(28, "No space left on device")):
             for _ in range(int(FINAL_GIVE_UP / (FINAL_RETRY + 5)) + 3):
                 self.at += FINAL_RETRY
                 self.tick(1)

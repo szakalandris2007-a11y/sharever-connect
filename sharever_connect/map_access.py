@@ -42,9 +42,11 @@ def client_map(map_id, client_root=None, manifest=None):
 
 
 def find_client():
-    """(ARK's folder, its appmanifest state) or (None, None). Reads files only."""
-    from .game_discovery import ASE_CLIENT, discover, read_manifest
-    clients = [item for item in discover().installations if item.kind == "client" and item.app_id == ASE_CLIENT]
+    """(ARK's folder, its appmanifest state) or (None, None). Reads files only. Also an ARK the player pointed at in
+    Settings (Locate…): without those folders the check said "can't check" for the very ARK Settings showed."""
+    from .game_discovery import ASE_CLIENT, discover, located, read_manifest
+    clients = [item for item in discover(manual=located()).installations
+               if item.kind == "client" and item.app_id == ASE_CLIENT]
     clients.sort(key=lambda item: item.branch != "public")
     if not clients:
         return None, None

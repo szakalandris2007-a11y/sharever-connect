@@ -233,6 +233,29 @@ class HelpPageRedactionTests(unittest.TestCase):
             self.assertLessEqual(len(log_tail(path, USER, limit=100)), 100)
         self.assertEqual(log_tail(Path(folder) / "missing.jsonl", USER), "")
 
+    def test_what_help_reads_of_this_pc_has_no_names_paths_or_addresses(self):
+        text = ("2026-12-26T14:00:00+00:00 device_connected\n[!] Save copies: Kestrel’s Island: not sent\n"
+                "12-26 14:00 crew_hosting: A handover step failed (sharever_connect.preparation_io.PrepareError: The world "
+                "folder could not be verified at prepare.py:12)\nD:\\Servers\\Nora 10.0.0.2 on Nora-PC")
+        read = assistant.pc_report(text, {"Kestrel’s Island", "Nora", "PC", None}, "Kestrel")
+        self.assertIn("The world folder could not be verified", read)
+        self.assertIn("2026-12-26T14:00 device_connected", read)
+        for leak in ("Kestrel", "Nora", "Servers", "10.0.0.2", ":00:00"):
+            self.assertNotIn(leak, read)
+        self.assertEqual(assistant.pc_report("one two three", limit=5), "three")
+        self.assertEqual(assistant.pc_report(None), "")
+
+    def test_a_question_waits_longer_for_its_answer_than_a_search(self):
+        waited = []
+
+        def opener(request, timeout=None):
+            waited.append(timeout)
+            raise OSError
+        client = assistant.AssistantClient(lambda: "shvd_x", opener)
+        client.search("mods")
+        client.ask("why")
+        self.assertEqual(waited, [assistant.TIMEOUT, assistant.ASK_TIMEOUT])
+
     def test_body_stays_under_16_kb_trimming_the_log_first(self):
         context = {"appVersion": "0.3.0", "world": {"map": "TheIsland", "modIds": ["731604991"] * 50,
                                                     "settings": {"XPMultiplier": 2}},

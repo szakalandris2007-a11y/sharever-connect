@@ -2,18 +2,22 @@
 
 ReportComposer: what happened, up to five pictures (drop, paste, a file, or a picture of Connect's own window; F8
 brings one along, quick_report) and technical details, on by default, with a look at exactly what goes. A picture
-alone shows big, so it can be read before it is sent; a click shows any of them larger.
+alone shows big, so it can be read before it is sent; a click shows any of them larger. Any picture will do (0.5.8,
+own_pictures): a file is opened and every picture is made ready to send off the UI thread, one after the other; Send
+waits for them.
 ReportsList: My reports, and for an admin every player's reports. Esc or Close leaves at any step, and nothing
 is sent until Send is pressed."""
 
+import dataclasses
 import time
+from collections import deque
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QGuiApplication, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QVBoxLayout, QWidget)
 
-from .. import reports
+from .. import own_pictures, reports
 from ..quick_report import picture_of
 from ..components import MEDIUM, COLORS, Dialog, Pill, button, divider, icon, label
 from ..painting import ends_painters
@@ -30,6 +34,11 @@ PREVIEW = "See what’s in it"
 PICTURES_LINE = "Drop pictures here, paste one, or choose some · up to 5"   # the zone's tooltip
 ADD_PICTURES = "Add pictures"
 UP_TO = "up to 5"
+ADDING = "Adding…"         # after ADDING_MS: most pictures are there sooner
+ADDING_MS = 250
+TOO_MANY = "A report takes up to 5 pictures."
+NOT_ADDED = "This picture couldn’t be added. Try again."
+ADD_WORDS = f"<b>{ADD_PICTURES}</b> · {UP_TO}"
 THUMB = 72
 BIG = (330, 206)         # the only picture
 BIG_LOW = (250, 156)     # and in a low window
@@ -42,28 +51,28 @@ EVERYONE = "Reports from everyone"
 NONE_YET = "No reports yet."
 
 
-def _bytes(image, kind, quality=-1):
-    data = QByteArray()
-    buffer = QBuffer(data)
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.save(buffer, kind, quality)
-    buffer.close()
-    return bytes(data)
-
-
 def png_bytes(image):
-    """A QImage or QPixmap as bytes a report takes (empty when it can't be): PNG, or for one that is too big for a
-    report (a 4K window, a game's screenshot) JPEG, made smaller only when that isn't enough either."""
+    """A QImage or QPixmap as bytes a report takes (empty when it can't be). Blocking."""
     if isinstance(image, QPixmap):
         image = image.toImage()
-    if not isinstance(image, QImage) or image.isNull():
+    try:
+        return own_pictures.for_report(image, reports.MAX_IMAGE_BYTES)[1]
+    except ValueError:
         return b""
-    data = _bytes(image, "PNG")
-    while len(data) > reports.MAX_IMAGE_BYTES:
-        data = _bytes(image, "JPEG", 90)
-        image = image.scaled(image.size() * 0.75, Qt.AspectRatioMode.KeepAspectRatio,
-                             Qt.TransformationMode.SmoothTransformation)
-    return data
+
+
+def picture_files(mime):
+    """The files among what was dropped or pasted that look like pictures."""
+    paths = [url.toLocalFile() for url in mime.urls()]
+    return [path for path in paths if path.lower().endswith(own_pictures.LOOKS_LIKE)]
+
+
+def shrunk(image, width, height):
+    """``image`` inside ``width`` x ``height``, smooth, in a few milliseconds from a 4K one too."""
+    keep = Qt.AspectRatioMode.KeepAspectRatio
+    if image.width() > 3 * width or image.height() > 3 * height:
+        image = image.scaled(3 * width, 3 * height, keep, Qt.TransformationMode.FastTransformation)
+    return image.scaled(width, height, keep, Qt.TransformationMode.SmoothTransformation)
 
 
 @ends_painters
@@ -88,12 +97,13 @@ class Thumb(QWidget):
     be taken out from the preview). Going, it narrows away and the pictures after it slide into its place. A click
     shows it larger."""
 
-    def __init__(self, data, remove, look=None):
+    def __init__(self, image, data, remove, look=None):
+        """``data``: the bytes to send, None until they are made."""
         super().__init__()
+        self.image = image
         self.data = data
         self.look = look
         self.going = False
-        self.image = QImage.fromData(data)
         self.picture = QLabel(self)
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -125,9 +135,8 @@ class Thumb(QWidget):
         if self.size() == QSize(width, height):
             return
         ratio = self.devicePixelRatioF()
-        shown = QPixmap.fromImage(self.image.scaled(round(width * ratio), round(height * ratio),
-                                                    Qt.AspectRatioMode.KeepAspectRatio,
-                                                    Qt.TransformationMode.SmoothTransformation))
+        shown = QPixmap.fromImage(shrunk(self.image, round(width * ratio), round(height * ratio)))
+        shown.setDevicePixelRatio(1.0)
         self.picture.setPixmap(rounded(shown, 8 * ratio, ratio))
         self.picture.setGeometry(0, 0, width, height)
         self.setFixedSize(width, height)
@@ -136,7 +145,7 @@ class Thumb(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.look is not None and not self.going \
                 and self.rect().contains(event.position().toPoint()):
-            self.look(self.data)
+            self.look(self.image)
             return
         super().mouseReleaseEvent(event)
 
@@ -183,7 +192,7 @@ class DropZone(QFrame):
         picture.setPixmap(icon("image", "muted", 22).pixmap(22, 22))
         picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.addWidget(picture)
-        self.words = label(f"<b>{ADD_PICTURES}</b> · {UP_TO}", "small")
+        self.words = label(ADD_WORDS, "small")
         self.words.setTextFormat(Qt.TextFormat.RichText)
         self.words.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.addWidget(self.words)
@@ -195,16 +204,53 @@ class DropZone(QFrame):
         super().mouseReleaseEvent(event)
 
 
+class WhatField(QPlainTextEdit):
+    """The words. A picture pasted or dropped here goes into the report: the field took it for itself and showed
+    nothing, or the file's whole path as text (0.5.8)."""
+
+    def __init__(self, take):
+        super().__init__()
+        self.take = take
+
+    @staticmethod
+    def is_picture(source):
+        if source.hasUrls() and any(url.isLocalFile() for url in source.urls()):
+            return True      # a file never becomes its path; one that is no picture is passed over
+        return source.hasImage() and not source.hasFormat("text/plain")   # a table's cells bring a picture as well
+
+    def canInsertFromMimeData(self, source):
+        if self.is_picture(source):
+            return source.hasImage() or bool(picture_files(source))
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        if self.is_picture(source):
+            self.take(source)
+            return
+        super().insertFromMimeData(source)
+
+
 class ReportComposer(Dialog):
     WIDTH = MEDIUM
 
-    def __init__(self, parent, model, diagnostics_text=None, window=None, run=None, picture=None):
+    def __init__(self, parent, model, diagnostics_text=None, window=None, run=None, picture=None, later=None):
         """``run(work, done)``: how Send reaches sharever.app off the UI thread (None: here, for tests and
-        for a report kept on this PC). ``picture``: one to start with (F8's when it opened the report)."""
+        for a report kept on this PC). ``picture``: one to start with (F8's when it opened the report).
+        ``later``: background.read_later, which opens the pictures off the UI thread (None: here, for tests)."""
         super().__init__(parent, TITLE, "", confirm="Send", cancel="Cancel", header_icon="bug")
         self.model = model
         self.run = run
         self.sending = False
+        self.waiting = False     # Send was pressed while pictures were still being made ready
+        self.later = later
+        self.jobs = deque()      # (work, done) of the pictures, one after the other
+        self.job = None
+        self.pictures = []       # the Thumbs, in order
+        self.opening = 0         # files with no Thumb yet
+        self.adding = False      # and they take their time: "Adding…"
+        self.slow = QTimer(self, singleShot=True, interval=ADDING_MS)
+        self.slow.timeout.connect(self.say_adding)
+        self.finished.connect(self.leave)
         self.window_ = window
         self.diagnostics_text = diagnostics_text or (lambda: "")
         self.draft = reports.Draft()
@@ -215,7 +261,7 @@ class ReportComposer(Dialog):
         self.discord = discord_button(self, words="Discord")
         self.discord.setProperty("scale", "large")
         self.actions.insertWidget(0, self.discord)
-        self.what = QPlainTextEdit()
+        self.what = WhatField(self.take)
         self.what.setPlaceholderText(WHAT_HINT)
         self.what.setFixedHeight(112)
         self.what.setAccessibleName("What happened")
@@ -261,25 +307,143 @@ class ReportComposer(Dialog):
         if picture is None:
             picture = getattr(getattr(getattr(window, "keys", None), "quick_report", None), "picture", None)
         if picture is not None:
-            self.add_picture(png_bytes(picture))
+            self.add_shot(picture)
 
     # Pictures ------------------------------------------------------------------------------------
-    def add_picture(self, data):
-        if not self.draft.add_image(data):
-            self.show_error("Up to 5 pictures, PNG or JPEG, each under 4 MB." if data else
-                            "That picture couldn't be read.")
+    def room_left(self):
+        return reports.MAX_IMAGES - len(self.pictures) - self.opening
+
+    def has_room(self):
+        """Whether one more picture fits; says so when it doesn't. Nothing changes while a report is on its way."""
+        if self.sending or self.waiting:
             return False
-        thumb = Thumb(self.draft.images[-1], self.remove_picture, self.look)
+        if self.room_left() < 1:
+            self.show_error(TOO_MANY)
+            return False
+        return True
+
+    def add_picture(self, data):
+        """A picture that is ready to send."""
+        self.error.hide()
+        if not self.has_room():
+            return False
+        if not reports.image_ok(data):
+            self.show_error(NOT_ADDED)
+            return False
+        self.place(QImage.fromData(data), data)
+        return True
+
+    def add_shot(self, image):
+        """A picture from memory (Connect's window, the clipboard): in its place at once, its bytes later."""
+        self.error.hide()
+        if isinstance(image, QPixmap):
+            image = image.toImage()
+        if not self.has_room():
+            return False
+        if image.isNull():
+            self.show_error(NOT_ADDED)
+            return False
+        self.make_ready(self.place(image, None), image, NOT_ADDED)
+        return True
+
+    def add_files(self, paths):
+        """Picture files, opened one after the other; the good ones come in, for the others the reason is said."""
+        self.error.hide()
+        for path in paths:
+            if not self.has_room():
+                break
+            self.opening += 1
+            self.prepare(lambda path=path: own_pictures.plain(own_pictures.read(path, own_pictures.REPORT_SIDE)),
+                         self.file_opened)
+        self.update_words()
+
+    def take(self, mime):
+        """What was dropped or pasted, when it holds a picture."""
+        files = picture_files(mime)
+        if files:
+            self.add_files(files)
+        elif mime.hasImage():
+            self.add_shot(QImage(mime.imageData()))
+        else:
+            return False
+        return True
+
+    def file_opened(self, image, problem):
+        self.opening -= 1
+        if image is None:
+            self.not_added(problem)
+            return
+        self.make_ready(self.place(image, None), image, problem)
+
+    def not_added(self, problem):
+        self.waiting = False     # Send was pressed: the player decides anew
+        self.update_send()
+        self.update_words()
+        self.show_error(problem)
+
+    def make_ready(self, thumb, image, problem):
+        def ready(made, words):
+            if thumb not in self.pictures:     # taken out meanwhile
+                return
+            if made is None:
+                self.remove_picture(thumb)
+                self.not_added(words or problem)
+                return
+            thumb.image, thumb.data = made     # the smaller one: the whole picture isn't kept
+            self.collect()
+        self.prepare(lambda: own_pictures.for_report(image, reports.MAX_IMAGE_BYTES), ready, first=True)
+
+    def prepare(self, work, done, first=False):
+        """``done(result, None)`` or ``done(None, words)`` after ``work``, off the UI thread, one at a time: two large
+        photos at once would take the memory a game needs."""
+        self.jobs.appendleft((work, done)) if first else self.jobs.append((work, done))
+        self.next_job()
+
+    def next_job(self):
+        if self.job is not None or not self.jobs:
+            return
+        self.job = work, done = self.jobs.popleft()
+
+        def finished(result, words=None):
+            self.job = None
+            done(result, words)
+            self.next_job()
+            if self.waiting and not self.busy():
+                self.waiting = False
+                self.send()
+
+        def failed(error):
+            finished(None, str(error) or NOT_ADDED)
+        if self.later is not None:
+            self.later(self, "report picture", lambda: own_pictures.asked(work), finished, failed)
+            return
+        try:
+            result = own_pictures.asked(work)
+        except ValueError as error:
+            failed(error)
+        else:
+            finished(result)
+
+    def busy(self):
+        """Whether a picture isn't ready to go yet."""
+        return bool(self.opening) or any(thumb.data is None for thumb in self.pictures)
+
+    def place(self, image, data):
+        thumb = Thumb(image, data, self.remove_picture, self.look)
+        self.pictures.append(thumb)
         self.thumbs.insertWidget(self.thumbs.count() - 2, thumb)   # before "+ N more" and the stretch
         thumb.show()   # also when the form is already open
         self.update_pictures()
-        return True
+        return thumb
+
+    def collect(self):
+        self.draft.images = [thumb.data for thumb in self.pictures if thumb.data]
 
     def remove_picture(self, thumb):
-        for index, data in enumerate(self.draft.images):
-            if data is thumb.data:
-                del self.draft.images[index]
-                break
+        if self.sending or thumb not in self.pictures:
+            return
+        self.pictures.remove(thumb)
+        self.error.hide()
         self.update_pictures()
 
         def gone():
@@ -288,47 +452,61 @@ class ReportComposer(Dialog):
             thumb.deleteLater()
         thumb.go(gone)
 
-    def look(self, data):
+    def look(self, image):
         from .admin_reports import PictureView
-        PictureView(self, data).exec()
+        PictureView(self, image).exec()
 
     def big(self):
         parent = self.parentWidget()
         return BIG_LOW if parent is not None and parent.window().height() < 760 else BIG
 
     def update_pictures(self):
-        count = len(self.draft.images)
+        self.collect()
+        count = len(self.pictures)
         size = self.big() if count == 1 else (THUMB, THUMB)
-        for thumb in self.thumb_row.findChildren(Thumb, options=Qt.FindChildOption.FindDirectChildrenOnly):
-            if not thumb.going and any(data is thumb.data for data in self.draft.images):
-                thumb.fit(*size, alone=count == 1)
-        full = count >= reports.MAX_IMAGES
-        self.add_file.setEnabled(not full)
-        self.add_window.setEnabled(not full)
+        for thumb in self.pictures:
+            thumb.fit(*size, alone=count == 1)
         self.zone.setVisible(count == 0)
         self.thumb_row.setVisible(count > 0)
-        self.more.words.setText(f"+ {reports.MAX_IMAGES - count} more")
         self.more.setVisible(0 < count < reports.MAX_IMAGES)
-        self.error.hide()
+        self.update_words()
         if self.isVisible():
             self.adjustSize()
 
+    def say_adding(self):
+        self.adding = True
+        self.update_words()
+
+    def update_words(self):
+        """The two places that add pictures: what they say, and whether they take one more."""
+        if not self.opening:
+            self.slow.stop()
+            self.adding = False
+        elif not self.adding and not self.slow.isActive():
+            self.slow.start()
+        self.zone.words.setText(ADDING if self.adding else ADD_WORDS)
+        self.more.words.setText(ADDING if self.adding else f"+ {reports.MAX_IMAGES - len(self.pictures)} more")
+        self.add_file.setEnabled(self.room_left() > 0 or self.opening > 0)
+        self.add_window.setEnabled(self.room_left() > 0)
+
+    def leave(self):
+        """The form is closed: nothing more is opened, and a Send that still waited for a picture is off."""
+        self.jobs.clear()
+        self.waiting = False
+
     def choose_file(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add pictures", "", "Pictures (*.png *.jpg *.jpeg)")
-        for path in paths[:reports.MAX_IMAGES - len(self.draft.images)]:
-            self.add_picture(png_bytes(QImage(path)))
+        if self.has_room():
+            self.add_files(QFileDialog.getOpenFileNames(self, "Add pictures", "", own_pictures.TYPES)[0])
 
     def grab_window(self):
         """A picture of Connect's own window: never the screen or another app."""
         window = self.window_ or self.parentWidget()
-        if window is not None:
-            self.add_picture(png_bytes(picture_of(window, dialogs=False)))
+        if window is not None and self.has_room():
+            self.add_shot(picture_of(window, dialogs=False))
 
     def paste_picture(self):
-        image = QGuiApplication.clipboard().image()
-        if not image.isNull():
-            return self.add_picture(png_bytes(image))
-        return False
+        mime = QGuiApplication.clipboard().mimeData()
+        return mime is not None and self.take(mime)
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.StandardKey.Paste) and self.paste_picture():   # Ctrl+V with a picture
@@ -337,17 +515,11 @@ class ReportComposer(Dialog):
 
     def dragEnterEvent(self, event):
         mime = event.mimeData()
-        if mime.hasImage() or any(u.toLocalFile().lower().endswith((".png", ".jpg", ".jpeg")) for u in mime.urls()):
+        if mime.hasImage() or picture_files(mime):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        mime = event.mimeData()
-        if mime.hasImage():
-            self.add_picture(png_bytes(QImage(mime.imageData())))
-        for url in mime.urls():
-            path = url.toLocalFile()
-            if path.lower().endswith((".png", ".jpg", ".jpeg")):
-                self.add_picture(png_bytes(QImage(path)))
+        self.take(event.mimeData())
         event.acceptProposedAction()
 
     # Diagnostics ---------------------------------------------------------------------------------
@@ -368,41 +540,47 @@ class ReportComposer(Dialog):
     # Send ------------------------------------------------------------------------------------------
     def update_send(self):
         self.draft.text = self.what.toPlainText()
-        self.confirm_button.setEnabled(bool(self.draft.text.strip()))
+        going = self.sending or self.waiting
+        self.confirm_button.setText("Sending…" if going else "Send")
+        self.confirm_button.setEnabled(bool(self.draft.text.strip()) and not going)
 
     def show_error(self, words):
         self.error.setText(words)
         self.error.show()
 
     def send(self):
-        if self.sending:
+        if self.sending or self.waiting:
             return
         self.draft.text = self.what.toPlainText()
         self.draft.expected = ""   # 21 Dec: one field; "what happened" says it
         self.draft.diagnostics = self.diagnostics_text() if self.attach.isChecked() else None
-        if self.run is None:
-            self.sent(*self.model.send(self.draft))
-            return
         problem = self.draft.problem()
         if problem:
             self.show_error(problem)
             return
+        if self.busy():
+            self.waiting = True      # goes by itself once the last picture is ready (next_job)
+            self.update_send()
+            return
+        self.collect()
+        draft = dataclasses.replace(self.draft)
+        if self.run is None:
+            self.sent(*self.model.send(draft))
+            return
         self.sending = True
-        self.confirm_button.setEnabled(False)
-        self.confirm_button.setText("Sending…")
-        draft = self.draft
+        self.update_send()
         if not self.run(lambda: self.model.send(draft), self.sent_off_thread):
-            self.sending = False
-            self.sent(*self.model.send(draft))   # sharever.app can't be reached: kept on this PC
+            self.sending = False     # sharever.app can't be reached now
+            self.update_send()
+            self.sent(None, reports.NOT_NOW)
 
     def sent_off_thread(self, result, _error):
         import shiboken6
         if not shiboken6.isValid(self):
             return
         self.sending = False
-        self.confirm_button.setText("Send")
-        self.confirm_button.setEnabled(True)
-        entry, error = result if isinstance(result, tuple) else (None, "Couldn’t send it. Try again.")
+        self.update_send()
+        entry, error = result if isinstance(result, tuple) else (None, reports.NOT_NOW)
         self.sent(entry, error)
 
     def sent(self, entry, error):

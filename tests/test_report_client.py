@@ -5,20 +5,23 @@ import base64
 import io
 import json
 import tempfile
+import threading
 import unittest
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication
 
-from sharever_connect import reports
+from sharever_connect import report_client, reports
 from sharever_connect.report_client import ReportsClient, ReportsUnavailable, upload_url_ok
 from sharever_connect.server_features import ServerFeatures
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 UPLOAD = "https://abcdefgh.supabase.co/storage/v1/object/upload/sign/report-images/u/1?token=t"
+LOVABLE = UPLOAD.replace("abcdefgh.supabase.co", "c--11111111-1111-4111-8111-111111111111-prod.lovable.cloud")
 REPORT = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 
@@ -102,13 +105,130 @@ class ClientTests(unittest.TestCase):
     def test_an_upload_url_on_another_host_is_refused_and_nothing_is_put(self):
         site = FakeSite(upload_url="https://evil.example.com/storage/v1/object/upload/sign/report-images/x")
         with self.assertRaises(ReportsUnavailable):
-            ReportsClient(site, put=site.put).send(body())
+            ReportsClient(site, put=site.put).upload(PNG)
         self.assertEqual(site.puts, [])
         for bad in ("http://a.supabase.co/storage/v1/object/upload/sign/report-images/x",
                     "https://a.supabase.co/storage/v1/object/upload/sign/other-bucket/x",
-                    "https://a.supabase.co/storage/v1/object/upload/sign/report-images/../x"):
+                    "https://a.supabase.co/storage/v1/object/upload/sign/report-images/../x",
+                    "https://lovable.cloud.evil.example.com/storage/v1/object/upload/sign/report-images/x",
+                    "https://evillovable.cloud/storage/v1/object/upload/sign/report-images/x"):
             self.assertFalse(upload_url_ok(bad), bad)
         self.assertTrue(upload_url_ok(UPLOAD))
+        self.assertTrue(upload_url_ok(LOVABLE), "the website's storage has had this name since December 2026")
+
+    def test_a_picture_that_cannot_go_never_holds_the_words_back(self):
+        """26 Dec: a friend's report with a picture never arrived, and the words stayed behind with it."""
+        site = FakeSite()
+
+        def refused(url, data, headers):
+            raise urllib.error.HTTPError(url, 400, "refused", {}, io.BytesIO(b""))
+        with tempfile.TemporaryDirectory() as folder:
+            model = reports.Reports(reports.ReportStore(Path(folder) / "r.json"), ReportsClient(site, put=refused),
+                                    names=set())
+            draft = reports.Draft(text="S05")
+            draft.add_image(PNG)
+            entry, words = model.send(draft)
+        self.assertEqual((entry.status, entry.pictures, words), ("sent", 0, "Sent, but without the picture."))
+        self.assertEqual(site.calls[-1][0], "reports/create")
+        self.assertEqual(site.calls[-1][1]["uploads"], [])
+
+    def test_a_picture_that_broke_off_is_sent_once_more(self):
+        """A long upload beside a game: one break is no reason to send the report without its picture."""
+        site, tries, waited = FakeSite(), [], []
+
+        def breaks(url, data, headers):
+            tries.append(data)
+            if len(tries) == 1:
+                raise ConnectionResetError("gone")
+        client = ReportsClient(site, put=breaks, wait=waited.append)
+        self.assertEqual(client.upload(PNG), "11111111-1111-4111-8111-111111111111")
+        self.assertEqual((tries, len(waited)), ([PNG, PNG], 1))
+        self.assertEqual([c[0] for c in site.calls], ["reports/upload-url"] * 2, "with an address of its own")
+
+    def test_a_refused_picture_is_not_sent_again(self):
+        site, tries = FakeSite(), []
+
+        def refused(url, data, headers):
+            tries.append(data)
+            raise urllib.error.HTTPError(url, 403, "refused", {}, io.BytesIO(b""))
+        with self.assertRaises(ReportsUnavailable):
+            ReportsClient(site, put=refused, wait=self.fail).upload(PNG)
+        self.assertEqual(len(tries), 1)
+
+    def test_a_report_refused_with_its_pictures_goes_without_them(self):
+        site = FakeSite()
+        real, bodies = site.opener, []
+
+        def picky(request, timeout):
+            if request.full_url.endswith("reports/create"):
+                bodies.append(json.loads(request.data))
+                if bodies[-1]["uploads"]:
+                    raise urllib.error.HTTPError(request.full_url, 400, "no", {}, io.BytesIO(b'{"error":"invalid_request"}'))
+            return real(request, timeout)
+        site.opener = picky
+        sent = body(images=(PNG,))
+        self.assertEqual(ReportsClient(site, put=site.put, wait=lambda _s: None).send(sent), REPORT)
+        self.assertEqual([len(b["uploads"]) for b in bodies], [1, 0])
+        self.assertEqual(len({b["clientReportId"] for b in bodies}), 1, "one report, never two")
+        self.assertEqual(sent["left_out"], 1)
+
+    def test_a_report_with_no_answer_is_asked_again_as_the_same_one(self):
+        site = FakeSite()
+        real, bodies = site.opener, []
+
+        def slow(request, timeout):
+            if request.full_url.endswith("reports/create"):
+                bodies.append((json.loads(request.data), timeout))
+                if len(bodies) == 1:
+                    raise TimeoutError
+            return real(request, timeout)
+        site.opener = slow
+        self.assertEqual(ReportsClient(site, put=site.put, wait=lambda _s: None).send(body()), REPORT)
+        self.assertEqual(bodies[0][0], bodies[1][0])
+        self.assertGreaterEqual(bodies[0][1], 60, "sharever.app reads the pictures again before it answers")
+
+    def test_the_storage_gets_connects_name_and_a_refusal_is_logged_with_its_code(self):
+        """26 Dec, the first real picture after the address was right: 403. A guard before the storage refuses
+        Python's own name. Through the real request, against a storage of our own that does the same."""
+        got = []
+
+        class Storage(BaseHTTPRequestHandler):
+            def answer(self):
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                got.append((self.command, sent, {name.lower(): value for name, value in self.headers.items()}))
+                guarded = self.headers.get("User-Agent", "").startswith("Python-urllib") or "guarded" in self.path
+                reply = b"error code: 1010" if guarded else \
+                    b'{"statusCode":"400","error":"InvalidSignature","message":"/u/1"}' if "old" in self.path else PNG
+                self.send_response(403 if guarded else 400 if "old" in self.path else 200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            do_PUT = do_GET = answer   # noqa: N815
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Storage)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        site = FakeSite(upload_url=f"http://127.0.0.1:{server.server_port}/u/1?token=secret")
+        with patch.object(report_client, "upload_url_ok", return_value=True), \
+                patch.object(report_client, "picture_url_ok", return_value=True):
+            self.assertEqual(ReportsClient(site).upload(PNG), "11111111-1111-4111-8111-111111111111")
+            self.assertEqual(ReportsClient.fetch_picture(site.upload_url), PNG)
+            self.assertEqual([(how, sent) for how, sent, _ in got], [("PUT", PNG), ("GET", b"")])
+            for _how, _sent, headers in got:
+                self.assertEqual(headers["user-agent"], "ShareverConnect")
+                self.assertNotIn("authorization", headers)
+            for path, code in (("guarded", "403 1010"), ("old", "400 InvalidSignature")):
+                site.upload_url = f"http://127.0.0.1:{server.server_port}/{path}?token=secret"
+                with self.assertLogs("sharever_connect.report_client", "WARNING") as said, \
+                        self.assertRaises(ReportsUnavailable):
+                    ReportsClient(site).upload(PNG)
+                self.assertEqual(said.records[0].getMessage(),
+                                 f"A report picture couldn't be uploaded (HTTPError {code})")
 
     def test_mine_role_and_everyone(self):
         site = FakeSite()
@@ -123,16 +243,20 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(ReportsUnavailable):
             client.everyone()
 
-    def test_through_reports_a_failure_keeps_the_report_here(self):
-        site = FakeSite(upload_url="https://evil.example.com/x")
+    def test_through_reports_a_failure_says_the_reason(self):
+        site = FakeSite()
+
+        def offline(request, timeout):
+            raise urllib.error.URLError("offline")
+        site.opener = offline
         with tempfile.TemporaryDirectory() as folder:
-            model = reports.Reports(reports.ReportStore(Path(folder) / "r.json"), ReportsClient(site, put=site.put),
-                                    names=set())
+            model = reports.Reports(reports.ReportStore(Path(folder) / "r.json"),
+                                    ReportsClient(site, put=site.put, wait=lambda _seconds: None), names=set())
             draft = reports.Draft(text="Join broke")
             draft.add_image(PNG)
             entry, error = model.send(draft)
-            self.assertEqual(entry.status, "saved")
-            self.assertIn("saved on this PC", error)
+            self.assertIsNone(entry)
+            self.assertIn("internet connection", error)
             self.assertFalse(model.is_admin())
 
 

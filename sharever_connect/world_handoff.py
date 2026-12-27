@@ -397,13 +397,27 @@ def _holds(world, snapshot):
     return all(world_saves._hash(world.directory / name) == digest for name, _, digest, _ in snapshot.files)
 
 
+def _begun(world, snapshot):
+    """True when only the first files of ``snapshot`` got into the world's folder: each one there is exactly the
+    snapshot's, and the map isn't among them. Such a folder can't be kept as a save (it has no map), and every try
+    after a first import that stopped there was refused with "The world hasn't been saved yet"."""
+    try:
+        current = save_stamp(world)
+        digests = {name.casefold(): digest for name, _, digest, _ in snapshot.files}
+        return bool(current) and current_map_file(world, current) is None and all(
+            digests.get(name.casefold()) == world_saves._hash(world.directory / name) for name, *_ in current)
+    except OSError:
+        return False
+
+
 def _resume(world, package, server_build):
     """Finish an import of ``package`` that an earlier try left half done (the disk filled, Connect
     closed): its files were received here, but the world wasn't listed yet. Returns the handoff
     Snapshot, or None when this package wasn't received before.
 
     Only resumes when nothing happened to the world since: its files are either still the copy kept
-    just before that import, or already the received ones. Never puts an older save back."""
+    just before that import, or already the received ones, all of them or, without a map, the first few.
+    Never puts an older save back."""
     items = world_saves.snapshots(world)
     wanted = sorted((name.casefold(), size, digest) for name, size, digest, _ in package.files)
     received = [item for item in items if item.reason == "handoff"
@@ -415,6 +429,8 @@ def _resume(world, package, server_build):
         return None                     # the world went on here after that import
     if _holds(world, received):
         return received
+    if _begun(world, received):
+        return world_saves.restore(world, received.seq, server_build=server_build, kept=None)
     before = [item for item in items if item.seq < received.seq]
     kept = before[-1] if before else None
     if kept is not None and kept.reason == "pre-import" and _holds(world, kept):
@@ -452,6 +468,28 @@ def last_import(world):
         except ValueError:
             continue
         if not isinstance(item, dict) or item.get("event") != "import":
+            continue
+        epoch, seq = item.get("host_epoch"), item.get("package_seq", item.get("seq"))
+        if type(epoch) is int and type(seq) is int and (newest is None or (epoch, seq) > newest):
+            newest = (epoch, seq)
+    return newest
+
+
+def newest_taken(world):
+    """(host epoch, package seq) of the newest package this world's folder ever had: imported, or found to be its own
+    files already (adopted). None when it never had one. Reads its history only."""
+    history = Path(world.install) / "worlds" / world.key / "history.jsonl"
+    newest = None
+    try:
+        lines = history.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict) or item.get("event") not in ("import", "adopt"):
             continue
         epoch, seq = item.get("host_epoch"), item.get("package_seq", item.get("seq"))
         if type(epoch) is int and type(seq) is int and (newest is None or (epoch, seq) > newest):

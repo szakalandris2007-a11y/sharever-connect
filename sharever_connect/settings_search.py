@@ -89,7 +89,7 @@ SAME = (
       "FishingLootQualityMultiplier")),
     ("crafting|crafting speed|craft|recipe|recipes|cost|costs|cheaper",
      ("PerLevelStatsMultiplier_Player[11]", "ConfigOverrideItemCraftingCosts", "CraftXPMultiplier")),
-    ("decay|despawn buildings|buildings disappear|base gone",
+    ("decay|despawn buildings|buildings disappear|structures disappear|base gone",
      ("DisableStructureDecayPvE", "PvEStructureDecayPeriodMultiplier", "DisableDinoDecayPvE")),
     ("pickup|pick up|demolish|move walls",
      ("AlwaysAllowStructurePickup", "StructurePickupHoldDuration", "StructurePickupTimeAfterPlacement")),
@@ -218,6 +218,35 @@ def _said(query):
 def other_words(typed):
     """The keys of the settings ``typed`` is another word for ("fast breeding")."""
     return frozenset(_said(_plain(typed))[0])
+
+
+# Words that mean a setting in a settings search, but usually something else in a question to Help.
+VAGUE = frozenset("map|position|location|cost|costs|admin|cheats|commands|offline|players|max players|player limit|"
+                  "how many players|slots|kicked|client not responding|battleye|battle eye|anticheat|anti cheat|cheaters|"
+                  "base|dark|day|time|speed|pvp|pve|raid|raiding|water|body|bag|aim|gas|hard|build|sick|drop|drops|"
+                  "camera|dino|dinos|creature|creatures|level|levels|wipe|dino wipe|respawn dinos|respawn|chat".split("|"))
+
+
+def words_known():
+    """Every single word this search knows."""
+    return frozenset(word for alias, _keys in _ALIASES for word in alias.split())
+
+
+def asked_about(question):
+    """The keys of the settings a whole question names ("how do I change taming speed"): (keys, how many of its words
+    say so). The longest of the other words found in it counts; ((), 0) when none is."""
+    text = f" {_plain(question)} "
+    found = max((alias for alias in _ALIASES if alias[0] not in VAGUE and f" {alias[0]} " in text), key=lambda alias: len(alias[0]), default=None)
+    return (found[1], len(found[0].split())) if found else ((), 0)
+
+
+def nearest(typed, words):
+    """The word of ``words`` that ``typed`` is a typing mistake of ("restroe" -> "restore"), or None."""
+    most = _allowed(typed)
+    near = [(_mistakes(typed, word, most), word) for word in words
+            if most and word[:1] == typed[:1] and abs(len(word) - len(typed)) <= most]
+    best = min(near, default=(most + 1, None))
+    return best[1] if best[0] <= most else None
 
 
 def _own(words, query, item):

@@ -5,8 +5,7 @@ Usage: python packaging/make-msi.py <PyInstaller dist folder> <output .wxs> <ico
 Sharever Network's engine must already be in the dist folder as network/sharever-netd.exe
 (installed to INSTALLFOLDER/network/sharever-netd.exe, where Connect looks for it).
 
-The installer shows Sharever-branded Welcome / Ready / Progress / Finish pages
-(no license page) and launches Connect from the Finish page by default.
+Its windows (packaging/installer_ui.py): Install, the progress, and "Connect is ready" with Open Connect.
 Link with: light -ext WixUIExtension -ext WixUtilExtension -cultures:en-us
 """
 
@@ -17,7 +16,8 @@ import uuid
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "packaging")]
+import installer_ui  # noqa: E402
 from sharever_connect.device_protocol import AGENT_VERSION  # noqa: E402  single version source
 
 payload = Path(sys.argv[1]).resolve()
@@ -30,7 +30,9 @@ identity = uuid.UUID("88f3f559-91a6-4710-a11e-9437b55b9d1c")
 
 
 def node(parent, tag, text=None, **attrs):
-    element = ET.SubElement(parent, f"{{{namespace}}}{tag}", attrs)
+    element = ET.Element(f"{{{namespace}}}{tag}", attrs)
+    if parent is not None:
+        parent.append(element)
     if text is not None:
         element.text = text
     return element
@@ -108,42 +110,12 @@ node(product, "Property", Id="ARPPRODUCTICON", Value="ConnectIcon")
 node(product, "Property", Id="ARPURLINFOABOUT", Value="https://sharever.app")
 node(product, "Property", Id="ARPNOMODIFY", Value="1")
 
-# Branded pages and "Launch Sharever Connect" on the Finish page (checked by default).
-node(product, "WixVariable", Id="WixUIBannerBmp", Value=str(art / "banner.bmp"))
-node(product, "WixVariable", Id="WixUIDialogBmp", Value=str(art / "dialog.bmp"))
-node(product, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", Value="Launch Sharever Connect")
-node(product, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX", Value="1")
 node(product, "Property", Id="WixShellExecTarget", Value="[#ConnectExe]")
 node(product, "CustomAction", Id="LaunchConnect", BinaryKey="WixCA", DllEntry="WixShellExec", Impersonate="yes")
 # An update started from Connect (msiexec /passive ... SC_RELAUNCH=1) opens Connect again when it's done.
 sequence = node(product, "InstallExecuteSequence")
 node(sequence, "Custom", 'SC_RELAUNCH = "1" AND NOT REMOVE', Action="LaunchConnect", After="InstallFinalize")
-ui = node(product, "UI", Id="ShareverUI")
-for style, size, bold in (("WixUI_Font_Normal", "8", None), ("WixUI_Font_Bigger", "12", None),
-                          ("WixUI_Font_Title", "9", "yes")):
-    attrs = {"Id": style, "FaceName": "Segoe UI", "Size": size}
-    if bold:
-        attrs["Bold"] = bold
-    node(ui, "TextStyle", **attrs)
-node(ui, "Property", Id="DefaultUIFont", Value="WixUI_Font_Normal")
-node(ui, "Property", Id="WixUI_Mode", Value="Minimal")
-for dialog in ("ErrorDlg", "FatalError", "FilesInUse", "MsiRMFilesInUse", "PrepareDlg", "ProgressDlg",
-               "ResumeDlg", "UserExit", "WelcomeDlg", "VerifyReadyDlg", "MaintenanceWelcomeDlg",
-               "MaintenanceTypeDlg"):
-    node(ui, "DialogRef", Id=dialog)
-for dialog, control, event, value, order, condition in (
-        ("ExitDialog", "Finish", "EndDialog", "Return", "999", "1"),
-        ("ExitDialog", "Finish", "DoAction", "LaunchConnect", "1",
-         "WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed"),
-        ("WelcomeDlg", "Next", "NewDialog", "VerifyReadyDlg", "1", "1"),
-        ("VerifyReadyDlg", "Back", "NewDialog", "WelcomeDlg", "1", "NOT Installed"),
-        ("VerifyReadyDlg", "Back", "NewDialog", "MaintenanceTypeDlg", "2", "Installed"),
-        ("MaintenanceWelcomeDlg", "Next", "NewDialog", "MaintenanceTypeDlg", "1", "1"),
-        ("MaintenanceTypeDlg", "RepairButton", "NewDialog", "VerifyReadyDlg", "1", "1"),
-        ("MaintenanceTypeDlg", "RemoveButton", "NewDialog", "VerifyReadyDlg", "1", "1"),
-        ("MaintenanceTypeDlg", "Back", "NewDialog", "MaintenanceWelcomeDlg", "1", "1")):
-    node(ui, "Publish", condition, Dialog=dialog, Control=control, Event=event, Value=value, Order=order)
-node(product, "UIRef", Id="WixUI_Common")
+installer_ui.add(node, product, art)
 
 target = node(product, "Directory", Id="TARGETDIR", Name="SourceDir")
 local = node(target, "Directory", Id="LocalAppDataFolder")
@@ -185,7 +157,6 @@ def add_payload(path, directory):
 
 assert (payload / "Sharever Connect.exe").is_file()
 assert (payload / "network" / "sharever-netd.exe").is_file(), "copy sharever-netd.exe (serve mode) to network\\"
-assert (art / "banner.bmp").is_file() and (art / "dialog.bmp").is_file(), "run scripts/make_installer_art.py"
 bundle_licenses(payload)
 without_qt_openssl(payload)
 removed = set()

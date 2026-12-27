@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.5.8
+
+- **A world starts again after its server folder was moved or deleted.** "Connect couldn't use your copy of this world"
+  (code S05) came for good when the folder a world was kept in was gone. Its newest save comes in now, into the folder
+  Settings names. If only the drive is away and this PC has the newest save, Connect asks for the drive.
+- **A server folder moved by hand is found.** Choose it in Settings, or just open Connect: worlds, their earlier saves and
+  Recently deleted are there again. The player list, kick, ban and Save work for a world in another server folder too.
+- **Clear words when something can't be done**: a full drive, a file another program is using, a drive that isn't there.
+  "Check free space" stood there for everything.
+- **Help is much smarter.** It understands whole questions, typing mistakes, Hungarian and the names of ARK's settings,
+  and answers error codes itself. 13 new articles. After an AI answer, "Check this PC and answer again" sends along what
+  Diagnostics finds, without names, passwords, paths or addresses. It only reads.
+- **An answer on the Help page can be closed** with the X in its corner. What you were typing stays.
+- **Reports with a picture arrive again.** If a picture can't be sent, the words still go. A report says what went wrong
+  lately on this PC.
+- **Any picture works in a report**: a phone's photo stands upright and no longer freezes the window for seconds, and
+  neither its place nor any other note in the file goes along. Ctrl+V and a dropped file work on the words too.
+- A report that couldn't be sent stays open with everything in it and says why. Before, it closed and said "saved on this
+  PC", but only its first line was.
+- **A new installer**: one button, the progress, and Open Connect. From the next update on, updating shows a small window
+  of Connect's own, and says so if an update didn't go in.
+- **A save is no longer held as damaged** because a base was taken down while the world ran.
+- **"Your crew has it" is asked, not remembered.** Save copies looks on sharever.app who has the newest save now. If no
+  crew PC has it any more, it says so and offers Send save to….
+- Recently deleted also lists worlds from the server folders used before this one.
+- ARK installed or moved to another drive while Connect is open is found without a restart.
+- A first save from the crew that stopped halfway, in a power cut for example, comes in at the next try.
+- The Saves tab says when this PC has the newest save as a file, as Check save does.
+- After a mod is added or taken off, a world's Mods tile shows the new number at once.
+- A mod list's own picture can be any PNG or JPG. Pictures with a colour profile in them, as Paint and phones write it,
+  failed with "Something went wrong on Sharever".
+- The keyboard shortcuts in Help show the arrow keys as arrows.
+
 ## 0.5.7
 
 - **BattlEye is a switch.** A world's Settings, under Server, has "BattlEye anti-cheat". Worlds run without it unless you

@@ -37,7 +37,7 @@ from pathlib import Path
 
 from . import world_handoff
 from .device_protocol import HANDOVER_FEATURES
-from .preparation_io import PrepareError
+from .preparation_io import PrepareError, trouble
 from .world_handoff import HandoffError, StaleHandoff
 
 log = logging.getLogger("sharever_connect.handover")
@@ -393,7 +393,7 @@ class HandoverWorker:
             def packed(package, error):
                 self.running = None
                 if error is not None:
-                    self._later(row, _message(error, "Connect couldn’t pack your world. Check free space."))
+                    self._later(row, _message(error, trouble(error, "Connect couldn’t pack your world.")))
                 elif not self.journal.update_handover(self.identity, handover, self.clock(), expect="new",
                                                       stage="packed", sha256=package.sha256, size=package.size,
                                                       package=str(package.path)):
@@ -519,7 +519,7 @@ class HandoverWorker:
                     # Damaged although its hash matched the source's report: nothing to retry.
                     self._fail(row, str(error))
                 elif error is not None:
-                    self._later(row, _message(error, "Connect couldn’t import the world. Check free space."))
+                    self._later(row, _message(error, trouble(error, "Connect couldn’t import the world.")))
                 else:
                     self.journal.update_handover(self.identity, handover, self.clock(), expect="fetched",
                                                  stage="imported")

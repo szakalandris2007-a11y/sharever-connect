@@ -23,6 +23,8 @@ from tempfile import NamedTemporaryFile
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .. import ready
+from ..preparation_io import PrepareError, trouble
+from ..world_handoff import HandoffError
 
 STEPS = (
     ("Latest save found", "Connect asks Sharever which save is the world’s newest one."),
@@ -217,8 +219,8 @@ class ReadyToHost(QObject):
                 return
             if error is not None:
                 self._fail(world_id, VERIFIED if "intact" in str(error) or "different" in str(error) else IN_PLACE,
-                           str(error) if str(error) else "Connect couldn’t use the save. Check free space and try "
-                                                         "again.")
+                           str(error) if isinstance(error, (HandoffError, PrepareError)) and str(error) else trouble(
+                               error, "Connect couldn’t use the save."))
                 return
             self._set(world_id, "working", FILES)
             self.tick()

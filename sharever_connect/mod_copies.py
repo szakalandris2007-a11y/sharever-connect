@@ -37,18 +37,22 @@ class Copy:
     size: int
 
 
-def find_game():
-    """ARK: Survival Evolved's folder on this PC (public branch first), or None."""
+def find_game(manual=()):
+    """ARK: Survival Evolved's folder on this PC (public branch first), or None. ``manual``: the folders the player
+    pointed at in Settings (Locate…): an ARK only found that way was found by Settings and by nothing else."""
     from .game_discovery import ASE_CLIENT, discover
 
-    clients = [item for item in discover().installations if item.kind == "client" and item.app_id == ASE_CLIENT]
+    clients = [item for item in discover(manual=tuple(manual)).installations
+               if item.kind == "client" and item.app_id == ASE_CLIENT]
     clients.sort(key=lambda item: item.branch != "public")
     return clients[0].root if clients else None
 
 
 def find_workshop():
-    """steamapps/workshop of the Steam library ARK is installed in, or None."""
-    game = find_game()
+    """steamapps/workshop of the Steam library ARK is installed in, or None. Also for an ARK the player pointed at
+    in Settings (Locate…): its mods are copies this PC has as well."""
+    from .game_discovery import located
+    game = find_game(located())
     return Path(game).parent.parent / "workshop" if game is not None else None
 
 

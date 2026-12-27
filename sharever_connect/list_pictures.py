@@ -18,104 +18,43 @@ from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QColorSpace, QImage, QImageReader, QImageWriter, QPainter, QPixmap
+from PySide6.QtGui import QColor, QPixmap
 
 from .background import read_later
 from .mods_api import PICTURE_BYTES, PICTURES_AT_ONCE, SHA, ModsApi, ModsError
-from .painting import ends_painters
+from .own_pictures import CANNOT_READ, TYPES, asked, plain, read, true_colours, written
 
 log = logging.getLogger("sharever.list_pictures")
 
 SIDE = 512
 QUALITIES = (88, 80, 70, 58, 45, 32, 20)
-FILE_BYTES = 60 * 1024**2      # a bigger file isn't opened
-MAX_PIXELS = 120_000_000       # nor one with more pixels (a phone's largest photo has 108 million)
 KEPT = 120                     # pictures held in memory
 CACHE_BYTES = 30 * 1024**2     # on disk, all of them together
 AGAIN_MS = 60_000              # after a read that failed, those pictures are asked for again this much later
-TYPES = "Pictures (*.jpg *.jpeg *.png *.webp *.bmp *.gif)"
-CANNOT_READ = "Connect can’t open this picture. Choose a JPG or PNG."
-
-# Each of Qt's picture classes is used once here, on import: PySide makes a class at its first use, and two threads
-# making the same one at the same moment crash the program (mod_pictures.py).
-_first = QImageReader(":/none")
-_first.size(), _first.read(), _first.setAutoTransform(True), _first.setDecideFormatFromContent(True), _first.transformation()
-_blank = QImage(1, 1, QImage.Format.Format_RGB32)
-_blank.convertToColorSpace(QColorSpace(QColorSpace.NamedColorSpace.SRgb))
-QImageWriter(":/none", b"jpg").setQuality(80)
-
-
-@ends_painters
-def _first_painter():
-    painter = QPainter(_blank)
-    painter.end()
-
-
-_first_painter()
 
 
 # A picture of one's own ------------------------------------------------------------------------------------
 def prepare(path):
     """Blocking (a worker thread): the JPEG for the picture in ``path``. ValueError with words for the player."""
-    try:
-        if os.path.getsize(path) > FILE_BYTES:
-            raise ValueError("This file is too large. Choose a smaller picture.")
-    except OSError:
-        raise ValueError(CANNOT_READ) from None
-    reader = QImageReader(str(path))
-    reader.setDecideFormatFromContent(True)
-    reader.setAutoTransform(True)      # a photo held upright stands upright
-    reader.setAllocationLimit(512)
-    size = reader.size()
-    if not size.isValid() or size.isEmpty() or size.width() * size.height() > MAX_PIXELS:
-        raise ValueError(CANNOT_READ)
-    if min(size.width(), size.height()) > 2 * SIDE:   # decoded only as large as it takes
-        reader.setScaledSize(size.scaled(QSize(2 * SIDE, 2 * SIDE), Qt.AspectRatioMode.KeepAspectRatioByExpanding))
-    image = reader.read()
-    del reader
-    if image.isNull():
-        raise ValueError(CANNOT_READ)
-    return encode(square(image))
+    return asked(lambda: encode(square(read(path, 2 * SIDE, covers=True))))
 
 
-@ends_painters
 def square(image):
     """The middle square of ``image``, 512 x 512, on a new picture: nothing but its colours comes along."""
-    if image.colorSpace().isValid():
-        image = image.convertToColorSpace(QColorSpace(QColorSpace.NamedColorSpace.SRgb))
+    image = true_colours(image)
     side = min(image.width(), image.height())
     middle = image.copy(QRect((image.width() - side) // 2, (image.height() - side) // 2, side, side)).scaled(
         QSize(SIDE, SIDE), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    middle.setDevicePixelRatio(1.0)
-    made = QImage(SIDE, SIDE, QImage.Format.Format_RGB32)
-    made.fill(QColor("#1B181A"))       # behind a picture with see-through parts
-    painter = QPainter(made)
-    painter.drawImage(0, 0, middle)
-    painter.end()
-    return made
+    return plain(middle, QColor("#1B181A"))       # behind a picture with see-through parts
 
 
 def encode(image):
-    """``image`` as a JPEG the server takes, as good as fits. Through a file: a QBuffer here answers through Python."""
-    handle, name = tempfile.mkstemp(prefix="sharever-picture-", suffix=".jpg")
-    os.close(handle)
-    try:
-        for quality in QUALITIES:
-            writer = QImageWriter(name, b"jpg")
-            writer.setQuality(quality)
-            written = writer.write(image)
-            del writer
-            data = Path(name).read_bytes() if written else b""
-            if 100 <= len(data) <= PICTURE_BYTES:
-                return data
-        raise ValueError(CANNOT_READ)
-    except OSError:
-        raise ValueError(CANNOT_READ) from None
-    finally:
-        try:
-            os.unlink(name)
-        except OSError:
-            pass
+    """``image`` as a JPEG the server takes, as good as fits."""
+    for quality in QUALITIES:
+        data = written(image, b"jpg", quality)
+        if 100 <= len(data) <= PICTURE_BYTES:
+            return data
+    raise ValueError(CANNOT_READ)
 
 
 def choose(parent):

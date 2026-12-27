@@ -120,15 +120,24 @@ class StartHereTests(unittest.TestCase):
         self.assertEqual(self.social.calls, [])
         self.assertNotIn(KEY, self.engine.worlds)
 
-    def test_a_refused_copy_says_its_own_reason_and_only_the_unnamed_ask_for_free_space(self):
-        """25 Dec, a friend's start: "Check free space" on the screen; the refusal's own words were dropped."""
+    def test_a_refused_copy_says_its_own_reason_and_only_a_full_drive_asks_for_free_space(self):
+        """25 Dec, a friend's start: "Check free space" on the screen; the refusal's own words were dropped. 26 Dec: the
+        same words with 180 GB free."""
         from sharever_connect.preparation_io import PrepareError
+        start = "Connect couldn’t use your copy of this world. "
         for failure, words in ((PrepareError("That world is running on this PC."), "That world is running on this PC."),
-                               (OSError(28, "full"), "Connect couldn’t use your copy of this world. Check free space and "
-                                                     "try again.")):
-            with patch.object(self.engine, "import_handover", side_effect=failure):
+                               (OSError(28, "full"), start + "Check free space and try again."),
+                               (PermissionError(13, "denied"), start + "Another program, often an antivirus, is using its "
+                                                                       "files. Try again in a minute."),
+                               (FileNotFoundError(2, "gone"), start + "A file or folder it needs isn’t there. Check that its drive "
+                                                                    "is connected, then try again."),
+                               (KeyError("x"), start + "Try again. If it stays, press F8 to report it.")):
+            with patch.object(self.engine, "import_handover", side_effect=failure), \
+                    self.assertLogs("sharever_connect", "WARNING") as logged:
                 self.crew.start_here(WORLD_ID, self.done)
             self.assertEqual(self.answers[-1][1:], (words, "copy"))
+            self.assertIn(failure, [record.exc_info[1] for record in logged.records if record.exc_info],
+                          "the log says where it came from")
         self.assertEqual(self.social.calls, [])
 
     def test_hidden_while_this_pc_hosts_it_or_the_site_doesnt_offer_it(self):

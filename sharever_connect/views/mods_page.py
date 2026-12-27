@@ -16,6 +16,7 @@ Builder's buttons): each part replaces one in its own marked block."""
 
 import logging
 import time
+import traceback
 from collections import deque
 from dataclasses import replace
 
@@ -551,7 +552,9 @@ class ModsModel(QObject):
             try:
                 return True, work()
             except Exception as error:   # noqa: BLE001 - a failed action must not hold up the ones after it
-                log.info("A Mods action (%s) failed: %s", key, type(error).__name__)
+                place = traceback.extract_tb(error.__traceback__)[-1]   # Connect's own fault: a report says where
+                log.warning("A Mods action (%s) failed: %s in %s, line %s", key, type(error).__name__, place.name,
+                            place.lineno)
                 return False, None
 
         def finished(answer):

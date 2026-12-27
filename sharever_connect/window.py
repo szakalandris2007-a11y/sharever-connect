@@ -356,6 +356,9 @@ class MainWindow(QMainWindow):
 
         device = DeviceModel(device_session, self.record_device_state, self) if device_session is not None else None
         prep = PreparationModel(preparation, self) if preparation is not None else None
+        if preparation is not None:   # Locate…'s folders, for the looks for ARK that have no Settings at hand
+            from .game_discovery import set_located
+            set_located(lambda: getattr(preparation, "manual", None))
         view = HostingView(hosting, prep) if hosting is not None and prep is not None else None
         self.ctx = Context(self, device, prep, hosting, view, diagnostics,
                            lambda index: self.open_view(index, focus_nav=False), self.open_web, self.ui,
@@ -387,8 +390,12 @@ class MainWindow(QMainWindow):
         # Mods for friends' worlds: Steam's download tool lives in Connect's "mods" folder.
         if social is not None and folder:
             server_root = (lambda: prep.jobs.root if prep.ready else None) if prep is not None else None
-            self.ctx.client_mods = ClientModsModel(social, Path(folder).parent.parent / "mods", parent=self,
-                                                   server_root=server_root)
+            located = None
+            if prep is not None:   # an ARK the player located by hand in Settings is the game for the Mods page too
+                from .mod_copies import find_game
+                located = lambda: find_game(tuple(prep.jobs.manual))   # noqa: E731
+            self.ctx.client_mods = ClientModsModel(social, Path(folder).parent.parent / "mods", find_game=located,
+                                                   parent=self, server_root=server_root)
             if prep is not None:   # server files just got ready: the hosts' mods can follow
                 was_ready = [prep.ready]
 
@@ -1379,26 +1386,40 @@ class MainWindow(QMainWindow):
             return social.background
         return None
 
-    def report_problem(self):
+    @staticmethod
+    def no_report_run(_work, _done):
+        """Sharever can't be asked now: the form says so, and the window never waits for an answer."""
+        return False
+
+    def report_problem(self, words=""):
+        """Report a problem; ``words``: what the player already wrote (a question to Sharever Help), to go on from."""
         diagnostics = self.views[DIAGNOSTICS] if hasattr(self, "views") else None
         if self.ctx.reports is not None:   # in-app reports, behind the hidden switch (build13 step 6)
+            from .background import read_later
             from .views.reports_view import ReportComposer
-            composer = ReportComposer(self, self.ctx.reports, getattr(diagnostics, "report_text", None), self,
-                                      run=self.report_run())
+            composer = ReportComposer(self, self.ctx.reports, getattr(diagnostics, "technical_text", None), self,
+                                      run=self.report_run() or (self.no_report_run if self.ctx.reports.can_send
+                                                                else None), later=read_later)
+            if words:
+                composer.what.setPlainText(words)
             composer.exec()
+            composer.deleteLater()     # its pictures with it
             if composer.result is not None:
                 entry, error = composer.result
-                if error:
+                if entry.status == "sent":
+                    self.toasts.show("Thanks, your report is on its way",
+                                     error or "You can follow it under ☰ → My reports.", "success")
+                elif error:
                     self.toasts.show("Report saved on this PC", error, "warning")
-                elif entry.status == "sent":
-                    self.toasts.show("Thanks, your report is on its way", "You can follow it under ☰ → My reports.",
-                                     "success")
                 else:
                     self.show_reports(saved_only=True)
             return
         from .views.welcome import ReportDialog
-        ReportDialog(self, getattr(diagnostics, "save_diagnostics", None),
-                     diagnostics_text=getattr(diagnostics, "report_text", None)).exec()
+        dialog = ReportDialog(self, getattr(diagnostics, "save_diagnostics", None),
+                              diagnostics_text=getattr(diagnostics, "technical_text", None))
+        if words:
+            dialog.note.setPlainText(words)
+        dialog.exec()
 
     def show_reports(self, saved_only=False):
         if self.ctx.reports is None:

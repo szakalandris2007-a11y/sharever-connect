@@ -279,9 +279,9 @@ class InBetween(Case):
 
     def test_a_busy_or_full_pc_brings_it_in_with_the_start(self):
         self.hosted_before()
-        with patch.object(self.engine, "import_handover", side_effect=OSError("disk full")):
+        with patch.object(self.engine, "import_handover", side_effect=OSError(28, "No space left on device")):
             self.go_on()
-        self.assertEqual(self.answers, [(None, COPY_NOT_PLACED, "copy")])
+        self.assertEqual(self.answers, [(None, COPY_NOT_PLACED + " Check free space and try again.", "copy")])
         self.assertEqual(self.on_disk(), b"mine-old")
         self.assertEqual(self.command("world.start", 6), b"old-save")
 

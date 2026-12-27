@@ -26,7 +26,7 @@ from .handover import with_seconds_left
 from .local import Event
 from .network_link import NetworkLink, guest_port_map, open_ark_port_map
 from .pages import surface
-from .preparation_io import PrepareCancelled, PrepareError
+from .preparation_io import PrepareCancelled, PrepareError, trouble
 from .server_preparation import RECEIPT, install_lock, lock_policy
 from .world_saves import SuspectSave
 
@@ -97,6 +97,7 @@ class HostingJobs(QObject):
         self.game_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-game")
         self.game_look = None     # the last look's future: a new one starts only when it is done
         self.engine = ArkHosting(paths.state / "ark-local-worlds.json", self.observed.emit)
+        self.engine.kept_saves = self._kept_saves
         self.engine.window_shown = lambda: bool(getattr(self._saved_preferences(), "server_window", False))
         if diagnostics is not None:
             self.engine.on_launch = lambda report: diagnostics.record(Event.ARK_LAUNCH, launch=report)
@@ -209,8 +210,35 @@ class HostingJobs(QObject):
 
     def initialize(self):
         if not self.closed:
-            self.submit(self.engine.restore)
+            self.submit(self._open_records)
             self.timer.start()
+
+    def _kept_saves(self, world_id):
+        """The saves of a world this PC keeps outside its server folder, for a folder moved by hand (follow_folder)."""
+        from .replication import kept_saves
+        return kept_saves(self.state_dir / "handover", world_id)
+
+    def _open_records(self):
+        self.engine.restore()
+        root = getattr(self.preparation, "root", None)
+        if root is None:
+            return
+        try:
+            self.engine.follow_folder(root)   # the server folder was moved by hand meanwhile
+        except HOST_ERRORS as error:   # never a reason for an error at the start of Connect: the next start tries again
+            log.warning("Worlds couldn't follow the server folder (%s)", type(error).__name__)
+
+    def _located(self):
+        """The folders the player pointed at in Settings (Locate…), for every look for the game."""
+        return tuple(getattr(self.preparation, "manual", None) or ())
+
+    def follow_folder(self):
+        """Another server folder was chosen in Settings: worlds whose folder is in it are known there (a folder moved
+        by hand). False when it can't be looked at now; the next start of Connect does it."""
+        if self.closed or self.active() is not False:
+            return False
+        root = self.preparation.root
+        return self.submit(lambda: self.engine.follow_folder(root), action=True)
 
     def _receive(self, evidence):
         if self.network is not None:
@@ -1166,13 +1194,16 @@ class HostingJobs(QObject):
                     operation()
             except HOST_ERRORS as error:
                 # Preserve raw vendor output, paths, and credentials inside the worker.
-                problem = str(error) if isinstance(error, PrepareError) else (
-                    "Connect couldn’t finish that. Check that your storage drive is connected, then try again.")
+                # What went wrong, never a guess at it: a hint at the storage drive stood here for
+                # a file in use, a full drive and a fault of Connect's alike. The whole error goes to the log.
+                if not isinstance(error, PrepareError):
+                    log.warning("A server step failed (%s)", type(error).__name__,
+                                exc_info=(type(error), error, error.__traceback__))
+                problem = trouble(error, "Connect couldn’t finish that.")
                 self.engine.observe()
-            except Exception:   # noqa: BLE001 - anything else must still end the step, or busy stays on for good
+            except Exception as error:   # noqa: BLE001 - anything else must still end the step, or busy stays on for good
                 log.exception("A server step failed unexpectedly")
-                problem = ("Connect couldn’t finish that. Check that your storage drive is connected, then try "
-                           "again.")
+                problem = trouble(error, "Connect couldn’t finish that.")
                 try:
                     self.engine.observe()
                 except Exception:   # noqa: BLE001
@@ -1256,7 +1287,7 @@ class HostingJobs(QObject):
         def preflight():
             client = None
             try:
-                inventory = discover()
+                inventory = discover(manual=self._located())   # also an ARK located by hand in Settings
                 problem = check_client(inventory) or self.engine.check_join_target(target)
                 if problem is None:
                     client = ark_client_state()
@@ -1297,7 +1328,7 @@ class HostingJobs(QObject):
         def preflight():
             client = None
             try:
-                inventory = discover()
+                inventory = discover(manual=self._located())   # also an ARK located by hand in Settings
                 problem = check_client(inventory)
                 if problem is None:
                     client = ark_client_state()
@@ -1522,12 +1553,24 @@ class HostingJobs(QObject):
     def deleted_worlds(self):
         """Deleted worlds that can still come back: [(World, deleted_at, seq)], or [] when unavailable."""
         try:
-            return self.engine.deleted_worlds(self._installs())
+            return self.engine.deleted_worlds(self._deleted_roots())
         except HOST_ERRORS:
             return []
 
     def _installs(self):
         return {world.install for world in (*self.worlds, *self.web_worlds)} | {str(self.preparation.root)}
+
+    def _deleted_roots(self):
+        """Where Recently deleted looks: the worlds' folders, the server folder in use, and the ones used before it
+        (PreparationJobs.deleted_roots). After "Switch" with no world left in the old folder, the worlds deleted there
+        were no longer listed, though their backups were all there. keeps_save_of doesn't look there on purpose: a
+        start brings a kept save back only from its own server folder, so a save elsewhere isn't one to start from."""
+        roots = getattr(self.preparation, "deleted_roots", None)
+        try:
+            more = {str(folder) for folder in roots()} if callable(roots) else set()
+        except (OSError, TypeError, ValueError):
+            more = set()
+        return self._installs() | more
 
     def keeps_save_of(self, world_id):
         """Whether this PC has a save of a sharever.app world to start from (ArkHosting.keeps_save_of)."""

@@ -195,6 +195,27 @@ def _standalone(root):
             yield result
 
 
+# The folders the player pointed at with Locate… in Settings, for the looks for ARK that have no Settings at hand: the
+# map check before Join and Start (map_access.find_client) and the mods in the player's own Steam (mod_copies). An
+# ARK only found that way was found by Settings and by nothing else. The window sets the provider once.
+_located = None
+
+
+def set_located(provider):
+    """``provider()``: the folders chosen with Locate… as they are now, or None for none."""
+    global _located
+    _located = provider
+
+
+def located():
+    """The folders chosen with Locate…, as a tuple for ``discover(manual=…)``. () before the window said where they
+    are, and when they can't be read: a look for ARK is never stopped by this."""
+    try:
+        return tuple(Path(folder) for folder in (_located() if callable(_located) else ()) or ())
+    except Exception:   # noqa: BLE001
+        return ()
+
+
 def discover(*, manual=(), managed=None, steam_roots=None, drives=None):
     drives = local_drives() if drives is None else drives
     known = steam_candidates(drives) if steam_roots is None else steam_roots

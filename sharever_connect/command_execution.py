@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import BadZipFile
 
-from .ark_hosting import DELETED_ON_WEB, HOST_ERRORS, Phase, low_memory_note
+from .ark_hosting import DELETED_ON_WEB, HOST_ERRORS, SAVE_NOT_BROUGHT, Phase, low_memory_note
 from .ark_process import uses_executable
 from .ark_local_protocol import AdminAction, AdminCommand, Unanswered, chat_message, steam_id
 from .ark_studio import Start, StudioEngine
@@ -21,7 +21,7 @@ from .ark_worlds import check_install, server_build
 from .client_mods import fetch_details
 from .device_protocol import validate
 from .game_discovery import discover
-from .preparation_io import PrepareCancelled, PrepareError, check_cancel
+from .preparation_io import PrepareCancelled, PrepareError, check_cancel, trouble
 from .server_preparation import Progress, RECEIPT, seed_source, install_lock, lock_policy, prepare_server
 from .world_backup import backup_world
 
@@ -285,13 +285,29 @@ class Execution:
         self.host = hosting
         self.root = root
         self.manual = manual
+        self.newest = newest
         self.studio = StudioEngine(root, newest)
+
+    def _in_its_own_folder(self, claim):
+        """A world that is on this PC is saved, stopped and looked after in its own server folder, whichever folder
+        Settings names now. Another one chosen while the world ran, or with worlds left in the old one ("Nothing
+        moves"), had every such request refused as "This PC doesn’t have this world yet". A start is not for here: it
+        asks which folder to use."""
+        try:
+            world = previous_world(self.host, claim.scope) if claim.kind not in START_KINDS else None
+            folder = Path(world.install) if world is not None else None
+        except (AttributeError, TypeError):
+            return
+        if folder is not None and folder != self.root:
+            self.root = folder
+            self.studio = StudioEngine(folder, getattr(self, "newest", newest_versions))
 
     def perform(self, claim, payload, lease, *, allow_install=False):
         try:
             check_cancel(lease)
         except PrepareCancelled:
             return Outcome("rejected", "The request timed out. Try again.")
+        self._in_its_own_folder(claim)
         try:
             if claim.kind in ADMIN_KINDS:
                 detail, report = self._admin(claim, payload, lease)
@@ -345,11 +361,10 @@ class Execution:
             else:
                 report = None
             return Outcome("failed", failure_detail(error) or {
-                "world.prepare": "Connect couldn’t check the server files or mods. Check free space on the server "
-                                 "drive, then try again.",
+                "world.prepare": trouble(error, "Connect couldn’t check the server files or mods."),
                 "world.applyConfig": "Connect couldn’t check the world’s settings. Check them on the "
                                      "world’s Settings tab, then try again.",
-                "world.backup": "Connect couldn’t check the backup. Check free space, then save the world again.",
+                "world.backup": trouble(error, "Connect couldn’t check the backup."),
                 "world.start": "Connect couldn’t check the world, its settings or its mods on this PC. Start "
                                "the world again.",
                 "world.save": "Connect couldn’t find a running server for this world on this PC.",
@@ -387,6 +402,9 @@ class Execution:
                 log.info("The save this start goes on from came in first")
         if kind == "world.prepare":
             host._need_idle()
+            follow = getattr(host, "follow_folder", None)
+            if callable(follow):
+                follow(root)   # a server folder moved by hand: the world's own folder in it is the world
             if saves_folder(host, scope.world_id) not in (None, root):   # said before 36 GB come down, not after
                 raise PrepareError(OTHER_FOLDER)
             self._note_web_world(claim, scope, payload.map_id)
@@ -446,8 +464,10 @@ class Execution:
             key = uuid.UUID(scope.world_id).hex
             previous = host.worlds.get(key)
             if previous and (not previous.studio or previous.managed_epoch not in (None, scope.epoch)
-                             or previous.map != payload.preparation.map_id or Path(previous.install) != root):
+                             or previous.map != payload.preparation.map_id):
                 raise PrepareError("This save belongs to a different world, map or host.")
+            if previous and Path(previous.install) != root:   # its saves are there, or its folder is gone
+                raise PrepareError(SAVE_NOT_BROUGHT if saves_folder(host, scope.world_id) is None else OTHER_FOLDER)
             learned = getattr(host, "world_memory", None)
             note = "" if adopt else low_memory_note(world=learned.known(key) if learned is not None else None)
             if note:

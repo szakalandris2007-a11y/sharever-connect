@@ -39,6 +39,7 @@ SEARCH_URL = f"{SITE_ORIGIN}/api/public/help/search"
 ASK_URL = CONNECT_API_BASE + "assistant/ask"
 FEEDBACK_URL = CONNECT_API_BASE + "assistant/feedback"
 TIMEOUT = 20.0
+ASK_TIMEOUT = 45.0   # an answer that is thought through takes longer than a search
 MAX_BODY = 16 * 1024
 MAX_REPLY = 64 * 1024
 QUESTION_MAX = 1000
@@ -205,6 +206,21 @@ def log_tail(path, username=None, limit=LOG_MAX):
     return text[-limit:].lstrip("\n") if len(text) > limit else text
 
 
+_SECONDS = re.compile(r"(?<![\w:])((?:\d{4}-\d\d-\d\d[T ])?\d{1,2}:\d\d):\d\d(?:\.\d+)?(?:[+-]\d\d:\d\d|Z)?(?![\w:])")
+
+
+def pc_report(text, names=(), username=None, limit=LOG_MAX):
+    """What Ask Sharever may read of this PC's checks and log: ``text`` scrubbed, without ``names`` (worlds, players,
+    crews, PCs), the newest ``limit`` characters. Times lose their seconds: sharever.app up to 0.5.7's took
+    "12:00:00+00:00" for an address and refused the whole question."""
+    text = scrub(text, username)
+    for name in sorted({name.strip() for name in names if isinstance(name, str) and len(name.strip()) > 2}, key=len,
+                       reverse=True):
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "[name]", text)
+    text = _SECONDS.sub(r"\1", text).replace("::", ":")
+    return text[-limit:].lstrip("\n") if len(text) > limit else text
+
+
 def build_context(info, include, username=None):
     """The ``context`` to send, or None. Only allowlisted fields, and nothing at all unless ``include``.
 
@@ -308,7 +324,7 @@ class AssistantClient:
             return None
         return token if isinstance(token, str) and token else None
 
-    def _call(self, url, data=None, token=None):
+    def _call(self, url, data=None, token=None, timeout=None):
         headers = {"Accept": "application/json"}
         if data is not None:
             headers["Content-Type"] = "application/json"
@@ -317,7 +333,7 @@ class AssistantClient:
         request = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET",
                                          headers=headers)
         try:
-            with self.opener(request, timeout=self.timeout) as response:
+            with self.opener(request, timeout=timeout or self.timeout) as response:
                 status, raw = response.status, response.read(MAX_REPLY + 1)
         except urllib.error.HTTPError as error:
             status = error.code
@@ -342,7 +358,8 @@ class AssistantClient:
         token = self.device_token()
         if token is None:
             return 401, {"error": "unauthorized"}
-        return self._call(ASK_URL, request_body(question, conversation_id, sanitize_context(context)), token)
+        return self._call(ASK_URL, request_body(question, conversation_id, sanitize_context(context)), token,
+                          max(self.timeout, ASK_TIMEOUT))
 
     def feedback(self, conversation_id, helpful):
         conversation, token = valid_conversation(conversation_id), self.device_token()

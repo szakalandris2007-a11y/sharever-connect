@@ -24,8 +24,8 @@ LIST = (("F11", "Full screen, and back"),
         ("F5", "Refresh"),
         ("Ctrl+K", "Search (Ctrl+F does the same)"),
         ("F8", "Report a problem, with a picture of Connect"),
-        ("Alt+Left", "Back"),
-        ("Alt+Right", "Forward"),
+        ("Alt+←", "Back"),
+        ("Alt+→", "Forward"),
         ("Esc", "Close what’s open, leave full screen or go back"))
 
 SEARCH_NAMES = ("Search ", "Find ")   # how every search field's accessible name starts

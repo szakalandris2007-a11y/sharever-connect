@@ -908,10 +908,10 @@ class ClearAndStartTests(unittest.TestCase):
     def test_a_checkpoint_that_cant_be_brought_in_after_the_yes_is_said_and_the_next_start_uses_it(self):
         from sharever_connect.crew_hosting import CHECKPOINT_NOT_PLACED
         site = self.site()
-        with mock.patch.object(self.engine, "import_handover", side_effect=OSError("disk full")), \
+        with mock.patch.object(self.engine, "import_handover", side_effect=OSError(28, "No space left on device")), \
                 self.assertLogs("sharever_connect.crew_hosting", "WARNING"):
             self.clear_and_start(site)
-        self.assertEqual(self.answers, [(None, CHECKPOINT_NOT_PLACED, "copy")])
+        self.assertEqual(self.answers, [(None, CHECKPOINT_NOT_PLACED + " Check free space and try again.", "copy")])
         self.assertEqual(site.worlds[WORLD_ID]["host"], "crew")
         self.assertEqual(self.engine.worlds, {})
         held = self.store.checkpoint(WORLD_ID, any_age=True)

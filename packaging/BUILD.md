@@ -62,9 +62,9 @@ Get-FileHash dist/Sharever-Connect-Setup-x64-<version>.msi
 ```
 
 The MSI installs per user into `%LOCALAPPDATA%\Sharever Connect` (no administrator prompt),
-adds Start menu and desktop shortcuts, shows Sharever-branded Welcome / Ready / Progress / Finish pages
-without a license page, and launches Connect from the Finish page ("Launch Sharever Connect",
-checked by default). ICE91 is suppressed because per-user install folders are intentional.
+and adds Start menu and desktop shortcuts. Its windows are in `packaging/installer_ui.py`: Install, the progress, and
+"Connect is ready" with Open Connect. Their pictures come from `scripts/make_installer_art.py`, one for each display scale.
+ICE91 is suppressed because per-user install folders are intentional.
 A rebuild gets new MSI package/product codes, so its hash differs from earlier builds.
 
 The update manifest Connect checks is written and signed by `packaging/sign-update.py`. The signing key is never in

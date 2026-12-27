@@ -9,6 +9,7 @@ bullets become labels, links become buttons (sharever.app only). World info is s
 box, and only what help_api.build_context allows.
 """
 
+import logging
 import re
 
 from PySide6.QtCore import QEasingCurve, QTimer, QUrl, Qt
@@ -19,17 +20,19 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainT
 from .. import matching
 from ..ark_worlds import CHECK_PLACE, CHECK_TITLE
 from ..components import (Activity, FoldCard, IconTile, MOTION, OneLine, RoundTag, RowHeader, button, card, chevron_icon, divider, icon,
-                          label, line_edit, plain_tip, reduces_motion, repolish, reveal as open_section, set_shown, show_if, still)
+                          icon_button, label, line_edit, plain_tip, reduces_motion, repolish, reveal as open_section, set_shown, show_if, still)
 from ..device_protocol import AGENT_VERSION
 from ..device_session import ConnectionState
 from ..frame_clock import ClockAnimation
 from ..pages import page
 from . import help_api
 from .common import DIAGNOSTICS, GAMES, HELP, HOME, HOST_TITLE, HOSTING, SETTINGS, SUPPORT, WORLDS
-from .help_answers import (ANSWERS_MAX, COVERED, PLACES, TAKE_ME_THERE, TILES, Answer, AnswerList, Tile, TileRow, find, often,
+from .help_answers import (ANSWERS_MAX, COVERED, PLACES, TAKE_ME_THERE, TILES, Answer, AnswerList, Tile, TileRow, by_code, find, often, setting_answer,
                            tile_articles)
 from .help_api import COMING_SOON, QUERY_MAX, QUERY_MIN, QUESTION_MAX, allowed_link, text_blocks
 from ..plain_buttons import QCheckBox
+
+log = logging.getLogger(__name__)
 
 TITLE = "What do you need?"
 # One field for everything (the owner, 21 Dec card "Egy mező mindenre"): matches show while typing; Enter or Ask
@@ -62,9 +65,18 @@ GUIDES = (
 ASK_TITLE = "Ask Sharever Help"
 FOLLOW_UP = "Ask a follow-up"
 ASK_HINT = "What’s going on? The more you say, the better the answer."
-INCLUDE = "Include app and world info (no passwords, files, names or addresses)"
-INCLUDE_TIP = ("Off by default. On: your question also includes the app version, map, mods, world settings and "
-               "recent events. Passwords, file paths, names and addresses are removed first.")
+INCLUDE = "Let it check this PC (no passwords, files, names or addresses)"
+INCLUDE_TIP = ("Off by default. On: your question takes along the app version, map, mods, world settings, what "
+               "Diagnostics finds and what went wrong lately. Passwords, file paths, names and addresses are removed "
+               "first. It only reads: nothing on this PC is changed.")
+CHECK_PC = "Check this PC and answer again"
+CHECK_PC_TIP = ("Sends what Diagnostics finds and what went wrong lately along. Passwords, file paths, names and addresses "
+                "are removed first. It only reads: nothing on this PC is changed.")
+REPORT = "Report a problem"
+# Words of somebody with a problem, in English and Hungarian: the answer then offers to look at this PC.
+TROUBLE = re.compile(r"\b(?:error|problem|issue|bug|broken|fail\w*|crash\w*|stuck|freez\w*|frozen|wrong|why|lost|missing|kicked|"
+                     r"code|not|cannot|cant|wont|doesnt|isnt|didnt|nothing|stop(?:s|ped)|slow|lag\w*|hiba\w*|nem|miert|baj|"
+                     r"gond|rossz|elakad\w*|lefagy\w*|osszeoml\w*|leall\w*|eltunt\w*|elveszett)\b")
 THINKING = "Thinking…"
 HELPFUL = "Was this helpful?"
 THANKS = "Thanks, noted."
@@ -202,6 +214,8 @@ def in_app(query, limit=3):
 
 def article_place(article):
     """(title or target, page) of what an article is about in Connect, or None."""
+    if article.slug.startswith("setting-"):
+        return "world-card", WORLDS
     place = PLACES.get(article.slug)
     if place is None:
         return None
@@ -215,12 +229,47 @@ def answers(query):
     """What Connect itself knows for ``query``, best first: articles, and places no article is about."""
     if len(query.strip()) < QUERY_MIN:
         return []
+    coded = by_code(query)
+    if coded:
+        return coded[:ANSWERS_MAX]
     places = in_app(query)
     own = [place for place in places if place[0] not in COVERED]
     # The place the words name exactly ("tour", "admin") before articles that only mention them.
     first = bool(own) and places[0] is own[0]
     articles = find(query, ANSWERS_MAX - len(own), loose=not first)
-    return own + articles if first else articles + own
+    found = own + articles if first else articles + own
+    setting, sure = setting_answer(query)
+    if setting is None:
+        return found
+    return ([setting] + found if sure else found[:2] + [setting] + found[2:])[:ANSWERS_MAX]
+
+
+def about_trouble(question):
+    """Whether a question is about something that went wrong, not about how a thing is done."""
+    return bool(by_code(question)) or TROUBLE.search(matching.fold(question).replace("'", "")) is not None
+
+
+def known_names(ctx):
+    """The names Connect knows here (worlds, players, crews, PCs): taken out of what Ask Sharever reads."""
+    names = set()
+
+    def add(*values):
+        names.update(value for value in values if isinstance(value, str))
+
+    hosting, social, window = ctx.hosting, ctx.social, getattr(ctx, "window", None)
+    for world in (*(getattr(hosting, "worlds", None) or ()), *(getattr(hosting, "web_worlds", None) or ())):
+        add(getattr(world, "title", None), getattr(world, "name", None))
+    web = getattr(window.views[WORLDS], "web", None) if hasattr(window, "views") else None
+    for world in getattr(web, "worlds", None) or ():   # sharever.app's rows: name, hostName, startingName, crewName …
+        if isinstance(world, dict):
+            add(*(value for key, value in world.items() if key == "name" or key.endswith("Name")))
+    for crew in getattr(social, "crews", None) or ():
+        add(getattr(crew, "name", None), *(world[-1] for world in getattr(crew, "worlds", None) or () if world))
+    people = getattr(social, "friends", None)
+    for group in vars(people).values() if hasattr(people, "__dict__") else ():
+        for person in group if isinstance(group, (tuple, list)) else ():
+            add(getattr(person, "name", None), getattr(person, "handle", None))
+    return names
 
 
 def problem_code(text):
@@ -334,12 +383,23 @@ class SourceChip(RoundTag):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
 
+def closing_x(shown, close):
+    """The X that takes an answer or a notice off the page: ``close(shown)``. Hidden without ``close``."""
+    x = icon_button("Close", "Close this answer", lambda *_: close(shown), size=32, icon_size=16, tip="Close")
+    if close is None:
+        x.hide()
+    return x
+
+
 class AnswerCard(QWidget):
     """One question and its answer, with links, where it came from, and thumbs."""
 
-    def __init__(self, answer, feedback, go=None):
+    def __init__(self, answer, feedback, go=None, look=None, report=None, close=None):
+        """``look()``: ask again with this PC's checks along (the press is the player's yes), None when they went along
+        already. ``report()``: Report a problem with this question in it. Both show for a problem, or after "No".
+        ``close(card)``: the X at the top."""
         super().__init__()
-        self.answer = answer
+        self.answer, self.asked = answer, answer.question
         self.feedback = feedback
         frame, layout = card(spacing=8, margins=(20, 16, 20, 16))
         outer = QVBoxLayout(self)
@@ -351,6 +411,8 @@ class AnswerCard(QWidget):
         top.setSpacing(10)
         top.addWidget(self.chip, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addStretch(1)
+        self.close_x = closing_x(self, close)
+        top.addWidget(self.close_x, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(top)
         self.question = label(answer.question, "caption", wrap=True)
         layout.addWidget(self.question)
@@ -377,13 +439,24 @@ class AnswerCard(QWidget):
             layout.addLayout(item)
         self.links = []
         self.there = None
+        there_row = QHBoxLayout()
+        there_row.setSpacing(8)
         if go is not None:   # the question is about a place in Connect: open it
             self.there = button(TAKE_ME_THERE, go, "secondary")
             self.there.setAccessibleName(f"{TAKE_ME_THERE}: the place this answer is about")
-            there_row = QHBoxLayout()
             there_row.addWidget(self.there)
-            there_row.addStretch()
-            layout.addLayout(there_row)
+        self.look = button(CHECK_PC, look, "secondary", "shield") if look is not None else None
+        self.report = button(REPORT, report, "secondary", "bug") if report is not None else None
+        for more in (self.look, self.report):
+            if more is not None:
+                there_row.addWidget(more)
+        if self.look is not None:
+            self.look.setToolTip(CHECK_PC_TIP)
+        there_row.addStretch()
+        layout.addLayout(there_row)
+        for more in (self.look, self.report):   # in the card first: shown before that, each would be a window
+            if more is not None:
+                show_if(more, about_trouble(answer.question or ""))
         if answer.links:
             row = QHBoxLayout()
             row.setSpacing(8)
@@ -418,20 +491,28 @@ class AnswerCard(QWidget):
         self.up.hide()
         self.down.hide()
         self.helpful.setText(THANKS)
+        if not helpful:
+            for more in (self.look, self.report):
+                if more is not None:
+                    set_shown(more, True)
 
 
 class NoticeCard(QWidget):
     """A friendly card for a question that didn't get an answer."""
 
-    def __init__(self, question, error, relink):
+    def __init__(self, question, error, relink, close=None):
         super().__init__()
-        self.error = error
+        self.error, self.asked = error, question
         frame, layout = card(kind="notice", spacing=8, margins=(18, 14, 18, 14))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
-        if question:
-            layout.addWidget(label(question, "caption", wrap=True))
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        top.addWidget(label(question or "", "caption", wrap=True), 1)
+        self.close_x = closing_x(self, close)
+        top.addWidget(self.close_x, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(top)
         self.text = label(error.message, "body", wrap=True)
         layout.addWidget(self.text)
         self.relink = button("Sign in again", relink, "secondary", "Link")
@@ -448,6 +529,7 @@ class HelpView(QWidget):
         self.conversation_id = None
         self.problem_code = None
         self.origin = "help"
+        self.looked = False           # the question on its way has this PC's checks along
         self.dark = False             # the assistant isn't live yet: "coming soon", help pages stay
         self.shown_ask = None         # the (answer, error) pair already on screen
         self.shown_results = None
@@ -533,6 +615,7 @@ class HelpView(QWidget):
         self.build_stuck(layout)
         layout.addStretch()
         self.ask_closed = False
+        self.unsent = False           # words still in the follow-up box when the last answer was closed: it stays
 
         if ctx.device is not None:
             ctx.device.changed.connect(lambda *_: self.refresh())
@@ -875,10 +958,10 @@ class HelpView(QWidget):
             from .guide import STEPS
             window.open_guide(STEPS.index(step))
 
-    def report_problem(self):
+    def report_problem(self, words=""):
         window = getattr(self.ctx, "window", None) or self.window()
         if hasattr(window, "report_problem"):
-            window.report_problem()
+            window.report_problem(words) if isinstance(words, str) and words else window.report_problem()
 
     @property
     def linked(self):
@@ -894,9 +977,36 @@ class HelpView(QWidget):
         if self.backend.ask_state == "busy":
             self.backend.cancel()
         self.ask_closed = True
+        self.unsent = False
         open_section(self.ask_box, False)
         self.refresh()
         return True
+
+    def close_card(self, shown):
+        """The X on an answer. An answer still on its way to the same question, or to a conversation with nothing
+        left on the page, is called off: it must not open again. Words typed so far stay."""
+        if shown not in self.cards:
+            return
+        last = len(self.cards) == 1
+        focused = self.focusWidget()
+        with still(self):
+            if self.backend.ask_state == "busy" and (last or self.backend.question == shown.asked):
+                self.backend.cancel()
+            if focused is not None and shown.isAncestorOf(focused):
+                self.setFocus(Qt.FocusReason.OtherFocusReason)   # or Qt picks the next one and scrolls to it
+            self.cards.remove(shown)
+            self.conversation.removeWidget(shown)
+            shown.hide()
+            shown.deleteLater()
+            if last:   # nothing left to follow up on
+                self.conversation_id = None
+                self.unsent = bool(self.question.toPlainText().strip()) and self.ask_box.isVisibleTo(self)
+                if not self.unsent:
+                    self.include.setChecked(False)
+                    self.ask_closed = False
+                self.quota.hide()
+                self.budget.hide()
+            self.refresh()
 
     def back_one(self):
         """The mouse's back button: out of the question form first."""
@@ -925,6 +1035,7 @@ class HelpView(QWidget):
             return
         self.run_search()
         self.conversation_id = None   # the field starts a new question; the follow-up box continues one
+        self.looked = self.include.isChecked()
         context = help_api.build_context(self.info(), True) if self.include.isChecked() else None
         self.backend.ask(text[:QUESTION_MAX], context, None)
         self.refresh()
@@ -1006,18 +1117,39 @@ class HelpView(QWidget):
         path = getattr(sink, "baseFilename", None)
         if path:
             info["logTail"] = help_api.log_tail(path)
+        try:   # Diagnostics' own checks and what went wrong lately, as Report a problem has them
+            checks = self.ctx.window.views[DIAGNOSTICS]
+            checks.rerun()
+            found = checks.technical_text()
+        except Exception:   # noqa: BLE001 - without them the question still goes
+            log.warning("The checks for Ask Sharever couldn't be read", exc_info=True)
+            found = ""
+        # The checks come last: what is too long is cut from the front.
+        info["logTail"] = help_api.pc_report("\n\n".join(part for part in (info.get("logTail"), found) if part),
+                                             known_names(ctx))
         return info
 
     def ask(self):
         text = self.question.toPlainText().strip()
         if not text or len(text) > QUESTION_MAX or not self.linked or self.dark:
             return
-        context = help_api.build_context(self.info(), True) if self.include.isChecked() else None
+        self.looked = self.include.isChecked()
+        context = help_api.build_context(self.info(), True) if self.looked else None
         self.backend.ask(text, context, self.conversation_id)
+
+    def look_and_ask(self, question):
+        """Check this PC and answer again: the same question with what Diagnostics finds, in the same conversation."""
+        if self.backend.ask_state == "busy" or not self.linked or self.dark:
+            return
+        self.include.setChecked(True)   # the follow-ups keep it; the box shows it and turns it off
+        self.looked = True
+        self.backend.ask(question[:QUESTION_MAX], help_api.build_context(self.info(), True), self.conversation_id)
+        self.refresh()
 
     def start_over(self):
         self.conversation_id = None
         self.question.clear()
+        self.unsent = False
         self.ask_closed = True
         open_section(self.ask_box, False)
         self.search.selectAll()
@@ -1029,6 +1161,8 @@ class HelpView(QWidget):
         if backend.search_state in ("done", "failed") and backend.query == self.search.text().strip():
             self.show_results(backend.results)
         shown = (backend.answer, backend.error)
+        if backend.ask_state == "busy":
+            self.shown_ask = None   # the same answer to a new question is a new answer: the old one may be closed
         if backend.ask_state in ("done", "failed") and shown != self.shown_ask:
             self.shown_ask = shown
             if backend.answer is not None:
@@ -1041,10 +1175,17 @@ class HelpView(QWidget):
         self.conversation_id = answer.conversation_id or self.conversation_id
         places = in_app(answer.question or "", limit=1)
         go = None
-        if places:
+        first = next((article for article in answers(answer.question or "")[:2] if hasattr(article, "slug")
+                      and article_place(article) is not None), None)
+        if first is not None:   # the answer Connect has of its own knows the exact place
+            go = self.way_to(first)
+        elif places:
             title, _, page = places[0]
             go = lambda checked=False, t=title, p=page: take_me_there(self.ctx, t, p)
-        answer_card = AnswerCard(answer, self.backend.feedback, go)
+        look = None if self.looked or not self.linked else lambda *_: self.look_and_ask(answer.question)
+        answer_card = AnswerCard(answer, self.backend.feedback, go, look, lambda *_: self.report_problem(
+            f"{answer.question}\n\nWhat Sharever Help said:\n{answer.text}"), self.close_card)
+        self.unsent = False
         self.cards.append(answer_card)
         self.conversation.addWidget(answer_card)
         self.reveal_later(answer_card)
@@ -1057,7 +1198,7 @@ class HelpView(QWidget):
         if error.dark:
             self.dark = True
             return
-        notice = NoticeCard(question, error, self.open_link_step)
+        notice = NoticeCard(question, error, self.open_link_step, self.close_card)
         self.cards.append(notice)
         self.conversation.addWidget(notice)
         self.reveal_later(notice)
@@ -1091,7 +1232,7 @@ class HelpView(QWidget):
         self.ask_top.setEnabled(linked and not busy)
         set_shown(self.unlinked, not linked)
         # The follow-up box only once there's an answer to follow up on (one field for a first question).
-        if self.dark or not linked or not self.cards:
+        if self.dark or not linked or not (self.cards or self.unsent):
             open_section(self.ask_box, False, animate=False)
         elif not self.ask_closed:
             open_section(self.ask_box, True, animate=False)

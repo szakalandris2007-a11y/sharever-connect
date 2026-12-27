@@ -1,6 +1,7 @@
 """Cancellable I/O for the fixed, official preparation tools."""
 
 import ctypes
+import errno
 import hashlib
 import os
 import queue
@@ -27,6 +28,25 @@ class PrepareError(Exception):
 
 class PrepareCancelled(PrepareError):
     pass
+
+
+AWAY = (2, 3, 15, 21, 53, 67, 1167)   # Windows: no such file, path, drive or share; the device is not ready or gone
+
+
+def trouble(error, words):
+    """What to show for ``error``: a PrepareError's own words, else ``words`` and what helps. Free space is only named
+    when the drive is full: on a PC with 180 GB free it sent a friend looking in the wrong place (26 Dec)."""
+    if isinstance(error, PrepareError) and str(error):
+        return str(error)
+    if isinstance(error, OSError):
+        code = getattr(error, "winerror", None)
+        if code in (39, 112) or error.errno == errno.ENOSPC:
+            return f"{words} Check free space and try again."
+        if code in SHARING or isinstance(error, PermissionError):
+            return f"{words} Another program, often an antivirus, is using its files. Try again in a minute."
+        if code in AWAY or isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            return f"{words} A file or folder it needs isn’t there. Check that its drive is connected, then try again."
+    return f"{words} Try again. If it stays, press F8 to report it."
 
 
 def replace_file(staged, destination, tries=8):

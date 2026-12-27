@@ -1,5 +1,6 @@
 """Own one local ARK run and recover it across Connect restarts."""
 
+import functools
 import logging
 import os
 import re
@@ -29,12 +30,12 @@ from .ark_studio import RuntimeMods, Start, StudioEngine, world_mods
 from .ark_studio_config import Scope, _ids, launch
 from .network_link import NetworkStatus
 from .ark_worlds import (
-    MAPS, World, build_note, check_disk, check_install, current_map_file, map_available, own_world_directory,
-    read_record, save_stamp, server_build, session_name, valid_session_name, write_record,
+    FOLDER_UNCHECKED, MAPS, NOT_STARTED, World, build_note, check_disk, check_install, current_map_file, map_available,
+    own_world_directory, read_record, save_stamp, server_build, session_name, valid_session_name, write_record,
 )
 from .device_store import CredentialStorageError, CurrentUserDPAPI
 from .estimates import Estimate, StartupHistory
-from .preparation_io import PrepareCancelled, PrepareError
+from .preparation_io import PrepareCancelled, PrepareError, trouble
 from .server_preparation import edit_server_settings, install_lock, windows_supported
 from .world_access import (Access, DEFAULT_LOCAL_PLAYERS, FILE_NAME as ACCESS_FILE, NEEDS_PASSWORD, NEW_LOCAL_WORLD,
                            WorldAccess, arrived, file_password, play_settings, secret, travelling, valid_password,
@@ -435,6 +436,7 @@ RCON_STUCK = ("Your world is running, but Connect can’t reach it yet, so Save 
 STOP_SAVED = "World saved and stopped."
 SAVED_BY_ARK = "ARK saved the world and closed."   # closed from inside the game (DoExit), with a save at the end
 DELETED_ON_WEB = "This world was deleted. Its saves stay on this PC."
+DRIVE_AWAY = "This world is on a drive that isn’t connected. Connect the drive, then try again."
 STOP_UNCONFIRMED = "Stopped, but Connect couldn’t confirm the last save. Your earlier saves are safe."
 EMERGENCY_STOPPED = "Your world was stopped without saving. Anything since the last save may be lost."
 UNPROTECTED_SAVED = ("Windows Firewall stopped protecting this world, so Connect saved and stopped it. Check your "
@@ -444,8 +446,7 @@ UNPROTECTED_UNSAVED = ("Windows Firewall stopped protecting this world, so Conne
 
 
 SAVES_TO_BRING = "saves-to-bring.json"   # next to the hosting records: see ArkHosting.expect_save
-SAVE_NOT_BROUGHT = ("The world didn’t start: Connect couldn’t bring its save in. Press Start again to choose the "
-                    "save.")
+SAVE_NOT_BROUGHT = "The world didn’t start: Connect couldn’t bring its save in. Press Start again."
 # How long the start a save was chosen for may take to come. After a yes its first command comes within minutes of Connect
 # running, also when the answer was lost; an hour leaves room for a restart of the PC. Later it may be any other start.
 BRING_WITHIN = 3600
@@ -492,6 +493,20 @@ def mods_named(observed, expected):
         return False
     observed, expected = tuple(observed), tuple(expected)
     return observed == expected or bool(observed) and observed == expected[:len(observed)]
+
+
+def says_not_started(start):
+    """For the two ways a world starts: a world folder that can't be checked also says what that meant, "so it
+    didn’t start the world". Everything else that checks the folder says only that (ark_worlds.FOLDER_UNCHECKED)."""
+    @functools.wraps(start)
+    def run(*args, **kwargs):
+        try:
+            return start(*args, **kwargs)
+        except PrepareError as error:
+            if type(error) is PrepareError and str(error) == FOLDER_UNCHECKED:
+                raise PrepareError(NOT_STARTED) from error
+            raise
+    return run
 
 
 class ArkHosting:
@@ -542,6 +557,9 @@ class ArkHosting:
         self.startup = StartupHistory(Path(path).parent / "startup-times.json")
         self.world_memory = WorldMemory(Path(path).parent / "world-memory.json")   # each world's peak, last 3 starts
         self._expected = {}        # install -> Estimate, cached until the next measured start
+        # world id -> [(own, host epoch, seq)]: the saves this PC keeps outside the server folder (replication.kept_saves).
+        # None: nothing to compare a hand-moved folder with (follow_folder).
+        self.kept_saves = None
         self._timed_nonce = None   # the run this process launched and has not timed yet
         self._stall = None         # the loading watchdog's last sign of progress (see _stalled)
         self._unthrottled = None   # the run nonce whose process was opted out of power throttling
@@ -682,7 +700,8 @@ class ArkHosting:
         """List a world sharever.app is preparing on this PC before its first start ("Not started yet").
 
         Adds nothing when the world is already here, the map is unknown or the record can't be written. A world that
-        is here but never started follows the server files to another folder, as long as no file of it is anywhere.
+        is here but has no file left follows the server files to another folder, unless that one has files of it:
+        follow_folder decides about those, and what it left alone (an old copy) is never the world by this way either.
         """
         key = uuid.UUID(scope.world_id).hex
         if not self.storage_available or self._superseded(scope) or self.web_deleted(scope.world_id):
@@ -691,7 +710,10 @@ class ArkHosting:
         if known is not None:
             if Path(known.install) == Path(install).absolute() or self.web_world_folder(scope.world_id) is not None:
                 return False
-            self.worlds[key] = replace(known, install=str(Path(install).absolute()))
+            there = replace(known, install=str(Path(install).absolute()))
+            if not self._no_file_left(there):
+                return False
+            self.worlds[key] = there
             try:
                 self._write(run=self.run, last=self.last)
             except BaseException:
@@ -705,7 +727,10 @@ class ArkHosting:
             # refuse Bring back. The start itself brings it back (start_studio).
             return False
         title = title if isinstance(title, str) and 1 <= len(title) <= 64 else NO_TITLE
-        self.worlds[key] = World(key, map_id, title, str(Path(install).absolute()), studio=True)
+        there = World(key, map_id, title, str(Path(install).absolute()), studio=True)
+        if not self._no_file_left(there) and self._older_than_kept(there):
+            return False
+        self.worlds[key] = there
         try:
             self._write(run=self.run, last=self.last)
         except BaseException:
@@ -715,27 +740,36 @@ class ArkHosting:
 
     def web_world_folder(self, world_id):
         """The server folder a web world has to stay in, because its saves are there or can't be ruled out (its drive
-        is away). None when the world isn't here, or never started and has no file: then any folder will do."""
+        is away). None when the world isn't here or has no file left: then any folder will do."""
         world = self.worlds.get(uuid.UUID(world_id).hex)
         if world is None:
             return None
+        return None if world.studio and self._no_file_left(world) else Path(world.install)
+
+    @staticmethod
+    def _drive_here(world):
+        """Whether the drive of the world's server folder is connected."""
+        try:
+            return Path(Path(world.install).anchor).is_dir()
+        except OSError:
+            return False
+
+    @classmethod
+    def _no_file_left(cls, world):
+        """True only when it is certain that no file of ``world`` is in its server folder: no save and no kept copy.
+        A drive that is away or a folder that can't be read is never certain."""
         install = Path(world.install)
-        if not world.studio or world.managed_epoch is not None or world.has_verified_save:
-            return install
 
         def unread(error):
             if not isinstance(error, FileNotFoundError):
                 raise error
 
         try:
-            if not Path(install.anchor).is_dir():
-                return install
-            if any(files for folder in (world.directory, install / "worlds" / world.key)
-                   for _, _, files in os.walk(folder, onerror=unread)):
-                return install
+            return cls._drive_here(world) and not any(
+                files for folder in (world.directory, install / "worlds" / world.key)
+                for _, _, files in os.walk(folder, onerror=unread))
         except OSError:
-            return install
-        return None
+            return False
 
     def relocate(self, old, new):
         """The server folder ``old`` is at ``new`` now (storage_move): its worlds are there."""
@@ -750,6 +784,73 @@ class ArkHosting:
             self.worlds.update(before)
             raise
         self._expected.clear()   # another drive loads a world in another time
+
+    def follow_folder(self, root):
+        """The server folder was moved by hand (in Explorer, or with a Connect before 0.5.6 whose Change… moved nothing)
+        and ``root`` is the one chosen in Settings now. A world whose recorded folder certainly holds no file of it any
+        more, while its own folder is in ``root``, is in ``root``: its saves, its earlier saves and its settings are
+        there. Without this the Saves tab was empty and a start asked for the save from another PC. True when a record
+        changed. Never while a world runs, and never on a guess: the world's own marker has to be in that folder, and
+        the folder must not be an old copy (_older_than_kept): that one stays unknown, and a start brings the newest
+        save in as it does when no file is left."""
+        if not self.storage_available or self.run is not None:
+            return False
+        root = Path(root).absolute()
+        moved = {}
+        for key, world in list(self.worlds.items()):
+            there = replace(world, install=str(root))
+            try:
+                if Path(world.install) == root or not self._no_file_left(world):
+                    continue
+                own_world_directory(there, allow_create=False)   # its marker, and no link on the way
+                if self._older_than_kept(there):
+                    logging.getLogger("sharever_connect.ark_hosting").warning(
+                        "A world's folder in the server folder is an older copy: it isn't taken for the world")
+                    continue
+            except (OSError, ValueError, PrepareError):
+                continue
+            moved[key] = there
+        if not moved:
+            return False
+        before = {key: self.worlds[key] for key in moved}
+        self.worlds.update(moved)
+        try:
+            self._write(run=self.run, last=self.last)
+        except BaseException:
+            self.worlds.update(before)
+            raise
+        self._expected.clear()
+        logging.getLogger("sharever_connect.ark_hosting").warning(
+            "%d world(s) followed the server folder to where it is now", len(moved))
+        return True
+
+    def _older_than_kept(self, there):
+        """True when this PC keeps a save of the world outside its server folder (``kept_saves``) that the folder of
+        ``there`` never had: then the folder is an old copy, not the world. Someone copies the server folder to D:,
+        plays on for a week on C:, deletes C: and chooses D:; going on from D: would lose the week without a word,
+        while the save this PC packed at the last stop is in its state folder.
+
+        A save this PC packed itself counts by its number: the folder it came from has used that number. A copy from
+        the crew counts only when this PC hosted the world after it (an earlier host epoch than the record's): then
+        its real folder took that copy in. A newer one from the crew is the ordinary case of another PC having
+        played last, and the start brings it in. True as well when the kept saves can't be read."""
+        kept = self.kept_saves
+        if not callable(kept):
+            return False
+        try:
+            saves = list(kept(str(uuid.UUID(hex=there.key))))
+            if not saves:
+                return False
+            used, taken = world_saves.last_seq(there), world_handoff.newest_taken(there)
+        except (OSError, ValueError, TypeError, PrepareError):
+            return True
+        for own, epoch, seq in saves:
+            if own and seq > used and not (taken is not None and taken[0] > epoch):
+                return True
+            if (not own and there.managed_epoch is not None and epoch < there.managed_epoch
+                    and (taken is None or taken < (epoch, seq))):
+                return True
+        return False
 
     def _write(self, *, run, last=""):
         write_record(self.path, {"version": 1, "worlds": [asdict(world) for world in self.worlds.values()],
@@ -818,6 +919,7 @@ class ArkHosting:
                 self.protection_off = not answer
         return not self.protection_off
 
+    @says_not_started
     def start(self, install, world_key=None, map_name="TheIsland", *, manual=(), allow_steam_family_sharing=None):
         self._need_idle()
         if not windows_supported():
@@ -861,6 +963,7 @@ class ArkHosting:
             self._launch(world, executable)
         self.observe()
 
+    @says_not_started
     def start_studio(self, install, scope, payload, title, *, guard=lambda: None):
         """Start only from the caller's authorized, current Studio command scope."""
         self._need_idle()
@@ -882,6 +985,8 @@ class ArkHosting:
             world = World(key, request.preparation.map_id, title, str(install), studio=True, managed_epoch=scope.epoch)
         elif (not world.studio or world.map != request.preparation.map_id or Path(world.install) != install
               or world.managed_epoch not in (None, scope.epoch)):
+            if world.studio and Path(world.install) != install and self._no_file_left(world):
+                raise PrepareError(SAVE_NOT_BROUGHT)   # its folder is gone, and what is here is an old copy or nothing
             raise PrepareError("This save belongs to a different world, map or install.")
         elif world.managed_epoch is None:
             # Received through a host handover: its first start here sets the new host epoch.
@@ -922,10 +1027,11 @@ class ArkHosting:
 
     def keeps_save_of(self, world_id, installs):
         """True when a start here goes on from a save this PC has of the web world itself: it ran or came in here, or its
-        save was kept when it was removed from this PC (start_studio brings that back). False: it would start empty."""
+        save was kept when it was removed from this PC (start_studio brings that back). False: it would start empty, or can't
+        start at all because its server folder is gone; the save has to come in first."""
         key = uuid.UUID(str(world_id)).hex
         world = self.worlds.get(key)
-        if world is not None and not self._never_started(world):
+        if world is not None and not self._never_started(world) and not self._no_file_left(world):
             return True
         return any(item[0].key == key for item in self.deleted_worlds(installs))
 
@@ -1559,14 +1665,15 @@ class ArkHosting:
         players = self._players_now(self.run) if reason in ("automatic", "manual") else None
         try:
             snapshot, created = world_saves.take(world, reason, server_build=server_build(world.install),
-                                                 stamp=stamp, players=players)
+                                                 stamp=stamp, players=players,
+                                                 since=self.run.started if self.run is not None else None)
             if reason == "pre-stop" and not created and snapshot.reason != reason:
                 # These very files were copied already (e.g. as an automatic save): that copy is the save the
                 # world stopped with, so it says so (replication sends finalSave only for "pre-stop").
                 world_saves.relabel(world, snapshot, reason)
         except (*HOST_ERRORS, PrepareError) as error:
             self.save_notice = ("Your world was saved, but Connect couldn’t keep a backup copy. "
-                                + (str(error) if isinstance(error, PrepareError) else "Check free space."))
+                                + trouble(error, "").strip())
             return False
         self._snapshot_stamp, self.save_notice = stamp, ""
         from . import mod_saves
@@ -2003,6 +2110,13 @@ class ArkHosting:
         return world_saves.take(world, "pre-delete", server_build=server_build(Path(world.install)), stamp=stamp,
                                 thin=False)[0]
 
+    def _folder_gone(self, world):
+        """True when the whole server folder of ``world`` was deleted or moved away: nothing to keep, nothing to lock.
+        Raises PrepareError while its drive isn't connected."""
+        if not self._drive_here(world):
+            raise PrepareError(DRIVE_AWAY)
+        return not os.path.lexists(world.install) and self._no_file_left(world)
+
     def keep_before_delete(self, world_key):
         """The first step of deleting a world everywhere: only the backup. delete_world uses the same one later, as
         long as the save hasn't changed."""
@@ -2010,6 +2124,8 @@ class ArkHosting:
         world = self.worlds.get(world_key)
         if world is None:
             raise PrepareError("Couldn’t find that world on this PC.")
+        if self._folder_gone(world):
+            return
         with install_lock(Path(world.install)):
             self._keep_for_delete(world)
 
@@ -2022,6 +2138,17 @@ class ArkHosting:
         if world is None:
             raise PrepareError("Couldn’t find that world on this PC.")
         install = Path(world.install)
+        if self._folder_gone(world):
+            self.worlds.pop(world.key)
+            try:
+                self._write(run=None, last="")
+            except BaseException:
+                self.worlds[world.key] = world
+                raise
+            self.world_memory.forget(world.key)
+            self.saved_stop = False
+            self._emit(Phase.STOPPED, message=f"Deleted {world.title}.")
+            return False
         with install_lock(install):
             kept = self._keep_for_delete(world)
             note = deleted_note(world)
@@ -2077,6 +2204,15 @@ class ArkHosting:
                         continue
                     world = World.read(note["world"])
                     seq, at = note.get("seq"), note.get("deleted_at")
+                    if Path(world.install) != Path(install) and self._drive_here(world) and not os.path.lexists(
+                            deleted_note(world)):
+                        # The server folder was moved by hand: the note came along with the backups, and the folder
+                        # it names has none (a copy of the folder would still have it). The backups are here, unless
+                        # this is an old copy of the folder: a newer save of the world is kept on this PC.
+                        there = replace(world, install=str(Path(install)))
+                        if self._older_than_kept(there):
+                            continue
+                        world = there
                     if (world.key != entry.name or Path(world.install) != Path(install) or world.key in self.worlds
                             or seq is not None and type(seq) is not int or not isinstance(at, str) or len(at) > 40):
                         continue
@@ -2230,6 +2366,8 @@ class ArkHosting:
     def note_hosted(self, world_ids):
         """sharever.app's list of worlds came. ``world_ids``: those this PC hosted last (WorldConfigs.note_listed)."""
         for install in {world.install for world in list(self.worlds.values())}:
+            if not Path(install).is_dir():
+                continue   # deleted, or on a drive that is away: nothing to note there
             try:
                 with install_lock(Path(install)):
                     WorldConfigs(install).note_listed(world_ids)
@@ -2372,12 +2510,27 @@ class ArkHosting:
             raise world_handoff.HandoffError(DELETED_ON_WEB)   # deleted while its save was on its way: it doesn't come back
         if not latest and self._epoch_retired(package.world_id, package.host_epoch) and key == package.key:
             raise world_handoff.HandoffError("This PC already has a newer version of that world.")
-        previous = self.worlds.get(key)
+        if key in self.worlds and self.run is None:
+            self.follow_folder(install)   # moved by hand: its folder in today's server folder is the world
+        previous, gone = self.worlds.get(key), False
         if previous is not None:
             if previous.studio != package.studio or previous.map != package.map:
                 raise world_handoff.HandoffError("This PC already has a different world with the same ID. Nothing "
                                                  "was changed.")
-            if latest and previous.studio:
+            newer = previous.managed_epoch is None or previous.managed_epoch < package.host_epoch
+            if previous.studio and not self._drive_here(previous):
+                # What is on that drive is older than what arrived, unless this PC was the last to run the world.
+                if not newer:
+                    raise world_handoff.HandoffError(DRIVE_AWAY)
+                gone = True
+            elif previous.studio and (latest or newer):
+                gone = self._no_file_left(previous)
+            if gone and not self._never_started(previous):
+                # Its folder was deleted, or it is with server files this PC no longer uses: nothing here can be lost,
+                # and the save that arrived is the world. Without this every start stopped at S05, for good (26 Dec).
+                logging.getLogger("sharever_connect.ark_hosting").warning(
+                    "The world’s folder is gone from this PC: its save comes in as new")
+            if latest and previous.studio and not gone:
                 adopted = self._adopt(previous, package)
                 if adopted is not None:
                     self.expect_save(package.world_id, None)
@@ -2388,6 +2541,8 @@ class ArkHosting:
             world = replace(previous, managed_epoch=None if previous.studio else previous.managed_epoch,
                             session_name=package.session_name or previous.session_name,
                             allow_steam_family_sharing=package.allow_shared_connections)
+            if gone:   # like a world that was never here, in today's server folder
+                world = replace(world, install=str(Path(install).absolute()), has_verified_save=False)
         else:
             if len(self.worlds) >= 64:
                 raise PrepareError("This PC holds as many worlds as it can. Delete one you don’t need, then try "
@@ -2403,7 +2558,7 @@ class ArkHosting:
             admin_sources.keep_creator(world, Path(self.path).parent)
             # A web world listed before its first start has no folder yet either (as in _launch): without this its
             # first save from another PC was refused with "The world folder could not be verified", every time.
-            own_world_directory(world, allow_create=previous is None or self._never_started(previous))
+            own_world_directory(world, allow_create=previous is None or gone or self._never_started(previous))
             world_handoff.install_package(world, package, server_build=server_build(install), latest=latest)
             from . import travel
             travel.arrived(install, package, local_build=server_build(install))   # mods and build that came with it

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QMessageBox, QProgressBa
 from .components import Toggle, button, dialog, label
 from .game_discovery import discover
 from .pages import surface
-from .preparation_io import PrepareError, check_cancel
+from .preparation_io import PrepareError, check_cancel, trouble
 from .storage_move import Note
 from .server_preparation import (GIB, MIN_FREE, Progress, lock_policy, prepare_server, seed_source,
                                  windows_supported)
@@ -24,6 +24,19 @@ from .server_preparation import (GIB, MIN_FREE, Progress, lock_policy, prepare_s
 
 log = logging.getLogger("sharever_connect.preparation")
 CLOSE_WAIT = 20   # seconds
+EARLIER_KEPT = 8  # server folders used before the one in use that Settings' file remembers
+FILE_LIMIT = 16_384   # bytes of Settings' file that are read back: a longer one would be taken for none at all
+
+
+def remembered(earlier, before, now):
+    """``earlier`` with the folder used ``before`` put first, when the one in use ``now`` is another. Each folder
+    once, never the one in use, the newest EARLIER_KEPT."""
+    folders = ([Path(before)] if before is not None else []) + [Path(folder) for folder in earlier]
+    kept = []
+    for folder in folders:
+        if folder != Path(now) and folder not in kept:
+            kept.append(folder)
+    return kept[:EARLIER_KEPT]
 
 
 class PreparationJobs(QObject):
@@ -39,6 +52,9 @@ class PreparationJobs(QObject):
         self.move_note = Note(paths.state / "storage-move.json")
         self.root = self.default_root = paths.root / "hosting"
         self.manual = []
+        # The server folders used before this one, newest first (0.5.8): worlds deleted while one of them was in use
+        # keep their backups there, and Recently deleted still lists them. Only names: nothing in them is touched.
+        self.earlier = []
         # On by default: many players borrow ARK through Steam Family Sharing, and without it
         # ARK refuses them with "Shared accounts can not play on this server". Can be turned off.
         self.allow_steam_family_sharing = True
@@ -53,8 +69,8 @@ class PreparationJobs(QObject):
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharever-prep")
         try:
             with self.settings_path.open("rb") as source:
-                data = source.read(16_385)
-            if len(data) <= 16_384:
+                data = source.read(FILE_LIMIT + 1)
+            if len(data) <= FILE_LIMIT:
                 settings = json.loads(data)
                 if isinstance(settings, dict) and settings.get("version") in (1, 2):
                     manual = settings.get("manual", [])
@@ -63,25 +79,43 @@ class PreparationJobs(QObject):
                     root = settings.get("hosting")
                     if isinstance(root, str) and Path(root).is_absolute():
                         self.root = Path(root)
+                    earlier = settings.get("earlier", [])   # a file of 0.5.7 has none
+                    if isinstance(earlier, list):
+                        self.earlier = remembered([Path(p) for p in earlier[:EARLIER_KEPT]
+                                                   if isinstance(p, str) and Path(p).is_absolute()], None, self.root)
                     # Version 1 always stored the old off-by-default value, so only a version 2 choice counts.
                     if settings.get("version") == 2:
                         self.allow_steam_family_sharing = settings.get("allowSteamFamilySharing") is not False
         except (OSError, ValueError):
             pass
+        self.kept_root = self.root   # the server folder as the file has it: what a change of it leaves behind
 
     def save_paths(self):
+        """Write Settings' folders. A server folder that is another one than at the last write leaves the one before in
+        ``earlier``, whoever changed it (Settings, the download question, a move)."""
+        self.earlier = remembered(self.earlier, getattr(self, "kept_root", None), self.root)
+        settings = {"version": 2, "manual": [str(path) for path in self.manual], "hosting": str(self.root),
+                    "allowSteamFamilySharing": self.allow_steam_family_sharing,
+                    "earlier": [str(path) for path in self.earlier]}
+        while settings["earlier"] and len(json.dumps(settings).encode("utf-8")) > FILE_LIMIT:
+            settings["earlier"].pop()   # very long paths: the oldest name goes, never the whole file
         temporary = None
         try:
             with NamedTemporaryFile(dir=self.settings_path.parent, delete=False, mode="w", encoding="utf-8") as file:
                 temporary = Path(file.name)
-                json.dump({"version": 2, "manual": [str(path) for path in self.manual], "hosting": str(self.root),
-                           "allowSteamFamilySharing": self.allow_steam_family_sharing}, file)
+                json.dump(settings, file)
                 file.flush()
                 os.fsync(file.fileno())
             temporary.replace(self.settings_path)
+            self.kept_root = self.root
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+
+    def deleted_roots(self):
+        """The folders Recently deleted looks in besides the worlds' own: the one in use, the ones used before, and
+        the one Connect starts with. Looked at, never written to."""
+        return [self.root, *self.earlier, self.default_root]
 
     def refresh(self):
         if self.closed or self.busy:
@@ -135,11 +169,11 @@ class PreparationJobs(QObject):
             except PrepareError as error:
                 self.dropped = getattr(error, "kind", None) in ("network", "steam")
                 self.finished.emit(None, str(error))
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                self.finished.emit(None, "Connect couldn’t check the server files. Check free space, then try "
-                                         "again." if check else
-                                         "The server files didn’t download. Check free space, then try again, or "
-                                         "press Change… to pick another drive.")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                log.warning("The server files couldn't be %s (%s)", "checked" if check else "downloaded",
+                            type(error).__name__, exc_info=(type(error), error, error.__traceback__))
+                self.finished.emit(None, trouble(error, "Connect couldn’t check the server files." if check else
+                                                 "The server files didn’t download."))
             else:
                 self.dropped = False
                 self.finished.emit(result, "")

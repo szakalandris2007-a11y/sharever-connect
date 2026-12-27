@@ -84,11 +84,8 @@ class OverviewTests(test_brand_step6.BrandTests):
             self.assertFalse([w.text() for w in page.overview.findChildren(QLabel) if "hunter2" in w.text()])
 
     def test_the_mods_tile_says_how_many_are_ready(self):
-        from sharever_connect.views.world_overview import mods_words, ready_mods
-        def panel(*states):
-            return SimpleNamespace(mods=lambda: SimpleNamespace(states=[SimpleNamespace(state=s) for s in states]))
-        self.assertEqual(ready_mods(panel("ready", "missing")), (1, 2))
-        self.assertEqual(ready_mods(SimpleNamespace(mods=lambda: None)), (0, 0))
+        """Its words; what it counts and when: test_mods_tile."""
+        from sharever_connect.views.world_overview import mods_words
         self.assertEqual([mods_words(*of) for of in ((2, 2), (2, 1), (2,), (0,), (None,))],
                          ["2 mods ready", "1 of 2 mods ready", "2 mods", "No mods", "Mods"])
 

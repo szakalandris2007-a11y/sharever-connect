@@ -1,6 +1,7 @@
 """A save that is much smaller because only wild creatures are gone is a good save (24 Dec: a wipe in a young world took
 its map file from 41 to 2 MB and Connect held the copy as damaged). A cut, zeroed, reset or emptied one is still held."""
 
+import shutil
 import struct
 from unittest.mock import patch
 
@@ -122,6 +123,31 @@ class SmallerSaveTests(Base):
                        {"items": 8}, {"walls": 0, "tames": 60}, {"tames": 0, "walls": 60}, {"walls": 10, "bodies": 9}):
             with self.subTest(change):
                 self.assertHeld(world(10, clock=2002.0, **change))
+
+    def test_a_base_taken_down_while_the_world_runs_is_a_good_save(self):
+        """26 Dec, 02:45: a wipe, and 160 of 550 pieces taken down within five minutes: held for ten minutes, though a
+        world only breaks when ARK loads it. Everything else is still asked for."""
+        written = self.good.files[[name for name, *_ in self.good.files].index("TheIsland.ark")][3] / 1e9
+
+        def held(since, **change):
+            write(self.world, "TheIsland.ark", world(10, **{"clock": 2002.0, **change}))
+            made, created = world_saves.take(self.world, "automatic", since=since)
+            self.assertTrue(created)
+            shutil.rmtree(made.path)
+            return made.held
+        for walls in (14, 10, 0):
+            self.assertFalse(held(written - 60, walls=walls), "both written in this run")
+            self.assertTrue(held(written + 60, walls=walls), "the good one is from before the world was loaded")
+            self.assertTrue(held(None, walls=walls))
+        for change in ({"tames": 0}, {"tames": 1}, {"bodies": 0, "items": 0}, {"items": 8}, {"clock": 1914.0}):
+            self.assertTrue(held(written - 60, walls=10, **change), change)
+
+    def test_with_no_player_and_no_tame_structures_still_count(self):
+        written = self.good.files[[name for name, *_ in self.good.files].index("TheIsland.ark")][3] / 1e9
+        write(self.world, "TheIsland.ark", world(bodies=0, tames=0, items=0, walls=20))
+        world_saves.take(self.world, "manual")
+        write(self.world, "TheIsland.ark", world(10, bodies=0, tames=0, items=0, walls=10, clock=2002.0))
+        self.assertTrue(world_saves.take(self.world, "automatic", since=written - 60)[0].held)
 
     def test_a_good_copy_that_cant_be_read_proves_nothing(self):
         broken = GOOD[:-40] + bytes(40)

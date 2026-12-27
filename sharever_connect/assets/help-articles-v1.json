@@ -1440,7 +1440,7 @@
    "title": "I found old ARK saves",
    "group": "Saves",
    "short": "Connect doesn't touch ARK's own saves. They stay where they are.",
-   "more": "An old save can't be brought into a Sharever world yet. Ask on Discord (uborka.a) if you need it.",
+   "more": "An old or single-player save can't be brought into a Sharever world yet. Ask on Discord (uborka.a) if you need it.",
    "why": "",
    "footer": "Connect 0.5 and later"
   },
@@ -1708,7 +1708,7 @@
    "title": "What does Connect send?",
    "group": "The app",
    "short": "Only what Sharever needs to work. A problem report goes only when you press Send.",
-   "more": "Sent to Sharever: your account, this PC's key, your status, your worlds and their settings, and which world runs where. Saves go only between your PCs and your crew's. Ask Sharever Help sends your question, and the world's details only if you tick the box.",
+   "more": "Sent to Sharever: your account, this PC's key, your status, your worlds and their settings, and which world runs where. Saves go only between your PCs and your crew's. Ask Sharever Help sends your question. What it finds on this PC goes along only if you tick the box or press Check this PC.",
    "why": "E-mail and IP addresses, Steam IDs, keys and your Windows user name are removed from the logs.",
    "footer": "Connect 0.5 and later"
   },
@@ -1716,7 +1716,7 @@
    "slug": "ask-sharever-help",
    "steps": [
     "Type it at the top of Help and press Enter or Ask.",
-    "Tick the box if you want to include your world's details."
+    "Something is wrong? Tick the box, or press Check this PC and answer again: it then reads what Diagnostics finds. It changes nothing."
    ],
    "title": "Ask Sharever Help",
    "group": "The app",
@@ -1778,6 +1778,168 @@
     "SV-NET-019"
    ],
    "footer": "SV-NET-010 · SV-NET-011 · SV-NET-012 · SV-NET-013 · SV-NET-017 · SV-NET-019 · Connect 0.5 and later"
+  },
+  {
+   "slug": "kicked-by-battleye",
+   "steps": [
+    "Open the world > Settings.",
+    "Under Server, turn BattlEye anti-cheat off and press Save changes.",
+    "If the world runs: Save and stop, then Start."
+   ],
+   "title": "Kicked by BattlEye",
+   "group": "Joining",
+   "short": "Turn BattlEye off for the world. Worlds run without it unless someone turned it on.",
+   "more": "Only the world's creator can change it.",
+   "why": "BattlEye can take a PC that is busy loading many mods for one that hangs. Only invited people can join, so most worlds don't need it.",
+   "footer": ""
+  },
+  {
+   "slug": "lost-connection",
+   "steps": [
+    "If it stopped, ask the host to start it again.",
+    "If ARK says a mod is missing or different, see Mod mismatch when joining.",
+    "If BattlEye is named, see Kicked by BattlEye.",
+    "If ARK says you are banned, ask the world's creator.",
+    "Turn off VPNs and use a cable instead of Wi-Fi if it keeps happening."
+   ],
+   "title": "I was kicked or lost the connection",
+   "group": "Joining",
+   "short": "Check that the world still says Running in Connect, then press Join again.",
+   "more": "Your character stays in the world where you left it.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "admin-in-ark",
+   "steps": [
+    "Open the world > People and turn on Admin in ARK next to the name.",
+    "If the world runs: Save and stop, then Start.",
+    "In ARK, press Tab and type the command, for example cheat fly."
+   ],
+   "title": "Use admin commands in ARK",
+   "group": "Creating and setting up a world",
+   "short": "Turn on Admin in ARK for the player on the world's People tab.",
+   "more": "Only the world's creator can change it. If Connect waits for a Steam account, that player has to join once first.",
+   "why": "ARK knows its admins by their Steam account, so no admin password is needed.",
+   "footer": ""
+  },
+  {
+   "slug": "kick-or-ban",
+   "steps": [
+    "Open the world > People while it runs.",
+    "Press Kick or Ban next to the player. Kicked players can come back, banned ones can't.",
+    "To undo a ban, open Banned on the same tab and press Unban."
+   ],
+   "title": "Kick or ban a player",
+   "group": "Friends and crews",
+   "short": "Do it on the PC that runs the world, on its People or Live tab.",
+   "more": "The world's creator can do it, and anyone with Can kick and ban. To keep somebody out for good, also remove them from the world.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "play-while-host-is-offline",
+   "steps": [
+    "Put the people you trust in a crew.",
+    "Stop the world, open it > People and set Who can play to My crew.",
+    "Whoever wants to play presses Start on their own PC. The newest save comes over first."
+   ],
+   "title": "Play when the host's PC is off",
+   "group": "Starting and hosting",
+   "short": "A world runs only while someone's PC runs it. A crew can take turns.",
+   "more": "The PC with the newest save has to have Connect open for that moment.",
+   "why": "There is no rented server, so nothing runs when every PC is off.",
+   "footer": ""
+  },
+  {
+   "slug": "crash-protection",
+   "steps": [
+    "It is on by default. The switch is on the world's Saves tab.",
+    "After a crash, press Start: the world goes on from the last good save."
+   ],
+   "title": "Crash protection",
+   "group": "Saves",
+   "short": "Connect saves the world every 5 minutes while people play, so a crash costs you little.",
+   "more": "Only the world's owner can turn it off.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "move-between-worlds",
+   "steps": [],
+   "title": "Move a character or creature to another world",
+   "group": "Creating and setting up a world",
+   "short": "That isn't possible yet. Each world keeps its own characters and creatures.",
+   "more": "A mod's map can't be joined to another map either. The map of a world can't change after its first start.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "which-games-work",
+   "steps": [],
+   "title": "Which games work?",
+   "group": "The app",
+   "short": "ARK: Survival Evolved from Steam. More games come later.",
+   "more": "ARK: Survival Ascended and the Epic Games version don't work yet. You can vote for the next game under Home > What's coming.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "windows-warns-about-connect",
+   "steps": [
+    "Check that the file came from sharever.app.",
+    "In the blue window, press More info, then Run anyway.",
+    "If your antivirus holds it back, allow Sharever Connect there."
+   ],
+   "title": "Windows warns about Connect",
+   "group": "The app",
+   "short": "Download it only from sharever.app. Then press More info > Run anyway.",
+   "more": "The file's SHA-256 is on the download page, if you want to compare it.",
+   "why": "Connect isn't signed with a paid certificate yet, so Windows doesn't know who made it.",
+   "footer": ""
+  },
+  {
+   "slug": "connect-in-the-background",
+   "steps": [
+    "To change that, go to Settings > App and use Keep running when the window is closed.",
+    "To close it completely, open ☰ > Quit Sharever."
+   ],
+   "title": "Keep Connect running in the background",
+   "group": "The app",
+   "short": "Closing the window leaves Connect running by the Windows clock, so your worlds keep running.",
+   "more": "Connect doesn't start with Windows by itself. Open it when you want to play or host.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "turn-off-notifications",
+   "steps": [],
+   "title": "Turn off notifications",
+   "group": "The app",
+   "short": "Go to Settings > Notifications and switch them off.",
+   "more": "There you can also switch off only the ones for players who join or leave. They never show over a game.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "keyboard-shortcuts",
+   "steps": [],
+   "title": "Keyboard shortcuts",
+   "group": "The app",
+   "short": "Ctrl+K searches everything, F8 reports a problem, F11 is full screen, F5 refreshes, Esc goes back.",
+   "more": "Alt+← and Alt+→ go one page back and forward.",
+   "why": "",
+   "footer": ""
+  },
+  {
+   "slug": "language",
+   "steps": [],
+   "title": "Connect in my language",
+   "group": "The app",
+   "short": "Connect is in English for now. You can ask Sharever Help in your own language.",
+   "more": "",
+   "why": "",
+   "footer": ""
   }
  ]
 }

@@ -28,28 +28,43 @@ def mods_words(count, ready=None):
     return f"{count_words(count, 'mod', '')} ready" if ready >= count else f"{ready} of {count} mods ready"
 
 
-def ready_mods(panel):
-    """(how many are ready on this PC, of how many); (0, 0) while they aren't known."""
+def looked_at(panel):
+    """The world's mods as this PC's last look found them; none while there was no look yet."""
     mods = panel.mods()
-    states = tuple(mods.states) if mods is not None else ()
-    return sum(1 for item in states if item.state == "ready"), len(states)
+    return tuple(mods.states) if mods is not None else ()
 
 
-def follow_mods(view, layout, world_id, name, mods_tile):
-    """The Mods tile says how many are ready; the list with its Check now shows only while some aren't."""
-    fold = view.mods_fold(world_id, name)
-    layout.addWidget(fold)
+class ModsTile:
+    """The Mods tile says how many are ready; the list with its Check now shows only while some aren't. A mod added or
+    taken off is in the world's own count first: until this PC has looked at the new list, the tile says only how many
+    mods there are, not how many of the old list are ready (0.5.8)."""
 
-    def update(_summary=""):
-        ready, count = ready_mods(fold.panel)
-        fold.setVisible(ready < count)
-        if count:
-            say(mods_tile, mods_words(count, ready))
-            mods_tile.glyph.set_share(ready / count)
+    def __init__(self, view, layout, world_id, name, shown, count):
+        self.shown, self.count, self.older = shown, None, None
+        self.fold = view.mods_fold(world_id, name)
+        layout.addWidget(self.fold)
+        self.fold.panel.summary_changed.connect(self.look)
+        self.tell(count)
 
-    fold.panel.summary_changed.connect(update)
-    update()
-    return fold
+    def tell(self, count):
+        """How many mods the world has now."""
+        if count != self.count:
+            found = tuple(item.id for item in looked_at(self.fold.panel))
+            self.count, self.older = count, found if len(found) != count else None
+        self.look()
+
+    def look(self, _summary=""):
+        states = looked_at(self.fold.panel)
+        ready, count = sum(1 for item in states if item.state == "ready"), len(states)
+        self.fold.setVisible(ready < count)
+        if self.older is not None and tuple(item.id for item in states) != self.older:
+            self.older = None
+        if not count or self.older is not None:
+            say(self.shown, mods_words(self.count))
+            self.shown.glyph.set_share(None)
+        else:
+            say(self.shown, mods_words(count, ready))
+            self.shown.glyph.set_share(ready / count)
 
 
 def put_away(line):
@@ -117,7 +132,7 @@ class Overview(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(GAP)
         from .worlds import tab_tile
-        self.page, self.fold = page, None
+        self.page, self.mods = page, None
         self.name, self.mods_of, self.limit = said["name"], said["mods"], said["limit"]
         mods_of = self.mods_of
         self.creatures = self.has_creatures()
@@ -139,7 +154,7 @@ class Overview(QWidget):
         if mods_of:
             column.addWidget(ModsNeeds(view.ctx, mods_of, said["name"], lambda: view.web.by_id().get(mods_of),
                                        self.hosted))
-            self.fold = follow_mods(view, column, mods_of, said["name"], self.tiles["Mods"])
+            self.mods = ModsTile(view, column, mods_of, said["name"], self.tiles["Mods"], said["count"])
 
     def has_creatures(self):
         asks = getattr(self.page, "has_creatures", None)
@@ -163,8 +178,10 @@ class Overview(QWidget):
         self.world, self.limit = world, said["limit"]
         self.renew_people()
         say(self.tiles["Saves"], card_words.saved(said["Saves"]))
-        if self.fold is None or not ready_mods(self.fold.panel)[1]:   # else the mods' own news keep it right
+        if self.mods is None:
             say(self.tiles["Mods"], said["Mods"])
+        else:
+            self.mods.tell(said["count"])
         say(self.tiles["Settings"], line=said["Settings"])
         return True
 
@@ -222,7 +239,7 @@ def missing_password(hosting, world):
 
 def web_words(view, world):
     """What Overview says of a sharever.app world: {tile: its words} (People is ``people``'s), "limit" (how many can
-    play at once), "name", and "mods" (the world whose mods it follows)."""
+    play at once), "count" (its mods), "name", and "mods" (the world whose mods it follows)."""
     from .worlds import crew_words, web_save_words
     truth = view.truth(None, world)
     world_id = str(world.get("worldId") or "").lower()
@@ -231,7 +248,7 @@ def web_words(view, world):
     save = (crew_words(view.ctx, world_id, there) if world.get("crewName") else "") or web_save_words(world)
     follows = world_id if world_id and count and getattr(view.ctx, "client_mods", None) is not None else ""
     return {
-        "limit": truth.players,
+        "limit": truth.players, "count": count,
         "Mods": mods_words(count), "Saves": save or f"Newest save on {pc_words(world.get('hostName'))}",
         "Settings": missing_password(view.ctx.hosting, view.web_world(world)),
         "name": world.get("name") or "this world", "mods": follows}
@@ -248,7 +265,7 @@ def local_words(view, world):
     follows = web_world_id(world) if truth.mods and world.studio \
         and getattr(view.ctx, "client_mods", None) is not None else ""
     return {
-        "limit": truth.players,
+        "limit": truth.players, "count": truth.mods,
         "Mods": mods_words(truth.mods),
         "Saves": f"Saved {when_text(saved)}" if saved else no_save_words(world, web),
         "Settings": "" if deleted_on_web(view.ctx, world) else missing_password(hosting, world),

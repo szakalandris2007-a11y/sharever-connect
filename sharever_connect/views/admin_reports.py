@@ -84,14 +84,21 @@ class PictureView(Dialog):
     """One picture, big."""
     WIDTH = 760
     MAX_WIDTH = 1100
+    AROUND = 170   # what the dialog itself takes above and below the picture
 
-    def __init__(self, parent, data):
+    def __init__(self, parent, picture):
+        """``picture``: a QImage, or a file's bytes."""
         super().__init__(parent, "Picture", confirm="Close", cancel=None, header_icon="image")
-        image = QImage.fromData(data)
+        image = picture if isinstance(picture, QImage) else QImage.fromData(picture)
         shown = QLabel()
         shown.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        shown.setPixmap(QPixmap.fromImage(image).scaled(1000, 640, Qt.AspectRatioMode.KeepAspectRatio,
-                                                        Qt.TransformationMode.SmoothTransformation))
+        ratio = self.devicePixelRatioF()
+        tall = min(640, self.room(self.screen().availableGeometry()) - self.AROUND)   # whole on a low screen too
+        pixmap = QPixmap.fromImage(image.scaled(round(1000 * ratio), round(max(200, tall) * ratio),
+                                                Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation))
+        pixmap.setDevicePixelRatio(ratio)
+        shown.setPixmap(pixmap)
         self.body.addWidget(shown)
 
 

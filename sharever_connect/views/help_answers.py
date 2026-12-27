@@ -11,9 +11,10 @@ from .. import matching
 from ..ark_worlds import CHECK_TITLE
 from ..components import (AccordionRow, HoverFill, IconTile, OneLine, button, divider, hinted, icon, label,
                           set_shown, still)
-from ..help_articles import library
+from ..help_articles import Article, library, short_codes
 from ..layouts import widget_at
 from ..pages import CardGrid
+from ..settings_search import asked_about, nearest, words_known
 from ..theme import color
 from .common import FRIENDS, HOME, HOST_TITLE, SETTINGS, SUPPORT, WORLDS
 
@@ -60,6 +61,11 @@ PLACES = {
     "delete-a-world": (WORLDS, "world-card"), "playstyles": (WORLDS, "new-world"),
     "pve-and-pvp": (WORLDS, "world-card"), "create-or-join-crew": (FRIENDS, "friends"),
     "host-together-as-a-crew": (FRIENDS, "friends"), "cant-host-while-offline": (HOME, "account"),
+    "kicked-by-battleye": (WORLDS, "world-card"), "admin-in-ark": "Admins of a world",
+    "kick-or-ban": (WORLDS, "world-card"), "crash-protection": (WORLDS, "world-card"),
+    "play-while-host-is-offline": (FRIENDS, "friends"), "lost-connection": (WORLDS, "world-action"),
+    "turn-off-notifications": (SETTINGS, "setting:Notifications"),
+    "connect-in-the-background": (SETTINGS, "setting:Keep running when the window is closed"),
     "is-sharever-free": (SUPPORT, "support"), "recently-deleted": (WORLDS, "worlds"), "restore-deleted-world": (WORLDS, "worlds"),
 }
 COVERED = {}   # a place's title -> the article that explains it best (the first one above, unless named here)
@@ -74,15 +80,43 @@ ALSO = {
     "join-does-nothing": "nothing happens stuck can't join",
     "connection-slow-relay": "lag ping delay rubber banding slow",
     "not-enough-disk-space": "move server files folder another drive delete free up",
-    "world-stopped-by-itself": "crash crashed server closed",
-    "my-world-wont-start": "server won't start error failed",
-    "restore-a-backup": "lost progress old save go back",
+    "world-stopped-by-itself": "game crashed ark crashed crash crashes server closed",
+    "my-world-wont-start": "server won't start world stuck starting error failed two worlds at once",
+    "restore-a-backup": "lost progress lost my base lost my character lost everything items gone old save go back",
     "windows-firewall": "port forwarding router ports blocked",
     "playstyles": "rates taming breeding harvest xp speed",
-    "change-a-setting": "rates difficulty options ini",
+    "change-a-setting": "rates difficulty options ini settings while running",
     "who-can-see-my-worlds": "private public strangers",
     "what-does-connect-send": "privacy data tracking logs",
-    "add-mods": "mod mods install workshop collection",
+    "add-mods": "mod mods install workshop collection remove",
+    "starting-takes-long": "stuck on starting stuck loading long slow start forever",
+    "save-and-stop": "how to save the game how do i stop the server",
+    "where-are-my-saves": "where are save files folder location",
+    "mod-mismatch": "friend need missing different version",
+    "connect-wont-start": "connect won't open doesn't open launch crash",
+    "report-a-problem": "logs log diagnostics zip send bug",
+    "kicked-by-battleye": "battle eye anticheat anti cheat client not responding kicked",
+    "lost-connection": "kicked disconnected timeout timed out network failure connection lost",
+    "admin-in-ark": "admin admins cheat cheats commands spawn give item gfi fly god enablecheats rcon become",
+    "kick-or-ban": "kick ban unban banned block player griefer remove",
+    "play-while-host-is-offline": "24/7 server always on dedicated rented server host offline away",
+    "crash-protection": "autosave automatic save every minutes power cut",
+    "move-between-worlds": "cluster transfer obelisk travel upload dino character map server",
+    "which-games-work": "minecraft valheim palworld terraria epic games store asa ascended other game cross play crossplay xbox playstation console",
+    "windows-warns-about-connect": "smartscreen virus antivirus defender malware safe trojan unknown publisher protected",
+    "connect-in-the-background": "tray close window startup autostart start with windows quit exit",
+    "turn-off-notifications": "notification popup message sound alert mute",
+    "keyboard-shortcuts": "hotkey hotkeys keys key f8 f11 f5 ctrl",
+    "language": "hungarian german english translate translation language",
+    "old-ark-saves": "import single player singleplayer existing upload own save old server",
+    "get-this-pc-ready": "steamcmd download install server files",
+    "raw-ini-lines": "ini file gameusersettings game.ini gameini",
+    "which-map": "ragnarok island center valguero fjordur crystal isles lost map maps",
+    "paid-expansion-maps": "dlc aberration extinction genesis scorched earth",
+    "send-a-save": "transfer copy give save friend",
+    "ark-evolved-or-ascended": "asa ase",
+    "version-mismatch": "version different update ark",
+    "needs-attention": "damaged corrupted corrupt broken save",
     "request-didnt-arrive": "friend request",
     "i-cant-sign-in": "login log in password forgot lost account recover",
     "add-a-pc": "new computer laptop second pair",
@@ -91,18 +125,40 @@ ALSO = {
 }
 
 # Words that say nothing about the question, and words people type for what an article calls something else.
-SMALL = frozenset("and any are can cant did didnt does doesnt for from get gets getting has have how into isnt its "
+SMALL = frozenset("mine need needs off out please put set should some something turn turned use using want when "
+                  "and any are can cant did didnt does doesnt for from get gets getting has have how into isnt its "
                   "not that the their them there they this was what when where which who why will with wont you "
                   "your".split())
-SHORT = ("pc", "pw")   # the only words of two letters that say something
+SHORT = ("pc", "pw", "f8", "f5")   # the only words of two letters that say something
 SAME = {"buddy": "friend", "buddies": "friend", "mate": "friend", "lag": "slow", "laggy": "slow", "ping": "slow",
         "ram": "memory", "dino": "creature", "dinos": "creature", "animals": "creature", "wipe": "respawn",
         "login": "sign", "log": "sign", "logout": "sign", "email": "e-mail", "mail": "e-mail", "bug": "problem",
         "broken": "problem", "error": "problem", "uninstall": "remove", "rollback": "backup", "lost": "backup",
         "launch": "start", "runs": "start", "run": "start", "money": "free",
         "cost": "free", "price": "free", "disk": "space", "storage": "space", "upgrade": "update", "connect": "join",
-        "connecting": "join", "server": "world", "workshop": "mod", "pw": "password"}
+        "connecting": "join", "server": "world", "workshop": "mod", "pw": "password", "lagging": "slow", "delay": "slow",
+        "freeze": "crash", "frozen": "crash", "crashed": "crash", "crashes": "crash",
+        "kicked": "kick", "banned": "ban", "loading": "starting", "pals": "friend", "gone": "backup"}
+# How Hungarian says it: how a word starts, without accents, and the words it stands for. The first players are
+# Hungarian, and a search that knows only English leaves them with nothing.
+HUNGARIAN = {"csatlakoz": "join", "belep": "join", "bejelentkez": "sign account", "indul": "start world", "indit": "start world",
+             "elindul": "start world", "elindit": "start world", "szerver": "world", "vilag": "world", "barat": "friend",
+             "haver": "friend", "meghiv": "invite", "mentes": "save", "ment": "save", "visszaall": "restore", "vissza": "restore",
+             "elveszett": "backup", "eltunt": "backup", "jelszo": "password", "lassu": "slow", "akad": "slow", "laggol": "slow",
+             "hiba": "problem", "bug": "problem", "torol": "delete", "torles": "delete", "nev": "name", "letolt": "download",
+             "frissit": "update", "beallit": "setting", "terkep": "map", "kirug": "kick", "kidob": "kick", "tilt": "ban",
+             "tuzfal": "firewall", "memoria": "memory", "hely": "space", "ingyen": "free", "tamogat": "support",
+             "ertesit": "notification", "nyelv": "language", "magyar": "language", "virus": "virus", "leall": "stop",
+             "allit": "setting", "kilep": "sign out", "eltavolit": "remove", "leny": "creature", "dino": "creature",
+             "gep": "pc", "masik": "another", "szamitogep": "pc", "fiok": "account", "karakter": "character", "modok": "mod",
+             "osszeomlik": "crash", "osszeomlott": "crash", "lefagy": "crash", "kod": "problem"}
+HUNGARIAN_SMALL = frozenset("nem tudok tud egy hogyan hogy lehet miert mit mi van vagy kell nekem nekunk enyem az es "
+                            "ha akkor meg most mar sem semmi valami legyek legyen ez azt ezt".split())
+CHANGE = frozenset("max change increase raise lower faster slower more less higher setting rate multiplier option adjust "
+                   "world server ark make edit speed amount".split())
 CODE = re.compile(r"^(?:sv[\s-]*)?([a-z]+)[\s-]*(\d{1,3})$")
+# The same inside a sentence, written as Connect writes them: "SV-WORLD-050", "S05".
+CODES_WITHIN = re.compile(r"\bsv-([a-z]+)-(\d{3})\b|\b([a-z])(\d{2})\b")
 
 
 def _words(text):
@@ -127,22 +183,88 @@ def _indexed(books):
     return _index["rows"]
 
 
+def _vocabulary(books):
+    """Every word some article is found by, to mend a typing mistake with."""
+    rows = _indexed(books)
+    if _index.get("words of") is not books:
+        _index["words of"] = books
+        _index["words"] = set(SAME).union(words_known(), *(title | also | short for _article, title, also, short, _body in rows))
+    return _index["words"]
+
+
+def _meant(typed, books):
+    """The words to look for: Hungarian ones in English, and a mistyped one as the word it is closest to."""
+    known, meant = _vocabulary(books), []
+    for word in typed:
+        if word in known or word in SMALL or word.isdigit():
+            meant.append(word)
+            continue
+        if word in HUNGARIAN_SMALL:
+            continue
+        said = next((HUNGARIAN[start] for start in sorted(HUNGARIAN, key=len, reverse=True) if word.startswith(start)), None)
+        if said is not None:
+            meant += said.split()
+        elif len(word) > 2 and any(other.startswith(word) for other in known):   # still being typed
+            meant.append(min((other for other in known if other.startswith(word)), key=lambda other: (len(other), other)))
+        else:
+            meant.append(nearest(word, known) or word)
+    return meant
+
+
+def setting_answer(question):
+    """(answer, sure): the ARK settings ``question`` is about, as an answer of their own, or (None, False). ``sure``:
+    it asks for little else, so this comes before every article."""
+    from ..ark_catalog import catalog
+    from ..simple_settings import name_of
+    keys, words = asked_about(question)
+    found = [setting for setting in map(catalog().setting, keys) if setting is not None][:3]
+    if not found:
+        return None, False
+    first, rest = name_of(found[0]), [name_of(setting) for setting in found[1:]]
+    asked = [word for word in _words(question) if len(word) > 2 and word not in SMALL and word not in CHANGE]
+    answer = Article(f"setting-{found[0].key}", f"Setting: {first}", "Settings",
+                     f"Change {first} on the world's Settings tab. It works from the next start.",
+                     ("Open the world and go to Settings.", f"Type “{first}” in the search there.",
+                      "Change it and press Save changes.", "If the world runs: Save and stop, then Start."),
+                     f"See also: {', '.join(rest)}." if rest else "")
+    return answer, len(asked) <= words
+
+
 def _hit(word, words):
     """2 for the word itself, 1 when it starts one ("respaw", still being typed), else 0."""
     return 2 if word in words else 1 if len(word) > 2 and any(other.startswith(word) for other in words) else 0
 
 
+def by_code(question, books=None):
+    """What the codes in ``question`` mean ("s05", "world 50", "it says (code S05)"): each code's own answer, then the
+    articles behind them. Empty when it names no code Connect knows."""
+    books = books or library()
+    text = matching.fold(question).strip()
+    whole = CODE.match(text)
+    named = [whole.groups()] if whole else [(area or letter, number or digits)
+                                            for area, number, letter, digits in CODES_WITHIN.findall(text)]
+    first, behind = [], []
+    for area, number in named:
+        article = books.for_code(f"SV-{area.upper()}-{int(number):03d}")
+        if article is not None:
+            first.append(article)
+            continue
+        short = short_codes().get(f"{area.upper()}{number}")   # both digits: "c4" is a thing in ARK
+        if short is not None:
+            first.append(short)
+            behind.append(books.article(short.footer))
+    return [article for article in dict.fromkeys(first + behind) if article is not None]
+
+
 def find(question, limit=ANSWERS_MAX, books=None, loose=True):
-    """The articles that answer ``question``, best first. An error's code ("SV-WORLD-050", "world 50") gives its own
-    article. Words that say nothing don't count, and a word an article hasn't got costs it, but doesn't hide it;
+    """The articles that answer ``question``, best first. An error's code ("SV-WORLD-050", "world 50", "s05") gives
+    its own answer. Words that say nothing don't count, and a word an article hasn't got costs it, but doesn't hide it;
     ``loose``: an article with only half the words will do when none has more."""
     books = books or library()
-    code = CODE.match(matching.fold(question).strip())
-    if code is not None:
-        article = books.for_code(f"SV-{code.group(1).upper()}-{int(code.group(2)):03d}")
-        if article is not None:
-            return [article]
-    typed = _words(question)
+    coded = by_code(question, books)
+    if coded:
+        return coded[:limit]
+    typed = _meant(_words(question), books)
     asked = [word for word in dict.fromkeys(typed) if word not in SMALL and (len(word) > 2 or word in SHORT)]
     if not asked:
         return []

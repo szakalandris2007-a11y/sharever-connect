@@ -33,6 +33,7 @@ from .workshop_search import known_title, label_titles, remember_titles
 log = logging.getLogger(__name__)
 
 FRESH = 30.0             # Download and Join use a mod list read at most this long ago, else read it first
+LOOK_AGAIN = 60.0        # seconds before ARK is looked for again while it isn't where Connect last found it
 REFRESH = 60.0           # seconds between asking sharever.app for a world's mods again (0.4.9: was 300;
                          # a change in world_stamp() asks at once)
 STAMPED_REFRESH = 600.0  # the same for a world whose worlds/list stamp is known: a change of it asks at once
@@ -562,6 +563,7 @@ class ClientModsModel(QObject):
         self.closed = False
         self.game = None              # ARK SE's folder, once looked for
         self.looked = False
+        self.looked_at = 0.0          # when (self.now) it was last looked for
         self.engine = None
         self.servers = {}             # server files folder -> ServerMods
         self.lists = {}               # world id -> (mod ids, when read)
@@ -925,16 +927,35 @@ class ClientModsModel(QObject):
         self._engine()
         return steam_wanted(self.game) if self.game is not None else None
 
+    def _game_there(self):
+        try:
+            return self.game is not None and (Path(self.game) / "ShooterGame").is_dir()
+        except OSError:
+            return False
+
     def _engine(self):
-        """ClientMods for ARK's folder (found once), or None when ARK SE isn't on this PC. Worker thread."""
+        """ClientMods for ARK's folder, or None when ARK SE isn't on this PC. Worker thread.
+
+        Found once while it is there. While it isn't (ARK was installed after Connect started, moved to another Steam
+        library, or its drive came later), it is looked for again every LOOK_AGAIN seconds: Connect stays open for
+        days, and until 0.5.7 the Mods page kept saying that ARK isn't on this PC, or kept looking in the folder ARK
+        had left, until Connect was started again."""
+        if (self.looked and self.job is None and not self.queue and self.now() - self.looked_at >= LOOK_AGAIN
+                and not self._game_there()):
+            self.looked = False
         if not self.looked:
-            self.looked = True
+            self.looked, self.looked_at = True, self.now()
+            before = self.game
             try:
                 self.game = self.find_game()
             except Exception:
                 log.exception("Couldn't look for ARK")
                 self.game = None
-            if self.game is not None and self.tools is not None:
+            if self.game is None:
+                self.engine = None
+            elif self.game == before and self.engine is not None:
+                pass   # where it was: the same engine goes on
+            elif self.tools is not None:
                 engine = self.engine_factory(self.tools, self.game)
                 wake = getattr(engine, "wake", None)
                 if callable(wake):

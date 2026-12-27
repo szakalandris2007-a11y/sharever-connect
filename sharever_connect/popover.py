@@ -282,6 +282,7 @@ class Popover(QWidget):
         if self.state == "open":
             return
         if self.state == "closed":
+            self.motion.name = self._called()
             self.aboutToShow.emit()
             self.told_to_show()
             self.anchor = anchor_rect
@@ -301,6 +302,20 @@ class Popover(QWidget):
         if self.chevron is not None:
             self.chevron.set_open(True)
         self.motion.to(1.0, OPEN_MS, "out")
+
+    def _called(self):
+        """What the log calls it when one of its frames is late (frame_log): its own name, or the part of Connect its
+        button is in. Never the words on it: they can be a friend's or a world's name."""
+        name = self.objectName()
+        if name not in ("", "popup"):
+            return f"popup {name}"
+        part = self.trigger if isinstance(self.trigger, QWidget) else None
+        while part is not None:
+            home, _, module = type(part).__module__.rpartition(".")
+            if home.startswith("sharever_connect") and module not in ("components", "popover", "theme"):
+                return f"popup in {type(part).__name__}"
+            part = part.parentWidget()
+        return "popup"
 
     def popup(self, _point=None):
         """QMenu's call, kept for old callers: opens under its button."""

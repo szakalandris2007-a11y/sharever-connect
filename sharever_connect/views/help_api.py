@@ -21,7 +21,7 @@ from .. import SITE_ORIGIN
 from ..background import NewestRead
 from ..assistant import (  # noqa: F401  (re-exported for the Help page)
     AssistantClient, CODE, FIREWALL, HOSTING_STATES, LOG_MAX, MOD_LIMIT, PAGES, PATHS, QUERY_MAX, QUESTION_MAX, SEARCH_LIMIT,
-    SETTINGS_LIMIT, allowed_link, build_context, clean_settings, log_tail, request_body, scrub, valid_conversation)
+    SETTINGS_LIMIT, allowed_link, build_context, clean_settings, log_tail, pc_report, request_body, scrub, valid_conversation)
 
 BROWSE_URL = f"{SITE_ORIGIN}/help"
 QUERY_MIN = 2

@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 
 from .device_protocol import AGENT_VERSION
-from .updates import MANIFEST_LIMIT, UPDATE_URL, UpdateError, file_matches, newer, parse_manifest
+from .updates import MANIFEST_LIMIT, UPDATE_URL, UpdateError, file_matches, last_install, newer, parse_manifest
 from .views.feed import fetching_allowed
 
 CHECK_SECONDS = 6 * 3600
@@ -56,6 +56,7 @@ class UpdateModel(QObject):
         """Delete downloads for this version or older: they were installed or are out of date."""
         if self.folder is None or not self.folder.is_dir():
             return
+        last_install(self.folder)
         for path in self.folder.glob("Sharever-Connect-Setup-x64-*.msi*"):
             version = path.name[len("Sharever-Connect-Setup-x64-"):].split(".msi")[0]
             if path.suffix == ".part" or not newer(version, self.current):

@@ -7,8 +7,10 @@ import time
 import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from sharever_connect.ark_hosting import Evidence, Phase
@@ -310,6 +312,181 @@ class HelpPageTests(unittest.TestCase):
         self.assertIn("Diagnostics", texts)   # the ☰ menu keeps diagnostics, reports and updates
         self.assertTrue(window.nav[HELP].isChecked())   # Help has its own sidebar item (redesign phase 10)
 
+    def test_help_reads_this_pc_only_after_a_press_and_finds_the_real_cause(self):
+        """26 Dec 2026: the screen said "check free space", the log said that the world's folder was gone."""
+        import logging
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from sharever_connect.event_log import JsonLines
+        from sharever_connect.preparation_io import PrepareError
+        from sharever_connect.views.common import DIAGNOSTICS
+        window = self.make()
+        page = self.page
+        with TemporaryDirectory() as folder:
+            handler = JsonLines(Path(folder) / "events.jsonl")
+            try:
+                raise PrepareError("The world folder could not be verified. Start it again.")
+            except PrepareError:
+                import sys
+                handler.emit(logging.LogRecord("sharever_connect.crew_hosting", logging.WARNING, "", 0,
+                                               "A handover step failed for Nora’s Island (code S05)", (), sys.exc_info()))
+            handler.close()
+            self.ask("S05 hiba")
+            self.assertEqual(self.backend.asks[-1], ("S05 hiba", None, None))   # nothing goes along by itself
+            self.backend._answered("S05 hiba", 200, answer_doc())
+            self.app.processEvents()
+            card = page.cards[-1]
+            self.assertTrue(self.visible(card.look))
+            self.assertTrue(self.visible(card.report))
+            with patch.object(window.views[DIAGNOSTICS], "log_path", return_value=Path(folder) / "connect.jsonl"), \
+                    patch("sharever_connect.views.help.known_names", return_value={"Nora"}):
+                card.look.click()
+            question, context, conversation = self.backend.asks[-1]
+            self.assertEqual((question, conversation), ("S05 hiba", CONVERSATION))
+            self.assertIn("PrepareError: The world folder could not be verified", context["logTail"])
+            self.assertIn("code S05", context["logTail"])
+            self.assertIn("Windows:", context["logTail"])   # Diagnostics' checks
+            self.assertNotIn("Nora", context["logTail"])
+            self.assertTrue(page.include.isChecked())
+            self.backend._answered("S05 hiba", 200, answer_doc(answer="The folder is gone."))
+            card = page.cards[-1]
+            self.assertIsNone(card.look, "it has looked already")
+            with patch.object(window, "report_problem") as report:
+                card.report.click()
+            self.assertIn("S05 hiba", report.call_args.args[0])
+            self.assertIn("The folder is gone.", report.call_args.args[0])
+
+    def test_the_x_closes_an_answer_and_the_last_one_ends_the_conversation(self):
+        self.make()
+        page = self.page
+        self.ask("one")
+        self.backend._answered("one", 200, answer_doc())
+        self.ask("two")
+        self.backend._answered("two", 200, answer_doc())
+        first, second = page.cards
+        first.close_x.click()
+        self.assertEqual((page.cards, page.conversation_id), ([second], CONVERSATION))
+        second.close_x.click()
+        self.assertEqual((page.cards, page.conversation_id), ([], None))
+        self.app.processEvents()
+        for gone in (page.ask_box, page.ask_open, page.restart, page.asking):
+            self.assertFalse(self.visible(gone))
+        self.assertEqual(page.search.text(), "one", "the words in the field stay")
+        page.submit()   # the same question, the same answer: it shows again
+        self.assertEqual(self.backend.asks[-1], ("one", None, None))
+        self.backend._answered("one", 200, answer_doc())
+        self.assertEqual(len(page.cards), 1)
+        self.app.processEvents()
+        self.assertTrue(self.visible(page.ask_box))
+        page.cards[0].close_x.click()
+        for _ in range(2):   # a notice closes too, and comes again when the site is still away
+            page.submit()
+            self.backend._answered("one", 503, {"error": "ai_unavailable"})
+            self.assertEqual(len(page.cards), 1)
+            page.cards[0].close_x.click()
+            self.assertEqual(page.cards, [])
+
+    def test_closing_the_answer_keeps_a_half_written_follow_up(self):
+        self.make()
+        page = self.page
+        self.ask("one")
+        self.backend._answered("one", 200, answer_doc())
+        page.question.setPlainText("and on the lapt")
+        page.cards[0].close_x.click()
+        self.app.processEvents()
+        self.assertEqual(page.question.toPlainText(), "and on the lapt")
+        self.assertTrue(self.visible(page.ask_box))
+        self.assertEqual(page.ask_title.text(), "Ask Sharever Help")
+        page.send.click()
+        self.assertEqual(self.backend.asks[-1], ("and on the lapt", None, None), "a question of its own")
+        self.backend._answered("and on the lapt", 200, answer_doc())
+        self.assertEqual(len(page.cards), 1)
+        page.question.setPlainText("never mind")
+        page.cards[0].close_x.click()
+        self.assertTrue(page.close_ask())   # Back
+        self.settle()
+        self.assertFalse(self.visible(page.ask_box))
+
+    def test_a_late_answer_does_not_open_a_closed_one_again(self):
+        """With the backend the app has: its answer comes back whenever the site is done."""
+        self.make()
+        page = self.page
+        waiting = []
+        engine = SimpleNamespace(can_ask=lambda: True, closed=False,
+                                 ask=lambda question, context, conversation, done: waiting.append(done) or True)
+        real = help_api.EngineHelpBackend(engine, page)
+        real.changed.connect(page.update_from_backend)
+        page.backend = real
+        real.ask("one")
+        waiting.pop()(200, answer_doc())
+        shown = page.cards[0]
+        page.look_and_ask("one")   # Check this PC and answer again
+        self.assertEqual(real.ask_state, "busy")
+        shown.close_x.click()
+        self.assertEqual((real.ask_state, page.cards), ("idle", []))
+        waiting.pop()(200, answer_doc())
+        self.assertEqual((page.cards, page.conversation_id), ([], None))
+        # Another answer closed meanwhile leaves the one on its way alone.
+        for words in ("two", "three"):
+            real.ask(words)
+            waiting.pop()(200, answer_doc())
+        real.ask("four", None, page.conversation_id)
+        page.cards[0].close_x.click()
+        waiting.pop()(200, answer_doc())
+        self.assertEqual([card.asked for card in page.cards], ["three", "four"])
+
+    def test_the_page_does_not_jump_when_an_answer_goes(self):
+        """What the player reads stays in place in every frame when an answer above it is closed."""
+        from sharever_connect.components import scroll_area_of
+        from tests.steady import Watch
+        window = self.make()
+        window.resize(1360, 700)
+        window.show()
+        window.tour.hide()
+        self.addCleanup(window.hide)
+        page = self.page
+        for words in ("one", "two", "three"):
+            page.backend.ask(words)
+            self.backend._answered(words, 200, answer_doc())
+        self.settle()
+        bar = scroll_area_of(page).verticalScrollBar()
+        third = page.cards[2]
+        bar.setValue(third.mapTo(scroll_area_of(page).widget(), QPoint(0, 0)).y())   # the first two are above the view
+        self.settle()
+        page.cards[0].close_x.setFocus()
+        at = third.mapTo(window, QPoint(0, 0)).y()
+        watch, seen = Watch(window), []
+        watch.keep = lambda: seen.append(third.mapTo(window, QPoint(0, 0)).y())   # at each painted frame
+        watch.during(page.cards[0].close_x.click)
+        self.assertGreater(len(seen), 1)
+        self.assertEqual(set(seen), {at})
+        bar.setValue(0)
+        self.settle()
+        page.cards[0].close_x.click()
+        self.settle()
+        self.assertEqual(bar.value(), 0)
+
+    def test_a_how_to_question_offers_no_check_until_the_answer_did_not_help(self):
+        self.make()
+        self.ask("How do I invite friends")
+        self.backend._answered("How do I invite friends", 200, answer_doc())
+        self.app.processEvents()
+        card = self.page.cards[-1]
+        self.assertFalse(self.visible(card.look))
+        self.assertFalse(self.visible(card.report))
+        card.down.click()
+        self.assertTrue(self.visible(card.look))
+        self.assertTrue(self.visible(card.report))
+
+    def test_the_names_connect_knows_are_collected(self):
+        from types import SimpleNamespace as N
+        from sharever_connect.views.help import known_names
+        from sharever_connect.views.common import WORLDS
+        ctx = N(hosting=N(worlds=[N(title="Alpha")], web_worlds=[N(title="Beta")]),
+                social=N(crews=(N(name="Raiders", worlds=(("id", "Gamma"),)),), friends=N(friends=(N(name="Nora", handle="nora_x"),))),
+                window=N(views={WORLDS: N(web=N(worlds=[{"name": "Delta", "hostName": "Nora-PC", "map": "TheIsland"}]))}))
+        self.assertEqual(known_names(ctx), {"Alpha", "Beta", "Raiders", "Gamma", "Nora", "nora_x", "Delta", "Nora-PC"})
+
     def test_search_waits_for_typing_to_pause(self):
         self.make()
         page = self.page
@@ -388,7 +565,7 @@ class HelpPageTests(unittest.TestCase):
         self.assertTrue(self.visible(page.include), "the info box comes with a question")
         self.assertFalse(page.include.isChecked())
         self.assertEqual(page.include.text(),
-                         "Include app and world info (no passwords, files, names or addresses)")
+                         "Let it check this PC (no passwords, files, names or addresses)")
         page.search.returnPressed.emit()
         self.assertEqual(self.backend.asks[-1], ("Friends can’t join my world", None, None))  # unticked: no context
         self.assertTrue(self.visible(page.asking), "thinking, under the field")

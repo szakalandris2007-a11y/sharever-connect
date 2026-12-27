@@ -26,7 +26,7 @@ from ..components import (Dialog, OneLine, Toggle, button, confirm, dialog, labe
 from ..device_session import ConnectionState
 from ..estimates import StartupHistory, TransferRate, duration_text, first_start, hardware, span_text
 from ..game_discovery import managed_marker_matches
-from ..preparation_io import PrepareCancelled, PrepareError, check_cancel
+from ..preparation_io import PrepareCancelled, PrepareError, check_cancel, trouble
 from ..server_preparation import (CHECK_FREE, GIB, MIN_FREE, RECEIPT, Progress, has_partial_download, installed_here,
                                   lock_policy, need_text, seed_source, windows_supported)
 from ..storage_move import (CLEAN, DELETE, MOVE, ROOM, anything_here, clean_up, delete_server_files, move_storage,
@@ -734,22 +734,26 @@ class PreparationModel(QObject):
             question = MoveQuestion(parent, self, folder, self.stays_text(hosting))
             answer = question.exec()
             if answer == MoveQuestion.SWITCH:
-                return self.switch_storage(folder, parent)
+                return self.switch_storage(folder, parent, hosting)
             if answer == Dialog.DialogCode.Accepted:
                 self.move_storage(folder, parent, hosting)
             return
         unfinished = hosting is not None and not self.to_move(hosting) and has_partial_download(old / "server")
-        self.switch_storage(folder, parent)
+        self.switch_storage(folder, parent, hosting)
         if unfinished and confirm(parent, "Delete the unfinished download?",
                                   f"What was downloaded to {drive_name(old)} so far isn’t needed any more.", "Delete",
                                   destructive=True, cancel="Keep it"):
             self.delete_server_files(parent, hosting, old)
 
-    def switch_storage(self, folder, parent):
-        """Use ``folder`` from now on. What is in the one used until now stays there."""
+    def switch_storage(self, folder, parent, hosting=None):
+        """Use ``folder`` from now on. What is in the one used until now stays there. Worlds whose own folder is in
+        ``folder`` already (the server folder was moved by hand) are known there from now on."""
         self.jobs.root = folder
         log.info("Server files: the player chose %s (code P02)", drive_name(folder))
         self.save_settings(parent)
+        follow = getattr(hosting, "follow_folder", None)
+        if callable(follow):
+            follow()
         self.scan()
 
     def to_move(self, hosting=None):
@@ -827,10 +831,9 @@ class PreparationModel(QObject):
                 jobs.stored.emit(False, "The move was cancelled. Everything is where it was.")
             except PrepareError as error:
                 jobs.stored.emit(False, str(error))
-            except Exception:   # noqa: BLE001 - it always ends, or Connect would stay busy for good
+            except Exception as error:   # noqa: BLE001 - it always ends, or Connect would stay busy for good
                 log.exception("The server folder couldn't be changed (code P25)")
-                jobs.stored.emit(False, "Connect couldn’t finish that. Check that both drives are connected and have free "
-                                        "space, then try again.")
+                jobs.stored.emit(False, trouble(error, "Connect couldn’t finish that."))
             else:
                 jobs.stored.emit(True, words)
 

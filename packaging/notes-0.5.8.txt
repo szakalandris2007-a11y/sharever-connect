@@ -1,0 +1,1 @@
+Fixes a world that didn't start after its server folder was moved (code S05). Help is much smarter.

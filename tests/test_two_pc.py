@@ -190,13 +190,29 @@ class WebWorldTests(Engine):
                 stays()
                 self.assertEqual(path.read_bytes(), b"save")
                 path.unlink()
-        for change in ({"managed_epoch": 3}, {"has_verified_save": True}, {"studio": False}):
-            with self.subTest(change=change):
-                self.host.worlds[key] = replace(listed, **change)
-                stays()
+        self.host.worlds[key] = replace(listed, studio=False)   # one of this PC's own worlds is never moved
+        stays()
         self.host.worlds[key] = replace(listed, install="Q:\\ShareverServers")   # its drive is away: nobody knows
         with patch.object(Path, "is_dir", return_value=False):
             self.assertEqual(self.host.web_world_folder(WEB), Path("Q:/ShareverServers"))
+
+    def test_a_world_that_ran_here_and_has_no_file_left_follows_but_never_starts_empty(self):
+        """26 Dec, S05: the server files went to another drive by hand, and the record kept the world in the folder that
+        was gone. It may follow now; its save has to come in before it can start."""
+        scope, key, other = Scope(WEB, 3, 1), uuid.UUID(WEB).hex, self.root / "other"
+        self.host.note_web_world(self.install, scope, "Ragnarok", "Crew Ragnarok")
+        listed = self.host.worlds[key]
+        for change in ({"managed_epoch": 3}, {"has_verified_save": True}, {"managed_epoch": 3, "has_verified_save": True}):
+            with self.subTest(change=change):
+                self.host.worlds[key] = replace(listed, **change)
+                self.assertIsNone(self.host.web_world_folder(WEB))
+                self.assertTrue(self.host.note_web_world(other, scope, "Ragnarok", "Crew Ragnarok"))
+                world = self.host.worlds[key]
+                self.assertEqual(world, replace(listed, install=str(other), **change))   # the record keeps what it knows
+                self.assertFalse(self.host.keeps_save_of(WEB, [str(self.install), str(other)]))
+                with self.assertRaises(PrepareError):
+                    self.host._launch(world, other / "ShooterGameServer.exe")
+                self.assertFalse(other.exists())
 
     def test_a_superseded_world_is_not_listed(self):
         scope = Scope(WEB, 3, 2)
@@ -241,6 +257,35 @@ class WebWorldCommandTests(unittest.TestCase):
 
         host.note_web_world = broken
         execution._note_web_world(claim, scope, "Ragnarok")  # no exception: the command goes on
+
+
+class StartFromAnotherFolderTests(Engine):
+    def test_a_start_says_where_the_save_is(self):
+        """A start whose world is recorded in another server folder: its saves are there, or that folder is gone."""
+        from sharever_connect import command_execution
+        from sharever_connect.ark_hosting import SAVE_NOT_BROUGHT
+        scope, key, second = Scope(WEB, 3, 1), uuid.UUID(WEB).hex, self.root / "second"
+        world = World(key, "Ragnarok", "Crew Ragnarok", str(self.install), studio=True, managed_epoch=scope.epoch)
+        self.host.worlds[key] = world
+        payload = SimpleNamespace(preparation=SimpleNamespace(map_id="Ragnarok"))
+        claim = SimpleNamespace(kind="world.start", scope=scope, world_name="Crew Ragnarok", payload={})
+        execution = command_execution.Execution(self.host, second)
+        execution.studio = SimpleNamespace(restore_applied=lambda *_args, **_given: False, require_start=lambda _payload: None,
+                                           require_applied=lambda _payload: ())
+        started = []
+
+        def words():
+            with patch.object(command_execution, "check_install", lambda *_args, **_given: None), \
+                    patch.object(self.host, "start_studio", side_effect=started.append), \
+                    self.assertRaises(PrepareError) as refused:
+                execution._perform(claim, payload, command_execution.Lease(), allow_install=False)
+            return str(refused.exception)
+
+        self.assertEqual(words(), SAVE_NOT_BROUGHT, "its folder is gone: the save comes in with a new Start")
+        own_world_directory(world, allow_create=True)
+        (world.directory / "Ragnarok.ark").write_bytes(b"save")
+        self.assertEqual(words(), command_execution.OTHER_FOLDER, "its saves are in the first folder")
+        self.assertEqual(started, [])
 
 
 class ModTests(unittest.TestCase):

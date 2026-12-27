@@ -31,7 +31,9 @@ from .windows_version import windows_version
 FILE = "events.jsonl"
 LIMIT = 1024 * 1024
 KEEP = 3
-LOGGERS = ("sharever_connect", "sharever_network")
+# Every first name Connect's modules log under. "sharever" was missing until 0.5.8: what 18 of them said, a failed Mods
+# action among it, was kept nowhere (tests/test_event_log.py reads every module for a name that isn't here).
+LOGGERS = ("sharever_connect", "sharever_network", "sharever")
 
 _PATTERNS = (
     (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
@@ -178,11 +180,11 @@ def _age(path):
 TAIL = 2 * 1024 * 1024
 
 
-def _tail(path):
+def _tail(path, reach=None):
     with open(path, "rb") as source:
         source.seek(0, 2)
         size = source.tell()
-        source.seek(max(0, size - TAIL))
+        source.seek(max(0, size - (reach or TAIL)))
         data = source.read()
     return data.decode("utf-8", errors="replace")
 
@@ -194,6 +196,46 @@ def _cleaned(lines):
         yield redact(line)
         if number % 100 == 0:
             time.sleep(0.001)
+
+
+FRAME = re.compile(r'^\s*File "(?:.*[\\/])?([^\\/"]+)", line (\d+)')
+
+
+def recent_problems(folder, limit=30):
+    """The newest warnings and errors in ``folder`` for Report a problem, oldest first: time, words, the kind of error
+    and where in Connect it came from; one that came again and again is there once, with how often. Already redacted
+    when written; no file or folder name goes along."""
+    lines = []
+    for name in (FILE + ".1", FILE):
+        try:
+            lines += _tail(Path(folder) / name, 128 * 1024).splitlines()
+        except OSError:
+            continue
+    found, times = {}, {}      # {the words without the time: the newest one's time}, {the words: how often}
+    for line in reversed(lines):
+        try:
+            data = json.loads(line)
+            if data.get("level") not in ("warning", "error", "critical"):
+                continue
+            at, words = data["at"][5:16].replace("T", " "), f"{data['component']}: {data['message']}"
+        except (ValueError, KeyError, TypeError, AttributeError):   # the first one is cut off
+            continue
+        trace = data.get("trace")
+        if isinstance(trace, list) and trace:
+            frames = [match for match in map(FRAME.match, map(str, trace)) if match]
+            kind, _, said = str(trace[-1]).partition(": ")
+            words += f" ({kind}"
+            if kind.startswith("sharever_connect.") and kind.endswith("PrepareError"):   # Connect's own sentence: the cause
+                words += f": {said.strip()[:200]}"
+            number = re.search(r"\[(?:Errno|WinError) \d+\]", str(trace[-1]))
+            words += (" " + number[0] if number else "") + (f" at {frames[-1][1]}:{frames[-1][2]}" if frames else "") + ")"
+        words = re.sub(r"(?i)\b[a-z]:[\\/][^\"\n]*", "[path]", redact(words))[:380]
+        if words not in found and len(found) == limit:
+            break
+        found.setdefault(words, at)
+        times[words] = times.get(words, 0) + 1
+    return [f"{at} {words}" + (f" ({times[words]} times)" if times[words] > 1 else "")
+            for words, at in reversed(found.items())]
 
 
 def collect(target, sources, report=""):

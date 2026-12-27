@@ -134,10 +134,11 @@ class InstallTests(unittest.TestCase):
             script = base64.b64decode(command[command.index("-EncodedCommand") + 1]).decode("utf-16-le")
             self.assertIn("Wait-Process -Id 4242", script)
             self.assertIn(f"[System.IO.File]::Open('{msi}', 'Open', 'Read', 'Read')", script)
-            self.assertIn(f"if ($hash -ne '{sha}') {{ exit 3 }}", script)
-            self.assertIn("'/i', '\"" + str(msi) + "\"', '/passive', '/norestart', 'SC_RELAUNCH=1'", script)
+            self.assertIn(f"if ($hash -eq '{sha}') {{", script)
+            self.assertIn("'/i', '\"" + str(msi) + "\"', $look, '/norestart', 'SC_RELAUNCH=1'", script)
             self.assertLess(script.index("ComputeHash"), script.index("Start-Process"))
             self.assertLess(script.index("Start-Process"), script.index("Dispose"))   # held while it installs
+            self.assertLess(len(command[command.index("-EncodedCommand") + 1]), 30000, "Windows takes 32,767 in all")
             with patch.object(updates.subprocess, "Popen") as popen:
                 self.assertFalse(install_after_exit(Path(folder) / "a&b.msi", sha))
                 self.assertFalse(install_after_exit(Path(folder) / "it's.msi", sha))
@@ -166,6 +167,45 @@ class InstallTests(unittest.TestCase):
                                         capture_output=True, timeout=120)
                 self.assertEqual(result.returncode, code, result.stderr[-400:])
                 self.assertEqual(marker.exists(), ran)
+                self.assertEqual(updates.last_install(folder), str(code))
+                self.assertIsNone(updates.last_install(folder), "told once")
+
+    def test_the_update_window_is_well_formed_and_nothing_ends_its_text_early(self):
+        """The window's script goes into PowerShell as one quoted block, and PowerShell takes a curly apostrophe for a
+        plain one: either would leave the player with a closed Connect and no update."""
+        import re
+        from xml.dom.minidom import parseString
+        self.assertFalse([line for line in updates.UPDATE_WINDOW.splitlines() if line.startswith("'@")])
+        parseString(re.search(r'@"\n(.*?)\n"@', updates.UPDATE_WINDOW, re.S)[1])
+        script = updates.install_script("C:\\u\\a.msi", "0" * 64, 1, "C:\\m.exe", "C:\\c.exe")
+        for line in script.replace(updates.UPDATE_WINDOW, "").splitlines():
+            if "\u2019" in line:
+                self.assertRegex(line, "\"[^\"]*\u2019[^\"]*\"")
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell and its window")
+    def test_with_the_window_open_windows_installer_shows_nothing(self):
+        system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+        with tempfile.TemporaryDirectory() as folder:
+            msi, said, again = (Path(folder) / name for name in ("update.msi", "said.txt", "again.txt"))
+            msi.write_bytes(b"x")
+            fake, connect = Path(folder) / "fake.cmd", Path(folder) / "connect.cmd"
+            fake.write_text(f'@echo %* > "{said}"\r\n@exit 1603\r\n', encoding="ascii")
+            connect.write_text(f'@echo again > "{again}"\r\n@exit\r\n', encoding="ascii")
+            gone = subprocess.Popen([str(system / "cmd.exe"), "/c", "exit"])
+            gone.wait()
+            script = updates.install_script(msi, hashlib.sha256(b"x").hexdigest(), gone.pid, fake, connect)
+            result = subprocess.run([str(system / "WindowsPowerShell" / "v1.0" / "powershell.exe"), "-NoProfile",
+                                     "-NonInteractive", "-EncodedCommand",
+                                     base64.b64encode(script.encode("utf-16-le")).decode("ascii")],
+                                    capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(result.returncode, 1603, result.stderr[-400:])
+            self.assertIn("/qn", said.read_text())
+            for _ in range(50):
+                if again.exists():
+                    break
+                time.sleep(0.1)
+            self.assertTrue(again.exists(), "the Connect that was here opens again")
+
 
 class ModelTests(unittest.TestCase):
     def setUp(self):

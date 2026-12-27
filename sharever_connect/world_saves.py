@@ -368,18 +368,23 @@ def _has_players(names):
     return any(name.casefold().endswith(_PLAYER_KINDS) for name in names)
 
 
-def only_creatures_gone(path, good_path):
+def only_creatures_gone(path, good_path, same_run=False):
     """True when the much smaller map at ``path`` lost nothing but wild creatures since ``good_path``: after a wipe, or
     with many kinds switched off, a young world is a small file. Both files must be proven whole, the world's clock
     must not have gone back, and nearly every body, tame and structure of the good copy must still be there by its own
-    name, each group by itself. Items are used up while playing, so at least half of them. Any doubt is False."""
+    name, each group by itself. Items are used up while playing, so at least half of them. Any doubt is False.
+
+    ``same_run``: ARK wrote both in one go, without loading the world in between. A world breaks when it is loaded, so
+    structures missing then were taken down by someone playing (26 Dec, 02:45: a wipe, and 160 of 550 pieces taken down
+    within five minutes, was held). Characters and tames are still asked for, and there must have been some."""
     try:
         before, now = creature_count.kept(good_path), creature_count.kept(path)
     except (creature_count.Unreadable, MemoryError):
         return False
     if not now.game_time >= before.game_time:   # also when a damaged clock is no number at all
         return False
-    for group in ("characters", "tamed", "built"):
+    built = () if same_run and (before.characters or before.tamed) else ("built",)
+    for group in ("characters", "tamed", *built):
         had, has = getattr(before, group), getattr(now, group)
         gone = len(had - has)
         if had and (gone == len(had) or gone > max(1, len(had) // 10)):
@@ -387,10 +392,11 @@ def only_creatures_gone(path, good_path):
     return now.items * 2 >= before.items
 
 
-def suspect_copy(world, files, good, folder):
+def suspect_copy(world, files, good, folder, since=None):
     """The rule code when save files ``files`` ((name, size, ...) entries) in ``folder`` look damaged next to snapshot
     ``good``, else "": the map missing or empty, under SUSPECT_RATIO of the good map's size (unless
-    only_creatures_gone), or every profile and tribe gone. Reads both maps only when the size asks for it."""
+    only_creatures_gone), or every profile and tribe gone. Reads both maps only when the size asks for it. ``since``:
+    when the running world was started (seconds), None for one that doesn't run."""
     entry = current_map_file(world, files)
     if entry is None:
         return MAP_MISSING
@@ -398,7 +404,7 @@ def suspect_copy(world, files, good, folder):
         return MAP_EMPTY
     base = current_map_file(world, good.files)
     if base is not None and entry[1] < base[1] * SUSPECT_RATIO and not only_creatures_gone(
-            Path(folder) / entry[0], Path(good.path) / base[0]):
+            Path(folder) / entry[0], Path(good.path) / base[0], since is not None and base[3] / 1e9 >= since):
         return MAP_SMALL
     if _has_players(name for name, *_ in good.files) and not _has_players(name for name, *_ in files):
         return PLAYERS_GONE
@@ -464,7 +470,7 @@ def set_held(world, seq, held):
 
 
 def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, held=None, partial_ok=False,
-         players=None):
+         players=None, since=None):
     """Copy the world's current save files into a new verified snapshot.
 
     Returns (snapshot, created). When the newest snapshot already holds exactly
@@ -475,6 +481,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
     True holds it whatever its reason. ``partial_ok``: ``stamp`` leaves out empty files on purpose (a damaged
     save kept before a restore), so the check after the copy ignores them too. ``players``: the names of the
     players online at the save (see player_names), noted in the manifest as "players"; None notes nothing.
+    ``since``: when the world now running was started (suspect_copy).
     """
     if reason not in REASONS:
         raise ValueError("Unknown snapshot reason.")
@@ -494,7 +501,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
     if existing and existing[-1].source_matches(stamp):
         newest, good = existing[-1], good_copies(existing)
         if (newest.held and held is None and newest.reason in AUTOMATIC and good
-                and not suspect_copy(world, newest.files, good[-1], newest.path)
+                and not suspect_copy(world, newest.files, good[-1], newest.path, since)
                 and set_held(world, newest.seq, False)):   # held by an older Connect for its size alone
             logging.getLogger("sharever_connect.world_saves").info(
                 "World saves: a held copy lost only wild creatures, shared again")
@@ -528,7 +535,7 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
         hold = held is True
         if held is None and reason in AUTOMATIC:
             good = good_copies(existing)
-            code = suspect_copy(world, stamp, good[-1], staged) if good else ""
+            code = suspect_copy(world, stamp, good[-1], staged, since) if good else ""
             if code:
                 hold = True
                 logging.getLogger("sharever_connect.world_saves").warning(

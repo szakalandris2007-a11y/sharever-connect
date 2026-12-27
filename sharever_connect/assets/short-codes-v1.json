@@ -1,0 +1,557 @@
+{
+ "version": 1,
+ "codes": {
+  "C00": {
+   "title": "This PC has the newest save. This isn't an error.",
+   "steps": [],
+   "article": "where-are-my-saves"
+  },
+  "C01": {
+   "title": "The world has no save yet, here or on Sharever.",
+   "steps": [
+    "Start the world and use Save and stop once."
+   ],
+   "article": "where-are-my-saves"
+  },
+  "C02": {
+   "title": "Sharever lists no save of this world yet, so there is nothing to compare.",
+   "steps": [
+    "Start the world and use Save and stop once."
+   ],
+   "article": "where-are-my-saves"
+  },
+  "C03": {
+   "title": "This PC has no copy of this world.",
+   "steps": [
+    "Press Get newest save while the PC that has it is online."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "C04": {
+   "title": "This PC's copy is damaged.",
+   "steps": [
+    "Press Get newest save to replace it."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "C05": {
+   "title": "Another PC has a newer save.",
+   "steps": [
+    "Press Get newest save to bring it here."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "C06": {
+   "title": "The newest save's PC is gone and this PC has no copy.",
+   "steps": [
+    "Bring that PC back if you can: its save can be used again."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "C07": {
+   "title": "The newest save's PC is gone, and this PC's copy is older.",
+   "steps": [
+    "Bring that PC back if you can.",
+    "Otherwise Start can go on from the older copy. It asks first."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "C08": {
+   "title": "The newest save's PC is gone, and this PC's copy is damaged.",
+   "steps": [
+    "Bring that PC back if you can: its save can be used again.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "restore-a-backup"
+  },
+  "C10": {
+   "title": "This PC keeps no copy of the newest save, so nothing was changed.",
+   "steps": [
+    "Use Get newest save, or go back to an earlier save on the Saves tab."
+   ],
+   "article": "restore-a-backup"
+  },
+  "C11": {
+   "title": "The save couldn't be restored. Nothing was changed.",
+   "steps": [
+    "Read the words before the code, then try again."
+   ],
+   "article": "restore-a-backup"
+  },
+  "C12": {
+   "title": "The save was restored. This isn't an error.",
+   "steps": [],
+   "article": "restore-a-backup"
+  },
+  "C13": {
+   "title": "Connect couldn't read the save files.",
+   "steps": [
+    "Close programs that may use them, then try again.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "where-are-my-saves"
+  },
+  "F01": {
+   "title": "Windows asked for permission and didn't get a Yes.",
+   "steps": [
+    "Press Try again and stay at this PC.",
+    "Press Yes when Windows asks."
+   ],
+   "article": "windows-firewall"
+  },
+  "F02": {
+   "title": "Windows Firewall is off, or another program manages it.",
+   "steps": [
+    "Turn Windows Firewall on for all networks.",
+    "Try again. It keeps strangers out of the world."
+   ],
+   "article": "windows-firewall"
+  },
+  "F03": {
+   "title": "Windows didn't say whether this PC protects the world.",
+   "steps": [
+    "Try again in a moment."
+   ],
+   "article": "windows-firewall"
+  },
+  "F04": {
+   "title": "Windows Firewall didn't take the world's rules.",
+   "steps": [
+    "Restart the PC, then try again."
+   ],
+   "article": "windows-firewall"
+  },
+  "L01": {
+   "title": "Couldn't refresh.",
+   "steps": [
+    "Check the internet connection, then press Refresh again."
+   ],
+   "article": "connect-cant-reach-sharever"
+  },
+  "L02": {
+   "title": "Diagnostics couldn't refresh.",
+   "steps": [
+    "Check the internet connection, then try again."
+   ],
+   "article": "connect-cant-reach-sharever"
+  },
+  "M20": {
+   "title": "A mod's download failed.",
+   "steps": [
+    "Open the world's Mods tab and press Download again on that mod.",
+    "Check the internet connection and free space."
+   ],
+   "article": "mods-still-downloading"
+  },
+  "M36": {
+   "title": "Kept files of a mod changed on this PC, so Connect removed them.",
+   "steps": [
+    "Nothing to do. The next good run keeps fresh files."
+   ],
+   "article": "add-mods"
+  },
+  "M52": {
+   "title": "The mods weren't changed. The world still starts with the files it had.",
+   "steps": [
+    "Start the world as usual."
+   ],
+   "article": "add-mods"
+  },
+  "M53": {
+   "title": "The mods weren't changed. The world still starts with the files it had.",
+   "steps": [
+    "Read the words before the code: they say why."
+   ],
+   "article": "add-mods"
+  },
+  "M55": {
+   "title": "A mod's update is the likely cause of the trouble.",
+   "steps": [
+    "The older files are still on this PC. The world's Mods tab offers to go back to them."
+   ],
+   "article": "my-world-wont-start"
+  },
+  "M56": {
+   "title": "The mod change didn't go through.",
+   "steps": [
+    "Read the words before the code, then try again."
+   ],
+   "article": "add-mods"
+  },
+  "M60": {
+   "title": "The older mod files are no longer on this PC.",
+   "steps": [
+    "Use the newest version of the mod, or take the mod out of the world."
+   ],
+   "article": "add-mods"
+  },
+  "M89": {
+   "title": "Connect couldn't finish with the mods.",
+   "steps": [
+    "Try again in a moment.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "mods-still-downloading"
+  },
+  "N01": {
+   "title": "Sharever Network didn't start.",
+   "steps": [
+    "Open ☰, Diagnostics and use Reset Connect. Worlds and saves stay.",
+    "If it stays, restart the PC."
+   ],
+   "article": "sharever-network"
+  },
+  "N03": {
+   "title": "An older Sharever Network is still running.",
+   "steps": [
+    "Open ☰, Diagnostics and use Reset Connect. It replaces the old one."
+   ],
+   "article": "sharever-network"
+  },
+  "P01": {
+   "title": "Not enough free space, or a setup step took too long.",
+   "steps": [
+    "Read the words before the code: they say which.",
+    "Space: free up what it names. Setup step: restart the PC.",
+    "Try again."
+   ],
+   "article": "not-enough-disk-space"
+  },
+  "R20": {
+   "title": "The newest save is on another PC that isn't answering.",
+   "steps": [
+    "Open Connect on that PC.",
+    "Press Start again."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "R21": {
+   "title": "Couldn't connect to the PC with the newest save yet.",
+   "steps": [
+    "Keep Connect open on both PCs.",
+    "Try again in a minute."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "R22": {
+   "title": "The newest save has to be sent from the other PC.",
+   "steps": [
+    "On that PC: the world's page, ⋯, Send save to…, and pick this PC.",
+    "Then press Start here."
+   ],
+   "article": "send-a-save"
+  },
+  "R23": {
+   "title": "The copy of the save stopped part way.",
+   "steps": [
+    "Try again. It goes on where it stopped."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "R24": {
+   "title": "The newest save arrived damaged twice. Nothing changed on this PC.",
+   "steps": [
+    "Try again later.",
+    "Until then, start the world on the PC that has the save.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "R25": {
+   "title": "Connect couldn't keep the save on this PC.",
+   "steps": [
+    "Free up space on the drive with the server files.",
+    "Try again."
+   ],
+   "article": "not-enough-disk-space"
+  },
+  "R26": {
+   "title": "The save copy holds a file or name that isn't an ARK save, so it wasn't used.",
+   "steps": [
+    "Send the save again from the PC that hosted last.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "send-a-save"
+  },
+  "R27": {
+   "title": "It was cancelled. Nothing changed on this PC.",
+   "steps": [
+    "Try again when you want."
+   ],
+   "article": "send-a-save"
+  },
+  "R30": {
+   "title": "The other PC is online but didn't answer yet.",
+   "steps": [
+    "Try again in a minute.",
+    "If it still doesn't come, choose Send save to… on that PC."
+   ],
+   "article": "send-a-save"
+  },
+  "R31": {
+   "title": "The newest save is only on the PC that hosted last.",
+   "steps": [
+    "Press Start while Connect is open on that PC, or start the world there."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "R32": {
+   "title": "This PC is in another world.",
+   "steps": [
+    "Press Leave there, then try again."
+   ],
+   "article": "join-a-friends-world"
+  },
+  "R33": {
+   "title": "Sharever Network is busy with other saves.",
+   "steps": [
+    "Try again in a minute."
+   ],
+   "article": "send-a-save"
+  },
+  "R34": {
+   "title": "The world was saved again meanwhile.",
+   "steps": [
+    "Try again to get the newer save."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "S01": {
+   "title": "Something else is still going on.",
+   "steps": [
+    "Save and stop any world running on this PC, or wait for the step under way.",
+    "Press Start again after a minute."
+   ],
+   "article": "my-world-wont-start"
+  },
+  "S02": {
+   "title": "This PC doesn't have the ARK server files yet.",
+   "steps": [
+    "Open Get this PC ready and let the download finish.",
+    "Then press Start again."
+   ],
+   "article": "get-this-pc-ready"
+  },
+  "S03": {
+   "title": "This PC has no copy of this world yet.",
+   "steps": [
+    "Open Connect on the PC that hosted last.",
+    "Press Start here again: the newest save comes over by itself."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "S04": {
+   "title": "The start was cancelled. Nothing changed.",
+   "steps": [
+    "Press Start when you want to try again."
+   ],
+   "article": "my-world-wont-start"
+  },
+  "S05": {
+   "title": "Connect couldn't put the world's save in place on this PC.",
+   "steps": [
+    "Do what the words before the code say: free some space, connect the drive, or wait a minute. Then press Try again.",
+    "If it stays, start the world on the PC that hosted it last. You can join it there.",
+    "Press F8, type S05 and press Send, so the exact cause can be found.",
+    "Don't use Remove from this PC, and don't delete saves."
+   ],
+   "article": "my-world-wont-start"
+  },
+  "S06": {
+   "title": "The copying of the newest save was interrupted.",
+   "steps": [
+    "Keep Connect open on both PCs and press Start again. It goes on where it stopped."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "S07": {
+   "title": "This PC doesn't have the newest save yet.",
+   "steps": [
+    "Open Connect on the PC that hosted last.",
+    "Press Start here again: the save comes over first."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "S08": {
+   "title": "This PC may not start this world.",
+   "steps": [
+    "Only its creator can start it, and the crew when Who can play is My crew.",
+    "Ask the creator to start it, or to add you to the crew."
+   ],
+   "article": "friends-or-crew"
+  },
+  "S09": {
+   "title": "The start stopped for a reason that has no code of its own.",
+   "steps": [
+    "Press Try again once.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "my-world-wont-start"
+  },
+  "S10": {
+   "title": "Another PC is starting this world right now.",
+   "steps": [
+    "Wait until it says Running, then press Join."
+   ],
+   "article": "join-a-friends-world"
+  },
+  "S11": {
+   "title": "The world, or another world, is already running.",
+   "steps": [
+    "If it runs on another PC, press Join.",
+    "If another world's ARK server runs on this PC, Save and stop that one first."
+   ],
+   "article": "my-world-wont-start"
+  },
+  "S12": {
+   "title": "An earlier start on another PC never finished.",
+   "steps": [
+    "Open Connect on that PC. That clears it.",
+    "Then press Start again."
+   ],
+   "article": "needs-attention"
+  },
+  "S20": {
+   "title": "The world wasn't ready in time.",
+   "steps": [
+    "Press Start again. The first start with many or new mods takes much longer.",
+    "Close other big programs if memory is low.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "starting-takes-long"
+  },
+  "S30": {
+   "title": "The start stopped because Sharever didn't answer.",
+   "steps": [
+    "Check this PC's internet connection.",
+    "Press Start again. A world never runs on two PCs at once, so Connect waits for an answer."
+   ],
+   "article": "connect-cant-reach-sharever"
+  },
+  "T11": {
+   "title": "Sharever Network didn't connect in time.",
+   "steps": [
+    "Check this PC's internet connection, then try again."
+   ],
+   "article": "send-a-save"
+  },
+  "T12": {
+   "title": "The save couldn't be sent.",
+   "steps": [
+    "Read the words before the code: they say why.",
+    "Try again.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "send-a-save"
+  },
+  "T13": {
+   "title": "Connect couldn't read the save on this PC.",
+   "steps": [
+    "Try again.",
+    "If it stays, start the world here and use Save and stop once, then send it."
+   ],
+   "article": "send-a-save"
+  },
+  "T14": {
+   "title": "Sharever Network couldn't offer the save.",
+   "steps": [
+    "Try again in a moment."
+   ],
+   "article": "send-a-save"
+  },
+  "T15": {
+   "title": "This PC is in another world.",
+   "steps": [
+    "Press Leave there, then send the save."
+   ],
+   "article": "send-a-save"
+  },
+  "T16": {
+   "title": "Sharever Network is busy with other worlds.",
+   "steps": [
+    "Try again in a minute."
+   ],
+   "article": "send-a-save"
+  },
+  "T17": {
+   "title": "None of the chosen PCs took the save.",
+   "steps": [
+    "Open Connect on them, then try again."
+   ],
+   "article": "send-a-save"
+  },
+  "T18": {
+   "title": "Sending was cancelled. Nothing more is sent.",
+   "steps": [
+    "Send it again when you want."
+   ],
+   "article": "send-a-save"
+  },
+  "W01": {
+   "title": "Connect replaced an older Sharever Network by itself. Nothing to do.",
+   "steps": [],
+   "article": "sharever-network"
+  },
+  "W02": {
+   "title": "A copy of a save made no progress for 15 minutes, so Connect ended it.",
+   "steps": [
+    "Press Start again."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "W03": {
+   "title": "Connect cleared a leftover visit by itself. Nothing to do.",
+   "steps": [],
+   "article": "sharever-network"
+  },
+  "W04": {
+   "title": "A stuck copy of a save didn't stop when asked.",
+   "steps": [
+    "Restart Connect."
+   ],
+   "article": "newest-save-on-another-pc"
+  },
+  "W05": {
+   "title": "Connect freed the sending of saves by itself. Nothing to do.",
+   "steps": [],
+   "article": "sharever-network"
+  },
+  "W06": {
+   "title": "Connect freed the save reports by itself. Nothing to do.",
+   "steps": [],
+   "article": "sharever-network"
+  },
+  "W07": {
+   "title": "Connect turned a stuck Start button back on by itself. Nothing to do.",
+   "steps": [],
+   "article": "sharever-network"
+  },
+  "X00": {
+   "title": "In Diagnostics: one world was reset. In a log: an unexpected error.",
+   "steps": [
+    "If something doesn't work, press F8, say what you did and press Send."
+   ],
+   "article": "report-a-problem"
+  },
+  "X01": {
+   "title": "In Diagnostics: the world runs here, so it wasn't reset. In a log: Connect closed unexpectedly last time.",
+   "steps": [
+    "For a reset, Save and stop the world first.",
+    "If it stays, press F8, type the code and press Send."
+   ],
+   "article": "report-a-problem"
+  },
+  "X10": {
+   "title": "Connect was reset. This isn't an error.",
+   "steps": [],
+   "article": "report-a-problem"
+  },
+  "X11": {
+   "title": "Reset was refused, because a world runs on this PC.",
+   "steps": [
+    "Save and stop it, then reset."
+   ],
+   "article": "save-and-stop"
+  }
+ }
+}

@@ -835,6 +835,12 @@ class DiagnosticsView(QWidget):
         lines += [f"[{MARKS[tone]}] {title}: {detail}" for title, detail, tone in self.results]
         return "\n".join(lines)
 
+    def technical_text(self):
+        """What Report a problem attaches: the checks, and what Connect noted when something went wrong."""
+        path = self.log_path()
+        problems = event_log.recent_problems(path.parent) if path is not None else []
+        return self.report_text() + ("\n\nWhat went wrong lately (UTC)\n" + "\n".join(problems) if problems else "")
+
     def diagnostic_sources(self):
         """{name in the zip: file}: Connect's logs, the save-copy log and Sharever Network's log."""
         path = self.log_path()

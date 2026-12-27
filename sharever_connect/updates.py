@@ -14,16 +14,18 @@ SHA-256. It never installs without the user's click.
 
 Installing: Connect starts a small script that waits until this Connect has exited, then runs
 Windows Installer for the per-user MSI (no administrator prompt) with SC_RELAUNCH=1, so the new
-Connect opens again when it's done. A file Connect downloads itself carries no "downloaded from the
+Connect opens again when it's done. Meanwhile the script shows a small window of its own (UPDATE_WINDOW). A file Connect downloads itself carries no "downloaded from the
 internet" mark, so Windows SmartScreen doesn't stop the install.
 """
 
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -32,6 +34,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .device_protocol import AGENT_VERSION
+
+log = logging.getLogger("sharever_connect.updates")
 
 UPDATE_URL = "https://sharever.app/connect-update.json"
 PUBLIC_KEY = bytes.fromhex("62c3c7767b3d93296c9b666cc667ff2b85e1b3f67211d0ba52327aa202c9f89e")
@@ -43,6 +47,7 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX128 = re.compile(r"[0-9a-f]{128}")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _CMD_UNSAFE = set('"%&^|<>!\r\n')
+RESULT = "last-install.txt"   # how Windows Installer ended, beside the downloaded file
 
 
 class UpdateError(ValueError):
@@ -165,7 +170,11 @@ def install_after_exit(msi, sha256, pid=None):
     pid = os.getpid() if pid is None else pid
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     powershell = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    encoded = base64.b64encode(install_script(msi, sha256, pid, system / "msiexec.exe").encode("utf-16-le"))
+    connect = Path(sys.executable) if getattr(sys, "frozen", False) else None
+    if connect is not None and "'" in str(connect):
+        connect = None   # a user folder with an apostrophe: only the reopening after a failed update is left out
+    script = install_script(msi, sha256, pid, system / "msiexec.exe", connect)
+    encoded = base64.b64encode(script.encode("utf-16-le"))
     subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                       "-EncodedCommand", encoded.decode("ascii")],
                      cwd=str(system), close_fds=True, stdin=subprocess.DEVNULL,
@@ -174,17 +183,132 @@ def install_after_exit(msi, sha256, pid=None):
     return True
 
 
-def install_script(msi, sha256, pid, msiexec):
-    """The PowerShell that waits for Connect, then checks and installs ``msi`` in one go (install_after_exit)."""
+# What the player sees while Connect is closed and updated: a small window in Connect's own look instead of Windows
+# Installer's. It is drawn by the PowerShell that installs, on a thread of its own ($state is how the two talk), so
+# nothing of it is in the folder that is being replaced. When it can't open, Windows Installer shows its bar.
+UPDATE_WINDOW = r'''
+try {
+  Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+  [xml]$look = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Title="Sharever Connect" WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
+  ShowInTaskbar="False" Topmost="True" ShowActivated="False" WindowStartupLocation="CenterScreen" SizeToContent="Height"
+  Width="428" FontFamily="Segoe UI Variable Text, Segoe UI" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal">
+  <Border Margin="24" CornerRadius="18" Background="#101012" BorderBrush="#29292E" BorderThickness="1" Padding="22,20,22,22">
+    <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.5"/></Border.Effect>
+    <StackPanel>
+      <DockPanel>
+        <Viewbox Width="44" Height="44" Margin="0,0,16,0" DockPanel.Dock="Left">
+          <Canvas Width="256" Height="256">
+            <Rectangle Canvas.Left="8" Canvas.Top="8" Width="240" Height="240" RadiusX="58" RadiusY="58" Fill="#18181B" Stroke="#2C2C30" StrokeThickness="2"/>
+            <Path Data="M128,56 L198,96 128,136 58,96 Z" Fill="#2EE5202E" Stroke="#F5333C" StrokeThickness="16" StrokeLineJoin="Round"/>
+            <Path Data="M58,132 L128,172 198,132" Stroke="#E5202E" StrokeThickness="16" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Path Data="M58,166 L128,206 198,166" Stroke="#C81723" Opacity="0.55" StrokeThickness="16" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+          </Canvas>
+        </Viewbox>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock x:Name="Words" FontSize="16" FontWeight="SemiBold" Foreground="#F5F5F7" TextWrapping="Wrap"/>
+          <TextBlock x:Name="More" FontSize="13" Foreground="#BDB2B5" Margin="0,3,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+      </DockPanel>
+      <Border x:Name="Track" Height="4" CornerRadius="2" Background="#29292E" Margin="0,18,0,0">
+        <Border.Clip><RectangleGeometry Rect="0,0,334,4" RadiusX="2" RadiusY="2"/></Border.Clip>
+        <Border x:Name="Bar" Width="110" HorizontalAlignment="Left" CornerRadius="2" Background="#E5202E">
+          <Border.RenderTransform><TranslateTransform x:Name="Way" X="0"/></Border.RenderTransform>
+        </Border>
+      </Border>
+    </StackPanel>
+  </Border>
+</Window>
+"@
+  $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $look))
+  $words, $more, $track, $way = 'Words', 'More', 'Track', 'Way' | ForEach-Object { $window.FindName($_) }
+  $words.Text, $more.Text = $state.Words, $state.More
+  $window.Add_MouseLeftButtonDown({ $window.DragMove() })
+  $window.Add_Closing({ if (-not $state.Close) { $_.Cancel = $true } })
+  $window.Add_ContentRendered({ $state.Shown = $true })
+  if ([Windows.SystemParameters]::ClientAreaAnimation) {
+    $move = New-Object Windows.Media.Animation.DoubleAnimation -110, 336, ([Windows.Duration][TimeSpan]::FromMilliseconds(1500))
+    $move.EasingFunction = New-Object Windows.Media.Animation.SineEase -Property @{ EasingMode = 'EaseInOut' }
+    $move.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $way.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $move)
+  }
+  $timer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(100) }
+  $timer.Add_Tick({
+    if ($words.Text -ne $state.Words) {
+      $words.Text, $more.Text = $state.Words, $state.More
+      $track.Visibility = 'Collapsed'
+    }
+    if ($state.Close) { $timer.Stop(); $window.Close() }
+  })
+  $timer.Start()
+  [void]$window.ShowDialog()
+} catch { $state.Failed = $true }
+$state.Closed = $true
+'''
+
+
+def install_script(msi, sha256, pid, msiexec, connect=None):
+    """The PowerShell that waits for Connect, then checks and installs ``msi`` in one go (install_after_exit).
+    ``connect``: Connect's own exe, opened again when the update didn't install. The exit code is Windows Installer's,
+    or 3 for a file that isn't the published one; ``last-install.txt`` beside the file keeps it for Connect's log."""
+    result = str(Path(msi).with_name(RESULT))
     return "\n".join([
+        "$state = [hashtable]::Synchronized(@{ Words = 'Updating Connect\u2026'; More = 'It opens again by itself.' })",
+        "try {",
+        "  $space = [runspacefactory]::CreateRunspace()",
+        "  $space.ApartmentState = 'STA'",
+        "  $space.ThreadOptions = 'ReuseThread'",
+        "  $space.Open()",
+        "  $space.SessionStateProxy.SetVariable('state', $state)",
+        "  $screen = [powershell]::Create()",
+        "  $screen.Runspace = $space",
+        "  [void]$screen.AddScript(@'" + UPDATE_WINDOW + "'@)",
+        "  [void]$screen.BeginInvoke()",
+        "} catch { $state.Failed = $true }",
         f"Wait-Process -Id {int(pid)} -Timeout 300 -ErrorAction SilentlyContinue",
         "Start-Sleep -Seconds 2",   # a moment more for Sharever Network to close
-        f"$file = [System.IO.File]::Open('{msi}', 'Open', 'Read', 'Read')",
+        "foreach ($wait in 1..20) { if ($state.Shown -or $state.Failed) { break }; Start-Sleep -Milliseconds 250 }",
+        "$look = if ($state.Shown) { '/qn' } else { '/passive' }",
+        "$code, $file = 3, $null",
         "try {",
+        f"  $file = [System.IO.File]::Open('{msi}', 'Open', 'Read', 'Read')",
         "  $hash = -join ([System.Security.Cryptography.SHA256]::Create().ComputeHash($file) | "
         "ForEach-Object { $_.ToString('x2') })",
-        f"  if ($hash -ne '{sha256}') {{ exit 3 }}",
-        f"  Start-Process -FilePath '{msiexec}' -ArgumentList '/i', '\"{msi}\"', '/passive', '/norestart', "
-        "'SC_RELAUNCH=1' -Wait",
-        "} finally { $file.Dispose() }",
+        f"  if ($hash -eq '{sha256}') {{",
+        f"    $run = Start-Process -FilePath '{msiexec}' -ArgumentList '/i', '\"{msi}\"', $look, '/norestart', "
+        "'SC_RELAUNCH=1' -Wait -PassThru",
+        "    $code = $run.ExitCode",
+        "  }",
+        "} catch { } finally { if ($file) { $file.Dispose() } }",
+        f"Set-Content -LiteralPath '{result}' -Value $code -ErrorAction SilentlyContinue",
+        "if ($code -in 0, 1641, 3010) {",   # done: the window stays until Connect's own is there
+        "  if ($state.Shown) { foreach ($wait in 1..40) {",
+        "    if (Get-Process -Name 'Sharever Connect' -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.MainWindowHandle -ne 0 }) { break }",
+        "    Start-Sleep -Milliseconds 250",
+        "  } }",
+        "} else {",
+        "  $state.More = 'Connect opens again. Nothing was lost.'",
+        "  $state.Words = \"The update didn\u2019t install\"",   # PowerShell takes \u2019 for a plain quote
+        "  if ($state.Shown) { Start-Sleep -Seconds 4 }",
+        *([f"  if (Test-Path -LiteralPath '{connect}') {{ Start-Process -FilePath '{connect}' }}"] if connect else []),
+        "}",
+        "$state.Close = $true",
+        "foreach ($wait in 1..20) { if ($state.Closed -or -not $state.Shown) { break }; Start-Sleep -Milliseconds 100 }",
+        "exit $code",
     ])
+
+
+def last_install(folder):
+    """Log how the last update from Connect ended, once: nothing on the screen tells it when Windows refused it."""
+    path = Path(folder) / RESULT
+    try:
+        code = path.read_text(encoding="utf-8-sig", errors="replace").strip()[:12]
+        path.unlink()
+    except OSError:
+        return None
+    done = code in ("0", "1641", "3010")
+    log.log(logging.INFO if done else logging.WARNING, "The last update %s (Windows Installer %s, code U21)",
+            "went in" if done else "didn't install", code)
+    return code
