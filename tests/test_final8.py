@@ -146,6 +146,41 @@ class NetworkRaceTests(unittest.TestCase):
         fired.set()
         self.assertNotIn("w", link.copy_sessions)
 
+    def test_leaving_a_world_that_is_gone_does_not_linger(self):
+        from sharever_connect.network_link import HandoverTransport
+        link = self.link(FakeSupervisor())
+        link._check_firewall = lambda: None
+        link.copy_world("w")
+        link.end_copy_later("w", 60)
+        HandoverTransport(link).leave_world("w")
+        self.assertEqual((link.copy_sessions, link.lingering), ([], {}))
+
+    def test_a_refused_copy_session_is_no_problem_of_the_network(self):
+        """28 Dec, 0.5.9: "Sharever Network needs attention", three minutes after deleting one's own world."""
+        from sharever_connect.network_link import PROBLEMS, NetworkStatus, WorldNetwork
+        link = self.link(FakeSupervisor())
+
+        def world(name, code, role="guest"):
+            text = {"forbidden": PROBLEMS["forbidden"], "unauthorized": PROBLEMS["unauthorized"],
+                    "network": PROBLEMS["offline"], None: ""}[code]
+            return WorldNetwork(world=name, role=role, problem=text, backend_error=code)
+
+        def marked(*worlds):
+            status = link._mark_copies(NetworkStatus(state="running", worlds=worlds, problem=next(
+                (item.problem for item in worlds if item.problem), "")))
+            return status.problem, [item.problem for item in status.worlds]
+
+        forbidden = PROBLEMS["forbidden"]
+        self.assertEqual(marked(world("gone", "forbidden")), ("", [""]))
+        self.assertEqual(marked(world("gone", "forbidden"), world("mine", "network", "host")),
+                         (PROBLEMS["offline"], ["", PROBLEMS["offline"]]))
+        self.assertEqual(marked(world("mine", "forbidden", "host"), world("gone", "forbidden")),
+                         (forbidden, [forbidden, ""]))
+        for code in ("unauthorized", "network"):   # the whole network's: still said
+            self.assertTrue(marked(world("copy", code))[0])
+        link.guest_session = ("friend", (), None)   # a visit that is refused is the player's to know
+        self.assertEqual(marked(world("friend", "forbidden")), (forbidden, [forbidden]))
+
     def test_a_lingering_session_makes_room_for_a_new_copy(self):
         from sharever_connect.network_link import MAX_SESSIONS
         link = self.link(FakeSupervisor())

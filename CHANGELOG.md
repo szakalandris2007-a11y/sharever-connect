@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.10
+
+- **Fewer saves are kept, so the list is short enough to look through**: every one of the last half hour, then one an hour
+  for a day, then one a day for a week. A Save and stop is its day's save. The ones you made with Save now all stay, and
+  so does the newest of each kind. One that looks damaged goes after two days once a newer good one is there. The first
+  save after the update tidies up the older ones.
+- **Deleting your own world no longer brings "Sharever Network needs attention"** a few minutes later. Connect stayed in
+  the deleted world's network for five more minutes, where Sharever only refused it. It leaves at once now, also when you
+  leave a world.
+- **"Delete forever" also removes the saves packed for your crew.** They stayed in Connect's own folder, unseen, though
+  the question said that it deletes the last copy.
+- Check save waits until its menu has closed before it says what it found. The menu stuttered.
+
 ## 0.5.9
 
 - **See how long a world has been running**: "Running · 2 h 14 min" on its picture, on its page and on Home. It counts from

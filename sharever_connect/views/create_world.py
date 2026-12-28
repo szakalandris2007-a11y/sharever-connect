@@ -1010,7 +1010,7 @@ class CreateWorldView(QWidget):
         """Another world's settings and mods, or files."""
         from ..popover import PopMenu
         from .friends import menu_caption
-        menu = self.from_menu = PopMenu(self.from_button)
+        menu = self.from_menu = PopMenu(self.from_button, "startFrom")
         mine = [world for world in self.known_worlds() if world.get("role") in ("owner", None) and world.get("worldId")]
         if mine:
             menu_caption(menu, "Same settings and mods as")

@@ -10,18 +10,22 @@ from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication
 
-from sharever_connect import save_guard, social, world_trash
+from sharever_connect import save_guard, save_tools, social, world_trash
+from sharever_connect.ark_worlds import World
 from sharever_connect.command_journal import CommandJournal
 from sharever_connect.components import Dialog
 from sharever_connect.command_qt import CommandJobs
 from sharever_connect.parity import TRASH
+from sharever_connect.replication import ReplicaStore
 from sharever_connect.save_guard import Newest
 from sharever_connect.views import world_menu
 from sharever_connect.views.moments import BUSY
 from sharever_connect.views.undo import later, world_ref
+from sharever_connect.views.worlds import WorldsView
 from tests.test_deleted_worlds import UnavailableProtection
 
 WORLD = "0f8fad5b-d9cb-469f-a165-70867728950e"
+OTHER = "1f8fad5b-d9cb-469f-a165-70867728950e"
 KEY = WORLD.replace("-", "")
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 KEPT = {"worldId": WORLD, "name": "Island", "map": "TheIsland", "deletedAt": "2026-12-25T10:00:00Z",
@@ -53,6 +57,88 @@ class Base(unittest.TestCase):
         self.toasts, self.back = [], []
         return SimpleNamespace(social=Site(live), toast=lambda *words: self.toasts.append(words), crew=None,
                                world_back=self.back.extend, **more)
+
+
+class PackedSavesTests(unittest.TestCase):
+    """28 Dec, 0.5.9: "Delete forever" said that it deletes the last copy, and the packed saves stayed on the PC."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.out, self.kept = self.root / "replicas-out", self.root / "replicas"
+        for folder in (self.out / WORLD / "checkpoint", self.kept / WORLD, self.out / OTHER):
+            folder.mkdir(parents=True)
+            (folder / "a.sharever-world").write_bytes(b"x")
+        (self.out / WORLD / "b.sharever-world").write_bytes(b"x")
+        self.forgot = []
+        self.sender = SimpleNamespace(folder=self.out, forget=self.forgot.append)
+        self.crew = SimpleNamespace(engine=SimpleNamespace(run=None), starting=None, sender=self.sender,
+                                    store=ReplicaStore(self.kept), spawn=lambda work, done: done(work(), None))
+
+    def test_every_packed_save_of_that_world_goes_and_no_other(self):
+        self.assertTrue(save_tools.forget_saves(self.crew, WORLD.upper()))
+        self.assertEqual(self.forgot, [WORLD], "withdrawn in Sharever Network first")
+        self.assertFalse((self.out / WORLD).exists() or (self.kept / WORLD).exists())
+        self.assertTrue((self.out / OTHER / "a.sharever-world").is_file())
+        self.assertTrue(save_tools.forget_saves(self.crew, WORLD), "nothing there any more is fine")
+
+    def test_never_while_it_runs_or_starts_here(self):
+        for part, value in (("engine", SimpleNamespace(run=SimpleNamespace(world=KEY))), ("starting", WORLD.upper())):
+            with self.subTest(part), patch.object(self.crew, part, value):
+                self.assertFalse(save_tools.forget_saves(self.crew, WORLD))
+        self.assertFalse(save_tools.forget_saves(None, WORLD))
+        self.assertTrue((self.out / WORLD / "b.sharever-world").is_file())
+        self.assertEqual(self.forgot, [])
+
+    def test_a_file_still_in_use_is_tried_again(self):
+        real, turns = save_tools.shutil.rmtree, []
+
+        def busy(folder):
+            turns.append(folder)
+            if len(turns) < 3:
+                raise PermissionError("in use")
+            real(folder)
+
+        with patch.object(save_tools.shutil, "rmtree", busy):
+            save_tools.forget_saves(self.crew, WORLD, sleep=lambda seconds: None)
+        self.assertFalse((self.out / WORLD).exists() or (self.kept / WORLD).exists())
+
+    def test_a_shortcut_to_another_place_is_left_alone(self):
+        away = self.root / "away"
+        away.mkdir()
+        (away / "mine.txt").write_bytes(b"x")
+        try:
+            (self.out / WORLD / "link").symlink_to(away, target_is_directory=True)
+        except OSError:
+            self.skipTest("no links here")
+        with self.assertLogs("sharever_connect.save_tools", "WARNING"):
+            save_tools.forget_saves(self.crew, WORLD, sleep=lambda seconds: None)
+        self.assertTrue((away / "mine.txt").is_file())
+        self.assertTrue((self.out / WORLD / "b.sharever-world").is_file())
+
+    def test_the_page_forgets_them_only_when_the_world_is_gone_for_good(self):
+        world = World(KEY, "TheIsland", "Island", "x", studio=True)
+        for last, deleted, expected in ((False, False, []), (True, False, [WORLD]), (False, True, [WORLD])):
+            with self.subTest(last=last, deleted=deleted):
+                asked = []
+                hosting = SimpleNamespace(busy=False, active=lambda: False, purge_deleted=lambda _w: True,
+                                          web_deleted=lambda _w: deleted)
+                page = SimpleNamespace(ctx=SimpleNamespace(hosting=hosting, toast=lambda *_: None), window=lambda: None,
+                                       forever_words=lambda _w: "", last_copy=lambda _w: last,
+                                       problem=SimpleNamespace(hide=lambda: None), forget_saves=asked.append)
+                with patch("sharever_connect.views.worlds.confirm", return_value=True):
+                    WorldsView.delete_forever(page, world)
+                self.assertEqual(asked, expected)
+
+    def test_out_of_the_account_for_good_forgets_them_also_without_a_copy_in_the_list(self):
+        for error, expected in ((None, [WORLD]), ("no answer", [])):
+            with self.subTest(error=error):
+                asked = []
+                page = SimpleNamespace(ctx=SimpleNamespace(hosting=None, toast=lambda *_: None), window=lambda: None,
+                                       trash=SimpleNamespace(purge=lambda row, then: then(error)),
+                                       forget_saves=asked.append)
+                with patch("sharever_connect.views.worlds.confirm", return_value=True):
+                    WorldsView.purge_account(page, KEPT, None)
+                self.assertEqual(asked, expected)
 
 
 class TrashTests(Base):

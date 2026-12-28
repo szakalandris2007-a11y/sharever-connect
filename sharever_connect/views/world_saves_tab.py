@@ -28,7 +28,8 @@ MOST = 100
 GO_BACK = "Go back to this"
 GO_BACK_TIP = "Put this save back. The current save is kept first."
 STOP_FIRST = "Stop the world to go back to an earlier save."
-WHY = ("One for every time the world is saved.\nGoing back never deletes the newer ones.")
+WHY = ("The last half hour, then one an hour for a day and one a day for a week. The ones you made stay.\n"
+       "Going back never deletes the newer ones.")
 NONE_YET = ("No save yet", "The first one comes when the world has run.")   # what is so, and what its "?" says
 NOT_HERE = ("No saves on this PC", "The world’s newest save is with its host.")
 NONE_LISTED = ("No saves on this PC yet", "The next one comes when the world stops.")   # a world only this PC has

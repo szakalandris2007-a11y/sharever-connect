@@ -108,7 +108,7 @@ def open_tab(view, key, tab):
 def menu_for(view, holder):
     """The right-click menu of a card: start, the page's parts, then what changes the world itself."""
     from . import world_menu
-    menu = PopMenu(None)
+    menu = PopMenu(None, "worldCard")
     key, text = holder.key, words(view.ctx, holder.action)
 
     def add(name, picture, slot, tint="secondary"):

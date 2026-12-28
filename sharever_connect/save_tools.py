@@ -15,8 +15,12 @@ Each result has a short code that is also in events.jsonl with the correlation i
 """
 
 import logging
+import os
+import shutil
+import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import world_handoff
 from .event_log import correlation
@@ -137,6 +141,52 @@ def restore(crew, world_id, latest):
             return False, f"{error} Nothing was changed.", "C11"
         log.info("Restore previous save: copy %s is this PC's newest again (code C12)", item["sha256"][:12])
         return True, "Restored: this PC’s copy is the newest save again.", "C12"
+
+
+# Delete forever ---------------------------------------------------------------------------------------------
+FORGET_TRIES = 4      # a package on its way out through Sharever Network stays open for a moment after the cancel
+
+
+def forget_saves(crew, world_id, *, sleep=time.sleep):
+    """Delete forever: the packed saves of a world this PC keeps outside the world's folder go too, the ones it made
+    for its crew and the ones its crew sent (0.5.9 kept them, unseen, though the question said that this was the last
+    copy). Refused while the world runs or a step of it is under way here. True when the removal started."""
+    world_id = str(uuid.UUID(str(world_id)))
+    if crew is None or running_here(crew.engine, world_id) or (
+            crew.starting is not None and str(crew.starting).lower() == world_id):
+        return False
+    sender = getattr(crew, "sender", None)
+    if sender is not None:
+        sender.forget(world_id)   # withdrawn in Sharever Network first
+    folders = [Path(part.folder) / world_id for part in (sender, getattr(crew, "store", None)) if part is not None]
+
+    def work():
+        for folder in folders:
+            for turn in range(FORGET_TRIES):
+                if _remove_kept(folder):
+                    break
+                sleep(1)
+            else:
+                log.warning("Delete forever: a packed save is in use and stays for now")
+
+    crew.spawn(work, lambda result, error: None)
+    return True
+
+
+def _remove_kept(folder):
+    """Delete one world's folder of packed saves. False when something of it is still there; a link is left alone."""
+    try:
+        if not folder.is_dir():
+            return True
+        for path in (folder, *folder.rglob("*")):
+            if path.is_symlink() or os.path.isjunction(path):
+                log.warning("Delete forever: the packed saves hold a shortcut to another place, left alone")
+                return True
+        shutil.rmtree(folder)
+    except OSError:
+        return False
+    log.info("Delete forever: the packed saves of a world are gone from this PC")
+    return True
 
 
 # Resets ---------------------------------------------------------------------------------------------------

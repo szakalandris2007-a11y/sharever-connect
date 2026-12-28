@@ -658,12 +658,26 @@ class ReplicaSender:
         self._seed_changed()
         return True
 
-    def drop(self, world_id):
-        """Another PC hosts the world now: its old save isn't needed anymore."""
+    def drop(self, world_id, left=False):
+        """Another PC hosts the world now: its old save isn't needed anymore. ``left``: the world was deleted or this
+        account isn't in it any more, so its network is left at once (sharever.app only refuses this PC there)."""
         seed = self.seeds.pop(str(world_id).lower(), None)
         if seed is not None:
-            self._unseed(seed)
+            self._unseed(seed, left)
             self._seed_changed()
+
+    def forget(self, world_id):
+        """Delete forever: nothing of the world is offered, reported or waited for any more. Its files are the caller's
+        (save_tools.forget_saves)."""
+        world_id = str(world_id).lower()
+        self.drop(world_id, left=True)
+        for known in (self.latest, self.paths, self.packed, self.done, self.lost):
+            known.pop(world_id, None)
+        key = uuid.UUID(world_id).hex
+        self.sent.pop(key, None)
+        self.backlog = [item for item in self.backlog if item != key]
+        self._clear_final(world_id)
+        self._seed_changed()
 
     def copy_state(self, world_id):
         """("sending" | "sent" | "held" | "failed" | "confirmed" | "lost", text) of a stopped world's last save, or
@@ -722,10 +736,10 @@ class ReplicaSender:
         in it any more: not offered, and sharever.app isn't asked who has it. The save itself stays on this PC."""
         for world_id, seed in list(self.seeds.items()):
             if self._gone(world_id):
-                self.drop(world_id)
+                self.drop(world_id, left=self._deleted(world_id))
             elif self.listed(world_id, seed.made) is False:
                 self.unlisted.add(world_id)
-                self.drop(world_id)
+                self.drop(world_id, left=True)
         for world_id in [world_id for world_id in self.unlisted if self.listed(world_id) is True]:
             self.unlisted.discard(world_id)   # it came back
             if world_id not in self.seeds and running_world != uuid.UUID(world_id).hex:
@@ -927,10 +941,16 @@ class ReplicaSender:
         """True when another PC hosts ``world_id`` now (this PC's epoch is retired) or the site deleted it."""
         latest = self.latest.get(world_id) or {}
         retired = getattr(self.engine, "_epoch_retired", None)
-        deleted = getattr(self.engine, "web_deleted", None)
         try:
             return bool((callable(retired) and latest.get("hostEpoch") and retired(world_id, latest["hostEpoch"]))
-                        or (callable(deleted) and deleted(world_id)))
+                        or self._deleted(world_id))
+        except Exception:   # noqa: BLE001
+            return False
+
+    def _deleted(self, world_id):
+        deleted = getattr(self.engine, "web_deleted", None)
+        try:
+            return callable(deleted) and deleted(world_id) is True
         except Exception:   # noqa: BLE001
             return False
 
@@ -951,10 +971,11 @@ class ReplicaSender:
             except OSError:
                 continue
 
-    def _unseed(self, seed):
+    def _unseed(self, seed, left=False):
         if not seed.opened or self.transport is None:
             return
-        closed = getattr(self.transport, "close_world", None)
+        closed = (getattr(self.transport, "leave_world", None) if left else None) or getattr(
+            self.transport, "close_world", None)
         cancel = getattr(self.transport, "cancel_transfer", None)
         try:
             if callable(cancel):

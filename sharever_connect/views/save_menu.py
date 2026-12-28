@@ -7,6 +7,7 @@ the automatic steps, and never two at once for one world.
 """
 
 from ..components import confirm
+from ..frame_clock import when_idle
 from ..popover import refuse
 from .. import save_guard, save_tools
 
@@ -108,6 +109,16 @@ def cancel(page, world_id, name):
     page.web.draw()
 
 
+def _answered(page, *words):
+    """Show what a save action found: the pages first, then the notice, and neither while something still moves (28 Dec:
+    the menu was closing when Check save's answer came, and one frame took 88 ms)."""
+    def show():
+        page.web.draw()
+        page.ctx.toast(*words)
+
+    when_idle(("save action answered", id(page)), show)
+
+
 def _latest(page, world_id, then):
     """worlds/snapshots → newest save, then ``then(latest or None, error text or None)`` on the UI thread."""
     from .web_worlds import newest_save
@@ -137,8 +148,7 @@ def check_save(page, world_id, name):
                                "warning")
                 return
             tone = {"up_to_date": "success", "damaged": "error"}.get(verdict.state, "info")
-            page.ctx.toast(f"Check save · {name}", f"{verdict.text} (code {verdict.code})", tone)
-            page.web.draw()
+            _answered(page, f"Check save · {name}", f"{verdict.text} (code {verdict.code})", tone)
 
         crew.spawn(lambda: save_tools.check_save(crew, world_id, latest), done)
 
@@ -158,8 +168,7 @@ def restore(page, world_id, name):
 
         def done(result, failure):
             ok, text, code = result if failure is None else (False, "Connect couldn’t read the files.", "C13")
-            page.ctx.toast(f"Restore previous save · {name}", f"{text} (code {code})", "success" if ok else "warning")
-            page.web.draw()
+            _answered(page, f"Restore previous save · {name}", f"{text} (code {code})", "success" if ok else "warning")
 
         crew.spawn(lambda: save_tools.restore(crew, world_id, latest), done)
 

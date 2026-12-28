@@ -505,7 +505,7 @@ class ModPicker(QWidget):
         from ..popover import PopMenu
         self.import_link = button(IMPORT_FILE, None, "link", "Upload")
         self.import_link.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.import_menu = PopMenu(self.import_link)
+        self.import_menu = PopMenu(self.import_link, "importMods")
         self.import_actions = {}
         for kind, words, glyph in (("files", IMPORT_FILES, "file"), ("folder", IMPORT_FOLDER, "Folder")):
             action = self.import_menu.addAction(icon(glyph, "secondary", 16), words)

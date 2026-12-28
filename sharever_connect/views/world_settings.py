@@ -291,7 +291,7 @@ class WorldSettingsTab(SettingsBoard):
     def choose_import(self):
         """One Import: a settings file, or settings copied from somewhere."""
         from ..popover import PopMenu
-        menu = PopMenu(self.import_button)
+        menu = PopMenu(self.import_button, "importSettings")
         menu.addAction("From a file…").triggered.connect(lambda _=False: self.import_file())
         menu.addAction("From copied text…").triggered.connect(lambda _=False: self.paste_settings())
         self.import_menu = menu

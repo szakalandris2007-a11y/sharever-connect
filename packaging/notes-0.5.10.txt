@@ -1,0 +1,1 @@
+Shows how long a world has been running, never freezes for a slow drive or a closed Steam, and keeps fewer saves.

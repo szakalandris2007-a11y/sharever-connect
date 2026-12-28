@@ -1027,7 +1027,7 @@ class WorldPeopleTab(QWidget):
         """Invite friends: the friends who aren't in this world yet, one press each."""
         self.inviting = button("Invite friends", None, "secondary", "Plus")
         self.inviting.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.invite_menu = PopMenu(self.inviting)
+        self.invite_menu = PopMenu(self.inviting, "inviting")
         self.inviting.clicked.connect(self.invite_menu.open)
         self.show_invites()
         return self.inviting

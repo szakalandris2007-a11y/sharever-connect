@@ -138,6 +138,9 @@ class MemoryTransport:
     def close_world(self, world_id):
         self.sessions.append(("close", world_id))
 
+    def leave_world(self, world_id):
+        self.sessions.append(("leave", world_id))
+
     def peer(self, device="peer"):
         """Another PC on the same in-memory network."""
         return MemoryTransport(self.files, device, self.shared)

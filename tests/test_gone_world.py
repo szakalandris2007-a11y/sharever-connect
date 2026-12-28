@@ -241,6 +241,41 @@ class Offer(Base):
         self.sender.seed_tick()
         self.assertEqual(self.sender.seeds, {})
 
+    def test_a_deleted_or_left_world_leaves_its_network_at_once_a_taken_over_one_lingers(self):
+        """28 Dec, 0.5.9: the session stayed 5 minutes after a delete, and sharever.app refused this PC in it."""
+        moves = []
+        self.sender.transport.leave_world = lambda world_id: moves.append(("leave", world_id))
+        self.sender.transport.close_world = lambda world_id: moves.append(("close", world_id))
+
+        def go(expected, **changes):
+            moves.clear()
+            self.names = {ONE}
+            self.sender.seed_tick()
+            self.sender._seed_packed(ONE)
+            self.sender.seeds[ONE].opened = True
+            for name, value in changes.items():
+                setattr(self, name, value) if name == "names" else setattr(self.engine, name, value)
+            self.sender.seed_tick()
+            self.assertEqual(self.sender.seeds, {})
+            self.assertEqual(moves, [(expected, ONE)])
+
+        self.sender.latest[ONE]["hostEpoch"] = 1
+        kept = self.engine.web_deleted
+        go("leave", web_deleted=lambda world_id: True)
+        self.engine.web_deleted = kept
+        go("leave", names={TWO})
+        go("close", _epoch_retired=lambda world_id, epoch: True)
+
+    def test_deleted_for_good_leaves_nothing_of_it_here(self):
+        """Delete forever (save_tools.forget_saves): not offered, not known as this PC's save, not waited for."""
+        self.sender.seed_tick()
+        self.sender.finals[ONE] = True
+        self.sender.forget(ONE.upper())
+        for known in (self.sender.seeds, self.sender.latest, self.sender.paths, self.sender.packed, self.sender.finals):
+            self.assertNotIn(ONE, known)
+        self.sender.seed_tick()
+        self.assertEqual(self.sender.seeds, {})
+
     def test_not_known_or_a_list_older_than_the_save_drops_nothing(self):
         self.sender.seed_tick()
         self.assertIn(ONE, self.sender.seeds)

@@ -369,7 +369,7 @@ class RetentionTests(unittest.TestCase):
         good = [fake(seq, "automatic", now - timedelta(days=20, hours=seq)) for seq in range(1, 11)]
         held = [fake(seq, "automatic", now, held=True) for seq in range(11, 16)]
         kept = world_saves.keep(good + held, now)
-        self.assertTrue({item.seq for item in good} <= kept)
+        self.assertTrue({item.seq for item in good[-world_saves.KEEP_AUTOMATIC:]} <= kept)
         self.assertEqual({item.seq for item in held} & kept, {13, 14, 15})   # HELD_KEPT newest held
 
     def test_the_disk_cap_never_drops_the_newest_good_copy(self):

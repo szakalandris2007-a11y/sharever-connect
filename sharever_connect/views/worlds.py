@@ -3265,8 +3265,10 @@ class WorldsView(QWidget):
         def gone(error):
             if error:
                 ctx.toast(f"{name} wasn’t deleted for good", error, "error")
-            elif world is not None and ctx.hosting is not None:
+                return
+            if world is not None and ctx.hosting is not None:
                 ctx.hosting.purge_deleted(world)
+            self.forget_saves(row["worldId"])
 
         self.trash.purge(row, gone)
 
@@ -3278,20 +3280,34 @@ class WorldsView(QWidget):
                        "Delete forever", destructive=True, picture=world_picture(world.map)):
             return
         self.problem.hide()
+        last = self.last_copy(world)
         if ctx.hosting.purge_deleted(world):
             ctx.toast(f"Deleting {world.title}", "Connect removes its backups from this PC.", "info")
+            if world.studio and (last or ctx.hosting.web_deleted(world) is True):
+                self.forget_saves(web_world_id(world))   # else its crew may still ask this PC for the packed one
+
+    def forget_saves(self, world_id):
+        """The packed saves of a world deleted for good go from this PC as well."""
+        from ..save_tools import forget_saves
+        try:
+            forget_saves(getattr(self.ctx, "crew", None), world_id)
+        except Exception:   # noqa: BLE001 - the world itself is gone; only files nobody sees may stay
+            log.exception("The packed saves of a deleted world couldn't be removed")
+
+    def last_copy(self, world):
+        """True when this PC made the world's newest save and no other PC confirmed having it."""
+        if not world.studio:
+            return False
+        from .save_menu import only_newest_here
+        try:
+            return only_newest_here(getattr(self.ctx, "crew", None), web_world_id(world)) is True
+        except Exception:   # noqa: BLE001 - not known: the words as before
+            return False
 
     def forever_words(self, world):
         """What Delete forever asks. When this PC made the world's newest save and no other PC confirmed having it, it
         says that this is the last copy (25 Dec review: it said "Copies on other PCs stay" without looking)."""
-        last = False
-        if world.studio:
-            from .save_menu import only_newest_here
-            try:
-                last = only_newest_here(getattr(self.ctx, "crew", None), web_world_id(world)) is True
-            except Exception:   # noqa: BLE001 - not known: the words as before
-                last = False
-        if last:
+        if self.last_copy(world):
             return (f"No other PC has the newest save of {world.title}. This deletes its last copy, and it can’t be "
                     "brought back.")
         return (f"You can’t bring {world.title} back from this PC afterwards. Copies on other PCs stay.")

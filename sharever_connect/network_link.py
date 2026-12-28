@@ -31,6 +31,7 @@ MAX_MEMBERS = 16
 # ARK's default ports: netd (0.4+) keeps guest mirrors off them, so hosting and visiting never collide.
 RESERVED_PORTS = (7777, 7778, 27015)
 RELAY_RATE = 12 * 125_000         # bytes/s: netd paces file transfers through the relay at 12 Mbit/s
+COPY_QUIET = ("forbidden", "not_running", "world_not_running")   # refusals of one world, not of the network
 TRANSFER_STATES = ("offered", "waiting", "running", "verifying", "done", "failed", "cancelled")
 MAX_TRANSFERS = 16
 
@@ -558,6 +559,10 @@ class HandoverTransport:
         else:
             self.link.end_copy(world_id)
 
+    def leave_world(self, world_id):
+        """Leave the world's network now: the world is gone from the account, so nothing more can be copied there."""
+        self.link.end_copy(world_id)
+
     def cancel_transfer(self, sha256):
         supervisor = self.link.supervisor
         if supervisor is not None and callable(getattr(supervisor, "cancel_transfer", None)):
@@ -953,11 +958,24 @@ class NetworkLink:
         self._publish(status)
 
     def _mark_copies(self, status):
-        """A guest session is a visit only while this PC really visits that world (guest_session)."""
+        """A guest session is a visit only while this PC really visits that world (guest_session).
+
+        A session that only copies saves and is refused is no problem of the player's: the world was just deleted or
+        left (28 Dec, 0.5.9: "Ask its owner whether you’re still invited" three minutes after deleting one's own
+        world). The copy itself says when it didn't go out. What concerns the whole network still counts."""
         visit = self.guest_session[0] if self.guest_session is not None else None
-        return replace(status, worlds=tuple(
-            replace(world, copy=True) if world.role == "guest" and world.world != visit else world
-            for world in status.worlds))
+        worlds, silenced = [], set()
+        for world in status.worlds:
+            if world.role == "guest" and world.world != visit:
+                refused = world.backend_error in COPY_QUIET and bool(world.problem)
+                if refused:
+                    silenced.add(world.problem)
+                world = replace(world, copy=True, problem="" if refused else world.problem)
+            worlds.append(world)
+        problem = status.problem
+        if problem in silenced:   # the network repeats its first world's problem
+            problem = next((world.problem for world in worlds if world.problem), "")
+        return replace(status, worlds=tuple(worlds), problem=problem)
 
     def _publish(self, status):
         with self.lock:

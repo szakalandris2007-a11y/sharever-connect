@@ -172,7 +172,7 @@ def fake(seq, reason, created, size=1):
 
 
 class RetentionTests(unittest.TestCase):
-    def test_keeps_last_ten_automatic_one_per_day_for_a_week_and_every_manual(self):
+    def test_keeps_the_newest_automatic_one_per_day_for_a_week_and_every_manual(self):
         now = datetime(2026, 12, 4, 18, 0, tzinfo=UTC)
         items = []
         seq = 0
@@ -186,7 +186,8 @@ class RetentionTests(unittest.TestCase):
         items.append(fake(seq, "pre-stop", now - timedelta(days=20)))
         kept = world_saves.keep(items, now)
         automatic = [item for item in items if item.reason == "automatic"]
-        self.assertTrue({item.seq for item in sorted(automatic, key=lambda i: i.seq)[-10:]} <= kept)
+        self.assertTrue({item.seq for item in sorted(automatic, key=lambda i: i.seq)[-world_saves.KEEP_AUTOMATIC:]}
+                        <= kept)
         self.assertIn(seq, kept)
         self.assertIn(seq - 1, kept)
         days = {datetime.fromisoformat(item.created_at.replace("Z", "+00:00")).date()

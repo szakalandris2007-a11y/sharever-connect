@@ -401,7 +401,7 @@ class WorldPage(QWidget):
         square_icon(self.more, 42)   # as tall as the large buttons beside it
         self.more.setAccessibleName("More for this world")
         self.more.setToolTip("More")
-        self.more_menu = PopMenu(self.more)
+        self.more_menu = PopMenu(self.more, "worldMenu")
         self.more.clicked.connect(self.open_more)
         self.more.hide()
         self.actions.add(self.more)

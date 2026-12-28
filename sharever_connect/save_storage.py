@@ -2,7 +2,8 @@
 
 Where Connect keeps save copies, and how many:
 - each world's snapshots (<install>/worlds/<key>/snapshots): world_saves.keep — the newest, the newest of each
-  kind, 10 automatic + one a day for 7 days, 10 others + those of the last 24 h; at most 8 copies of the
+  kind, 6 automatic + one an hour for 24 h + one a day for 7 days, 3 others + those of the last 24 h, damaged
+  ones for 2 days; at most 8 copies of the
   newest save or 2 GB (whichever is more, never above 20 GB) per world; every Save now copy up to 20 GB;
 - website backups (<server>/studio/backups/<world>): all of them up to BACKUP_BYTES per world, and the newest
   BACKUP_ZIPS whatever their size (somebody pressed Backup for each: none goes without need);

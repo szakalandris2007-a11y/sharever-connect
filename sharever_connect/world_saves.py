@@ -31,24 +31,27 @@ from .preparation_io import PrepareError, replace_file
 from .server_preparation import _check_path, _plain
 
 # Retention. Automatic copies (Connect's timer or ARK's own autosave) are thinned into rotating restore points:
-# the newest few, one per hour for the last day and one per day for the last week (Crash protection saves every
-# 5 minutes while people play, so the newest few alone were under an hour). Pre-stop, pre-restore, handoff and
-# pre-import copies follow KEEP_OTHER below. All of these are under the disk cap (disk_cap). Copies the player made
-# with Save now ("manual") stay, as they did in 0.4.6: only DISK_CAP_BYTES for the whole world limits them.
+# the newest few (about half an hour: Crash protection saves every 5 minutes while people play), one per hour for the
+# last day and one per day for the last week. A Save and stop copy ("pre-stop") is its day's point when it is the
+# day's newest. The other kinds follow KEEP_OTHER below. All of these are under the disk cap (disk_cap). Copies the
+# player made with Save now ("manual") stay, as they did in 0.4.6: only DISK_CAP_BYTES for the whole world limits
+# them. (28 Dec: a world played for four days had 39 saves, too many to look through.)
 # "handoff" is a copy received from another host (world_handoff); it keeps that host's seq.
-KEEP_AUTOMATIC = 12            # newest automatic snapshots always kept
+KEEP_AUTOMATIC = 6             # newest automatic snapshots always kept
+SAME_MOMENT = 120              # seconds: ARK's own autosave right beside a timed save counts as one, the newer stays
 KEEP_HOURLY_HOURS = 24         # plus the newest automatic snapshot of each of the last 24 UTC hours
-KEEP_DAILY_DAYS = 7            # plus the newest automatic snapshot of each of the last 7 UTC days
+KEEP_DAILY_DAYS = 7            # plus the newest automatic or pre-stop snapshot of each of the last 7 UTC days
 DISK_CAP_BYTES = 20 * 1024**3  # all snapshots of one world together, at most
 # 0.4.9: every Save and stop kept a "pre-stop" copy with no limit but the 20 GB cap. Now the other copies are
 # capped too: the newest KEEP_OTHER, those of the last day, and the newest of each kind. The disk cap is
 # MIN_CAP_BYTES or CAP_SAVES copies of the newest save, whichever is more, never above DISK_CAP_BYTES.
-KEEP_OTHER = 10
+KEEP_OTHER = 3
 KEEP_RECENT_HOURS = 24
 CAP_SAVES = 8
 MIN_CAP_BYTES = 2 * 1024**3
 TIDY_AUTOMATIC = 3             # Clean up old backups keeps this many automatic copies (and the newest of each kind)
-HELD_KEPT = 3                  # held copies (they look damaged) kept for their owner to check, newest first
+HELD_KEPT = 3                  # held copies (they look damaged) kept for their owner to check, newest first ...
+HELD_DAYS = 2                  # ... for this long once a newer good copy is there
 AUTOMATIC = frozenset({"automatic", "autosave"})
 # "fork": what a running host saved when another PC took the world over (0.4.8). Kept on this PC only: it is
 # never packed, offered or started (the world's epoch here is retired), only shown under Details.
@@ -680,13 +683,37 @@ def _before_limits(folder, items):
     return before
 
 
+def _newest_apart(automatic):
+    """The seqs of the newest KEEP_AUTOMATIC copies. One made within SAME_MOMENT before the next one isn't counted or
+    kept for itself: ARK's own autosave and Connect's timed save often come seconds apart. The one before the very
+    newest stays until the next save: a new copy never takes the last one away at once."""
+    chosen, last = [], None
+    for item in reversed(automatic):
+        created = _created(item)
+        if last is not None and created is not None and 0 <= (last - created).total_seconds() < SAME_MOMENT:
+            continue
+        chosen.append(item.seq)
+        last = created if len(chosen) > 1 else None
+        if len(chosen) == KEEP_AUTOMATIC:
+            break
+    return chosen
+
+
+def _held_long_enough(item, good, now):
+    """True when a held copy waited HELD_DAYS for its owner and a newer good copy is there. An unknown time stays."""
+    created = _created(item)
+    return bool(created is not None and good and good[-1].seq > item.seq
+                and (now - created).total_seconds() >= HELD_DAYS * 24 * 3600)
+
+
 def keep(items, now=None, tidy=False, before=0):
     """The seqs retention keeps. ``items`` are Snapshots, any order. ``tidy`` is Clean up old backups: only
     the newest copy, the newest of each kind and TIDY_AUTOMATIC automatic ones.
 
-    Rotating restore points, counting good (not held) automatic copies only: the newest KEEP_AUTOMATIC, the
-    newest of each of the last KEEP_HOURLY_HOURS UTC hours (this hour and the ones before it) and the newest of
-    each of the last KEEP_DAILY_DAYS UTC days. The disk cap then drops the oldest kept ones, never the newest
+    Rotating restore points, counting good (not held) automatic copies only: the newest KEEP_AUTOMATIC (two within
+    SAME_MOMENT count as one), the newest of each of the last KEEP_HOURLY_HOURS UTC hours (this hour and the ones
+    before it) and, together with pre-stop ones, the newest of each of the last KEEP_DAILY_DAYS UTC days. Held ones
+    go after HELD_DAYS once a newer good copy is there. The disk cap then drops the oldest kept ones, never the newest
     and never a manual one; those go, oldest first, only when the world is over DISK_CAP_BYTES. Copies up to seq
     ``before`` (_before_limits) are treated as manual ones, except that old automatic ones still thin out."""
     ordered = sorted(items, key=lambda item: item.seq)
@@ -699,7 +726,8 @@ def keep(items, now=None, tidy=False, before=0):
     good = good_copies(ordered)
     held = [item for item in ordered if item.held]
     kept.update(item.seq for item in good[-1:])
-    kept.update(item.seq for item in held[-HELD_KEPT:])
+    now = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
+    kept.update(item.seq for item in held[-HELD_KEPT:] if not _held_long_enough(item, good, now))
     newest_of_kind = {}
     for item in good:
         newest_of_kind[item.reason] = item.seq
@@ -709,16 +737,15 @@ def keep(items, now=None, tidy=False, before=0):
     if tidy:
         kept.update(item.seq for item in automatic[-TIDY_AUTOMATIC:])
         return kept
-    kept.update(item.seq for item in automatic[-KEEP_AUTOMATIC:])
-    now = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
+    kept.update(_newest_apart(automatic))
     this_hour = now.replace(minute=0, second=0, microsecond=0)
     hours, days = {}, {}
-    for item in automatic:   # ascending seq: in each bucket the last one wins
+    for item in good:   # ascending seq: in each bucket the last one wins
         created = _created(item)
-        if created is None or created > now:
+        if created is None or created > now or item.reason not in AUTOMATIC | {"pre-stop"}:
             continue
         hour = created.replace(minute=0, second=0, microsecond=0)
-        if (this_hour - hour).total_seconds() < KEEP_HOURLY_HOURS * 3600:
+        if item.reason in AUTOMATIC and (this_hour - hour).total_seconds() < KEEP_HOURLY_HOURS * 3600:
             hours[hour] = item.seq
         if (now - created).days < KEEP_DAILY_DAYS:
             days[created.date()] = item.seq

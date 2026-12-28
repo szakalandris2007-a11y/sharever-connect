@@ -1,6 +1,7 @@
 """Rotating restore points (Part B): automatic copies keep the newest KEEP_AUTOMATIC, the newest of each of the last
-KEEP_HOURLY_HOURS UTC hours and the newest of each of the last KEEP_DAILY_DAYS UTC days. Held copies never count, the
-newest good copy always stays and the disk cap still wins."""
+KEEP_HOURLY_HOURS UTC hours and, with pre-stop ones, the newest of each of the last KEEP_DAILY_DAYS UTC days. Held
+copies never count, the newest good copy always stays and the disk cap still wins. 28 Dec: fewer than before (12 newest,
+10 others, held ones for good), as a world played for four days had 39."""
 
 import shutil
 import tempfile
@@ -34,7 +35,9 @@ def hour_of(item):
 
 class RotatingRestorePointTests(unittest.TestCase):
     def test_the_settings(self):
-        self.assertEqual(world_saves.KEEP_AUTOMATIC, 12)
+        self.assertEqual(world_saves.KEEP_AUTOMATIC, 6)
+        self.assertEqual(world_saves.KEEP_OTHER, 3)
+        self.assertEqual((world_saves.HELD_KEPT, world_saves.HELD_DAYS), (3, 2))
         self.assertEqual(world_saves.KEEP_HOURLY_HOURS, 24)
         self.assertEqual(world_saves.KEEP_DAILY_DAYS, 7)
 
@@ -42,7 +45,7 @@ class RotatingRestorePointTests(unittest.TestCase):
         items = every_five_minutes(48)
         kept = world_saves.keep(items, NOW)
         by_seq = {item.seq: item for item in items}
-        self.assertTrue({item.seq for item in items[-12:]} <= kept, "the newest 12")
+        self.assertTrue({item.seq for item in items[-6:]} <= kept, "the newest half hour")
         this_hour = NOW.replace(minute=0)
         for back in range(24):
             hour = this_hour - timedelta(hours=back)
@@ -52,7 +55,7 @@ class RotatingRestorePointTests(unittest.TestCase):
         old = [by_seq[seq] for seq in kept if hour_of(by_seq[seq]) < this_hour - timedelta(hours=23)]
         for item in old:
             self.assertTrue(self.daily(item, items), f"{item.created_at} is the newest of its day")
-        self.assertLessEqual(len(kept), 12 + 24 + 3)
+        self.assertLessEqual(len(kept), 6 + 24 + 3)
 
     @staticmethod
     def daily(item, items):
@@ -100,6 +103,59 @@ class RotatingRestorePointTests(unittest.TestCase):
         self.assertGreaterEqual(len([seq for seq in kept if seq <= last]), 24)
 
 
+class FewerSavesTests(unittest.TestCase):
+    """A real world on 28 Dec 2026: 39 saves after four days of play, too many to look through."""
+
+    HIS = ((4, 24, "20:26:45", "manual"), (13, 24, "20:58:06", "held"), (14, 24, "21:02:40", "held"),
+           (46, 24, "23:10:47", "pre-stop"), (48, 24, "23:42:31", "pre-stop"), (49, 24, "23:57:56", "automatic"),
+           (69, 25, "01:15:15", "pre-stop"), (74, 25, "15:11:17", "handoff"), (80, 25, "16:25:27", "pre-stop"),
+           (81, 25, "20:10:16", "manual"), (138, 25, "23:57:09", "automatic"), (158, 26, "01:09:09", "manual"),
+           (167, 26, "01:40:04", "manual"), (168, 26, "01:45:12", "held"), (172, 26, "01:56:52", "pre-stop"),
+           (204, 26, "17:15:16", "pre-stop"), (275, 26, "23:55:43", "automatic"), (278, 27, "00:07:28", "manual"),
+           (288, 27, "00:43:21", "automatic"), (289, 27, "00:46:51", "pre-stop"), (440, 28, "00:15:29", "handoff"),
+           (442, 28, "00:28:56", "manual"), (450, 28, "00:59:41", "automatic"), (465, 28, "01:56:04", "automatic"),
+           (480, 28, "02:57:34", "automatic"), (496, 28, "03:59:06", "automatic"), (508, 28, "04:45:16", "automatic"),
+           (509, 28, "04:50:25", "automatic"), (510, 28, "04:51:38", "autosave"), (511, 28, "04:55:32", "automatic"),
+           (512, 28, "05:00:39", "automatic"), (513, 28, "05:05:47", "automatic"), (514, 28, "05:06:37", "autosave"),
+           (515, 28, "05:10:54", "automatic"), (516, 28, "05:16:02", "automatic"), (517, 28, "05:21:11", "automatic"),
+           (518, 28, "05:21:36", "autosave"), (519, 28, "05:26:18", "automatic"), (520, 28, "05:30:26", "pre-stop"))
+
+    def his(self):
+        return [fake(seq, "automatic" if why == "held" else why,
+                     datetime.fromisoformat(f"2026-12-{day}T{at}+00:00"), held=why == "held")
+                for seq, day, at, why in self.HIS]
+
+    def test_his_39_become_23_with_all_his_own_and_a_point_for_every_day(self):
+        items = self.his()
+        kept = world_saves.keep(items, datetime(2026, 12, 28, 11, tzinfo=UTC))
+        self.assertEqual((len(items), len(kept)), (39, 23))
+        self.assertTrue({item.seq for item in items if item.reason == "manual"} <= kept, "every save of his own")
+        self.assertTrue({49, 138, 275, 289, 520} <= kept, "a point for every UTC day")
+        self.assertTrue({450, 465, 480, 496, 511, 519} <= kept, "and for every hour played today")
+        self.assertFalse({13, 14, 168} & kept, "damaged ones over two days old")
+        self.assertFalse({513, 517} & kept, "ARK's own autosave came seconds after them")
+
+    def test_a_save_and_stop_is_its_days_point_and_older_ones_go(self):
+        items = [fake(1, "automatic", NOW - timedelta(days=3, hours=2)), fake(2, "pre-stop", NOW - timedelta(days=3))]
+        items += [fake(3, "pre-stop", NOW - timedelta(days=2, hours=1)), fake(4, "pre-stop", NOW - timedelta(days=2))]
+        items += [fake(seq, "automatic", NOW - timedelta(minutes=5 * (12 - seq))) for seq in range(5, 13)]
+        items += [fake(seq, "pre-stop", NOW - timedelta(minutes=20 - seq)) for seq in range(13, 16)]
+        kept = world_saves.keep(items, NOW)
+        self.assertEqual({1, 2, 3, 4} & kept, {2, 4}, "one a day, the day's newest")
+
+    def test_two_saves_seconds_apart_count_as_one_but_never_at_once(self):
+        pair = [fake(1, "automatic", NOW - timedelta(minutes=5, seconds=25)), fake(2, "autosave", NOW - timedelta(minutes=5))]
+        self.assertEqual(world_saves.keep(pair, NOW - timedelta(minutes=5)), {1, 2})
+        self.assertEqual(world_saves.keep([*pair, fake(3, "automatic", NOW)], NOW), {2, 3})
+
+    def test_a_damaged_one_waits_two_days_and_for_good_without_a_newer_good_one(self):
+        good, held = fake(1, "automatic", NOW - timedelta(days=5)), fake(2, "automatic", NOW - timedelta(days=3), held=True)
+        self.assertIn(2, world_saves.keep([good, held], NOW), "nothing newer: it may be all there is of that evening")
+        newer = fake(3, "automatic", NOW)
+        self.assertNotIn(2, world_saves.keep([good, held, newer], NOW))
+        self.assertIn(2, world_saves.keep([good, held, newer], NOW - timedelta(days=1, minutes=1)), "under two days")
+
+
 class HeldInterplayTests(unittest.TestCase):
     def test_held_copies_dont_take_an_hourly_point(self):
         this_hour = NOW.replace(minute=0)
@@ -115,7 +171,7 @@ class HeldInterplayTests(unittest.TestCase):
         start = good[-1].seq + 1
         held = [fake(start + index, "automatic", NOW - timedelta(seconds=index), held=True) for index in range(20)]
         kept = world_saves.keep(good + held, NOW)
-        self.assertTrue({item.seq for item in good[-12:]} <= kept)
+        self.assertTrue({item.seq for item in good[-6:]} <= kept)
         hours = {hour_of(item) for item in good if item.seq in kept}
         self.assertEqual(len(hours), 24)
         self.assertEqual(len([item for item in held if item.seq in kept]), world_saves.HELD_KEPT)
@@ -139,7 +195,8 @@ class DiskCapTests(unittest.TestCase):
         self.assertLessEqual(total, max(world_saves.MIN_CAP_BYTES, world_saves.CAP_SAVES * size))
         self.assertEqual(total, world_saves.disk_cap(items) // size * size)
         self.assertIn(items[-1].seq, kept, "never the newest")
-        self.assertEqual(sorted(kept), [item.seq for item in items[-len(kept):]], "the oldest go first")
+        points = sorted(world_saves.keep(every_five_minutes(24), NOW))   # what stays when the saves are small
+        self.assertEqual(sorted(kept), points[-len(kept):], "the oldest go first")
 
     def test_the_cap_is_unchanged(self):
         size = 4 * 1024**3
@@ -155,7 +212,8 @@ class DiskCapTests(unittest.TestCase):
         hourly = {max(item.seq for item in items if hour_of(item) == hour)
                   for hour in (this_hour - timedelta(hours=back) for back in range(24))}
         self.assertEqual(len(hourly), 24)
-        self.assertEqual(kept, hourly | {item.seq for item in items[-12:]}, "24 hourly points and the newest 12")
+        self.assertEqual(kept, hourly | {item.seq for item in items[-6:]} | {max(
+            item.seq for item in items if hour_of(item).day == 22)}, "24 hourly points, the newest 6 and yesterday's last")
 
 
 class ManualCopyTests(unittest.TestCase):
@@ -221,7 +279,7 @@ class ManualCopyTests(unittest.TestCase):
         left = {item.seq for item in world_saves.snapshots(world)}
         self.assertTrue(old <= left)
         self.assertEqual(left - old, set(new[-world_saves.KEEP_OTHER:]))
-        self.assertEqual(len(logged.output), 5, "every copy removed leaves a line")
+        self.assertEqual(len(logged.output), 15 - world_saves.KEEP_OTHER, "every copy removed leaves a line")
         self.assertIn("Save copy removed: pre-stop from ", logged.output[0])
         self.assertNotIn("Island", " ".join(logged.output))
 
@@ -265,7 +323,7 @@ class OnDiskTests(unittest.TestCase):
             made.append(snapshot)
         world_saves.prune(world, NOW)
         left = {item.seq for item in world_saves.snapshots(world)}
-        self.assertTrue({item.seq for item in made[-12:]} <= left)
+        self.assertTrue({item.seq for item in made[-6:]} <= left)
         for item in made:
             newest_of_hour = item.seq == max(other.seq for other in made if hour_of(other) == hour_of(item))
             if newest_of_hour:
