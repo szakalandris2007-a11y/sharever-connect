@@ -22,6 +22,7 @@ from ..components import (MEDIUM, OneLine, Dialog, Emblem, FoldCard, HoverFill, 
                           confirm, divider, hinted, icon, label, repolish, reveal, row, still, Skeleton)
 from ..pages import header, page
 from .common import HOSTING, map_badge, on_world_page
+from .run_pill import RunPill, since
 from .setting_rows import Row
 from .settings_editor import PVE_TITLE
 from .network import CrewWorldsCard
@@ -29,7 +30,7 @@ from .repairs import repair
 from .moments import BUSY, CHECKING, standing
 from .save_first import DeleteGuard, all_safe, decide_first
 from .undo import hidden, hidden_refs, later, world_ref
-from .state import JOIN_TIP, OFFLINE_HOST, ago, appearing_offline, map_name, size_text
+from .state import DRIVE_WORDS, JOIN_TIP, OFFLINE_HOST, ago, appearing_offline, map_name, size_text
 from ..crew_hosting import NO_CREW_COPY, NO_CREW_COPY_TIP, saved_text
 from ..words import pc_words
 from .start_steps import (FILES, JOINABLE, KIND_STEPS, SERVER, STOP_STARTING, UP, StartBlocked, StartSteps,
@@ -944,8 +945,9 @@ def crew_words(ctx, world_id, running_on=None):
     return text if isinstance(text, str) else ""
 
 
-def model_pill(holder, word=""):
-    """A card's state pill in the state model's words and tone, the same as its page's header (Worlds step 1)."""
+def model_pill(ctx, holder, word=""):
+    """A card's state pill in the state model's words and tone, the same as its page's header (Worlds step 1), and how
+    long the world has been running (run_pill)."""
     from .. import world_state
     from .world_tabs import facts_for
     tag = getattr(holder, "tag", None)
@@ -953,14 +955,17 @@ def model_pill(holder, word=""):
         return
     try:
         heading = offline_header(world_state.header(facts_for(holder.source, word)), getattr(holder, "action", None))
+        runs = heading.state in (world_state.RUNNING_HERE, world_state.RUNNING_ELSEWHERE)
+        started = since(ctx, holder.source) if runs else None
     except Exception:   # noqa: BLE001 - the card keeps the words it had
         log.exception("A card's state couldn’t be worked out")
         return
     # Short here, so the world's name keeps its room: the line under it says on which PC.
     short = {world_state.RUNNING_HERE: "Running", world_state.RUNNING_ELSEWHERE: "Running",
              world_state.STOPPING: "Stopping"}
-    tag.set(short.get(heading.state, heading.label), heading.tone)
-    tag.setToolTip(plain_tip(heading.label) if heading.state in short else "")
+    tag.run(short.get(heading.state, heading.label), heading.tone, started)
+    if tag.started is None:
+        tag.setToolTip(plain_tip(heading.label) if heading.state in short else "")
     tag.dot.setVisible(heading.tone != "neutral")
     repolish(tag)
     repolish(tag.text)
@@ -1510,7 +1515,7 @@ class WorldsView(QWidget):
                     if ctx.preparation.doing() == "Downloading" else
                     f"Connect is {ctx.preparation.doing().lower()} the server files.")
         if not ctx.preparation.ready:
-            return "Download the server files first."
+            return DRIVE_WORDS.get(ctx.preparation.drive_state) or "Download the server files first."
         if ctx.hosting.busy and moments:
             return BUSY
         active = ctx.hosting.active()
@@ -2102,6 +2107,9 @@ class WorldsView(QWidget):
                 self.files_text.setText("The check of the ARK server files didn’t finish." if prep.checking else
                                         "The ARK server files couldn’t be downloaded.")
                 self.files_action.setText("See why")
+            elif not prep.ready and prep.drive_state:
+                self.files_text.setText(DRIVE_WORDS[prep.drive_state])
+                self.files_action.setText("Get this PC ready")
             else:
                 self.files_text.setText("To host, this PC needs the ARK server files once. About 36 GB, usually 10–15 minutes.")
                 self.files_action.setText("Get this PC ready")
@@ -2883,7 +2891,7 @@ class WorldsView(QWidget):
             self.ctx, world_id, world, bool(world.get("hostIsThisDevice")), count))
         controls = self.row_columns(layout, words)
         status = world.get("status") or ""
-        pill = Pill(pill_text(world), STATUS_TONES.get(status, "neutral"))
+        pill = RunPill(pill_text(world), STATUS_TONES.get(status, "neutral"))
         pill.setToolTip(plain_tip(world.get("statusNote") or status_text(world)))
         controls.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
         more = button("More", None, "ghost")
@@ -2927,7 +2935,7 @@ class WorldsView(QWidget):
                                  lambda panel, w=world: self.web_details(w, panel))
         holder.inspect = (name, world.get("mapId") or "", status_text(world))
         holder.source = ("web", world)   # the world page's tabs read it (Worlds step 1)
-        model_pill(holder)
+        model_pill(self.ctx, holder)
         if copies:
             holder.saves.append((("Save copies", "Save copies…", "The newest save of this crew world, kept on "
                                   "the PCs that host it."), lambda checked=False, w=world: self.show_handover(
@@ -2991,7 +2999,7 @@ class WorldsView(QWidget):
             self.ctx, web_id if not deleted else None, self.web.by_id().get(web_id), away is None, truth.mods))
         controls = self.row_columns(layout, words)
         if is_current:
-            controls.addWidget(Pill(*word), 0, Qt.AlignmentFlag.AlignVCenter)
+            controls.addWidget(RunPill(*word), 0, Qt.AlignmentFlag.AlignVCenter)
             # A world running here: Join, the accent button (Mossort review); its details are on its page and in
             # "…" (Server details).
             if self.ctx.view is not None and self.ctx.view.evidence.join_target is not None:
@@ -3002,19 +3010,19 @@ class WorldsView(QWidget):
                 action = button("Open world", lambda: self.ctx.open_view(HOSTING), "secondary")
                 action.setToolTip("See the start’s progress, who’s playing, saves and server details")
         elif deleted:
-            controls.addWidget(Pill("Local copy", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
+            controls.addWidget(RunPill("Local copy", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
             action = button("Backups", lambda checked=False, w=world: self.show_backups(w), "secondary")
             action.setToolTip("You’re not in this world any more. Its saves stay on this PC until you delete it here."
                               if left else
                               "This world was deleted on Sharever. Its saves stay on this PC until you delete it here.")
         elif world.studio and summary is not None:
             status = summary.get("status") or ""
-            controls.addWidget(Pill(pill_text(summary), STATUS_TONES.get(status, "neutral")), 0,
-                             Qt.AlignmentFlag.AlignVCenter)
+            controls.addWidget(RunPill(pill_text(summary), STATUS_TONES.get(status, "neutral")), 0,
+                               Qt.AlignmentFlag.AlignVCenter)
             action = self.web_button(summary)
         elif world.studio:
-            controls.addWidget(Pill("Not started yet" if fresh else "Stopped", "neutral"), 0,
-                             Qt.AlignmentFlag.AlignVCenter)
+            controls.addWidget(RunPill("Not started yet" if fresh else "Stopped", "neutral"), 0,
+                               Qt.AlignmentFlag.AlignVCenter)
             if web_requests(self.ctx):
                 waiting = world.key in self.requested
                 action = button("Starting…" if waiting else "Start",
@@ -3027,7 +3035,7 @@ class WorldsView(QWidget):
                 action.setEnabled(False)
                 action.setToolTip("Connect is still connecting to Sharever. Start works in a few seconds.")
         else:
-            controls.addWidget(Pill("Stopped", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
+            controls.addWidget(RunPill("Stopped", "neutral"), 0, Qt.AlignmentFlag.AlignVCenter)
             action = button("Start", lambda checked=False, w=world: self.host(w), "primary", "Play")
             action.setEnabled(not reason)
             action.setToolTip(plain_tip(reason or f"Start {world.title} on this PC"))
@@ -3078,7 +3086,7 @@ class WorldsView(QWidget):
         holder.web_summary = summary if world.studio and not deleted else None
         holder.deleted_on_web = bool(deleted)
         if not deleted:
-            model_pill(holder, state_word)
+            model_pill(self.ctx, holder, state_word)
         holder.saves.append((("Backups", "Backups…", "Copies of this world’s save that Connect keeps on this PC. Restore "
                               "one to go back in time."), lambda checked=False, w=world: self.show_backups(w)))
         if copies:

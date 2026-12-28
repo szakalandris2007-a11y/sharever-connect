@@ -73,7 +73,8 @@ CONDITIONS = ("network_problem", "attention", "crashed", "files_failed", "respaw
 # How joining a friend's world can end without the player in it. A PC that hosts nothing has no other place for it:
 # the visit's card is gone with the visit. Leaving and Cancel (the player's own) say nothing.
 JOIN_ENDS = (JoinStage.GAME_CLOSED, JoinStage.ARK_NOT_OPEN, JoinStage.NETWORK_UNAVAILABLE, JoinStage.STEAM_UNAVAILABLE,
-             JoinStage.NO_LAN_PORT, JoinStage.CLIENT_NOT_FOUND, JoinStage.CLIENT_INCOMPATIBLE,
+             JoinStage.NO_LAN_PORT, JoinStage.CLIENT_NOT_FOUND, JoinStage.CLIENT_AWAY,
+             JoinStage.CLIENT_INCOMPATIBLE,
              JoinStage.JOIN_UNCONFIRMED)
 
 

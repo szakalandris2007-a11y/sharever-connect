@@ -6,6 +6,7 @@ its status to change, and a reply to the player. Opening a New report marks it S
 Every call goes through ``run(work, done)``, off the UI thread (window.report_run). Nothing here logs what a
 report says."""
 
+import math
 import time
 
 from PySide6.QtCore import Qt, Signal
@@ -81,8 +82,8 @@ class ReportRow(QFrame):
 
 
 class PictureView(Dialog):
-    """One picture, big."""
-    WIDTH = 760
+    """One picture, big and whole: the dialog is as wide as the picture (0.5.8 kept it at 760 and cut both sides off)."""
+    WIDTH = 560
     MAX_WIDTH = 1100
     AROUND = 170   # what the dialog itself takes above and below the picture
 
@@ -90,16 +91,20 @@ class PictureView(Dialog):
         """``picture``: a QImage, or a file's bytes."""
         super().__init__(parent, "Picture", confirm="Close", cancel=None, header_icon="image")
         image = picture if isinstance(picture, QImage) else QImage.fromData(picture)
-        shown = QLabel()
-        shown.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ratio = self.devicePixelRatioF()
-        tall = min(640, self.room(self.screen().availableGeometry()) - self.AROUND)   # whole on a low screen too
-        pixmap = QPixmap.fromImage(image.scaled(round(1000 * ratio), round(max(200, tall) * ratio),
-                                                Qt.AspectRatioMode.KeepAspectRatio,
+        screen = self.screen().availableGeometry()
+        margins = self.layout().contentsMargins()
+        beside = margins.left() + margins.right()
+        wide = min(self.MAX_WIDTH, int(screen.width() * 0.9)) - beside
+        tall = max(200, min(700, self.room(screen) - self.AROUND))
+        pixmap = QPixmap.fromImage(image.scaled(round(wide * ratio), round(tall * ratio), Qt.AspectRatioMode.KeepAspectRatio,
                                                 Qt.TransformationMode.SmoothTransformation))
         pixmap.setDevicePixelRatio(ratio)
+        shown = QLabel()
+        shown.setAlignment(Qt.AlignmentFlag.AlignCenter)
         shown.setPixmap(pixmap)
         self.body.addWidget(shown)
+        self.setMinimumWidth(max(self.WIDTH, math.ceil(pixmap.width() / ratio) + beside))
 
 
 class ReportDetail(QWidget):

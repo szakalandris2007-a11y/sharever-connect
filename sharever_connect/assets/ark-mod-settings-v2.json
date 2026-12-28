@@ -2,7 +2,7 @@
  "schema": "sharever.ark-mod-settings",
  "version": 2,
  "game": "ARK: Survival Evolved (Steam)",
- "updated": "2026-12-24",
+ "updated": "2026-12-28",
  "howToRead": {
   "what": "One entry per mod under 'mods', by its Workshop number, in the order the form shows its settings. For a mod that version 1 describes too, what is written here takes its place and what is left out here (modSave, requires, notes, ...) stays. Written from a table by scripts/import_mod_settings.py. To try a file: python -m sharever_connect.mod_descriptor path/to/file.json names everything that is wrong at once.",
   "mod": "name; section and file: where its settings are unless a setting says otherwise (file is GameUserSettings.ini when left out, or Game.ini); inGameNote: one text, or a list with one step each, for what is set in the game; a mod whose settings are only in the game has inGameNote and no settings; noSettings: true with noSettingsReason (one to three sentences, up to 200 characters) for a mod with nothing to set; settingsIn: the Workshop number of the mod whose settings page holds this one's settings.",
@@ -172,6 +172,10 @@
    "what": "Primal Fear Extinction Expansion change notes, 12 Mar 2019: the three INI keys introduced under [PrimalFearExtinctionExpansion].",
    "kind": "mod author, Steam Workshop change notes",
    "copyDate": "2026-11-15"
+  },
+  "pf-sheet": {
+   "url": "https://docs.google.com/spreadsheets/d/1Wrb15jy7l2AD6q0RfvIQZL1Yju8EYZma0DXw3ywMvB4/htmlview",
+   "what": "Primal Fear authors' settings spreadsheet, page \"GUS ini Config\""
   },
   "ss-sheet": {
    "url": "https://docs.google.com/spreadsheets/d/11hjsBIekPFJtEWnMHTAi2UCQIMCl66dIfoa7buMj77Q/edit",
@@ -1232,6 +1236,30 @@
      }
     },
     {
+     "key": "AllowFeyBreeding",
+     "type": "bool",
+     "tier": "more",
+     "label": "Fey breeding",
+     "hint": "Fey creatures can be bred. They come with the Fey Expansion.",
+     "write": {
+      "true": "True",
+      "false": "False"
+     },
+     "default": {
+      "value": false,
+      "written": "false",
+      "status": "documented",
+      "baseline": false,
+      "source": "pf-sheet"
+     },
+     "sources": [
+      "pf-sheet"
+     ],
+     "checked": {
+      "meaning": "inferred"
+     }
+    },
+    {
      "key": "ClubTorchOfDestructionPreventDamagingMetal",
      "type": "bool",
      "tier": "more",
@@ -1664,8 +1692,9 @@
   "3530809979": {
    "workshopId": "3530809979",
    "name": "Primal Fear Fey Expansion",
+   "settingsIn": "839162288",
    "noSettings": true,
-   "noSettingsReason": "This mod has nothing to set."
+   "noSettingsReason": "This mod has no settings of its own. Fey breeding is with Primal Fear's settings."
   },
   "2845758764": {
    "workshopId": "2845758764",

@@ -1,5 +1,6 @@
 """Qt bridge for web commands using the same worker as local hosting."""
 
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import sqlite3
@@ -41,9 +42,15 @@ from .replication import ReplicaSender, ReplicaStore, reported_replicas
 from .save_reports import SaveReports
 from .handover_log import HandoverLog
 from .preparation_io import PrepareError
+from .quick_look import QuickLook
 from .server_preparation import RECEIPT, windows_supported
 
 log = logging.getLogger("sharever_connect.commands")
+
+
+def site_time(seconds):
+    """Seconds as sharever.app takes a time, to the second: the same start is the same text in every heartbeat."""
+    return datetime.fromtimestamp(int(seconds), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def start_failure(kind, outcome, changed=False):
@@ -205,10 +212,11 @@ class CommandJobs(QObject):
 
         PreparationJobs has no ``ready`` of its own: the views read readiness from this same receipt."""
         root = getattr(self.preparation, "root", None)
-        try:
-            return root if root is not None and (root / RECEIPT).is_file() else None
-        except OSError:
+        if root is None:
             return None
+        if getattr(self, "looks", None) is None:
+            self.looks = QuickLook()
+        return root if self.looks.ask(("ready", root), lambda: (root / RECEIPT).is_file(), False) else None
 
     def _replica_received(self, world_id, path, sha256, size):
         """From the transport's thread: keep a crew copy (verified; newest only)."""
@@ -381,6 +389,9 @@ class CommandJobs(QObject):
                 worlds[scope.world_id] = {"process": process, "appliedRevision": scope.revision}
                 if process == "running" and type(evidence.players) is int:   # what ARK answered; left out when it didn't
                     worlds[scope.world_id]["players"] = min(evidence.players, PLAYERS_MOST)
+                began = getattr(evidence, "started_at", None)
+                if process == "running" and began:   # for those who see it run from another PC
+                    worlds[scope.world_id]["startedAt"] = site_time(began - self.worker.device.clock_ahead)
                 self._latest_save(worlds[scope.world_id], scope.world_id, scope.epoch)
                 run = self.hosting.engine.run
                 minor = self.worker.device.site_minor   # the site's own minor: server_minor stops at what Connect speaks
@@ -484,7 +495,6 @@ class CommandJobs(QObject):
 
     def _world_deleted(self, world_id):
         """It just left the account: every page drops it now, not at the next list or heartbeat."""
-        from datetime import datetime, timezone
         self.hosting.engine.mark_web_deleted({world_id: datetime.now(timezone.utc).isoformat()})
         for view in self._views():
             web = getattr(view, "web", None)
@@ -759,7 +769,7 @@ class CommandJobs(QObject):
         saves_in = (saves_folder(self.hosting.engine, work.claim.scope.world_id)
                     if work.claim.kind == "world.prepare" else None)
         elsewhere = saves_in is not None and saves_in != root and self.hosting.active() is False
-        if work.claim.kind == "world.prepare" and (elsewhere or not (root / RECEIPT).is_file()):
+        if work.claim.kind == "world.prepare" and (elsewhere or self._server_root() is None):
             if self.hosting.active() is not False:
                 return False
             self.window.restore_window()

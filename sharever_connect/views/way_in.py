@@ -12,9 +12,11 @@ PLACES = (("Connect", "link"), ("Pick it in ARK", "pointer"), ("Play", "game"))
 CONNECT, PICK, PLAY = range(3)
 PRESS_GLYPHS = {"Main menu": "home", "Join ARK": "game", "Session Filter: LAN": "users", "Refresh": "refresh"}
 WORLD = object()   # stands for the world's name in ARK's list
-PRESSES = {JoinStage.IN_GAME: ("Join ARK", WORLD), JoinStage.STILL_LOADING: ("Join ARK", WORLD),
+PRESSES = {JoinStage.IN_GAME: ("Join ARK", WORLD), JoinStage.STEAM_STARTING: ("Join ARK", WORLD),
+           JoinStage.STILL_LOADING: ("Join ARK", WORLD),
            JoinStage.IN_OPEN_ARK: ("Main menu", "Join ARK", "Session Filter: LAN", "Refresh", WORLD)}
 WAITS = {JoinStage.IN_GAME: "ARK can load for a few minutes the first time. It hasn’t frozen.",
+         JoinStage.STEAM_STARTING: "Steam starts first. On a slower PC that can take a few minutes. It hasn’t frozen.",
          JoinStage.STILL_LOADING: "ARK is still loading. With many mods or a slower PC it can take 10 minutes or more.",
          JoinStage.IN_OPEN_ARK: "ARK is already open."}
 

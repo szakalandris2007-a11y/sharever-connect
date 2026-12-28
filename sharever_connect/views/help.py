@@ -11,6 +11,7 @@ box, and only what help_api.build_context allows.
 
 import logging
 import re
+import time
 
 from PySide6.QtCore import QEasingCurve, QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
@@ -81,6 +82,7 @@ THINKING = "Thinking…"
 HELPFUL = "Was this helpful?"
 THANKS = "Thanks, noted."
 DEBOUNCE_MS = 300
+CLEAN_AFTER_S = 600   # away from Help this long: it opens as new
 REVEAL_MARGIN = 24   # space kept around a card scrolled into view
 SCROLL_MS = MOTION["quick"]
 
@@ -616,6 +618,9 @@ class HelpView(QWidget):
         layout.addStretch()
         self.ask_closed = False
         self.unsent = False           # words still in the follow-up box when the last answer was closed: it stays
+        self.clock = time.monotonic
+        self.left = None              # when the player went to another page, None while Help is on screen
+        self.unseen = False           # an answer came meanwhile
 
         if ctx.device is not None:
             ctx.device.changed.connect(lambda *_: self.refresh())
@@ -921,7 +926,35 @@ class HelpView(QWidget):
     # Ask ---------------------------------------------------------------------------------------
     def showEvent(self, event):
         super().showEvent(event)
+        if not event.spontaneous():
+            self.clean_if_old()
+            self.left, self.unseen = None, False
         self.refresh_guides()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if not event.spontaneous():   # a minimised window isn't another page: the answer may be followed in the game
+            self.left = self.clock()
+
+    def clean_if_old(self):
+        """Back after CLEAN_AFTER_S elsewhere: Help as new (26 Dec, the owner: answers go away once they're done with).
+        Never while an answer is on its way or unread, or a follow-up is half written."""
+        if self.left is None or self.clock() - self.left < CLEAN_AFTER_S:
+            return
+        writing = self.ask_box.isVisibleTo(self) and self.question.toPlainText().strip()
+        if self.unseen or writing or self.backend.ask_state == "busy":
+            return
+        with still(self):
+            self.clear_answers()
+            self.question.clear()
+            self.search.clear()
+            self.run_search()   # the front again, now and not after the typing pause
+            if self.chosen is not None:
+                self.choose_tile(self.chosen)
+            self.refresh()
+        area = scroll_area_of(self)
+        if area is not None:
+            area.verticalScrollBar().setValue(0)
 
     def refresh_guides(self):
         """Each guide card says what's left on this PC; the most useful first, done ones last."""
@@ -994,19 +1027,29 @@ class HelpView(QWidget):
                 self.backend.cancel()
             if focused is not None and shown.isAncestorOf(focused):
                 self.setFocus(Qt.FocusReason.OtherFocusReason)   # or Qt picks the next one and scrolls to it
-            self.cards.remove(shown)
-            self.conversation.removeWidget(shown)
-            shown.hide()
-            shown.deleteLater()
             if last:   # nothing left to follow up on
-                self.conversation_id = None
-                self.unsent = bool(self.question.toPlainText().strip()) and self.ask_box.isVisibleTo(self)
-                if not self.unsent:
-                    self.include.setChecked(False)
-                    self.ask_closed = False
-                self.quota.hide()
-                self.budget.hide()
+                self.clear_answers(keep=bool(self.question.toPlainText().strip()) and self.ask_box.isVisibleTo(self))
+            else:
+                self.take_off(shown)
             self.refresh()
+
+    def take_off(self, shown):
+        self.cards.remove(shown)
+        self.conversation.removeWidget(shown)
+        shown.hide()
+        shown.deleteLater()
+
+    def clear_answers(self, keep=False):
+        """Every answer off the page, the conversation over. ``keep``: the words in the follow-up box stay."""
+        for shown in tuple(self.cards):
+            self.take_off(shown)
+        self.conversation_id = None
+        self.unsent = keep
+        if not keep:
+            self.include.setChecked(False)
+            self.ask_closed = False
+        self.quota.hide()
+        self.budget.hide()
 
     def back_one(self):
         """The mouse's back button: out of the question form first."""
@@ -1147,14 +1190,13 @@ class HelpView(QWidget):
         self.refresh()
 
     def start_over(self):
-        self.conversation_id = None
-        self.question.clear()
-        self.unsent = False
-        self.ask_closed = True
-        open_section(self.ask_box, False)
+        """A new question: the old answers go too."""
+        self.search.setFocus(Qt.FocusReason.OtherFocusReason)   # first: what has the focus now goes
         self.search.selectAll()
-        self.search.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.refresh()
+        with still(self):
+            self.clear_answers()
+            self.question.clear()
+            self.refresh()
 
     def update_from_backend(self):
         backend = self.backend
@@ -1173,6 +1215,7 @@ class HelpView(QWidget):
 
     def add_answer(self, answer):
         self.conversation_id = answer.conversation_id or self.conversation_id
+        self.unseen = not self.isVisible()
         places = in_app(answer.question or "", limit=1)
         go = None
         first = next((article for article in answers(answer.question or "")[:2] if hasattr(article, "slug")
@@ -1198,6 +1241,7 @@ class HelpView(QWidget):
         if error.dark:
             self.dark = True
             return
+        self.unseen = not self.isVisible()
         notice = NoticeCard(question, error, self.open_link_step, self.close_card)
         self.cards.append(notice)
         self.conversation.addWidget(notice)
@@ -1205,6 +1249,8 @@ class HelpView(QWidget):
 
     def prefill(self, query="", code=None, origin="help"):
         """Open with a problem already typed in: the search runs at once, the code goes in the context."""
+        self.clean_if_old()
+        self.left = None   # what comes now is new
         self.problem_code = code if code and help_api.CODE.fullmatch(code) else None
         self.origin = origin if origin in help_api.PAGES else "help"
         query = " ".join(query.split())[:QUERY_MAX]

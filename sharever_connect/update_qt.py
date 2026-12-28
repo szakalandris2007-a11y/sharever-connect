@@ -4,6 +4,7 @@ States: "none" (no newer version known), "available", "downloading", "ready" (ve
 "failed" (with ``problem``). Nothing downloads or installs until the user asks.
 """
 
+import logging
 import time
 from pathlib import Path
 
@@ -17,6 +18,16 @@ CHECK_SECONDS = 6 * 3600
 FIRST_CHECK_MS = 15_000
 TIMEOUT_MS = 10_000
 DOWNLOAD_STALL_MS = 60_000
+
+log = logging.getLogger("sharever_connect.update")
+
+
+def what_went_wrong(reply):
+    """For the log: Qt's name of a failed answer and the site's own number, never the address."""
+    from PySide6.QtNetwork import QNetworkRequest
+
+    status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+    return f"{reply.error().name}, HTTP {status}" if status else reply.error().name
 
 
 class UpdateModel(QObject):
@@ -110,6 +121,8 @@ class UpdateModel(QObject):
             from PySide6.QtNetwork import QNetworkReply
 
             error = reply.error()
+            if error != QNetworkReply.NetworkError.NoError:
+                log.warning("The check for a newer Connect failed (%s)", what_went_wrong(reply))
             if error == QNetworkReply.NetworkError.NoError:
                 self.accept(bytes(reply.read(MANIFEST_LIMIT + 1)))
             elif error == QNetworkReply.NetworkError.ContentNotFoundError:
@@ -130,9 +143,11 @@ class UpdateModel(QObject):
         """Use a manifest (raw bytes). Returns True when it offers a newer, signed Connect."""
         try:
             update = parse_manifest(data)
-        except UpdateError:
+        except UpdateError as error:
+            log.warning("The update information wasn't accepted: %s", error)
             self._checked_as("failed", "the update information wasn’t signed by Sharever")
             return False
+        log.info("Checked for a newer Connect: %s is the newest", update.version)
         if not newer(update.version, self.current):
             self._checked_as("current")
             return False
@@ -155,7 +170,8 @@ class UpdateModel(QObject):
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             self.part = (self.folder / (update.file_name + ".part")).open("wb")
-        except OSError:
+        except OSError as error:
+            log.warning("The update couldn't be saved (%s, %s)", type(error).__name__, error.errno)
             self._set("failed", "Connect couldn’t save the update. Check that your drive has free space.")
             return False
         self.received, self.progress, self.cancelled = 0, 0.0, False
@@ -177,7 +193,8 @@ class UpdateModel(QObject):
             return
         try:
             self.part.write(data)
-        except OSError:
+        except OSError as error:
+            log.warning("The update couldn't be saved (%s, %s)", type(error).__name__, error.errno)
             reply.abort()
 
     def _progress(self, received, total):
@@ -205,14 +222,15 @@ class UpdateModel(QObject):
 
             self._receive()
             ok = reply.error() == QNetworkReply.NetworkError.NoError
+            stopped = "" if ok else what_went_wrong(reply)
         finally:
             reply.deleteLater()
             self._close_part()
         if ok and file_matches(part, update):
             try:
                 part.replace(final)
-            except OSError:
-                ok = False
+            except OSError as error:
+                ok, stopped = False, f"{type(error).__name__}, {error.errno}"
             else:
                 self.file, self.progress = final, 1.0
                 self._set("ready")
@@ -225,6 +243,7 @@ class UpdateModel(QObject):
             self.cancelled, self.progress = False, 0.0
             self._set("available")
             return
+        log.warning("The update download failed (%s)", stopped or "not the published file")
         if ok:   # it arrived whole but its size or SHA-256 isn't what the signed manifest says
             self._set("failed", "The download didn’t match what Sharever published, so Connect didn’t keep it. Try "
                                 "again in a moment.")

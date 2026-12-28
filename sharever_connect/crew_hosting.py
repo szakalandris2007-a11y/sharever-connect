@@ -151,6 +151,7 @@ def unconfirmed_text(host):
 # Seconds a hostOnline answer from sharever.app counts as current: long enough to outlast one Start's
 # request wait (the words at its end use the answer read at its start), short of an hour-old answer.
 ONLINE_FRESH = REQUEST_WAIT + 120
+NOT_OFFERED_AGAIN = 60 * 60   # seconds between two log lines saying the same save still isn't offered
 
 
 def interrupted_text(host, progress):
@@ -278,6 +279,7 @@ class CrewHosting:
         # only while sharever.app takes checkpoints (2.14): that start may continue from the checkpoint kept here.
         self.checkpoint_info = {}
         self.failed = {}       # world id -> the last pull's error text, until the next try
+        self.not_offered = {}  # world id -> (why, when) as last logged (K10): the background look tries every round
         self.waiting = {}      # world id -> "Waiting for Gaming PC to finish saving…" while a claim waits (2.12)
         self.reports = None    # save_reports.SaveReports: tells sharever.app this PC has a verified copy
         self.cancelled = set()  # world ids whose copy or Start the player cancelled (cleared when it ends)
@@ -355,19 +357,19 @@ class CrewHosting:
             started.append(True)
             source = f"From {pc_words(host)}" if host else "From your crew"
             self._note(world_id, "receiving", source + (", continuing where it stopped" if again else ""),
-                       sha256=sha256)
+                       sha256=sha256, names=(host,))
 
         try:
             path = self._pull_steps(world_id, latest, host, request=request, begun=begun)
         except (NotOffered, NotReachable) as failure:
             if not quiet:
-                self._note(world_id, "failed", self.no_peer_text(world_id, host, failure))
+                self._note(world_id, "failed", self.no_peer_text(world_id, host, failure), names=(host,))
             raise
         except Interrupted as failure:
-            self._note(world_id, "failed", interrupted_text(host, failure.progress))
+            self._note(world_id, "failed", interrupted_text(host, failure.progress), names=(host,))
             raise
         except NoPeer as failure:
-            self._note(world_id, "failed", self.no_peer_text(world_id, host, failure))
+            self._note(world_id, "failed", self.no_peer_text(world_id, host, failure), names=(host,))
             raise
         except world_handoff.HandoffError as failure:
             self._note(world_id, "failed", str(failure))
@@ -540,6 +542,15 @@ class CrewHosting:
             path.unlink(missing_ok=True)
             raise Mismatch()
         return path
+
+    def _log_not_offered(self, world_id, why):
+        """The background look found nothing sent to this PC: said once, again when the reason changes, and once an
+        hour while it lasts (386 lines in one evening on 27 Dec)."""
+        before, now = self.not_offered.get(world_id), self.now()
+        if before is None or before[0] != why or now - before[1] >= NOT_OFFERED_AGAIN:
+            self.not_offered[world_id] = (why, now)
+            log.info("Newer crew save of %s: no PC offers it to this PC right now (%s); looking again every round "
+                     "(code K10)", world_id[:8], why)
 
     def copied(self, world_id, latest):
         """A verified copy of ``latest`` is kept here now: tell sharever.app (role "crew_replica"), so the host
@@ -717,6 +728,7 @@ class CrewHosting:
         def report(failure):
             self.failed.pop(str(world_id).lower(), None)
             if failure is None:
+                self.not_offered.pop(str(world_id).lower(), None)
                 self.copied(world_id, latest)
                 callback(None, "fetched")
             elif isinstance(failure, Interrupted):
@@ -725,8 +737,7 @@ class CrewHosting:
             elif isinstance(failure, NoPeer):
                 if quiet and isinstance(failure, (NotOffered, NotReachable)):
                     # The background look found nothing sent to it: no alarm, but a trace (0.4.9: silent).
-                    log.info("Newer crew save of %s: no PC offers it to this PC right now (%s); looking again "
-                             "soon (code K10)", str(world_id)[:8], type(failure).__name__)
+                    self._log_not_offered(str(world_id).lower(), type(failure).__name__)
                     callback(None, "not_sent")
                     return
                 self.failed[str(world_id).lower()] = self.no_peer_text(world_id, host, failure)

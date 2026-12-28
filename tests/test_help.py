@@ -16,8 +16,8 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from sharever_connect.ark_hosting import Evidence, Phase
 from sharever_connect.components import apply_theme
 from sharever_connect.device_session import ConnectionState
-from sharever_connect.views import help_api
-from sharever_connect.views.common import DIAGNOSTICS, HELP, HOSTING
+from sharever_connect.views import help as help_view, help_api
+from sharever_connect.views.common import DIAGNOSTICS, HELP, HOME, HOSTING
 from sharever_connect.views.help_api import (
     BROWSE_URL, EngineHelpBackend, HelpBackend, parse_answer, parse_error, parse_search, text_blocks, until_text)
 
@@ -434,6 +434,90 @@ class HelpPageTests(unittest.TestCase):
         page.cards[0].close_x.click()
         waiting.pop()(200, answer_doc())
         self.assertEqual([card.asked for card in page.cards], ["three", "four"])
+
+    def test_start_over_takes_the_old_answers_along(self):
+        self.make()
+        page = self.page
+        for words in ("one", "two"):
+            self.ask(words)
+            self.backend._answered(words, 200, answer_doc())
+        page.question.setPlainText("half a though")
+        page.restart.click()
+        self.app.processEvents()
+        self.assertEqual((page.cards, page.conversation_id, page.question.toPlainText()), ([], None, ""))
+        for gone in (page.ask_box, page.ask_open, page.restart, page.asking):
+            self.assertFalse(self.visible(gone))
+        self.ask("three")
+        self.assertEqual(self.backend.asks[-1], ("three", None, None), "a new conversation")
+        self.backend._answered("three", 200, answer_doc())
+        self.app.processEvents()
+        self.assertEqual([card.asked for card in page.cards], ["three"])
+        self.assertTrue(self.visible(page.ask_box), "and it can be followed up")
+
+    def away(self, window, seconds):
+        """To another page and back after ``seconds``."""
+        page = self.page
+        now = [page.clock()]
+        page.clock = lambda: now[0]
+        window.open_view(DIAGNOSTICS)
+        now[0] += seconds
+        window.open_view(HELP)
+        self.app.processEvents()
+
+    def test_help_opens_as_new_after_ten_minutes_elsewhere(self):
+        window = self.make()
+        window.show()
+        self.addCleanup(window.hide)
+        page = self.page
+        self.ask("battleye kick")
+        self.backend._answered("battleye kick", 200, answer_doc())
+        self.away(window, help_view.CLEAN_AFTER_S - 1)
+        self.assertEqual((len(page.cards), page.search.text()), (1, "battleye kick"), "a short look elsewhere")
+        self.away(window, help_view.CLEAN_AFTER_S)
+        self.assertEqual((page.cards, page.conversation_id, page.search.text()), ([], None, ""))
+        self.assertTrue(self.visible(page.front))
+        for gone in (page.results_card, page.ask_row, page.ask_box, page.ask_open):
+            self.assertFalse(self.visible(gone))
+
+    def test_nothing_the_player_still_needs_is_cleaned_away(self):
+        window = self.make()
+        window.show()
+        self.addCleanup(window.hide)
+        page = self.page
+        self.ask("one")
+        self.backend._answered("one", 200, answer_doc())
+        page.question.setPlainText("and on the lapt")
+        self.away(window, 3600)
+        self.assertEqual((len(page.cards), page.question.toPlainText()), (1, "and on the lapt"), "half written")
+        page.question.clear()
+        with patch.object(self.backend, "ask_state", "busy"):
+            self.away(window, 3600)
+            self.assertEqual(len(page.cards), 1, "an answer on its way")
+        window.open_view(HOME)
+        page.clock = lambda: 0.0
+        page.left = -3600.0
+        self.backend.ask("two")
+        self.backend._answered("two", 200, answer_doc())   # it came while another page was on screen
+        window.open_view(HELP)
+        self.assertEqual([card.asked for card in page.cards], ["one", "two"], "not read yet")
+        page.clock = help_view.time.monotonic
+        window.hide()
+        window.show()
+        self.app.processEvents()
+        self.assertEqual(len(page.cards), 2)
+
+    def test_a_problem_handed_to_help_finds_it_clean(self):
+        """Get help from another page: its words are searched, last hour's answer isn't under them."""
+        window = self.make()
+        page = self.page
+        self.ask("one")
+        self.backend._answered("one", 200, answer_doc())
+        window.open_view(HOME)
+        page.clock = lambda: page.left + 3600
+        window.open_help("Friends can’t join", None, "hosting")
+        self.app.processEvents()
+        self.assertEqual((page.cards, page.search.text()), ([], "Friends can’t join"))
+        self.assertTrue(self.visible(page.results_card))
 
     def test_the_page_does_not_jump_when_an_answer_goes(self):
         """What the player reads stays in place in every frame when an answer above it is closed."""

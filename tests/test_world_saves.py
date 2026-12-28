@@ -302,6 +302,15 @@ class SafeStopTests(Base):
         self.assertFalse(self.host.saved_stop)
         self.assertFalse(any(e.message.startswith(STOP_SAVED) for e in self.observed))
 
+    def test_the_log_says_why_no_copy_could_be_kept(self):
+        """26 Dec 21:10: "no copy could be kept", and nothing anywhere said what had stopped it."""
+        with (patch("sharever_connect.ark_hosting.world_saves.take", side_effect=PermissionError(13, "in use")),
+              self.assertLogs("sharever_connect.ark_hosting", "WARNING") as said):
+            self.assertFalse(self.host._snapshot(self.world, "automatic", None))
+        self.assertIn("No copy of the save could be kept (automatic)", said.output[0])
+        self.assertIn("PermissionError: [Errno 13] in use", said.output[0])
+        self.assertIn("couldn’t keep a backup copy", self.host.save_notice)
+
     def test_confirmed_save_and_clean_exit_report_saved_and_keep_a_pre_stop_copy(self):
         self.stop()
         self.assertEqual(self.commands, [LocalOperation.SAVE, LocalOperation.EXIT])

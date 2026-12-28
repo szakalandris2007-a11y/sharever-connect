@@ -105,6 +105,32 @@ class Splash(QWidget):
 
 
 log = logging.getLogger("sharever_connect.launch")
+_breath = None
+BREATH_S = 0.1
+
+
+def set_breath(splash):
+    """The splash on screen while the window is built (None: nothing is built any more)."""
+    global _breath
+    _breath = [splash, 0.0] if splash is not None else None
+
+
+def breathe():
+    """Between two parts of the window being built: draw the splash and tell Windows that Connect is alive. Windows
+    calls a window "Not responding" when its thread hasn't looked for messages for 5 seconds, and building every page
+    takes a slow PC longer than that. No event is handled here: nothing may run in a half-built window."""
+    if _breath is None or time.monotonic() - _breath[1] < BREATH_S:
+        return
+    _breath[1] = time.monotonic()
+    try:
+        _breath[0].repaint()
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            # PM_NOREMOVE: a look, nothing is taken from the queue
+            ctypes.windll.user32.PeekMessageW(ctypes.byref(wintypes.MSG()), None, 0, 0, 0)
+    except Exception:   # noqa: BLE001 - never a reason for Connect not to start
+        set_breath(None)
 IMPORTED = time.monotonic()   # fallback start mark where the process's creation time can't be read
 
 

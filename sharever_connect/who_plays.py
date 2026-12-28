@@ -72,15 +72,23 @@ def friends_in(ctx, world_id):
                          and p.presence.activity == "playing" and p.presence.world_id == world_id), key=str.casefold))
 
 
-def here(ctx, world_id):
-    """Playing in the world that runs on this PC, or None: this one doesn't run here."""
-    hosting = getattr(ctx, "hosting", None)
-    evidence = getattr(hosting, "evidence", None)
+def runs_here(ctx, world_id):
+    """What this Connect knows of the world's run on this PC (hosting.evidence), or None: it doesn't run here."""
+    evidence = getattr(getattr(ctx, "hosting", None), "evidence", None)
     if evidence is None or getattr(evidence, "process_running", None) is not True:
         return None
     running = str(getattr(evidence, "world", "") or "")
     if running != str(world_id) and (not world_uuid(running) or world_uuid(running) != world_uuid(world_id)):
         return None
+    return evidence
+
+
+def here(ctx, world_id):
+    """Playing in the world that runs on this PC, or None: this one doesn't run here."""
+    evidence = runs_here(ctx, world_id)
+    if evidence is None:
+        return None
+    hosting = ctx.hosting
     count = getattr(evidence, "players", None)
     count = count if type(count) is int else None
     ask = getattr(getattr(hosting, "engine", None), "players_online", None)

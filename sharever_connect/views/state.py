@@ -14,7 +14,7 @@ from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFileDialog
 
 from ..ark_hosting import Phase
@@ -25,8 +25,9 @@ from ..components import (Dialog, OneLine, Toggle, button, confirm, dialog, labe
                           set_shown)
 from ..device_session import ConnectionState
 from ..estimates import StartupHistory, TransferRate, duration_text, first_start, hardware, span_text
-from ..game_discovery import managed_marker_matches
+from ..game_discovery import drive_there, drives_now, managed_marker_matches
 from ..preparation_io import PrepareCancelled, PrepareError, check_cancel, trouble
+from ..quick_look import QuickLook
 from ..server_preparation import (CHECK_FREE, GIB, MIN_FREE, RECEIPT, Progress, has_partial_download, installed_here,
                                   lock_policy, need_text, seed_source, windows_supported)
 from ..storage_move import (CLEAN, DELETE, MOVE, ROOM, anything_here, clean_up, delete_server_files, move_storage,
@@ -199,10 +200,16 @@ class DeviceModel(QObject):
 
 SPACE_FRESH_S = 15   # how old a shown free-space reading may get before it is read again (off the UI thread)
 TIDY_AGAIN_MS = 60_000   # what a move left behind is deleted while no world runs: asked again this much later
+DRIVES_EVERY_MS = 3000       # how often Windows' list of drives is read
+DRIVE_SETTLES_MS = 5000      # ARK is looked for once more this long after a drive came
+LOOK_AGAIN_S = 30            # without ARK found, a return to the window looks again at most this often
 PROGRESS_EVERY_MS = 250   # how often the pages hear of server-file progress at most
 
 
 SERVERS_FOLDER = "Sharever Connect Servers"
+# Why this PC can't host while its server folder's drive is missing or slow (PreparationModel.drive_state)
+DRIVE_WORDS = {"away": "The drive with your ARK server folder isn’t connected. Plug it in first.",
+               "waiting": "The drive with your ARK server folder hasn’t answered yet. Try again in a moment."}
 USE_HOME = "Use the folder with this save"
 
 
@@ -233,6 +240,8 @@ def free_at(folder):
 def drive_away(folder):
     """True when the drive of ``folder`` isn't connected to this PC now."""
     try:
+        if not drive_there(folder):
+            return True
         return not Path(folder.anchor).is_dir()
     except OSError:
         return True
@@ -454,7 +463,86 @@ class PreparationModel(QObject):
         jobs.stored.connect(self._stored, Qt.ConnectionType.QueuedConnection)
         jobs.availability_changed.connect(self._availability)
         self._available = None
+        # A drive that comes or goes (the ARK on an external SSD) is noticed by itself: Windows' list of drives is
+        # asked every few seconds while the window can be seen (on_screen), which wakes none of them, and ARK is looked
+        # for again when it changed.
+        self._drives = drives_now()
+        self._looked_at = 0.0
+        self._drive_timer = QTimer(self)
+        self._drive_timer.setInterval(DRIVES_EVERY_MS)
+        self._drive_timer.timeout.connect(self.watch_drives)
+        app = QGuiApplication.instance()
+        if app is not None and hasattr(app, "applicationStateChanged"):
+            app.applicationStateChanged.connect(self._came_to_front)
         QTimer.singleShot(0, self, self.scan)
+
+    # Drives ----------------------------------------------------------------------------------
+    @property
+    def looks(self):
+        """The looks at the server folder: none of them holds the window (quick_look)."""
+        looks = self.__dict__.get("_looks")
+        if looks is None:
+            looks = self._looks = QuickLook()
+            looks.late.connect(self._late)
+        return looks
+
+    def _late(self, key):
+        """A slow drive answered: what the pages show is asked again."""
+        self._ready_seen = None
+        if key[0] == "free" and key[1] == self.jobs.root:
+            self._space = (key[1], time.monotonic(), self.looks.known.get(key))
+        self.changed.emit()
+
+    def _look(self, what, work, default=None):
+        return self.looks.ask((what, self.jobs.root), work, default)
+
+    @property
+    def drive_state(self):
+        """The server folder's drive: "away" (not connected), "waiting" (it hasn't answered once yet) or ""."""
+        root = self.jobs.root
+        if self._look("away", lambda: drive_away(root), False):
+            return "away"
+        return "waiting" if self.looks.waiting(("ready", root)) and ("ready", root) not in self.looks.known else ""
+
+    def client_away(self):
+        """The drive ARK is on ("E:") when ARK is only missing because that isn't connected, else ""."""
+        inventory = self.jobs.inventory
+        away = getattr(inventory, "away", ()) if inventory is not None else ()
+        return drive_name(away[0]) if away and not self.client_found() else ""
+
+    def on_screen(self, shown):
+        """The window came or went. In the tray no timer runs for this; coming back looks at once, so a drive that
+        came or went meanwhile is known then."""
+        if not shown:
+            self._drive_timer.stop()
+        elif drives_now():
+            self._drive_timer.start()
+            QTimer.singleShot(0, self, self.watch_drives)
+
+    def watch_drives(self):
+        now = drives_now()
+        if now == self._drives or self.jobs.busy:
+            return   # looked at again once the download is over
+        self._drives = now
+        log.info("A drive was connected or removed: looking for ARK again (code P31)")
+        self.looks.rest.clear()
+        self.look_again()
+        self.changed.emit()
+        # Windows lists a drive a moment before its files can be read.
+        QTimer.singleShot(DRIVE_SETTLES_MS, self, lambda: self.client_found() is False and self.look_again())
+
+    def _came_to_front(self, state):
+        """Back in Connect without ARK found: it may have been installed meanwhile."""
+        if (state == Qt.ApplicationState.ApplicationActive and self.client_found() is False
+                and time.monotonic() - self._looked_at > LOOK_AGAIN_S):
+            self.look_again()
+
+    def look_again(self):
+        """Look for ARK again without saying "Checking…" meanwhile."""
+        if self.jobs.busy or self.scanning:
+            return
+        self._looked_at = time.monotonic()
+        self.jobs.refresh(quiet=True)
 
     def _availability(self):
         """``changed`` only when what the pages show of it moved: every hosting change asks (__main__), and each
@@ -482,10 +570,7 @@ class PreparationModel(QObject):
         cached = getattr(self, "_ready_seen", None)
         if cached is not None and cached[0] == key:
             return cached[1]
-        try:
-            value = (root / RECEIPT).is_file()
-        except OSError:
-            value = False
+        value = self._look("ready", lambda: (root / RECEIPT).is_file(), False)
         self._ready_seen = (key, value)
         QTimer.singleShot(0, self, self._forget_ready)   # the next pass looks again
         return value
@@ -514,6 +599,8 @@ class PreparationModel(QObject):
             return "Checking Steam and your game folders…"
         if inventory is None:
             return "Connect couldn’t scan your game folders. Try again or choose a folder."
+        if self.client_away():
+            return f"ARK is on {self.client_away()}, which isn’t connected. Plug it in and Connect finds it by itself."
         if not inventory.installations:
             return "No ARK installation found. Choose a folder if ARK is installed elsewhere."
         names = sorted({"Sharever-managed ARK SE server" if item.kind == "Sharever-managed server" else item.name
@@ -528,7 +615,8 @@ class PreparationModel(QObject):
         return text
 
     def free_bytes(self):
-        return free_at(self.jobs.root)
+        root = self.jobs.root
+        return self._look("free", lambda: free_at(root))
 
     def free_bytes_shown(self, clock=time.monotonic):
         """Free space for what the screens show (Hosting's meter, Diagnostics, Settings): the last reading at
@@ -565,6 +653,8 @@ class PreparationModel(QObject):
     def _found(self, request, inventory):
         if request != self.jobs.generation:
             return
+        if inventory is None and self.jobs.inventory is not None:
+            return   # a look on the side failed: what is known stays
         self.jobs.inventory = inventory
         self.scanning = False
         start, self._start_when_found = self._start_when_found, False
@@ -612,6 +702,7 @@ class PreparationModel(QObject):
         if timer is not None:
             timer.stop()   # the result's own change below replaces the progress still waiting
         self.jobs.busy = False
+        self.looks.rest.clear()   # the folder has changed: looked at anew
         self.progress = None
         self.transfer = None
         self.failed = not prepared
@@ -642,7 +733,8 @@ class PreparationModel(QObject):
     @property
     def installed(self):
         """A whole ARK server is in the folder, checked or not (a file lookup or two: ask only when not ready)."""
-        return installed_here(self.jobs.root)
+        root = self.jobs.root
+        return self._look("installed", lambda: installed_here(root), False)
 
     def check_blocked(self, hosting=None, looked=True):
         """Why the server files can't be checked right now, or "". Never while a world uses them, or a step on them.
@@ -758,7 +850,9 @@ class PreparationModel(QObject):
 
     def to_move(self, hosting=None):
         """True with server files or a world in the folder used now."""
-        return anything_here(self.jobs.root) or self.used_by_world(self.jobs.root, hosting)
+        root = self.jobs.root
+        # Not known yet counts as yes: another folder is then chosen with the question about what is in this one.
+        return self._look("anything", lambda: anything_here(root), True) or self.used_by_world(self.jobs.root, hosting)
 
     def used_by_world(self, folder, hosting=None):
         worlds = getattr(getattr(hosting, "engine", None), "worlds", None)
@@ -883,15 +977,12 @@ class PreparationModel(QObject):
     def open_storage(self, parent):
         """Settings: Server storage, Open folder."""
         root = self.jobs.root
-        try:
-            there = root.is_dir()
-        except OSError:
-            there = False
+        there = self._look("there", root.is_dir, False)
         if there and QDesktopServices.openUrl(QUrl.fromLocalFile(str(root))):
             return
         if there:
             dialog(parent, "Windows couldn’t open the folder", f"You can open it yourself: {root}")
-        elif drive_away(root):
+        elif self.drive_state == "away":
             dialog(parent, f"{drive_name(root)} isn’t connected", "The server files are on that drive. Connect it, then "
                    "try again.")
         else:
@@ -904,7 +995,7 @@ class PreparationModel(QObject):
     def needed_bytes(self, root=None):
         """Free space the first preparation needs on the chosen drive (or in ``root``): less when server files on this
         PC are copied (only what Steam changed since is downloaded)."""
-        if installed_here(root or self.jobs.root):
+        if (installed_here(root) if root else self.installed):
             return CHECK_FREE   # only what is missing or changed comes down
         return self.needed_elsewhere()
 

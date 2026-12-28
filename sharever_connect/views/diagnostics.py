@@ -638,14 +638,18 @@ class DiagnosticsView(QWidget):
         prep = ctx.preparation
         if prep is not None:
             found = prep.client_found()
+            away = prep.client_away()
             results.append(("ARK: Survival Evolved",
                             "Checking…" if found is None else ("Found in Steam" if found else
+                                                               f"On {away}, which isn’t connected. Plug it in." if away else
                                                                "Not found. Install it in Steam or locate it in Settings."),
                             "neutral" if found is None else ("success" if found else "warning")))
             if prep.busy:
                 results.append(("Server files", f"{prep.doing()} now", "warning"))
             else:
                 results.append(("Server files", f"Found on {prep.jobs.root.anchor.rstrip(chr(92) + '/')} (verified)" if prep.ready else
+                                "Their drive isn’t connected" if prep.drive_state == "away" else
+                                "Waiting for the drive to answer" if prep.drive_state == "waiting" else
                                 "Not found on this PC yet", "success" if prep.ready else "neutral"))
             free = prep.free_bytes_shown()
             if free is None:

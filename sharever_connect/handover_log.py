@@ -16,6 +16,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .words import unnamed
+
 log = logging.getLogger("sharever_connect.handover_log")
 
 KEEP_STEPS = 40       # steps kept per world (the newest); each send starts anew (begin)
@@ -119,10 +121,11 @@ class HandoverLog:
         self._load()
 
     # Writing --------------------------------------------------------------------------------------
-    def note(self, world_id, step, detail="", *, side=None, sha256=None, title=None, at=None):
-        """Add a step. A step for a different save (``sha256``) starts the world's handover anew."""
+    def note(self, world_id, step, detail="", *, side=None, sha256=None, title=None, at=None, names=()):
+        """Add a step. A step for a different save (``sha256``) starts the world's handover anew. ``names``: whose
+        PCs ``detail`` may name; the log file never does."""
         with self._lock:
-            added = self._note(str(world_id).lower(), step, detail, side, sha256, title, at)
+            added = self._note(str(world_id).lower(), step, detail, side, sha256, title, at, names)
         if added:
             self._changed()
         return added
@@ -199,7 +202,7 @@ class HandoverLog:
             self._save()
         self._changed()
 
-    def _note(self, world_id, step, detail, side, sha256, title, at):
+    def _note(self, world_id, step, detail, side, sha256, title, at, names=()):
         entry = self.worlds.get(world_id)
         if entry is None or (sha256 and entry.get("sha256") and sha256 != entry["sha256"]):
             entry = {"sha256": sha256, "side": side or (entry or {}).get("side"),
@@ -216,7 +219,8 @@ class HandoverLog:
         if steps and steps[-1]["step"] == step and steps[-1]["detail"] == detail:
             return False    # the same step again: nothing new
         steps.append({"step": step, "at": float(at if at is not None else self.clock()), "detail": str(detail)})
-        log.info("Save copy step (%s): %s%s%s", side or entry.get("side") or "?", step, f": {detail}" if detail else "",
+        log.info("Save copy step (%s): %s%s%s", side or entry.get("side") or "?", step,
+                 f": {unnamed(str(detail), names)}" if detail else "",
                  f" · save {str(entry.get('sha256'))[:12]}" if entry.get("sha256") else "")
         del steps[:-KEEP_STEPS]
         self.worlds = {**{k: v for k, v in self.worlds.items() if k != world_id}, world_id: entry}

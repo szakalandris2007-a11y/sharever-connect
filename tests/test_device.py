@@ -112,6 +112,13 @@ class DeviceTests(unittest.TestCase):
         self.heartbeat(5, minor=4)
         self.assertEqual(len(changes), before)
 
+    def test_how_far_this_pcs_clock_is_off(self):
+        self.seed()
+        for ahead, kept in ((0, 0), (4, 0), (-9, 0), (3600, 3600), (3607, 3600), (-7200, -7200), (2, 2)):
+            self.heartbeat(5, serverTime=stamp(TIME + self.f.tick - ahead))
+            self.assertEqual(self.session.clock_ahead, kept, "a few seconds are only the answer's way here")
+            self.f.advance(5)
+
     def test_a_name_saved_here_shows_at_once_and_an_older_answer_does_not_undo_it(self):
         self.seed()
         self.heartbeat(5, account={"displayName": "Old Name"})

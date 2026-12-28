@@ -331,15 +331,25 @@ class Form(Files):
             self.wait(self.ready)
         self.assertEqual((self.form.pictures, self.form.error.text()), ([], own_pictures.CANNOT_READ))
 
-    def test_larger_it_is_whole_on_a_low_screen(self):
+    def test_larger_it_is_whole(self):
+        """27 Dec, the owner's screenshot in it: both its sides were cut off, the dialog was narrower than the picture."""
         from sharever_connect.views.admin_reports import PictureView
-        for width, height in ((1920, 1440), (900, 1900), (1920, 300)):
-            shown = PictureView(self.form, two_halves(width // 10, height // 10).scaled(width, height))
-            self.addCleanup(shown.deleteLater)
-            shown.show()
-            self.app.processEvents()
-            self.assertIsNone(shown.scroller, "no scroll bar beside it")
-            shown.hide()
+        for width, height in ((1920, 1080), (1500, 1100), (900, 1900), (1920, 300), (377, 367), (60, 40)):
+            with self.subTest(size=(width, height)):
+                view = PictureView(self.form, QImage(width, height, QImage.Format.Format_RGB32))
+                self.addCleanup(view.deleteLater)
+                view.show()
+                self.app.processEvents()
+                self.assertIsNone(view.scroller, "no scroll bar beside it")
+                shown = view.body.itemAt(view.body.count() - 1).widget()
+                picture = shown.pixmap().deviceIndependentSize().toSize()
+                self.assertAlmostEqual(picture.width() / picture.height(), width / height, delta=0.03 * width / height)
+                self.assertGreaterEqual(shown.width(), picture.width())
+                self.assertGreaterEqual(shown.height(), picture.height())
+                self.assertEqual(shown.visibleRegion().boundingRect(), shown.rect(), "nothing of it is cut")
+                screen = view.screen().availableGeometry()
+                self.assertTrue(view.width() <= screen.width() and view.height() <= screen.height())
+                view.hide()
 
     def test_the_window_goes_on_while_large_pictures_are_made_ready(self):
         """A 12-megapixel photo held it for 6.8 seconds, a 4K screenshot for two."""

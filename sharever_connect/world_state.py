@@ -52,7 +52,6 @@ class Facts:
     save_pc: str = ""                 # whose PC has the newest save ("Bence")
     save_pc_on: bool = True           # that PC is on
     playing: int | None = None
-    running_for: str = ""             # "1 h 12 min"
     last_saved: str = ""              # "4 minutes ago"
     step: int = 0                     # Starting: 1-4
     attention: str = ""               # Needs attention: one sentence about why
@@ -126,7 +125,6 @@ def header(facts):
         label = "Running"   # the same word wherever it runs (25 Dec); whose PC it is stands on the line
         parts = ["On this PC" if state == RUNNING_HERE else f"On {_possessive(facts.host)}",
                  "" if facts.playing is None else f"{facts.playing} playing" if facts.playing else "nobody playing",
-                 f"running for {facts.running_for}" if facts.running_for else "",
                  f"last saved {facts.last_saved}" if facts.last_saved and state == RUNNING_HERE else ""]
         line = " · ".join(part for part in parts if part)
     elif state == STOPPING:

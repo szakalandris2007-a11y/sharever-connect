@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.9
+
+- **See how long a world has been running**: "Running · 2 h 14 min" on its picture, on its page and on Home. It counts from
+  when ARK's server was started.
+- **A slow drive or a closed Steam no longer freezes Connect.** The window waits for neither, and the splash stays alive
+  while Connect starts. This helps slower PCs and ARK on an external drive most.
+- **It says when ARK's drive isn't plugged in**, finds ARK by itself once it is, and goes on with the join.
+- **Fey breeding is a switch** in Primal Fear's settings, beside Demonic, Celestial, Chaos and Spirit. The Fey Expansion's
+  settings point there.
+- **A picture opened larger is whole.** A wide one was cut off on both sides.
+- Help opens fresh after ten minutes elsewhere, and Start over takes the old answers along.
+- A world removed from this PC comes back from Recently deleted even when a start had listed it again in another server
+  folder. Before, it wasn't shown there, and Bring back said that the world was already on this PC.
+- Mods are copied from Steam again right after ARK was moved to another drive, without restarting Connect.
+- The log never names whose PC a save came from, and says once an hour, not every two minutes, that nobody offers a newer
+  save. It also says why a check for a newer Connect, or keeping a copy of a save, failed.
+
 ## 0.5.8
 
 - **A world starts again after its server folder was moved or deleted.** "Connect couldn't use your copy of this world"

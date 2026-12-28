@@ -13,6 +13,7 @@ from .server_preparation import BRANCH
 STEAM_LAUNCH = f"steam://rungameid/{ASE_CLIENT}"
 # How long Connect watches for the player to appear after Join (Steam start + choosing the world).
 JOIN_WAIT = 300
+STEAM_WAIT = 300   # this much longer when Steam itself has to start first
 # Sharever Network's mirror adds this to a friend's world name in ARK's LAN list.
 MIRROR_TAG = " [Sharever]"
 
@@ -33,12 +34,16 @@ class JoinStage(Enum):
     NOT_AUTHORIZED = ("not_authorized", "Sign in to Sharever again to join this world.")
     FIREWALL_UNVERIFIED = ("firewall_unverified", "Windows couldn’t confirm this world’s firewall rules. Try again.")
     CLIENT_NOT_FOUND = ("client_not_found", "Install ARK: Survival Evolved in Steam, then choose Scan again.")
+    CLIENT_AWAY = ("client_away", "ARK is on a drive that isn’t connected. Plug it in, and Connect goes on by itself.")
     CLIENT_INCOMPATIBLE = ("client_incompatible", "Your ARK is a beta version. In Steam, open ARK’s Properties → "
                                                   "Betas and choose None. Once ARK has updated, try again.")
     STEAM_UNAVAILABLE = ("steam_unavailable", "Couldn’t open Steam. Open it yourself and try again.")
     # Steam was asked to open ARK (or it is already open); the player picks the world in ARK.
     IN_GAME = ("in_game", "In ARK, choose Join ARK and pick {session} from the LAN list. The first join can take a "
                           "few minutes.")
+    # The same, but Steam itself wasn't open: on a slower PC its own start takes minutes, and nothing shows meanwhile.
+    STEAM_STARTING = ("steam_starting", "Steam wasn’t open, so it starts first and then opens ARK. If Steam asks you to "
+                                        "sign in, do that. Then choose Join ARK and pick {session} from the LAN list.")
     # ARK is open but the player isn't in after JOIN_WAIT: nothing is wrong, and Connect keeps looking.
     STILL_LOADING = ("still_loading", "Waiting for you to join. With many mods, ARK can load for 10 minutes or "
                                       "more. In its menu, pick {session} from the LAN list.")
@@ -114,7 +119,7 @@ class JoinTarget:
 def check_client(inventory):
     clients = tuple(item for item in inventory.installations if item.kind == "client" and item.app_id == ASE_CLIENT)
     if not clients:
-        return JoinStage.CLIENT_NOT_FOUND
+        return JoinStage.CLIENT_AWAY if getattr(inventory, "away", ()) else JoinStage.CLIENT_NOT_FOUND
     # A different public build is only a warning (ark_worlds.build_note); another branch cannot join.
     if not any(item.branch == BRANCH for item in clients):
         return JoinStage.CLIENT_INCOMPATIBLE
@@ -129,6 +134,15 @@ def ark_client_state():
     if "shootergame_be.exe" in names:
         return ClientState.STARTING
     return ClientState.CLOSED
+
+
+def steam_running():
+    """Whether the Steam client runs on this PC; True when Windows doesn't say (then nothing is said about it)."""
+    try:
+        return any((process.info.get("name") or "").casefold() == "steam.exe"
+                   for process in psutil.process_iter(["name"], ad_value=None))
+    except (OSError, psutil.Error):
+        return True
 
 
 def show_ark():

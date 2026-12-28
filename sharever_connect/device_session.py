@@ -53,6 +53,7 @@ AUTHORIZATION_GRACE = 45
 ENTER_CODE = "Type this code on a PC that’s signed in: Settings > Account > PCs > Add a PC."
 KEY_WAITS = (0.3, 0.7, 1, 2)   # seconds between the looks at a key file that doesn't open at start
 SAVE_WAITS = (0.2, 0.5, 1, 2, 4, 8, 15)   # and between the tries to save a new key
+CLOCK_SLACK = 10   # seconds sharever.app's clock and this PC's may differ and still count as the same
 REPORT_GAP = 2   # seconds between heartbeats sent early for a change of the web world's state
 
 class DeviceSession:
@@ -76,6 +77,7 @@ class DeviceSession:
         self.extra_features = lambda: ()
         self.server_minor = None
         self.site_minor = 0  # the contract minor sharever.app itself speaks (social/* from 4)
+        self.clock_ahead = 0  # seconds this PC's clock is ahead of sharever.app's (below 0: behind)
         # True once a heartbeat that advertised the v2.3 admin commands was refused: later heartbeats
         # in this session advertise only the base commands, and the connection stays up.
         self.admin_refused = False
@@ -658,7 +660,8 @@ class DeviceSession:
             return
         data = reply.body
         try:
-            seconds_left = timestamp(data["credentialExpiresAt"]) - timestamp(data["serverTime"])
+            server_time = timestamp(data["serverTime"])
+            seconds_left = timestamp(data["credentialExpiresAt"]) - server_time
             interval = data["nextHeartbeatSec"]
             if interval < 1:
                 raise ProtocolError
@@ -670,6 +673,9 @@ class DeviceSession:
             return
         self._expires = self.now() + seconds_left
         self._heartbeat_not_before = self.now() + interval
+        ahead = round(self.wall_time() - server_time)
+        if abs(ahead - self.clock_ahead) > CLOCK_SLACK:   # less is only the answer's way here
+            self.clock_ahead = ahead
         self.server_minor = min(MINOR, max(0, data.get("contractMinor", 0)))
         minor = data.get("contractMinor", 0)
         from .social import note_minor

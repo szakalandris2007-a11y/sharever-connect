@@ -117,12 +117,14 @@ class PreparationJobs(QObject):
         the one Connect starts with. Looked at, never written to."""
         return [self.root, *self.earlier, self.default_root]
 
-    def refresh(self):
+    def refresh(self, quiet=False):
+        """Look for the games on this PC. ``quiet``: what is known stays shown until the answer is there."""
         if self.closed or self.busy:
             return
         self.generation += 1
         request = self.generation
-        self.inventory = None
+        if not quiet:
+            self.inventory = None
         root, manual = self.root, tuple(self.manual)
 
         def find():

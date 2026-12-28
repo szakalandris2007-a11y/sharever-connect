@@ -559,8 +559,8 @@ class VisitNow(QObject):
         """(stage, target) while the player still has to get in, (None, None) once they are in the world."""
         hosting = self.ctx.hosting
         target, stage = getattr(hosting, "join_target", None), getattr(hosting, "join_stage", None)
-        if (stage not in (JoinStage.IN_GAME, JoinStage.STILL_LOADING, JoinStage.OPEN_CONNECTING,
-                          JoinStage.IN_OPEN_ARK) or target is None or target.world != visit.world):
+        if (stage not in (JoinStage.IN_GAME, JoinStage.STEAM_STARTING, JoinStage.STILL_LOADING,
+                          JoinStage.OPEN_CONNECTING, JoinStage.IN_OPEN_ARK) or target is None or target.world != visit.world):
             return None, None
         return stage, target
 
@@ -745,7 +745,7 @@ class OpenArkDialog(Dialog):
         hosting = self.ctx.hosting
         stage, target = hosting.join_stage, hosting.join_target
         if target is None or target.world != self.join.world or stage in (
-                JoinStage.CONNECTED, JoinStage.CANCELLED, JoinStage.IN_GAME, None):
+                JoinStage.CONNECTED, JoinStage.CANCELLED, JoinStage.IN_GAME, JoinStage.STEAM_STARTING, None):
             self.stage = stage
             if self.isVisible():
                 self.reject()

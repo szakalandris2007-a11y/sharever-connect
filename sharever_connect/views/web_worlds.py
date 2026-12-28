@@ -30,7 +30,7 @@ from ..words import pc_words
 from ..who_plays import stale
 from ..world_state import NO_ANSWER, NOT_RUNNING, READY, TONES
 from ..world_truth import NOT_KNOWN
-from .state import OFFLINE_HOST, OFFLINE_JOIN, appearing_offline
+from .state import DRIVE_WORDS, OFFLINE_HOST, OFFLINE_JOIN, appearing_offline
 from .common import HOST_TITLE, on_world_page
 from .moments import BUSY, CHECKING_HERE
 from .world_dialog import world_picture
@@ -258,6 +258,9 @@ def host_blocked_reason(ctx, moments=True):
         return ("Wait until the ARK server files are downloaded." if doing == "Downloading" else
                 f"Connect is {doing.lower()} the ARK server files on this PC. Try again once it’s done.")
     if not prep.ready:
+        words = DRIVE_WORDS.get(getattr(prep, "drive_state", ""))
+        if words:
+            return words
         return "Download the ARK server files on this PC first: press Get this PC ready on Worlds."
     session = getattr(getattr(ctx, "social", None), "session", None)
     if appearing_offline(ctx):

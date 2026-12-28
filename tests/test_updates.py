@@ -245,6 +245,26 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(model.accept(b"{}"))
         self.assertIn("wasn’t signed by Sharever", model.summary()[1])
 
+    def test_the_log_says_why_a_check_failed_and_never_where(self):
+        """0.5.8's release: whether a PC had looked for the update, and what stopped it, was nowhere to be read."""
+        from PySide6.QtCore import QUrl
+
+        model = self.model()
+        model.fetch_enabled = True
+        with patch.object(self.update_qt, "UPDATE_URL", QUrl.fromLocalFile(str(self.folder / "gone.json")).toString()), \
+                self.assertLogs("sharever_connect.update", "WARNING") as said:
+            self.assertTrue(model.check())
+            deadline = time.monotonic() + 10
+            while model.reply is not None and time.monotonic() < deadline:
+                self.app.processEvents()
+        self.assertIn("The check for a newer Connect failed (ContentNotFoundError)", said.output[0])
+        self.assertNotIn("gone.json", said.output[0])
+        with self.assertLogs("sharever_connect.update", "INFO") as said:
+            model.accept(b"{}")
+            model.accept(manifest(version="0.3.7"))
+        self.assertIn("The update information wasn't accepted", said.output[0])
+        self.assertIn("0.3.7 is the newest", said.output[1])
+
     def test_a_download_is_checked_before_it_can_be_installed(self):
         source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Sharever-Connect-Setup-x64-9.0.0.msi"
         source.write_bytes(b"pretend installer " * 1000)
@@ -276,11 +296,13 @@ class ModelTests(unittest.TestCase):
         model = self.model()
         model.accept(manifest(size=len(b"something else"), sha256=hashlib.sha256(b"x").hexdigest()))
         model.update = Update(model.update.version, source.as_uri(), model.update.size, model.update.sha256)
-        self.assertTrue(model.start_download())
-        deadline = time.monotonic() + 10
-        while model.state == "downloading" and time.monotonic() < deadline:
-            self.app.processEvents()
+        with self.assertLogs("sharever_connect.update", "WARNING") as said:
+            self.assertTrue(model.start_download())
+            deadline = time.monotonic() + 10
+            while model.state == "downloading" and time.monotonic() < deadline:
+                self.app.processEvents()
         self.assertEqual(model.state, "failed")
+        self.assertIn("not the published file", said.output[-1])
         self.assertIn("didn’t match what Sharever published", model.problem)
         # Cancel: the download stops, the half file goes, and the update is offered again with no problem.
         model = self.model()

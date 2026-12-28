@@ -15,7 +15,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
-from ..components import Emblem, Pill, button, icon, label, plain_tip, spaced_icon, square_icon, still, tip_words
+from ..components import Emblem, button, icon, label, plain_tip, spaced_icon, square_icon, still, tip_words
 from ..page_trail import go_up
 from ..pages import page
 from ..plain_buttons import QPushButton
@@ -23,6 +23,7 @@ from ..theme import TabStrip
 from ..world_truth import WorldTruth
 from .common import WORLDS
 from .hosting import HostingView
+from .run_pill import RunPill, since
 from .state import map_name
 from .unsaved import Guard, NotInUse, OldSettings
 from ..painting import ends_painters
@@ -367,7 +368,7 @@ class WorldPage(QWidget):
         words.addWidget(self.title)
         state = QHBoxLayout()
         state.setSpacing(10)
-        self.state = Pill("Stopped")
+        self.state = RunPill("Stopped")
         state.addWidget(self.state)
         self.meta = label("", "small", wrap=True)
         state.addWidget(self.meta, 1)
@@ -1201,7 +1202,7 @@ class WorldPage(QWidget):
             if view is not None:
                 word, tone, _ = view.status()
                 word, tone = getattr(self.hosting_view, "word", "") or word, getattr(self.hosting_view, "tone", "") or tone
-                self.state.set(word, tone)
+                self.state.run(word, tone, view.evidence.started_at if word == "Hosting" else None)
                 self.tile.set_map(map_name(view.world_map()) if view.running else "")
             self.show_picture()
             self.state.setVisible(view is not None and (view.running or getattr(self.ctx.hosting, "busy", False)))
@@ -1221,7 +1222,8 @@ class WorldPage(QWidget):
         heading = self.world_header(status)
         if heading is not None:
             # Worlds step 1: one state model's words (world_state); the line under the name says where it is.
-            self.state.set(heading.label, heading.tone)
+            runs = heading.state in ("running_here", "running_elsewhere")
+            self.state.run(heading.label, heading.tone, since(self.ctx, self.source()) if runs else None)
             self.state.show()
             if heading.line:
                 self.meta.setText(heading.line)

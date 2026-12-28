@@ -22,7 +22,7 @@ from .steam_vdf import read_vdf
 log = logging.getLogger(__name__)
 
 _VERSION = re.compile(r"[1-9][0-9]{0,19}")
-LOOK_AGAIN = 60.0      # seconds: ARK wasn't found, or Steam's web didn't answer
+LOOK_AGAIN = 60.0      # seconds: where ARK is, or Steam's web that didn't answer
 FRESH = 300.0          # seconds an answer of Steam's web about a mod's newest version is used
 
 
@@ -75,11 +75,12 @@ class SteamCopies:
     def workshop(self):
         with self.lock:
             now = self.now()
-            if self.place is None and (self.looked is None or now - self.looked >= LOOK_AGAIN):
+            if self.looked is None or now - self.looked >= LOOK_AGAIN:   # ARK can move to another drive meanwhile
                 self.looked = now
                 try:
                     self.place = (self._find or find_workshop)()
                 except Exception:   # noqa: BLE001 - then every mod is downloaded, as before
+                    self.place = None
                     log.info("Steam's Workshop folder couldn't be looked for (code M90)", exc_info=True)
             return self.place
 
@@ -132,7 +133,10 @@ class SteamCopies:
         if listed is None:
             return None
         version, size = listed
-        folder = self.workshop() / "content" / ASE_CLIENT / number
+        place = self.workshop()
+        if place is None:   # its drive went away since
+            return None
+        folder = place / "content" / ASE_CLIENT / number
         try:
             files = _listed(folder)
         except (OSError, PrepareError):
@@ -145,10 +149,11 @@ class SteamCopies:
 
     def current(self, number):
         """find(), when it is also the version Steam has now."""
-        if self.listed(number) is None:
+        listed = self.listed(number)
+        if listed is None:
             return None
         info = self.newest(number)
-        copy = self.find(number) if info is not None and info.version == self.listed(number)[0] else None
+        copy = self.find(number) if info is not None and info.version == listed[0] else None
         return copy if copy is not None and copy.version == info.version else None
 
 

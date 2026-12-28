@@ -1038,19 +1038,10 @@ class ArkHosting:
     def _back_from_delete(self, install, key):
         """A web world that was removed from this PC ("Remove from this PC") and is started here again, while this PC
         still is its host: its kept save comes back first, so the start goes on from it. Without this the start was
-        refused with "The world folder could not be verified" for good, and once listed again the world couldn't be
-        brought back from Recently deleted either. Returns the World, or None when there is nothing to bring back."""
-        listed = self.worlds.get(key)
-        if listed is not None and not self._never_started(listed):
-            return None
-        if listed is not None:
-            self.worlds.pop(key)   # listed again by an earlier start that was refused: the kept save goes first
-        try:
-            if any(item[0].key == key for item in self.deleted_worlds([str(Path(install))])):
-                return self._restore_deleted(str(Path(install)), key)
-        finally:
-            if listed is not None and key not in self.worlds:
-                self.worlds[key] = listed
+        refused with "The world folder could not be verified" for good. Returns the World, or None when there is
+        nothing to bring back."""
+        if not self._here(key) and any(item[0].key == key for item in self.deleted_worlds([str(Path(install))])):
+            return self._restore_deleted(str(Path(install)), key)
         return None
 
     def _check_save(self, world):
@@ -1672,6 +1663,8 @@ class ArkHosting:
                 # world stopped with, so it says so (replication sends finalSave only for "pre-stop").
                 world_saves.relabel(world, snapshot, reason)
         except (*HOST_ERRORS, PrepareError) as error:
+            logging.getLogger("sharever_connect.ark_hosting").warning(
+                "No copy of the save could be kept (%s)", reason, exc_info=True)
             self.save_notice = ("Your world was saved, but Connect couldn’t keep a backup copy. "
                                 + trouble(error, "").strip())
             return False
@@ -2213,7 +2206,7 @@ class ArkHosting:
                         if self._older_than_kept(there):
                             continue
                         world = there
-                    if (world.key != entry.name or Path(world.install) != Path(install) or world.key in self.worlds
+                    if (world.key != entry.name or Path(world.install) != Path(install) or self._here(world.key)
                             or seq is not None and type(seq) is not int or not isinstance(at, str) or len(at) > 40):
                         continue
                     found.append((world, at, seq))
@@ -2227,10 +2220,17 @@ class ArkHosting:
         world = self._restore_deleted(install, world_key)
         self._emit(Phase.STOPPED, message=f"{world.title} is back. Start it to play.")
 
+    def _here(self, key):
+        """Whether the world ``key`` is on this PC with something of its own. One only listed for a start that never
+        came to be isn't: it never hides or blocks the save kept when the world was removed from this PC."""
+        world = self.worlds.get(key)
+        return world is not None and not self._never_started(world)
+
     def _restore_deleted(self, install, world_key):
-        if world_key in self.worlds:
+        if self._here(world_key):
             raise PrepareError("That world is already on this PC.")
-        if len(self.worlds) >= 64:
+        listed = self.worlds.get(world_key)
+        if listed is None and len(self.worlds) >= 64:
             raise PrepareError("This PC holds as many worlds as it can. Delete one you don’t need, then try again.")
         match = [item for item in self.deleted_worlds([install]) if item[0].key == world_key]
         if not match:
@@ -2246,7 +2246,10 @@ class ArkHosting:
             try:
                 self._write(run=self.run, last=self.last)
             except BaseException:
-                self.worlds.pop(world.key)
+                if listed is None:
+                    self.worlds.pop(world.key)
+                else:
+                    self.worlds[world.key] = listed
                 raise
             deleted_note(world).unlink(missing_ok=True)
         return self.worlds[world.key]
@@ -2258,7 +2261,7 @@ class ArkHosting:
         import shutil
         self._need_idle()
         match = [item for item in self.deleted_worlds([install]) if item[0].key == world_key]
-        if not match or world_key in self.worlds:
+        if not match:
             raise PrepareError("Couldn’t find that deleted world on this PC.")
         world = match[0][0]
         folder = deleted_note(world).parent

@@ -34,3 +34,12 @@ def pc_words(name, fallback="another PC"):
     if not name:
         return fallback
     return name if _PC_WORDS.search(name) else f"{name}’s PC"
+
+
+def unnamed(text, names):
+    """``text`` for the log: whose PC it is stays on the screen. ``names``: the people or PCs it may name."""
+    for name in sorted({name.strip() for name in names if isinstance(name, str) and name.strip()}, key=len,
+                       reverse=True):
+        for words in (pc_words(name), name):
+            text = re.sub(rf"(?<!\w){re.escape(words)}(?!\w)", "a crew PC", text, flags=re.IGNORECASE)
+    return text

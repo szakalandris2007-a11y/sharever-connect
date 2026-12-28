@@ -58,3 +58,8 @@ _platform.system_reduces_motion = lambda: False
 from tests import isolation as _isolation  # noqa: E402
 
 _isolation.install()
+
+# ...nor whether Steam runs on this PC: a join says so while Steam has to start first. A test gives its own.
+from sharever_connect import hosting_panel as _hosting_panel  # noqa: E402
+
+_hosting_panel.steam_running = lambda: True

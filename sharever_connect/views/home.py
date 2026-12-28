@@ -15,6 +15,7 @@ from ..device_session import ConnectionState
 from ..pages import header, page
 from .common import HOSTING, WORLDS, LinkCard, StatusTile, map_badge
 from .network import HandoffCard, network_of, visit_name
+from .run_pill import RunPill
 from .undo import later
 from .state import JOIN_TIP, OFFLINE_HOST, appearing_offline, live_line, ago, first_start_text, map_name, start_eta_text
 
@@ -571,7 +572,7 @@ class HomeView(QWidget):
         body.addLayout(words, 1)
         self.activity = Activity("Server step in progress")
         body.addWidget(self.activity, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.pill = Pill("Stopped")
+        self.pill = RunPill("Stopped")
         body.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
         self.where = label("on this PC", "caption")
         body.addWidget(self.where)
@@ -649,6 +650,9 @@ class HomeView(QWidget):
                 self.game.set("Checking…", "Looking in your Steam libraries", "neutral")
             elif found:
                 self.game.set("1 found · ARK: Survival Evolved", "Found in Steam", "success")
+            elif prep.client_away():
+                self.game.set(f"{prep.client_away()} isn’t connected", "ARK is on that drive. Plug it in, and Connect "
+                              "finds it by itself.", "warning")
             else:
                 self.game.set("None found", "Install ARK: Survival Evolved in Steam, or show Connect where it is in Settings", "warning")
             if prep.busy:
@@ -663,6 +667,10 @@ class HomeView(QWidget):
                 self.files.set(prep.doing() + percent, detail, "warning", moving=not measured)
             elif files_ready:
                 self.files.set("Ready to host", "ARK server checked and good to go", "success")
+            elif prep.drive_state == "away":
+                self.files.set("Drive not connected", "Your server folder is on it. Only needed to host worlds", "neutral")
+            elif prep.drive_state == "waiting":
+                self.files.set("Checking…", "Waiting for the drive to answer", "neutral")
             else:
                 self.files.set("Not downloaded", "Only needed to host worlds (about 36 GB)", "neutral")
         else:
@@ -726,7 +734,7 @@ class HomeView(QWidget):
             saved = f"saved {ago(evidence.saved_at)}" if evidence.saved_at else ""
             self.world_meta.setText(" · ".join(part for part in (map_name(view.world_map()), playing, saved) if part))
             if word == "Hosting":
-                self.pill.set("Running", tone)   # the facts line says who is playing
+                self.pill.run("Running", tone, evidence.started_at)   # the facts line says who is playing
             joinable = evidence.join_target is not None
             self.primary.setText("Join world" if joinable else "Open world")
             self.primary.setToolTip(JOIN_TIP if joinable else "The world’s page: players, saves and this PC")

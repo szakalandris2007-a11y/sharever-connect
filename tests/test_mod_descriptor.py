@@ -183,6 +183,15 @@ class ShippedFiles(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertEqual(mod_descriptor.check_file(path), [])
 
+    def test_every_kind_primal_fear_can_breed_has_its_switch(self):
+        fear, fey = mod_descriptor.described()["839162288"], mod_descriptor.described()["3530809979"]
+        switches = [item for item in fear.fields if item.key.endswith("Breeding")]
+        self.assertEqual([item.key for item in switches], [f"Allow{kind}Breeding" for kind in (
+            "Demonic", "Celestial", "Chaos", "Spirit", "Fey")])
+        self.assertEqual({(item.type, item.section, item.file) for item in switches},
+                         {("bool", "PrimalFear", "GameUserSettings.ini")})
+        self.assertEqual((fey.fields, fey.settings_in), ((), "839162288"), "the Fey Expansion's page points there")
+
     def test_the_example_in_how_to_read_is_right(self):
         doc = json.loads(mod_descriptor.files()[-1].read_text(encoding="utf-8"))
         example = doc["howToRead"]["example"]
@@ -193,9 +202,9 @@ class ShippedFiles(unittest.TestCase):
     def test_the_reviewed_mods_are_all_there(self):
         doc = json.loads(mod_descriptor.files()[-1].read_text(encoding="utf-8"))
         self.assertEqual((len(doc["mods"]), sum(len(mod.get("settings", ())) for mod in doc["mods"].values())),
-                         (22, 157))
+                         (22, 158))
         described = mod_descriptor.described()
-        self.assertEqual(sum(len(described[mod_id].fields) for mod_id in doc["mods"]), 157)
+        self.assertEqual(sum(len(described[mod_id].fields) for mod_id in doc["mods"]), 158)
         self.assertFalse(any(field.baseline for info in described.values() for field in info.fields))
         self.assertIn("modSave", mod_descriptor.mods()["1404697612"], "kept from version 1")
         limits = [field for field in described["893735676"].fields if field.section == "EternalTierLimits"]

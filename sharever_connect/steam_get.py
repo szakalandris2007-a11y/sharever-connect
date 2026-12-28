@@ -17,6 +17,8 @@ from typing import NamedTuple
 from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 
+from .quick_look import do_soon
+
 log = logging.getLogger(__name__)
 
 STEAM_PAGE = "steam://url/CommunityFilePage/{id}"   # the item's Workshop page, in the Steam client
@@ -52,7 +54,7 @@ class SteamGet(QObject):
         super().__init__(model)
         self.model = model
         self.read = read                # () -> ids Steam is subscribed to, or None when unknown (worker thread)
-        self.open_page = open_page or (lambda number: QDesktopServices.openUrl(QUrl(STEAM_PAGE.format(id=number))))
+        self.open_page = open_page or self._page
         self.have = frozenset()         # subscribed, as last read
         self.key = None
         self.numbers = ()
@@ -82,6 +84,15 @@ class SteamGet(QObject):
         self._open()
         self.model.changed.emit()
         return self.key is not None
+
+    def _page(self, number):
+        def late(opened):
+            if not opened and self.key is not None:
+                log.warning("Steam couldn't be opened for a mod (code M51)")
+                self.stop(NO_STEAM)
+
+        address = QUrl(STEAM_PAGE.format(id=number))
+        return do_soon(lambda: bool(QDesktopServices.openUrl(address)), late) is not False   # a slow PC: not waited for
 
     def _open(self):
         if not self.open_page(self.collection or self.numbers[self.index]):

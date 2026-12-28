@@ -359,7 +359,7 @@ class ModSettingsForEveryMod(Base):
         self.addCleanup(self.folder.cleanup)
         self.sent = []
         client = ReportsClient(SimpleNamespace(), None)
-        client.post = lambda path, body: self.sent.append((path, dict(body))) or {"reportId": "rep_123456"}
+        client.post = lambda path, body, timeout=0: self.sent.append((path, dict(body))) or {"reportId": "rep_123456"}
         self.ctx.reports = reports.Reports(reports.ReportStore(Path(self.folder.name) / "reports.json"), client,
                                            "0.5.0")
 

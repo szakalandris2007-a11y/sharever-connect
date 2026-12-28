@@ -852,7 +852,7 @@ class ReplicaSender:
                     self._note(seed.world_id, "offered", "Asked for with Start on a crew PC", sha256=seed.sha256)
                 elif first:
                     self._note(seed.world_id, "offered", ("To " + ", ".join(seed.names)) if seed.names else
-                               "To the crew PCs online now", sha256=seed.sha256)
+                               "To the crew PCs online now", sha256=seed.sha256, names=seed.names)
             self._seed_changed()
 
         self.spawn(work, done)

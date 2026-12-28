@@ -464,6 +464,18 @@ class TransferTests(_Base):
         self.assertEqual(self.pc_log.steps(WORLD_ID), [])
         self.assertEqual(self.network.shared["requests"], [])       # a background look never asks
 
+    def test_a_save_nobody_offers_is_logged_once_and_then_hourly(self):
+        latest = self.held()
+        crew = self.pc_crew
+        crew.remember(WORLD_ID, latest, "Laptop", online=True)
+        now = [0.0]
+        crew.now = lambda: now[0]
+        with self.assertLogs("sharever_connect.crew_hosting", "INFO") as said:
+            for moment in range(0, 2 * 60 * 60 + 1, 120):   # two hours of looks, one every two minutes
+                now[0] = float(moment)
+                crew.fetch_latest(WORLD_ID, latest, lambda *a: None, request=False, quiet=True)
+        self.assertEqual(len([line for line in said.output if "code K10" in line]), 3)
+
     def test_the_send_at_save_and_stop_is_taken_by_a_pc_online_then(self):
         latest = self.stop_with_final_save()
         self.sender.seed_tick()

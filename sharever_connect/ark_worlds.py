@@ -133,27 +133,34 @@ class World:
         return world
 
 
+# More than 64 worlds with the longest names and folders can take (about 140 KB): a record that can be written can
+# always be read back.
+RECORD_LIMIT = 512 * 1024
+
+
 def read_record(path, default=None, checked=False):
     """``checked``: the caller checked the path itself just now (its parents once for many records)."""
     if not checked:
         _check_path(path)
     try:
         with path.open("rb") as source:
-            data = source.read(64 * 1024 + 1)
+            data = source.read(RECORD_LIMIT + 1)
     except FileNotFoundError:
         return default
-    if len(data) > 64 * 1024:
+    if len(data) > RECORD_LIMIT:
         raise ValueError("The hosting record is too large.")
     return json.loads(data)
 
 
 def write_record(path, data):
     _check_path(path)
-    staged = None
+    text, staged = json.dumps(data, ensure_ascii=True), None
+    if len(text) > RECORD_LIMIT:   # read_record would refuse it: the one before stays
+        raise ValueError("The hosting record is too large.")
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
             staged = Path(file.name)
-            json.dump(data, file, ensure_ascii=True)
+            file.write(text)
             file.flush()
             os.fsync(file.fileno())
         replace_file(staged, path)

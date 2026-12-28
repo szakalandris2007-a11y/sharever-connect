@@ -33,6 +33,7 @@ log = logging.getLogger("sharever.window")
 from .device_session import ConnectionState
 from .layouts import shows_at
 from .page_trail import PageTrail
+from .launch import breathe
 from .local import Event, Preferences, StateError
 from . import brand, title_bar
 from .platform import set_dark_caption
@@ -363,7 +364,9 @@ class MainWindow(QMainWindow):
         self.ctx = Context(self, device, prep, hosting, view, diagnostics,
                            lambda index: self.open_view(index, focus_nav=False), self.open_web, self.ui,
                            toast=lambda *args, **kwargs: self.toast(*args, **kwargs))
+        breathe()
         code_ahead.load(code_ahead.WITH_THE_WINDOW)
+        breathe()
         if prep is not None and hosting is not None:
             QTimer.singleShot(20_000, self, lambda: prep.tidy(hosting))   # what an unfinished move left behind
         self.tray_target = None
@@ -489,6 +492,7 @@ class MainWindow(QMainWindow):
         self.shutdown_ui = ShutdownUi(self, self.ctx.shutdown) if self.ctx.shutdown is not None else None
         if hosting is not None:
             hosting.connect_in_front = self.in_front
+        breathe()
         # A page that fails to build shows "This part couldn't load" in its place; Connect still starts.
         settings_view = guarded("The Settings page", lambda: SettingsView(self.ctx, self.preferences,
                                                                            self.change_preference, self.state_error),
@@ -498,6 +502,7 @@ class MainWindow(QMainWindow):
         self.ctx.open_help = self.open_help
 
         def build(name, make):
+            breathe()
             return guarded(f"The {name} page", lambda: make(self.ctx), lambda: BrokenPage(name))
 
         self.views = (build("Home", HomeView), build("Worlds", WorldsView), build("world", HostingPage), settings_view,
@@ -505,6 +510,7 @@ class MainWindow(QMainWindow):
                       build("Friends", FriendsView), build("New world", CreateWorldView), build("Games", GamesView),
                       build("Mods", ModsView))
         for widget in self.views:
+            breathe()
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -532,11 +538,14 @@ class MainWindow(QMainWindow):
         if isinstance(self.views[NEW_WORLD], CreateWorldView):   # not when the page couldn't be built
             self.create_strip = CreateStrip(self.stack, NEW_WORLD, self.views[NEW_WORLD], self.toasts.keep_free)
             column.addWidget(self.create_strip)   # Create world, always in sight under New world
+        breathe()
         self.guide = SetupGuide(self.ctx, self.ui, root, on_close=self.guide_closed)
         from .views.tour import Tour
         self.tour = Tour(self, self.ui, root)   # the Sharever tour, over everything like the guide
+        breathe()
         self.open_view(0)
         self.update_layout()
+        breathe()
         self.setup_tray()
         if device is not None:
             device.changed.connect(lambda *_: self.update_account())
@@ -1986,9 +1995,19 @@ class MainWindow(QMainWindow):
         elif self.focusWidget() in (None, *self.nav.values()):
             QTimer.singleShot(0, self, self.stack.setFocus)
         self.schedule_flush_measure()
+        self.watch_drives(True)
         if not getattr(self, "_warmed", False):
             self._warmed = True
             QTimer.singleShot(1500, self, self.warm_pages)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.watch_drives(False)
+
+    def watch_drives(self, shown):
+        prep = getattr(getattr(self, "ctx", None), "preparation", None)
+        if prep is not None:
+            prep.on_screen(shown)
 
     def show_ahead(self, index):
         """Show ``index`` under the page on screen and paint it, then hide it, all before Qt paints again, so

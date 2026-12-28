@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from sharever_connect.crew_hosting import interrupted_text, offline_text
 from sharever_connect.handover_log import HandoverLog, Live, eta_words, live_text, size_words
 from tests.test_handover import WORLD_ID
 
@@ -44,6 +45,21 @@ class LogTests(unittest.TestCase):
         self.assertEqual(steps(log), ["saved"])
         self.assertEqual(log.title(WORLD_ID), "Crew Island")
         self.assertTrue(self.changes)
+
+    def test_the_log_file_never_names_whose_pc_it_is(self):
+        log = self.make()
+        with self.assertLogs("sharever_connect.handover_log", "INFO") as said:
+            log.note(WORLD_ID, "receiving", "From Anna’s PC, continuing where it stopped", side="crew", names=("Anna",))
+            log.note(WORLD_ID, "failed", interrupted_text("Anna", 0.45), names=("Anna",))
+            log.note(WORLD_ID, "failed", offline_text("ANNA-LAPTOP"), names=("ANNA-LAPTOP",))
+            log.note(WORLD_ID, "offered", "To Bo, Anna B", side="host", names=("Bo", "Anna", "Anna B"))
+            log.note(WORLD_ID, "ready", "Kept as this PC’s newest copy.", names=(None,))
+        words = "\n".join(said.output)
+        for name in ("Anna", "ANNA", "Bo"):
+            self.assertNotIn(name, words)
+        self.assertIn("From a crew PC, continuing", words)
+        self.assertIn("(code R23)", words)
+        self.assertEqual(log.steps(WORLD_ID)[0]["detail"], "From Anna’s PC, continuing where it stopped", "on screen")
 
     def test_it_survives_a_restart(self):
         log = self.make()

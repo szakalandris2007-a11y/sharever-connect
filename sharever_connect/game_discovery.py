@@ -46,6 +46,9 @@ class Discovery:
     steam_roots: tuple[Path, ...]
     libraries: tuple[Path, ...]
     installations: tuple[Installation, ...]
+    # Where ARK: Survival Evolved is said to be, on a drive that isn't connected now: a Steam library that lists it, or
+    # a folder chosen with Locate…. Only filled while no ARK was found.
+    away: tuple[Path, ...] = ()
 
 
 def pe_machine(path):
@@ -87,6 +90,21 @@ def _unique_existing(paths):
     return tuple(result.values())
 
 
+def drive_there(path):
+    """Whether the drive of ``path`` is connected now. Windows' own list of drives: the drive itself isn't asked, so a
+    sleeping one doesn't hold the answer."""
+    letter = Path(path).drive[:1].upper()
+    if os.name != "nt" or not letter.isalpha():
+        return True
+    return bool(drives_now() & (1 << (ord(letter) - 65)))
+
+
+def drives_now():
+    """The drives connected now, as one number that changes when one comes or goes (0 where that isn't known). Costs
+    nothing and wakes no drive."""
+    return ctypes.windll.kernel32.GetLogicalDrives() if os.name == "nt" else 0
+
+
 def local_drives():
     if os.name != "nt":
         return ()
@@ -123,7 +141,12 @@ def steam_candidates(drives):
 
 
 def libraries_at(steam):
-    found = [steam]
+    return [steam, *(path for path, _apps in listed_libraries(steam))]
+
+
+def listed_libraries(steam):
+    """[(library folder, {app id: …})] as Steam's own lists have them, also of drives that aren't connected."""
+    found = []
     for filename in ("steamapps/libraryfolders.vdf", "config/libraryfolders.vdf"):
         try:
             doc = read_vdf(steam / filename)
@@ -134,7 +157,8 @@ def libraries_at(steam):
             for key, entry in libraries.items():
                 value = entry.get("path") if isinstance(entry, dict) else entry
                 if key.isascii() and key.isdecimal() and isinstance(value, str) and "\0" not in value:
-                    found.append(Path(value))
+                    apps = entry.get("apps") if isinstance(entry, dict) else None
+                    found.append((Path(value), apps if isinstance(apps, dict) else {}))
     return found
 
 
@@ -253,4 +277,8 @@ def discover(*, manual=(), managed=None, steam_roots=None, drives=None):
     for root in _unique_existing((*selected, *conventional, *tool_dirs)):
         for item in _standalone(root):
             add(item)
-    return Discovery(steam, libraries, tuple(results.values()))
+    away = ()
+    if not any(item.app_id == ASE_CLIENT for item in results.values()):
+        said = [path for root in candidates for path, apps in listed_libraries(root) if ASE_CLIENT in apps]
+        away = tuple(dict.fromkeys(path for path in (*said, *map(Path, manual)) if not drive_there(path)))
+    return Discovery(steam, libraries, tuple(results.values()), away)

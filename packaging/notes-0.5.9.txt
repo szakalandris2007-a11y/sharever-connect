@@ -1,0 +1,1 @@
+Shows how long a world has been running. A slow drive or a closed Steam no longer freezes Connect.

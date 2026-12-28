@@ -32,6 +32,8 @@ SOURCES = {name: {"url": url, "what": what} for name, url, what in (
     ("ae-wiki", "https://ark.wiki.gg/wiki/Mod:Ark_Eternal/Ini_settings", "Ark Eternal INI wiki page"),
     ("pf-wiki", "https://primalfear.wiki.gg/wiki/Gus.ini_Settings",
      "Primal Fear wiki, \"All values given below are default values\""),
+    ("pf-sheet", "https://docs.google.com/spreadsheets/d/1Wrb15jy7l2AD6q0RfvIQZL1Yju8EYZma0DXw3ywMvB4/htmlview",
+     "Primal Fear authors' settings spreadsheet, page \"GUS ini Config\""),
     ("ss-sheet", "https://docs.google.com/spreadsheets/d/11hjsBIekPFJtEWnMHTAi2UCQIMCl66dIfoa7buMj77Q/edit",
      "Super Structures authors' config sheet"),
     ("ds-guide", "https://steamcommunity.com/sharedfiles/filedetails/?id=1822824970", "Dino Storage v2 author's guide"),

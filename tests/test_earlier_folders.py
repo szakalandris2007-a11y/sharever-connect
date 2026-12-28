@@ -12,15 +12,18 @@ import shutil
 import tempfile
 import unittest
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from sharever_connect import preparation_panel, world_saves
 from sharever_connect.ark_hosting import ArkHosting
-from sharever_connect.ark_worlds import World, own_world_directory
+from sharever_connect.ark_studio_config import Scope
+from sharever_connect.ark_worlds import RECORD_LIMIT, World, own_world_directory, read_record, write_record
 from sharever_connect.hosting_panel import HostingJobs
 from sharever_connect.local import Paths
+from sharever_connect.preparation_io import PrepareError
 from sharever_connect.preparation_panel import EARLIER_KEPT, FILE_LIMIT, PreparationJobs, remembered
 from tests.test_follow_folder import Protection
 
@@ -135,6 +138,28 @@ class SettingsFile(unittest.TestCase):
         self.assertEqual(again.earlier[0], jobs.default_root, "the newest names stay")
 
 
+class HostingRecord(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name).resolve() / "worlds.json"
+
+    def test_every_world_with_the_longest_names_can_be_read_back(self):
+        """What couldn't be read back stopped hosting on this PC for good."""
+        worlds = [asdict(World(f"{index:032x}", "Ragnarok", "\u4e16" * 64, "D:\\" + "\u754c" * 250, studio=True,
+                               managed_epoch=2, session_name="\u4e16" * 64)) for index in range(64)]
+        write_record(self.path, {"version": 1, "worlds": worlds, "run": None, "last": ""})
+        self.assertGreater(self.path.stat().st_size, 64 * 1024, "over the limit of 0.5.8")
+        self.assertEqual(read_record(self.path)["worlds"], worlds)
+
+    def test_what_is_too_long_to_read_back_never_takes_the_place_of_a_good_one(self):
+        write_record(self.path, {"version": 1})
+        with self.assertRaises(ValueError):
+            write_record(self.path, {"last": "x" * RECORD_LIMIT})
+        self.assertEqual(read_record(self.path), {"version": 1})
+        self.assertEqual([item.name for item in self.path.parent.iterdir()], ["worlds.json"])
+
+
 @unittest.skipUnless(os.name == "nt", "the hosting engine's install lock is Windows-only")
 class RecentlyDeleted(unittest.TestCase):
     def setUp(self):
@@ -207,6 +232,31 @@ class RecentlyDeleted(unittest.TestCase):
         self.assertEqual((Path(back.install), back.has_verified_save), (self.old, True))
         self.assertEqual((back.directory / "Ragnarok.ark").read_bytes(), b"map-1" * 1000)
         self.assertEqual(self.listed(), [])
+
+    def test_listed_again_in_the_new_folder_it_still_comes_back(self):
+        """A start request listed the world again before its first start there: that empty record hid the kept save,
+        and Bring back said that the world was already on this PC."""
+        self.switch()
+        self.assertTrue(self.engine.note_web_world(self.new, Scope(REMOVED, 1, 2), "Ragnarok", "Removed"))
+        self.assertEqual(self.engine.worlds[self.key].install, str(self.new))
+        self.assertEqual(self.listed(), [("Removed", self.old)])
+        self.assertFalse(HostingJobs.keeps_save_of(self.hosting(), REMOVED), "and still no save to start from there")
+        self.engine.restore_deleted(str(self.old), self.key)
+        back = self.engine.worlds[self.key]
+        self.assertEqual((Path(back.install), back.has_verified_save), (self.old, True))
+        self.assertEqual((back.directory / "Ragnarok.ark").read_bytes(), b"map-1" * 1000)
+        self.assertEqual(self.listed(), [])
+        with self.assertRaises(PrepareError):
+            self.engine.restore_deleted(str(self.old), self.key)   # now it is on this PC
+
+    def test_a_bring_back_that_cant_be_written_leaves_the_list_as_it_was(self):
+        self.switch()
+        self.engine.note_web_world(self.new, Scope(REMOVED, 1, 2), "Ragnarok", "Removed")
+        before = dict(self.engine.worlds)
+        with patch.object(self.engine, "_write", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+            self.engine.restore_deleted(str(self.old), self.key)
+        self.assertEqual(self.engine.worlds, before)
+        self.assertEqual(self.listed(), [("Removed", self.old)])
 
     def test_a_start_doesnt_count_a_save_in_another_folder_as_its_own(self):
         """keeps_save_of answers for a start, and a start brings a kept save back only from its own server folder: a

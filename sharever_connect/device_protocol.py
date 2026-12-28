@@ -24,7 +24,7 @@ MAJOR = _CONTRACT["contract"]
 # checked-in v2.2 export. Connect offers them only to a server that answers with contractMinor >= 3.
 MINOR = max(_CONTRACT["contractMinor"], 3)
 ADMIN_MINOR = 3
-AGENT_VERSION = "0.5.8"
+AGENT_VERSION = "0.5.9"
 COMMAND_ENDPOINTS = ("commands/claim", "commands/progress", "commands/result", "commands/reconcile")
 ENDPOINTS = ("pair/start", "pair/redeem", "heartbeat", "credential/rotate", "worlds/report", "snapshots/report",
              "worlds/players", *COMMAND_ENDPOINTS)
@@ -116,6 +116,9 @@ _REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["finalSa
 # 0093, both optional: how many ARK says play in the world here, and the friend's world this PC plays in.
 _REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["players"] = {
     "type": "integer", "minimum": 0, "maximum": 255}
+# 0.5.9, optional: when ARK's server was started here, in sharever.app's time; an older site drops it.
+_REPORTED["properties"]["worlds"]["additionalProperties"]["properties"]["startedAt"] = {
+    "type": "string", "pattern": r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"}
 _REPORTED["properties"]["playing"] = _REPORTED["properties"]["worlds"]["propertyNames"]
 _REPORTED["properties"]["replicas"] = {
     "type": "object", "maxProperties": 50, "propertyNames": _REPORTED["properties"]["worlds"]["propertyNames"],

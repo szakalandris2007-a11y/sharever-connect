@@ -14,7 +14,8 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QMessageBox, QProgressBar
 from .ark_client_settings import LAN, preset_filter
 from .ark_hosting import ArkHosting, Evidence, HOST_ERRORS, Phase
 from .ark_join import (
-    JOIN_WAIT, STEAM_LAUNCH, ClientState, JoinStage, active_steam_account, ark_client_state, check_client,
+    JOIN_WAIT, STEAM_LAUNCH, STEAM_WAIT, ClientState, JoinStage, active_steam_account, ark_client_state, check_client,
+    steam_running,
 )
 from .ark_local_protocol import Unanswered
 from .ark_worlds import MAPS
@@ -27,6 +28,7 @@ from .local import Event
 from .network_link import NetworkLink, guest_port_map, open_ark_port_map
 from .pages import surface
 from .preparation_io import PrepareCancelled, PrepareError, trouble
+from .quick_look import QuickLook, do_soon
 from .server_preparation import RECEIPT, install_lock, lock_policy
 from .world_saves import SuspectSave
 
@@ -49,7 +51,7 @@ PLAY_LASTS = 60          # s of one session with ARK open: the player is in, wha
 PLAY_GAP = 45            # s without a session before the player counts as gone (a level loads, the link moves)
 PLAYED = 300          # packets of a visit that may have been play, even when Connect never saw it as such
 VISIT_UNUSED = 600   # seconds a visit may wait for ARK to open before Connect leaves it
-WAITING = (JoinStage.IN_GAME, JoinStage.STILL_LOADING)   # ARK was opened; Connect looks for the player in the world
+WAITING = (JoinStage.IN_GAME, JoinStage.STEAM_STARTING, JoinStage.STILL_LOADING)   # ARK was opened; Connect looks for the player in the world
 CLIENT_GONE = 10     # seconds without ARK's process before a join says it closed (its launcher hands over to it)
 FRIEND_GONE = 60     # seconds a friend's PC may be out of reach before a late join calls it an error
 
@@ -124,6 +126,8 @@ class HostingJobs(QObject):
         self.join_id = None
         self.join_target = None
         self.join_again = False   # a Join for the world this PC is already in
+        self.join_away = None     # (attempt, until): a join that waits for the drive ARK is on
+        self.steam_was_off = False   # Steam wasn't running when this join was checked
         self.join_ports = None    # (port map, ARK can list it), worked out when ARK was open at Join
         self.play_seen = None     # (monotonic time, packets, busy looks in a row, quiet ones) while joining a friend
         self.join_stage = None
@@ -186,6 +190,9 @@ class HostingJobs(QObject):
         self.observed.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
         self.names_kept.connect(self._names_kept, Qt.ConnectionType.QueuedConnection)
+        looked = getattr(preparation, "discovered", None)   # a look for ARK ended (its drive may be back)
+        if hasattr(looked, "connect"):
+            looked.connect(self._ark_looked_for, Qt.ConnectionType.QueuedConnection)
         self.join_checked.connect(self._checked_join, Qt.ConnectionType.QueuedConnection)
         self.join_observed.connect(self._observe_join, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
@@ -965,6 +972,8 @@ class HostingJobs(QObject):
         if state is None or state is getattr(self, "ark_client", None):
             return
         self.ark_client = state
+        if getattr(self, "join_stage", None) is JoinStage.STEAM_STARTING and state is not ClientState.CLOSED:
+            self._join_status(JoinStage.IN_GAME)   # Steam is up and opened ARK: the usual steps from here on
         self.notify_changed()   # Join turns off or back on
 
     def _client_seen(self, state):
@@ -1292,6 +1301,7 @@ class HostingJobs(QObject):
                 if problem is None:
                     client = ark_client_state()
                     if client is ClientState.CLOSED:
+                        self.steam_was_off = not steam_running()
                         # ARK opens on its LAN list with this world in it; the player clicks Join.
                         preset_filter(inventory.installations, LAN, self.state_dir)
             except HOST_ERRORS:
@@ -1333,6 +1343,7 @@ class HostingJobs(QObject):
                 if problem is None:
                     client = ark_client_state()
                     if client is ClientState.CLOSED:
+                        self.steam_was_off = not steam_running()
                         preset_filter(inventory.installations, LAN, self.state_dir)
                     else:
                         # The session this PC already has for the world keeps its ports.
@@ -1372,29 +1383,67 @@ class HostingJobs(QObject):
             elif self.evidence.studio_mods is not None and not self.managed_authorized():
                 problem = JoinStage.NOT_AUTHORIZED
         if problem is not None:
-            self._join_status(problem)
+            self._join_stopped(problem)
             return
         self.join_managed = self.evidence.studio_mods is not None
         now = time.monotonic()
         if client is ClientState.CLOSED and now >= self.steam_handoff_until:
-            if not QDesktopServices.openUrl(QUrl(STEAM_LAUNCH)):
+            if not self._open_steam():
                 self._join_status(JoinStage.STEAM_UNAVAILABLE)
                 return
             # Don't ask Steam again while it is still starting ARK.
             self.steam_handoff_until = now + 90
         self._begin_wait(now, client)
 
+    def _join_stopped(self, problem):
+        """A join its check stopped. With ARK's drive away it goes on by itself when that is back soon."""
+        self.join_away = ((self.join_id, time.monotonic() + JOIN_WAIT) if problem is JoinStage.CLIENT_AWAY else None)
+        self._join_status(problem)
+
+    def _ark_looked_for(self, _request, inventory):
+        waits, target = self.join_away, self.join_target
+        if waits is None or inventory is None or self.closed:
+            return
+        if self.join_stage is not JoinStage.CLIENT_AWAY or waits[0] != self.join_id or time.monotonic() > waits[1]:
+            self.join_away = None
+            return
+        if check_client(inventory) in (JoinStage.CLIENT_AWAY, JoinStage.CLIENT_NOT_FOUND) or target is None:
+            return
+        self.join_away = None
+        log.info("ARK's drive is back: the join goes on (code J12)")
+        if target.remote:
+            self.request_join_friend(target)
+        else:
+            self.request_join()
+
+    def _open_steam(self):
+        """Ask Windows to open ARK through Steam. False when it can't. With Steam closed, Windows answers only once
+        steam.exe has been read from the disk: seconds on a slow PC, and the window doesn't wait for them."""
+        attempt = self.join_id
+
+        def late(opened):
+            log.info("Windows opened Steam late: %s (code J13)", "yes" if opened else "no")
+            if opened or self.closed or attempt != self.join_id or self.join_stage not in WAITING:
+                return
+            self.steam_handoff_until = 0
+            if self.join_target is not None and self.join_target.remote and self.network is not None:
+                self.network.leave()
+            self._join_status(JoinStage.STEAM_UNAVAILABLE)
+
+        return do_soon(lambda: bool(QDesktopServices.openUrl(QUrl(STEAM_LAUNCH))), late) is not False
+
     def _begin_wait(self, now, client):
-        self.join_deadline = now + JOIN_WAIT
+        steam_first = client is ClientState.CLOSED and self.steam_was_off
+        self.join_deadline = now + JOIN_WAIT + (STEAM_WAIT if steam_first else 0)
         self.join_saw_client, self.client_gone_since = client not in (None, ClientState.CLOSED), None
         self.join_reached = self.play_seen = None
         if client is not None:
             self.ark_client = client   # the last poll may be older than what the check just saw
-        self._join_status(JoinStage.IN_GAME)
+        self._join_status(JoinStage.STEAM_STARTING if steam_first else JoinStage.IN_GAME)
 
     def _checked_remote_join(self, problem, client):
         if problem is not None:
-            self._join_status(problem)
+            self._join_stopped(problem)
             return
         target = self.join_target
         self.join_managed = False
@@ -1419,7 +1468,7 @@ class HostingJobs(QObject):
             self._follow_remote_join()   # already connected to it: the steps come right away
             return
         if now >= self.steam_handoff_until:
-            if not QDesktopServices.openUrl(QUrl(STEAM_LAUNCH)):
+            if not self._open_steam():
                 self.network.leave()
                 self._join_status(JoinStage.STEAM_UNAVAILABLE)
                 return
@@ -1644,7 +1693,15 @@ class HostingJobs(QObject):
 
     def world_facts(self, world):
         """What the Details dialog shows about a world's files: {"created", "saved" (epoch seconds or
-        None), "size" (bytes or None), "backups" (count)}."""
+        None), "size" (bytes or None), "backups" (count)}. Every file of the world is looked at: on a slow or sleeping
+        drive the window gets the facts from before, and hears of the new ones by ``changed``."""
+        if getattr(self, "looks", None) is None:
+            self.looks = QuickLook(self)
+            self.looks.late.connect(lambda _key: self.notify_changed())
+        found = self.looks.ask(("facts", world.key), lambda: self._world_facts(world))
+        return dict(found) if found is not None else {"created": None, "saved": None, "size": None, "backups": 0}
+
+    def _world_facts(self, world):
         facts = {"created": None, "saved": None, "size": None, "backups": len(self.snapshots(world.key))}
         directory = world.directory
         try:

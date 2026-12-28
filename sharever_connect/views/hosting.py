@@ -239,7 +239,7 @@ def total_memory():
     except Exception:   # noqa: BLE001 - psutil missing or refused: the meter says it isn't measured
         return None
 
-TIMED_JOIN = (JoinStage.IN_GAME, JoinStage.STILL_LOADING, JoinStage.CHECKING)
+TIMED_JOIN = (JoinStage.IN_GAME, JoinStage.STEAM_STARTING, JoinStage.STILL_LOADING, JoinStage.CHECKING)
 OVER = (JoinStage.JOINED, JoinStage.CONNECTED, JoinStage.CANCELLED)   # nothing left to do for this join
 TRAFFIC = {"on": "On", "waiting_for_host": "Waiting for the host", "error": "Error"}
 

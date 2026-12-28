@@ -499,7 +499,7 @@ class ShippedMods(WorldTab, unittest.TestCase):
                     self.assertEqual(len(self.site.saves()), 2)
                     done += 1
                 QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.assertEqual(done, 157)
+        self.assertEqual(done, 158)
 
     def test_zero_is_refused_where_primal_fear_falls_back_to_its_default(self):
         for mod_id in ("839162288", "899987403", "1315573129"):
@@ -533,7 +533,7 @@ class ShippedMods(WorldTab, unittest.TestCase):
             if not info.fields:
                 self.assertEqual(shown[mod_id].detail.text(), info.no_settings)
         self.assertEqual({mod_id for mod_id in THE_21 if getattr(shown[mod_id], "link", None) is not None},
-                         {"1163444471", "2859421037"})
+                         {"1163444471", "2859421037", "3530809979"})
         self.assertEqual(shown[UNKNOWN].heading.text(), mods_list_settings.NOT_READY)
         self.assertEqual(self.site.saves(), [])
 

@@ -13,6 +13,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog
 
 from ..ark_join import STEAM_LAUNCH
+from ..quick_look import do_soon
 from ..client_mods import DOWNLOAD, REPAIR
 from ..components import Dialog, button
 from ..mod_sync import RESTART, RESTARTS, TODO
@@ -113,7 +114,8 @@ def words(what, steps, name, ark_open, own=False, collection=False):
 
 
 def _open(address):
-    return QDesktopServices.openUrl(QUrl(address))
+    """Steam opens; a slow PC takes its time for it, and the window doesn't wait (quick_look)."""
+    return do_soon(lambda: bool(QDesktopServices.openUrl(QUrl(address))), lambda _opened: None) is not False
 
 
 def may_join(ctx, world_id, name, parent, look=look_again, question=JoinQuestion, open_address=_open):

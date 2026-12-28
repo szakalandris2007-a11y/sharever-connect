@@ -136,6 +136,22 @@ class CopyTests(ServerCase):
         self.assertFalse(self.from_steam(A))                        # nothing of Steam's folder got in
         self.assertEqual(receipt["version"], "77" + A)
 
+    def test_mods_are_found_where_ark_was_moved_to_meanwhile(self):
+        self.in_steam(A)
+        now = [0.0]
+        self.copies.now = lambda: now[0]
+        self.assertIsNotNone(self.copies.current(A))
+        old, self.steam = self.steam, self.root / "other" / "steamapps" / "workshop"
+        self.steam.parent.mkdir(parents=True)
+        old.rename(self.steam)                            # Steam moved ARK and its mods to another drive
+        self.assertIsNone(self.copies.current(A))         # looked for once a minute, not at every mod
+        now[0] = 61.0
+        self.assertEqual(self.copies.current(A).folder, self.steam / "content" / "346110" / A)
+        self.copies._find = lambda: None                  # its drive is away: nothing to copy, nothing breaks
+        now[0] = 122.0
+        self.assertIsNone(self.copies.current(A))
+        self.assertIsNone(self.copies.find(A))
+
     def test_an_incomplete_copy_is_downloaded(self):
         self.in_steam(A, whole=False)
         self.downloaded_instead()

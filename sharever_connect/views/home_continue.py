@@ -6,9 +6,10 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import who_plays, world_state
-from ..components import OneLine, Pill, SpillRow, button, card, divider, plain_tip, set_shown
+from ..components import OneLine, SpillRow, button, card, divider, plain_tip, set_shown
 from ..painting import ends_painters
 from .common import WORLDS
+from .run_pill import RunPill, since
 from .start_join import words_for
 from .state import ago, map_name
 from .undo import hidden, world_ref
@@ -148,7 +149,7 @@ class WorldLine(FactTile):
         words.addWidget(self.title)
         line = QHBoxLayout()
         line.setSpacing(10)
-        self.pill = Pill("Ready")
+        self.pill = RunPill("Ready")
         line.addWidget(self.pill)
         self.meta = OneLine("", "small")
         self.meta.setProperty("elides", True)
@@ -245,8 +246,9 @@ class ContinueCard(WorldLine):
         self.title.setText(title)
         state = head.state
         self.busy = state in (world_state.RUNNING_HERE, world_state.STARTING, world_state.STOPPING)
-        self.pill.set(head.label, head.tone)
         running = state in (world_state.RUNNING_HERE, world_state.RUNNING_ELSEWHERE)
+        listed = listed_row(self.ctx, item) if running else {}
+        self.pill.run(head.label, head.tone, since(self.ctx, ("web", listed) if listed else item[3]) if running else None)
         view = self.ctx.view
         parts = [place if place != title else ""]
         if state == world_state.RUNNING_HERE:
@@ -259,7 +261,7 @@ class ContinueCard(WorldLine):
         self.meta.setText(" · ".join(filter(None, parts)))
         from .network import in_world
         joins = running and (state != world_state.RUNNING_HERE or view.evidence.join_target is not None) \
-            and not in_world(self.ctx, listed_row(self.ctx, item).get("worldId") or "")   # the visit's line
+            and not in_world(self.ctx, listed.get("worldId") or "")   # the visit's line
         start = words_for(self.ctx, "Start")
         moment = {world_state.STARTING: "Starting…", world_state.STOPPING: "Stopping…"}.get(state, "")
         words = "Join" if joins else start if state == world_state.READY else moment

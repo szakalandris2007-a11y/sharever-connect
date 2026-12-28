@@ -39,7 +39,8 @@ FRAMES = frozenset("""
 ALONE = frozenset("""
     b27_progress b27_tiles server_commands builder_fold_frames creatures_frames denied_folder
     crash_protection create_world fold_frames frame_clock free_memory_windows live many_worlds mod_gallery mod_sheet mods_browse
-    mods_browse_cards own_admin pages_step4 paste_lines pop receive_smooth removal_ui sidebar_fold signin_glow when_idle
+    mods_browse_cards own_admin pages_step4 paste_lines pop receive_smooth removal_ui sidebar_fold signin_glow slow_drive
+    when_idle
 """.split())
 
 # About how many seconds the longer modules take (23 Dec, on the PC while it was busy); the others count as USUAL_S.

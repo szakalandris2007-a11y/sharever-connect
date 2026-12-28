@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QLineEdit
 from .. import workshop_search as ws
 from ..background import read_later
 from ..components import Dialog, button, label
+from ..quick_look import do_soon
 from ..steam_get import NO_STEAM
 from .mods_browse import COLLECTION_HINT, COLLECTION_LIMIT, NOT_A_COLLECTION, collection_id
 from .mods_parts import NoteLine, plural
@@ -68,7 +69,11 @@ class CollectionLink(Dialog):
 
     def open_collections(self):
         """Steam's own page of ARK collections: Create Collection is there. Steam lets no other program make one."""
-        if not QDesktopServices.openUrl(QUrl(COLLECTIONS)):
+        def late(opened):
+            if not opened and shiboken6.isValid(self):
+                self.say(NO_STEAM)
+
+        if do_soon(lambda: bool(QDesktopServices.openUrl(QUrl(COLLECTIONS))), late) is False:
             self.say(NO_STEAM)
 
     def number(self):

@@ -1,0 +1,16 @@
+{
+ "new": [
+  "See how long a world has been running: on its picture, on its page and on Home.",
+  "Primal Fear's settings have a switch for Fey breeding."
+ ],
+ "improved": [
+  "A sleeping or slow drive, or a closed Steam, no longer freezes Connect. Slower PCs feel it most.",
+  "It says when ARK's drive isn't plugged in, finds ARK once it is, and goes on with the join.",
+  "Help opens fresh after ten minutes elsewhere."
+ ],
+ "fixed": [
+  "A wide picture opened larger was cut off on both sides.",
+  "A world removed from this PC could be missing from Recently deleted.",
+  "After ARK was moved to another drive, mods were downloaded instead of copied from Steam."
+ ]
+}

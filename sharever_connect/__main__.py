@@ -118,11 +118,12 @@ def main():
     if not isinstance(instance, SingleInstance):
         return instance
     # A dark splash at once, while the pages are built (0.4.8): no white window, nothing jumping in view.
-    from .launch import Reveal, Splash
+    from .launch import Reveal, Splash, set_breath
 
     splash = Splash()
     splash.show_centered()
     app.processEvents()
+    set_breath(splash)   # building the pages takes a slow PC many seconds: the splash stays alive meanwhile
 
     try:
         diagnostics = Diagnostics(paths.logs / "connect.jsonl")
@@ -184,7 +185,12 @@ def main():
         # 1.5 s), then fades in over the splash.
         reveal = Reveal(window, splash, settled=lambda: device.connection.state.name != "LOST"
                         and not device.parity_pending())
+        set_breath(None)
         reveal.start()
+        # From here on the log says what held the window if it ever stops answering.
+        from .hang_watch import HangWatch
+        hang_watch = HangWatch(app).start()
+        app.aboutToQuit.connect(hang_watch.close)
         marks.append(("shown", process_age_ms()))
         log_phases(marks)
         # No sleep while a world starts or runs here (the screen may still turn off), and a calm note after
@@ -277,6 +283,7 @@ def main():
     finally:
         # The same order however the quit came (tray, installer, Windows signing out). hosting waits for a save
         # that is under way; the lock goes near the end, so a new Connect never meets this one's save.
+        set_breath(None)
         parts = [("social", social.close), ("the device session", device.close), ("hosting", hosting.close),
                  ("preparation", preparation.close), ("the instance lock", instance.close),
                  ("diagnostics", diagnostics.close)]
