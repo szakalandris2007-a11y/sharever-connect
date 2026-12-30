@@ -51,6 +51,7 @@ type FanoutTUN struct {
 	closeOnce sync.Once
 	closed    chan struct{}
 	Stats     FanoutStats
+	doors     doorWatch
 }
 
 func NewFanoutTUN(inner tun.Device, self netip.Addr, overlay netip.Prefix) *FanoutTUN {
@@ -116,6 +117,7 @@ func (f *FanoutTUN) pump() {
 
 // expand returns the packets to hand to WireGuard for one packet read from the adapter.
 func (f *FanoutTUN) expand(pkt []byte) [][]byte {
+	f.doors.answered(pkt)
 	if !f.isBroadcast(pkt) {
 		return [][]byte{append([]byte(nil), pkt...)}
 	}
@@ -202,6 +204,7 @@ func (f *FanoutTUN) Write(bufs [][]byte, offset int) (int, error) {
 	pass := make([][]byte, 0, len(bufs))
 	for _, b := range bufs {
 		if len(b) > offset && lanAllows(b[offset:]) {
+			f.doors.asked(b[offset:])
 			pass = append(pass, b)
 		} else {
 			f.Stats.Refused.Add(1)

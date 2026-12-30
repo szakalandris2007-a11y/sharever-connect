@@ -165,6 +165,31 @@ func TestWindowsLANTrial(t *testing.T) {
 			t.Errorf("%q %v", b, err)
 		}
 	})
+	t.Run("blocked game is named", func(t *testing.T) {
+		exe, _ := os.Executable()
+		const rule = "Sharever test block"
+		if out, err := exec.Command("netsh", "advfirewall", "firewall", "add", "rule", "name="+rule, "dir=in", "action=block",
+			"protocol=TCP", "profile=any", "program="+exe).CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+		defer exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+rule).Run()
+		ln, err := net.Listen("tcp4", ":25570")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		for _, port := range []uint16{25570, 25571} {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			c, err := tnet.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(self, port))
+			cancel()
+			t.Logf("port %d: %v", port, err)
+			if err == nil {
+				c.Close()
+				t.Errorf("port %d answered", port)
+			}
+		}
+		out.wait(t, `port (25570), and Windows Firewall on THIS PC blocked it`, 5*time.Second)
+	})
 	t.Run("file sharing is refused", func(t *testing.T) {
 		if c, err := net.DialTimeout("tcp4", self.String()+":445", 3*time.Second); err != nil {
 			t.Skip("this Windows shares no files, so there is nothing to refuse:", err)

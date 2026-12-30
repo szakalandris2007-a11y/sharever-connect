@@ -392,6 +392,11 @@ func cmdUp(args []string) int {
 				}
 			}
 			publish(stats)
+			if fan != nil {
+				for _, port := range fan.doors.silent() {
+					fmt.Printf("[%s] "+doorHint(port, tcpListening(self, port))+"\n", time.Now().Format("15:04:05"), port)
+				}
+			}
 			if time.Since(lastReport) >= 15*time.Second {
 				lastReport = time.Now()
 				if bind.Rejected() {
@@ -538,6 +543,16 @@ func readPeerStats(dev *device.Device) map[string]peerStats {
 	}
 	flush()
 	return out
+}
+
+// tcpListening asks from this PC itself, which its firewall lets through.
+func tcpListening(self netip.Addr, port uint16) bool {
+	c, err := net.DialTimeout("tcp4", netip.AddrPortFrom(self, port).String(), time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 func describePath(endpoint string) string {
