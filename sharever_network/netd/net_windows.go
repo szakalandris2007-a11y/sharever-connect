@@ -57,11 +57,13 @@ func configureAdapter(dev tun.Device, self netip.Addr, overlay netip.Prefix, met
 	if err := iface.Set(); err != nil {
 		return nil, fmt.Errorf("set interface options: %w", err)
 	}
-	// Steam's LAN browser sends to 255.255.255.255. Point that at Sharever Network too;
-	// the fan-out turns it into unicast copies for each friend.
-	_ = luid.AddRoute(netip.MustParsePrefix("255.255.255.255/32"), netip.IPv4Unspecified(), 0)
-
-	_ = luid.AddRoute(netip.PrefixFrom(minecraftLAN, 32), netip.IPv4Unspecified(), 0)
+	// Games search the LAN at 255.255.255.255; the fan-out turns that into one copy for each friend.
+	// The second address is Minecraft's.
+	for _, dst := range []netip.Prefix{netip.MustParsePrefix("255.255.255.255/32"), netip.PrefixFrom(minecraftLAN, 32)} {
+		if err := preferRoute(luid, dst); err != nil {
+			fmt.Printf("Warning: LAN search to %s may not reach your friends: %v\n", dst.Addr(), err)
+		}
+	}
 
 	exe, _ := os.Executable()
 	removeFirewall()
@@ -80,6 +82,21 @@ func configureAdapter(dev tun.Device, self netip.Addr, overlay netip.Prefix, met
 		}
 	}
 	return removeFirewall, nil
+}
+
+// preferRoute sends dst through this adapter. Windows makes a 255.255.255.255 route for every adapter by
+// itself, with a poor metric: adding ours then fails, and a fast network card can win the tie.
+func preferRoute(luid winipcfg.LUID, dst netip.Prefix) error {
+	err := luid.AddRoute(dst, netip.IPv4Unspecified(), 0)
+	if !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+		return err
+	}
+	row, err := luid.Route(dst, netip.IPv4Unspecified())
+	if err != nil {
+		return err
+	}
+	row.Metric = 0
+	return row.Set()
 }
 
 func removeFirewall() {

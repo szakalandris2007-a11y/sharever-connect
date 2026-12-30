@@ -19,6 +19,8 @@ INDÍTÁS (mindkét gépen)
 Az ablakban a "Your address" a te címed, a "will appear as" pedig a barátodé (10.77.x.y).
 
 JÁTÉK
+- RV There Yet?: a játék az 1.4.1-es frissítés óta tud IP-címmel csatlakozni (Join by IP). A házigazda indít egy
+  játékot, a másik az ő 10.77-es címét írja be. Frissítsétek előtte a játékot mindketten.
 - Terraria: az egyik gépen Multiplayer > Host & Play. A másikon Join via IP: a házigazda 10.77-es címe, port 7777.
 - Factorio: a házigazda Host new game, a másik Connect to address: 10.77.x.y:34197 (vagy Play on LAN).
 - Minecraft Java: Open to LAN, a másik gépen megjelenik a listában. Ha nem, akkor cím:port a kiírt porttal.
@@ -28,6 +30,8 @@ JÁTÉK
   ablakban a barátod sorát: "sent ... received ...". Ha játék közben gyorsan nő (percenként legalább
   több száz KB), akkor a játék a közös LAN-on megy. Ha alig mozdul, akkor az Epic hálózatán.
   Ugyanez a mérés bármelyik másik játékkal is jó.
+
+- Phasmophobia és PEAK: ezek a Photon nevű cég szerverein mennek, ez a csomag még nem segít rajtuk.
 
 BEFEJEZÉS
 Ctrl+C (ha kérdez, Y és Enter), vagy zárd be az ablakot. A hálózati kártya és a tűzfalszabály ilyenkor eltűnik.
