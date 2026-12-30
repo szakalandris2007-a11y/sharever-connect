@@ -24,6 +24,10 @@ import (
 
 const maxPacket = 65535
 
+// Minecraft Java announces an "Open to LAN" world to this group (port 4445). A copy sent straight to the
+// member's address reaches the same listening socket.
+var minecraftLAN = netip.AddrFrom4([4]byte{224, 0, 2, 60})
+
 type packet struct {
 	data []byte
 	err  error
@@ -34,6 +38,7 @@ type FanoutStats struct {
 	CopiesSent   atomic.Uint64 // unicast copies handed to WireGuard
 	NoPeers      atomic.Uint64 // broadcasts dropped because nobody was connected
 	DiscoveryHit atomic.Uint64 // broadcasts aimed at Steam query ports 27015-27020
+	Refused      atomic.Uint64 // packets from members that this PC doesn't accept (lanfilter.go)
 }
 
 type FanoutTUN struct {
@@ -143,7 +148,7 @@ func (f *FanoutTUN) isBroadcast(pkt []byte) bool {
 	if src != f.self {
 		return false // only forward what this machine itself originated
 	}
-	return dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) || dst == f.broadcast
+	return dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) || dst == f.broadcast || dst == minecraftLAN
 }
 
 func isSteamDiscovery(pkt []byte) bool {
@@ -190,6 +195,24 @@ func (f *FanoutTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// Write hands packets from members to Windows, without the ones lanAllows refuses.
+func (f *FanoutTUN) Write(bufs [][]byte, offset int) (int, error) {
+	pass := make([][]byte, 0, len(bufs))
+	for _, b := range bufs {
+		if len(b) > offset && lanAllows(b[offset:]) {
+			pass = append(pass, b)
+		} else {
+			f.Stats.Refused.Add(1)
+		}
+	}
+	if len(pass) > 0 {
+		if _, err := f.Device.Write(pass, offset); err != nil {
+			return 0, err
+		}
+	}
+	return len(bufs), nil
 }
 
 func (f *FanoutTUN) Close() error {

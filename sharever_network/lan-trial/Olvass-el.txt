@@ -1,0 +1,45 @@
+SHAREVER KÖZÖS LAN – PRÓBA
+
+Mire jó: a géped és a barátaid gépe úgy látja egymást, mintha egy routeren lennétek.
+A Sharever Connecthez nem nyúl, mellette is futhat.
+
+INDÍTÁS (mindkét gépen)
+1. Csomagold ki a teljes ZIP-et egy mappába.
+2. Dupla kattintás: Inditas.cmd
+   Ha a Windows figyelmeztet, hogy ismeretlen a program: További információ > Futtatás mindenképpen.
+   Utána engedélyezd a rendszergazdai kérést, a hálózati kártyához kell.
+3. Megjelenik egy hosszú kód, SHN1-gyel kezdődik. Másold ki, és küldd el a barátodnak.
+   Csak annak küldd, akivel játszani akarsz.
+4. Illeszd be az ő kódját (jobb kattintás), majd Enter.
+   Többen vagytok? Mindenki illessze be mindenki más kódját, egymás után.
+5. Nyomj még egy Entert üres sorral. Hagyd nyitva az ablakot.
+6. Ha azt írja: Connected to "...", kész.
+
+Az ablakban a "Your address" a te címed, a "will appear as" pedig a barátodé (10.77.x.y).
+
+JÁTÉK
+- Terraria: az egyik gépen Multiplayer > Host & Play. A másikon Join via IP: a házigazda 10.77-es címe, port 7777.
+- Factorio: a házigazda Host new game, a másik Connect to address: 10.77.x.y:34197 (vagy Play on LAN).
+- Minecraft Java: Open to LAN, a másik gépen megjelenik a listában. Ha nem, akkor cím:port a kiírt porttal.
+- R.E.P.O.: mindenkinél kell a Haulnet nevű ingyenes mod (haulnet.cc, a leírás ott van). A házigazda a
+  régióválasztónál a HAULNET fülön az "On my PC" sort választja, és Steamen hívja meg a többieket.
+- Ready or Not: indítsátok és hívjátok meg egymást úgy, ahogy szoktátok. Ha bent vagytok, nézzétek a fekete
+  ablakban a barátod sorát: "sent ... received ...". Ha játék közben gyorsan nő (percenként legalább
+  több száz KB), akkor a játék a közös LAN-on megy. Ha alig mozdul, akkor az Epic hálózatán.
+  Ugyanez a mérés bármelyik másik játékkal is jó.
+
+BEFEJEZÉS
+Ctrl+C vagy zárd be az ablakot. A hálózati kártya és a tűzfalszabály ilyenkor eltűnik.
+Törléshez elég a mappát törölni, és ezt: %LOCALAPPDATA%\Sharever LAN proba
+
+HA NEM KAPCSOLÓDIK
+- Ha azt írja: "Router check: strict", a próba ezen a neten nem fog menni. Ebben a csomagban nincs közvetítő szerver.
+- Zárjátok be, indítsátok újra mindketten, és küldjetek új kódot. A kód a router újraindítása után változhat.
+
+BIZTONSÁG
+A fájlmegosztás, a távoli asztal és a Windows távoli kezelése a LAN-on tiltva van.
+Más programokat a barátod elérhet a gépeden, ha azok hálózaton figyelnek. Ezért csak ismerőssel használd.
+
+VISSZAJELZÉS
+Melyik játék, ki volt a házigazda, sikerült-e csatlakozni, és mit írt az ablak. Egy képernyőkép elég.
+A képernyőképen ne legyen rajta az SHN1-es kód.

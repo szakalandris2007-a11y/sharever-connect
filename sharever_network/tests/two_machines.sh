@@ -8,8 +8,8 @@ for n in host player; do ip netns add $n; ip -n $n link set lo up; done
 RELAY="--relay="
 if [ "$MODE" = lan ]; then
   ip link add h0 netns host type veth peer name p0 netns player
-  ip -n host addr add 192.0.2.149/24 dev h0; ip -n host link set h0 up
-  ip -n player addr add 192.0.2.175/24 dev p0; ip -n player link set p0 up
+  ip -n host addr add 192.168.7.149/24 dev h0; ip -n host link set h0 up
+  ip -n player addr add 192.168.7.175/24 dev p0; ip -n player link set p0 up
   STUN=--no-stun; EP_HOST=""; EP_PLAYER=""
 else
   # host LAN 192.0.2.0/24 -> rhost (public 203.0.113.1) ; player LAN 192.168.43.0/24 -> rplayer (198.51.100.1)
@@ -35,7 +35,7 @@ else
   if [ "$MODE" = symnat ]; then
     # Mobile-carrier style NAT on the player side: a new random port for every destination.
     ip netns exec rplayer iptables -t nat -R POSTROUTING 1 -o w0 -j MASQUERADE --random-fully
-    ip netns exec inet $NETD relay --listen 203.0.113.254:3478 >$W/relay.log 2>&1 &
+    ip netns exec inet $NETD relay --insecure-open --listen 203.0.113.254:3478 >$W/relay.log 2>&1 &
     RELAY="--relay 203.0.113.254:3478"; STUN=""; EP_HOST=""; EP_PLAYER=""
   else
     # No STUN server in the lab: tell each side its NAT's public address (what STUN would report).
@@ -57,7 +57,7 @@ if [ "$NETMODE" = mirror ]; then
 else
   run_netd host "Host PC" "$EP_HOST"; run_netd player "Laptop" "$EP_PLAYER"; CH=$(code host); CP=$(code player)
 fi
-printf '%s\n' "$CP" >&$FD_host; printf '%s\n' "$CH" >&$FD_player
+printf '%s\n\n' "$CP" >&$FD_host; printf '%s\n\n' "$CH" >&$FD_player
 for i in $(seq 250); do grep -q Connected $W/player.log && grep -q Connected $W/host.log && break; sleep .2; done
 grep -h Connected $W/host.log $W/player.log || { echo "--- no handshake"; for r in rhost rplayer; do echo "== $r"; ip netns exec $r conntrack -L 2>/dev/null || cat /proc/net/nf_conntrack 2>/dev/null; done; tail -4 $W/host.log; exit 1; }
 HOSTIP=$(grep -o 'network address [0-9.]*' $W/host.log | awk '{print $3}')
@@ -70,5 +70,8 @@ echo "--- player: directed broadcast 10.77.255.255"
 ip netns exec player $NETD probe --to 10.77.255.255
 echo "--- player: ping host over Sharever Network ($HOSTIP)"
 ip netns exec player ping -c 3 -i .2 -W 1 $HOSTIP | tail -2
+PLAYERIP=$(grep -o "network address [0-9.]*" $W/player.log | awk "{print \$3}")
+echo "--- player: any LAN game"; ip netns exec host python3 -I $HERE/../lan-trial/any_game.py host $HOSTIP & sleep 1
+ip netns exec player python3 -I $HERE/../lan-trial/any_game.py play $HOSTIP $PLAYERIP
 sleep 16; echo "--- player status"; tail -3 $W/player.log
 echo "--- player local API"; ip netns exec player curl -s --noproxy "*" http://127.0.0.1:47771/v1/status; echo; echo "--- browser-style request (must be refused)"; ip netns exec player curl -s --noproxy "*" -o /dev/null -w "%{http_code}\n" -H "Origin: https://evil.example" http://127.0.0.1:47771/v1/status

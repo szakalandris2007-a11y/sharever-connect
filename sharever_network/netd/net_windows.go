@@ -19,7 +19,8 @@ import (
 // A fixed adapter GUID keeps Windows from creating a new "Network 2, 3, ..." profile on every start.
 var adapterGUID = windows.GUID{Data1: 0x5a4e7e11, Data2: 0x5a7e, Data3: 0x4c0e, Data4: [8]byte{0x8a, 0x77, 0x53, 0x48, 0x41, 0x52, 0x45, 0x56}}
 
-const firewallRule = "Sharever Network"
+// Not "Sharever Network": that is Connect's own rule, and removeFirewall deletes by name.
+const firewallRule = "Sharever LAN"
 
 func requireAdmin() error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -60,10 +61,12 @@ func configureAdapter(dev tun.Device, self netip.Addr, overlay netip.Prefix, met
 	// the fan-out turns it into unicast copies for each friend.
 	_ = luid.AddRoute(netip.MustParsePrefix("255.255.255.255/32"), netip.IPv4Unspecified(), 0)
 
+	_ = luid.AddRoute(netip.PrefixFrom(minecraftLAN, 32), netip.IPv4Unspecified(), 0)
+
 	exe, _ := os.Executable()
 	removeFirewall()
 	rules := [][]string{
-		// Traffic between crew members on the overlay (game, query, ping).
+		// Traffic between members on the overlay; lanfilter.go has already refused Windows' own services.
 		{"name=" + firewallRule, "dir=in", "action=allow", "protocol=any", "profile=any",
 			"localip=" + overlay.String(), "remoteip=" + overlay.String()},
 		// The encrypted tunnel itself.

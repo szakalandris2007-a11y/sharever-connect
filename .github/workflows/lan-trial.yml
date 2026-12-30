@@ -1,0 +1,32 @@
+# Builds the shared-LAN trial package and tries it on a real Windows. Publishes nothing.
+name: LAN trial
+on:
+  push:
+    branches: [ci/lan-trial]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sharever_network/netd/go.mod
+          cache-dependency-path: sharever_network/netd/go.sum
+      - name: Build the package
+        shell: bash
+        run: bash sharever_network/lan-trial/build.sh
+      - name: Try it
+        shell: pwsh
+        run: |
+          netsh advfirewall set allprofiles state on
+          $env:LAN_TRIAL_DIR = "$pwd/sharever_network/dist/Sharever-LAN-proba"
+          Set-Location sharever_network/netd
+          go test -tags lantrial -run TestWindowsLANTrial -v -count=1 -timeout 4m . 2>&1 | Tee-Object lan-trial.log
+          $code = $LASTEXITCODE
+          Get-Content lan-trial.log | Select-String "--- |_test.go|^(ok|FAIL)" | ForEach-Object { "::notice::" + $_.Line }
+          exit $code

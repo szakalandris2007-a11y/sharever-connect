@@ -395,8 +395,8 @@ func cmdUp(args []string) int {
 						r.name, r.addr, state, human(s.tx), human(s.rx))
 				}
 				if fan != nil {
-					fmt.Printf("           LAN discovery: %d broadcasts seen (%d game queries), %d copies sent\n",
-						fan.Stats.Broadcasts.Load(), fan.Stats.DiscoveryHit.Load(), fan.Stats.CopiesSent.Load())
+					fmt.Printf("           LAN discovery: %d broadcasts seen (%d game queries), %d copies sent, %d packets refused\n",
+						fan.Stats.Broadcasts.Load(), fan.Stats.DiscoveryHit.Load(), fan.Stats.CopiesSent.Load(), fan.Stats.Refused.Load())
 				} else {
 					mirrorStats.mu.Lock()
 					fmt.Printf("           Game traffic: %d active players/queries, %d packets carried\n", mirrorStats.Sessions, mirrorStats.Packets)
@@ -408,7 +408,7 @@ func cmdUp(args []string) int {
 }
 
 func readCodes() []string {
-	fmt.Println("Paste your friend's code and press Enter.")
+	fmt.Println("Paste your friend's code and press Enter. More friends: one code after the other. An empty line starts.")
 	var codes []string
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64*1024), 64*1024)
@@ -429,8 +429,7 @@ func readCodes() []string {
 			continue
 		}
 		codes = append(codes, line)
-		fmt.Println("   Code accepted. Connecting…")
-		break // more friends: pass several --peer codes on the command line
+		fmt.Println("   Code accepted. Paste another one, or press Enter to start.")
 	}
 	return codes
 }
