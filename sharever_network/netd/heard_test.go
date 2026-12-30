@@ -8,7 +8,7 @@ import (
 )
 
 func TestHeardCountsHandshakes(t *testing.T) {
-	b := &heardBind{Bind: &hearingBind{&stumblingBind{errs: []error{connReset, nil, net.ErrClosed}}}}
+	b := &heardBind{Bind: &hearingBind{&stumblingBind{errs: []error{connReset, connReset, net.ErrClosed}}}}
 	fns, _, _ := b.Open(0)
 	packets, sizes, eps := [][]byte{make([]byte, 200)}, make([]int, 1), make([]conn.Endpoint, 1)
 	packets[0][0] = 1 // a handshake's opening message
