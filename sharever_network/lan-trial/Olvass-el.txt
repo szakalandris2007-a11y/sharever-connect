@@ -39,8 +39,12 @@ Törléshez elég a mappát törölni, és ezt: %LOCALAPPDATA%\Sharever LAN prob
 A kis Wintun driver a Windowsban maradhat, magától nem csinál semmit.
 
 HA NEM KAPCSOLÓDIK
-- Ha azt írja: "Router check: strict", a próba ezen a neten nem fog menni. Ebben a csomagban nincs közvetítő szerver.
-- Zárjátok be, indítsátok újra mindketten, és küldjetek új kódot. A kód a router újraindítása után változhat.
+- Mindkét ablaknak egyszerre kell nyitva lennie, és mindkettőbe a másik kódját kell beilleszteni.
+- Ha azt írja: "doesn't match the codes": zárjátok be, indítsátok újra mindketten, és cseréljetek új kódot.
+- Ha azt írja: "Nothing arrives from ...": a barátod ablaka nincs nyitva, nincs benne a te kódod, vagy egy router,
+  VPN vagy tűzfal az útban van. Kapcsoljátok ki a próba idejére a VPN-t (például NordVPN), mindkét gépen.
+- Ha bármelyik ablak azt írja: "Router check: strict", közvetlenül valószínűleg nem fog menni. Írd meg, ilyenkor
+  közvetítő kell.
 
 BIZTONSÁG
 A fájlmegosztás, a távoli asztal és a Windows távoli kezelése a LAN-on tiltva van.

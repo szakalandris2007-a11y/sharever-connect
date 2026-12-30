@@ -125,6 +125,7 @@ func cmdUp(args []string) int {
 		defaultRelay = v
 	}
 	relayFlag := fs.String("relay", defaultRelay, "Sharever Relay address host:port (fallback path and STUN); empty to disable")
+	ticketFile := fs.String("ticket-file", "", "file with relay tickets, one per line")
 	forceRelay := fs.Bool("force-relay", false, "test option: never try direct links, always use the relay")
 	var peers peerList
 	fs.Var(&peers, "peer", "friend's connection code (repeatable)")
@@ -140,6 +141,15 @@ func cmdUp(args []string) int {
 			fmt.Fprintln(os.Stderr, "Error:", err)
 			return 1
 		}
+	}
+	var tickets []string
+	if *ticketFile != "" {
+		b, err := os.ReadFile(*ticketFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error: cannot read the relay tickets:", err)
+			return 1
+		}
+		tickets = strings.Fields(string(b))
 	}
 	priv, myName, err := LoadOrCreateIdentity(*name)
 	if err != nil {
@@ -253,7 +263,9 @@ func cmdUp(args []string) int {
 		tunDev = fan
 	}
 	logger := device.NewLogger(device.LogLevelError, "wireguard: ")
-	bind := NewRelayBind(conn.NewDefaultBind(), relayAP, pub)
+	heard := &heardBind{Bind: conn.NewDefaultBind()}
+	bind := NewRelayBind(heard, relayAP, pub)
+	bind.SetTickets(tickets)
 	dev := device.NewDevice(tunDev, bind, logger)
 	defer dev.Close()
 
@@ -355,7 +367,7 @@ func cmdUp(args []string) int {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	lastReport := time.Time{}
+	lastReport, started := time.Time{}, time.Now()
 	for {
 		select {
 		case <-sig:
@@ -382,7 +394,9 @@ func cmdUp(args []string) int {
 			publish(stats)
 			if time.Since(lastReport) >= 15*time.Second {
 				lastReport = time.Now()
-				if relayAP.IsValid() && !bind.Registered() {
+				if bind.Rejected() {
+					fmt.Printf("[%s] The relay refused this PC: it has no valid ticket.\n", time.Now().Format("15:04:05"))
+				} else if relayAP.IsValid() && !bind.Registered() {
 					fmt.Printf("[%s] Relay %s is not answering; only direct links can work.\n", time.Now().Format("15:04:05"), relayAP)
 				}
 				for _, r := range remotes {
@@ -393,6 +407,9 @@ func cmdUp(args []string) int {
 					}
 					fmt.Printf("[%s] %s (%s): %s, sent %s, received %s\n", time.Now().Format("15:04:05"),
 						r.name, r.addr, state, human(s.tx), human(s.rx))
+					if !r.connected && time.Since(started) > 30*time.Second {
+						fmt.Println("           " + searchHint(heard.Handshakes.Load(), s.rx, r.name))
+					}
 				}
 				if fan != nil {
 					fmt.Printf("           LAN discovery: %d broadcasts seen (%d game queries), %d copies sent, %d packets refused\n",

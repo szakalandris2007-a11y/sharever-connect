@@ -18,7 +18,10 @@ if not exist "%~dp0wintun.dll" (
 )
 rem Its own key and port, so it runs beside Sharever Connect without touching it.
 set "SHAREVER_NETWORK_HOME=%LOCALAPPDATA%\Sharever LAN proba"
-"%~dp0sharever-netd.exe" up --mode lan --port 51899 --relay= %*
+set "RELAY=--relay="
+rem kozvetito.txt holds relay tickets for these PCs only.
+if exist "%~dp0kozvetito.txt" set RELAY=--ticket-file "%~dp0kozvetito.txt"
+"%~dp0sharever-netd.exe" up --mode lan --port 51899 %RELAY% %*
 echo.
 echo A kozos LAN leallt.
 pause
