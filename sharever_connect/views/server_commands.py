@@ -23,8 +23,8 @@ SENDING = "Sending the command…"
 SAVING_FIRST = "Saving the world first, then sending. This can take a minute."
 
 WIPE_TITLE = "Respawn all wild creatures now?"
-WIPE_TEXT = ("Every wild creature disappears, and new ones come back over time. Tamed ones stay, but one that "
-             "someone is taming right now still counts as wild.\n\nConnect saves the world first. If that fails, "
+WIPE_TEXT = ("Every wild creature disappears, and new ones come back over time. A strong one can appear next to your "
+             "base. Tamed ones stay, but one that someone is taming right now still counts as wild.\n\nConnect saves the world first. If that fails, "
              "nothing happens.")
 RISKY_TITLE = "Send this command?"
 RISKY_TEXT = ("{name} can remove things from the world for good.\n\nConnect saves the world first. If that fails, "

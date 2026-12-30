@@ -112,7 +112,6 @@ class LiveRightsTests(unittest.TestCase):
 
     def card(self, role, studio=True, problem=""):
         from types import SimpleNamespace
-        from sharever_connect.ark_local_protocol import AdminAction
         from sharever_connect.views.common import WORLDS
         from sharever_connect.views.hosting import PlayersCard
         key = WORLD.replace("-", "")
@@ -120,19 +119,19 @@ class LiveRightsTests(unittest.TestCase):
 
         def admin(command, done):
             self.sent.append(command.action)
-            listed = command.action is AdminAction.PLAYERS
-            done([{"steamId": "76561190000000001", "name": "Anna"}] if listed else None, "" if listed else problem)
+            done(None, problem)
             return True
 
         self.summary = {"worldId": WORLD, **({"role": role} if role else {})}
         worlds = SimpleNamespace(web=SimpleNamespace(worlds=[self.summary]))
         ctx = SimpleNamespace(
             toast=lambda *a: self.toasts.append(a), window=SimpleNamespace(views={WORLDS: worlds}),
-            hosting=SimpleNamespace(admin=admin, evidence=SimpleNamespace(world=key),
+            hosting=SimpleNamespace(admin=admin, evidence=SimpleNamespace(world=key), poll=lambda: None,
+                                    players_here=lambda: [{"steamId": "76561190000000001", "name": "Anna"}],
                                     engine=SimpleNamespace(worlds={key: SimpleNamespace(studio=studio)})))
         card = PlayersCard(ctx)
         self.addCleanup(card.close)
-        card.set_running(True, 1)   # one plays: it asks who by itself
+        card.set_running(True)   # one plays
         return card
 
     @staticmethod
@@ -159,12 +158,12 @@ class LiveRightsTests(unittest.TestCase):
                 card.message.setText("Hello")
                 card.broadcast()
                 card.act({"steamId": "76561190000000001", "name": "Anna"}, AdminAction.BAN)
-                self.assertEqual(self.sent, [AdminAction.PLAYERS])
+                self.assertEqual(self.sent, [])
 
     def test_the_buttons_come_once_the_role_is_known_and_the_list_stays(self):
         card = self.card(None)
         self.summary["role"] = "admin"
-        card.set_running(True, 1)
+        card.set_running(True)
         self.app.processEvents()
         self.assertEqual(self.shown(card), {"Kick", "Ban", "Send"})
         self.assertEqual([p["name"] for p in card.players], ["Anna"])

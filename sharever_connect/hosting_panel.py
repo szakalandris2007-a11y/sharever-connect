@@ -30,7 +30,7 @@ from .pages import surface
 from .preparation_io import PrepareCancelled, PrepareError, trouble
 from .quick_look import QuickLook, do_soon
 from .server_preparation import RECEIPT, install_lock, lock_policy
-from .world_saves import SuspectSave
+from .world_saves import SuspectSave, epoch_seconds
 
 log = logging.getLogger("sharever_connect.hosting")
 # "Then shut down this PC" waits until the stopped world's final save is packed and a heartbeat with finalSave
@@ -62,6 +62,8 @@ class HostingJobs(QObject):
     tidied = Signal(object, object)   # (world key, bytes freed) after Clean up old backups
     suspect_found = Signal(object)    # world_saves.SuspectSave: a start refused, its save looks damaged
     released = Signal(object)         # world key: a held copy was cleared ("It's fine, share it")
+    went_back = Signal(object, object)   # (world key, the Snapshot gone back to) once Go back to this save is done
+    started_back = Signal(object, object)   # the same for a start on this PC that went back to it first
     changed = Signal()
     join_checked = Signal(object, object, object)
     join_observed = Signal(object, bool)
@@ -100,6 +102,7 @@ class HostingJobs(QObject):
         self.game_look = None     # the last look's future: a new one starts only when it is done
         self.engine = ArkHosting(paths.state / "ark-local-worlds.json", self.observed.emit)
         self.engine.kept_saves = self._kept_saves
+        self.engine.on_put_back = self.started_back.emit
         self.engine.window_shown = lambda: bool(getattr(self._saved_preferences(), "server_window", False))
         if diagnostics is not None:
             self.engine.on_launch = lambda report: diagnostics.record(Event.ARK_LAUNCH, launch=report)
@@ -452,6 +455,15 @@ class HostingJobs(QObject):
         except RuntimeError:
             return False
         return True
+
+    def players_here(self):
+        """Who plays in the world running here: [{"steamId", "name"}], or None while that isn't known. The one list
+        for every page (28 Dec: each asked ARK by itself, and two named different players): what ARK answered when the
+        world was last looked at, every 2.5 s, and nobody when the number beside it says nobody."""
+        seen = self.evidence
+        if seen.process_running is not True or seen.players is None:
+            return None
+        return self.engine.players_here() if seen.players else []
 
     # Admins in ARK (the People tab)      ----------------------------------------------------------
     def ingame_admins(self, world_id, players, callback):
@@ -1561,10 +1573,11 @@ class HostingJobs(QObject):
 
     def go_back(self, world, seq):
         """Go back to an earlier save as a hosting step (off the UI thread): the current save is kept as a backup
-        first. Refused while a world runs or another step is busy."""
+        first. Refused while a world runs or another step is busy. ``went_back`` says when it is done: replication
+        then sends that save to the crew, and the page says so."""
         if self.preparation.busy or self.active() is not False:
             return False
-        return self.submit(lambda: self.engine.go_back(world, seq), action=True)
+        return self.submit(lambda: self.went_back.emit(world, self.engine.go_back(world, seq)), action=True)
 
     def restore_damaged(self, world, seq, *, start=False):
         """Start from the newest good copy: put copy ``seq`` back over a save that looks damaged (the damaged
@@ -1693,7 +1706,8 @@ class HostingJobs(QObject):
 
     def world_facts(self, world):
         """What the Details dialog shows about a world's files: {"created", "saved" (epoch seconds or
-        None), "size" (bytes or None), "backups" (count)}. Every file of the world is looked at: on a slow or sleeping
+        None), "size" (bytes or None), "backups" (count)}, and "back" (when that save was made, as in its manifest)
+        while the world is at a save it was put back to. Every file of the world is looked at: on a slow or sleeping
         drive the window gets the facts from before, and hears of the new ones by ``changed``."""
         if getattr(self, "looks", None) is None:
             self.looks = QuickLook(self)
@@ -1702,7 +1716,8 @@ class HostingJobs(QObject):
         return dict(found) if found is not None else {"created": None, "saved": None, "size": None, "backups": 0}
 
     def _world_facts(self, world):
-        facts = {"created": None, "saved": None, "size": None, "backups": len(self.snapshots(world.key))}
+        kept = self.snapshots(world.key)
+        facts = {"created": None, "saved": None, "size": None, "backups": len(kept)}
         directory = world.directory
         try:
             info = directory.stat()
@@ -1715,7 +1730,11 @@ class HostingJobs(QObject):
                     if path.suffix.casefold() == ".ark":
                         saved = max(saved or 0, stat.st_mtime)
             facts["size"], facts["saved"] = size, saved
-        except OSError:
+            newest = max(kept, key=lambda item: item.seq, default=None)
+            back = getattr(newest, "back_to", None)
+            if back is not None and saved and saved <= epoch_seconds(newest.created_at):   # nothing saved since
+                facts["saved"], facts["back"] = epoch_seconds(back[1]), back[1]   # not "Saved 02:04" for the save of 02:00
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
         return facts
 

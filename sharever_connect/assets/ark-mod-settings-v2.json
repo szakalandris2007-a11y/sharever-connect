@@ -524,6 +524,23 @@
      }
     },
     {
+     "key": "GodShrineCraftSpeed",
+     "type": "int",
+     "tier": "more",
+     "label": "God Shrine speed",
+     "hint": "Higher is faster: 10 is ten times as fast as 1.",
+     "range": {
+      "min": 1,
+      "softMax": 100
+     },
+     "sources": [
+      "ae-ini"
+     ],
+     "checked": {
+      "meaning": "source"
+     }
+    },
+    {
      "key": "SummonerDinoDmg",
      "type": "bool",
      "tier": "more",

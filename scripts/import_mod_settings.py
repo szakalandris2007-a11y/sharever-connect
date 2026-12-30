@@ -10,7 +10,8 @@ The table, fields separated by |, in the order the form shows them:
     [section of the lines below]
     tier+type+! | key | value | d or a | min..max~softMax unit | label | hint | source ids | n or p
         tier e easy, m more; type b bool, i int, f float; ! the switch shows the opposite of the key; value: d the
-        mod's documented default, a what its author uses; n the meaning follows from the key's name, p partly
+        mod's documented default, a what its author uses, both empty: no source is right about it; n the
+        meaning follows from the key's name, p partly
     =tier|key    the setting as version 1 has it, with this tier
 """
 import argparse
@@ -75,7 +76,7 @@ def setting(line, section, main):
             entry["invert"] = True
         typed = {"true": True, "false": False}[value.casefold()]
     else:
-        typed = number(value, kind)
+        typed = number(value, kind) if value else None
         found = SPAN.fullmatch(span)
         if found is None:
             raise ValueError(f"not read: {line}")
@@ -83,8 +84,9 @@ def setting(line, section, main):
         entry["range"] = parts
         if found["unit"]:
             entry["unit"] = found["unit"]
-    entry["default"] = {"value": typed, "written": value, "status": {"d": "documented", "a": "author_block"}[status],
-                        "baseline": False, "source": sources[0]}
+    if typed is not None:
+        entry["default"] = {"value": typed, "written": value, "baseline": False, "source": sources[0],
+                            "status": {"d": "documented", "a": "author_block"}[status]}
     entry.update(IN_SECTION.get(section, {}))
     entry["sources"] = sources
     entry["checked"] = {"meaning": MEANING[basis]}

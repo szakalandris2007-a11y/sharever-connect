@@ -23,8 +23,9 @@ Pop-Location
 .\sharever_network\bin\sharever-netd.exe version
 ```
 
-The version it prints is `version` in `sharever_network/netd/main.go` (0.5.0 for Connect 0.5.0 to
-0.5.3: nothing in it changed).
+The version it prints is `version` in `sharever_network/netd/main.go`. Nothing in it changed between 0.5.0 and 0.5.10,
+so those Connects carry 0.5.0. A change of the engine raises it: `build.ps1` stops when the file it is given prints
+another version than the source has.
 
 ## 2. Application bundle
 

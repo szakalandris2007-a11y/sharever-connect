@@ -256,17 +256,18 @@ def web_words(view, world):
 
 def local_words(view, world):
     """The same for a world kept on this PC."""
-    from .worlds import deleted_on_web, no_save_words, web_world_id, when_text
+    from .worlds import back_at, deleted_on_web, no_save_words, web_world_id, when_text
     hosting = view.ctx.hosting
     facts = hosting.world_facts(world) if hosting is not None and hasattr(hosting, "world_facts") else {}
     web = view.web.by_id().get(web_world_id(world) or "")
     truth = view.truth(world, web, facts)
     saved = facts.get("saved")
+    save = back_at(facts["back"]) if facts.get("back") else f"Saved {when_text(saved)}" if saved else ""
     follows = web_world_id(world) if truth.mods and world.studio \
         and getattr(view.ctx, "client_mods", None) is not None else ""
     return {
         "limit": truth.players, "count": truth.mods,
         "Mods": mods_words(truth.mods),
-        "Saves": f"Saved {when_text(saved)}" if saved else no_save_words(world, web),
+        "Saves": save or no_save_words(world, web),
         "Settings": "" if deleted_on_web(view.ctx, world) else missing_password(hosting, world),
         "name": world.title, "mods": follows or ""}

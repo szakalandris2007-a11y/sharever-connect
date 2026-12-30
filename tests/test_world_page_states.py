@@ -2,8 +2,10 @@
 attention" with the reason in one line and a Fix it button, not Ready; while it still loads there is Cancel
 start but no Join world (a join then only fails)."""
 import time
+import unittest
 from dataclasses import replace
 
+from sharever_connect import who_plays
 from sharever_connect.ark_hosting import Phase
 from sharever_connect.views.common import HELP, HOSTING, WORLDS
 from sharever_connect.views.world_page import one_line
@@ -137,7 +139,7 @@ class PeoplePlayersTests(WorldPageStateTests):
     def test_the_host_pc_lists_who_plays_on_the_people_tab(self):
         import tempfile
         from pathlib import Path
-        from unittest.mock import patch
+        from unittest.mock import MagicMock, patch
         from sharever_connect.player_history import PlayerHistory
         from sharever_connect.views import world_page
         from sharever_connect.views.world_players import WorldPlayers
@@ -145,13 +147,74 @@ class PeoplePlayersTests(WorldPageStateTests):
         self.addCleanup(folder.cleanup)
         history = PlayerHistory(Path(folder.name) / "players-seen.json")
         with patch.object(world_page, "_HISTORY", [history]):
-            _window, page = self.page_for(test_ui.LIVE)
-            asked = []
-            self.hosting.admin = lambda command, done: asked.append(command) or done(
-                [{"steamId": "76561190000000001", "name": "Anna"}], "") or True
+            window, page = self.page_for(test_ui.LIVE)
+            who_plays.follow(window)   # as Connect does at its start
+            self.hosting.admin = MagicMock(return_value=True)
+            self.hosting.players = [{"steamId": "76561190000000001", "name": "Anna"}]
+            self.hosting.changed.emit()   # hosting looked at the world
             page.show_tab("people")
             self.settle()
         self.assertIsInstance(page.people_tab, WorldPlayers)
         self.assertTrue(page.people_tab.here)
         self.assertEqual([p["name"] for p in page.people_tab.playing], ["Anna"])
         self.assertEqual(history.before("island")[0][1], "Anna", "noted for Played before")
+        self.hosting.admin.assert_not_called()   # no page asks ARK for a list of its own
+
+    def test_every_page_names_the_same_players(self):
+        """28 Dec, 0.5.10: "Playing now" on People named one player and the Live tab another."""
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from sharever_connect.player_history import PlayerHistory
+        from sharever_connect.views import world_page
+        anna, bela = ({"steamId": f"7656119000000000{n}", "name": name} for n, name in ((1, "Anna"), (2, "Béla")))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        history = PlayerHistory(Path(folder.name) / "players-seen.json")
+
+        def look(*players):   # the world was looked at: as many players as before, maybe others
+            self.hosting.players = list(players)
+            self.hosting.evidence = replace(self.hosting.evidence, players=len(players),
+                                            people_change=self.hosting.evidence.people_change + 1)
+            self.hosting.changed.emit()
+
+        def names(part):
+            return [player["name"] for player in part]
+        with patch.object(world_page, "_HISTORY", [history]):
+            window, page = self.page_for(replace(test_ui.LIVE, players=1))
+            who_plays.follow(window)
+            self.hosting.admin = MagicMock(return_value=True)
+            look(anna)
+            page.show_tab("people")
+            self.settle()
+            tab = page.people_tab
+            page.show_tab("live")   # hours on another tab
+            look(bela)
+            self.settle()
+            self.assertEqual([row[1] for row in history.before("island", [bela])], ["Anna"], "noted all the same")
+            self.assertEqual(names(page.hosting_view.roster.players), ["Béla"])
+            page.show_tab("people")
+            self.assertIs(page.people_tab, tab)
+            self.assertEqual(names(tab.playing), ["Béla"], "at once")
+            look(anna, bela)
+            self.assertEqual(names(page.people_tab.playing), names(page.hosting_view.roster.players))
+            look()
+            self.assertEqual((page.people_tab.playing, page.hosting_view.roster.players), ([], []))
+
+
+class PlayersHereTests(unittest.TestCase):
+    """The one list of who plays (HostingJobs.players_here), and when it isn't known."""
+
+    def test_a_list_only_beside_a_number(self):
+        from types import SimpleNamespace as NS
+        from sharever_connect.hosting_panel import HostingJobs
+        people = [{"steamId": "76561190000000001", "name": "Anna"}]
+        engine = NS(players_here=lambda: people)
+        for running, players, wanted in ((True, 1, people), (True, 0, []), (True, None, None), (False, 1, None),
+                                         (None, None, None)):
+            seen = NS(process_running=running, players=players)
+            self.assertEqual(HostingJobs.players_here(NS(evidence=seen, engine=engine)), wanted, (running, players))
+
+
+if __name__ == "__main__":
+    unittest.main()

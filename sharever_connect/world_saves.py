@@ -87,6 +87,8 @@ class Snapshot:
     # Names of the players online when the save was confirmed (timed and manual saves while it ran), None when
     # not noted (older manifests, other kinds).
     players: tuple | None = None
+    # A "go-back" copy: (seq, created_at) of the save that was gone back to. None on older manifests.
+    back_to: tuple | None = None
 
     def source_matches(self, stamp):
         """True when ``stamp`` (from save_stamp) describes exactly the files this snapshot copied."""
@@ -168,6 +170,14 @@ _MANIFESTS = {}   # (manifest path, its size and time, the world's key, slot and
 _MANIFESTS_KEPT = 512
 
 
+def _back_to(noted):
+    """(seq, created_at) as a "go-back" manifest notes it, or None when it has none or it can't be read."""
+    if (isinstance(noted, dict) and type(noted.get("seq")) is int and isinstance(noted.get("created_at"), str)
+            and len(noted["created_at"]) <= 40):
+        return noted["seq"], noted["created_at"]
+    return None
+
+
 def _read_manifest(folder, world, parents_checked=False, folder_info=None):
     """``folder``'s snapshot, or None. ``parents_checked``: the snapshots folder and everything above it were
     checked just now (snapshots() checks them once for all its folders), so only this folder and its manifest
@@ -196,7 +206,7 @@ def _read_manifest(folder, world, parents_checked=False, folder_info=None):
         snapshot = Snapshot(data["seq"], data["parent"], data["created_at"], data["reason"], data["map"],
                             data.get("server_build"), sum(item[1] for item in files), files, folder,
                             save_mods.read(folder / save_mods.NAME), data.get("held") is True,
-                            player_names(data.get("players")))
+                            player_names(data.get("players")), _back_to(data.get("back_to")))
     except (OSError, ValueError, KeyError, TypeError, PrepareError):
         return None
     if (data.get("version") != 1 or data.get("world") != world.key or data.get("slot") != world.slot
@@ -473,7 +483,7 @@ def set_held(world, seq, held):
 
 
 def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, held=None, partial_ok=False,
-         players=None, since=None):
+         players=None, since=None, back_to=None):
     """Copy the world's current save files into a new verified snapshot.
 
     Returns (snapshot, created). When the newest snapshot already holds exactly
@@ -484,7 +494,8 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
     True holds it whatever its reason. ``partial_ok``: ``stamp`` leaves out empty files on purpose (a damaged
     save kept before a restore), so the check after the copy ignores them too. ``players``: the names of the
     players online at the save (see player_names), noted in the manifest as "players"; None notes nothing.
-    ``since``: when the world now running was started (suspect_copy).
+    ``since``: when the world now running was started (suspect_copy). ``back_to``: the Snapshot these files are, for
+    a "go-back" copy (Snapshot.back_to).
     """
     if reason not in REASONS:
         raise ValueError("Unknown snapshot reason.")
@@ -548,6 +559,8 @@ def take(world, reason, *, server_build=None, stamp=None, now=None, thin=True, h
         names = player_names(players)
         if names is not None:
             manifest["players"] = list(names)
+        if back_to is not None:
+            manifest["back_to"] = {"seq": back_to.seq, "created_at": back_to.created_at}
         _write_json(staged / MANIFEST, manifest)
         for item in files:  # re-read what is on disk, not what was written
             if _hash(staged / item["name"]) != item["sha256"]:
@@ -774,6 +787,17 @@ def keep(items, now=None, tidy=False, before=0):
     return kept
 
 
+_SPARED = {}   # snapshots folder -> the seq a start on its way goes back to (spare)
+
+
+def spare(world, seq):
+    """Keep copy ``seq`` of ``world`` whatever retention says, while a start is on its way back to it (None: no longer)."""
+    if seq is None:
+        _SPARED.pop(str(root(world)), None)
+    else:
+        _SPARED[str(root(world))] = seq
+
+
 def prune(world, now=None, tidy=False):
     """Remove the snapshots retention doesn't keep. Returns the bytes freed."""
     items = snapshots(world)
@@ -781,7 +805,7 @@ def prune(world, now=None, tidy=False):
     kept = keep(items, now, tidy, _before_limits(folder, items) if items else 0)
     freed = 0
     for item in items:
-        if item.seq not in kept:
+        if item.seq not in kept and item.seq != _SPARED.get(str(folder)):
             logging.getLogger("sharever_connect.world_saves").info(
                 "Save copy removed: %s from %s (%s)", item.reason, item.created_at[:16],
                 "Clean up old backups" if tidy else "over the limits")
@@ -802,6 +826,19 @@ def verify(snapshot):
         _check_path(path)
         if not path.is_file() or path.stat().st_size != size or _hash(path) != digest:
             raise PrepareError("This saved copy is damaged and can't be restored.")
+
+
+def epoch_seconds(created_at):
+    """A manifest's time as seconds since 1970. ValueError when it isn't one."""
+    return datetime.fromisoformat(created_at.replace("Z", "+00:00")).timestamp()
+
+
+def is_back_at(items, seq):
+    """True when the newest of ``items`` (oldest first) is the copy made by going back to save ``seq``, or that save's own
+    copy: the world is at that save already, unless its files changed since (Snapshot.source_matches)."""
+    newest = items[-1] if items else None
+    return newest is not None and newest.reason == "go-back" and (
+        newest.seq == seq or (getattr(newest, "back_to", None) or (None,))[0] == seq)
 
 
 _TAKE = object()

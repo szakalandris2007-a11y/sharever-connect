@@ -1382,12 +1382,12 @@
    "steps": [
     "Stop the world.",
     "Open Saves and pick one.",
-    "Press Go back to this save and confirm."
+    "Press Go back to this and confirm."
    ],
    "title": "Restore a backup",
    "group": "Saves",
-   "short": "Open the world's Saves tab, pick a save and press Go back to this save.",
-   "more": "Your current save is kept, so you can always return.",
+   "short": "Open the world's Saves tab, pick a save and press Go back to this.",
+   "more": "Everyone goes on from that save, whoever starts the world next. If another PC hosted last, the world starts on yours right away. The save you leave is kept, so you can always return. Only the world's creator can do this.",
    "why": "",
    "codes": [
     "SV-SAVE-008",

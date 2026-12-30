@@ -1,6 +1,7 @@
 """Every installer carries the GPL-3.0 text, Connect's NOTICE and the third-party license texts (21 Dec: copying
 them was a manual build step). Qt for Python's texts are the LGPL-3.0 it is used under, not the commercial one."""
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,14 @@ class LicenseBundleTests(unittest.TestCase):
         self.assertIn("make-msi.py", script)
         self.assertNotIn("Users\\", script)
         self.assertNotIn("AppData", script)
+
+    def test_the_build_script_refuses_another_sources_engine(self):
+        """0.5.8 to 0.5.10 were built with the engine file of 0.5.0: nothing in it had changed, but nothing said so."""
+        script = (ROOT / "packaging" / "build.ps1").read_text(encoding="utf-8")
+        pattern = re.search(r"\[regex\]::Match\(.*'(\(\?m\).*?)'\)\.Groups", script).group(1)
+        source = (ROOT / "sharever_network" / "netd" / "main.go").read_text(encoding="utf-8")
+        self.assertRegex(re.search(pattern, source).group(1), r"^\d+\.\d+\.\d+$")
+        self.assertLess(script.index("throw \"$Netd is"), script.index("PyInstaller --noconfirm"))
 
 
 if __name__ == "__main__":

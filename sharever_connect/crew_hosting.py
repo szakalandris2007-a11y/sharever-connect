@@ -51,6 +51,7 @@ FINAL_SAVE_RETRY = 20    # seconds between claims while the last host still send
 # Then Connect stops waiting and says so. sharever.app lets the wait go after 10 minutes (contract 2.13): just past
 # that, its next answer (stuck, final_save_unconfirmed: the choice) comes before Connect gives up on its own.
 FINAL_SAVE_WAIT = 11 * 60
+OWN_SAVE_WAIT = 60       # seconds Start waits for this PC's own newest save to be packed (a save gone back to just now)
 
 
 class NoPeer(Exception):
@@ -177,6 +178,7 @@ def saved_ago(saved_at, now=None):
     return "yesterday" if days == 1 else f"{days} days ago"
 
 
+GETTING_READY = "Getting this PC’s save ready…"
 LOST = "The newest save is on a PC that’s no longer there"   # latestSaveHeld false: no PC in the world has it now
 
 
@@ -270,6 +272,7 @@ class CrewHosting:
         if social is not None:
             social.start_asked = self.start_asked   # every Start pressed elsewhere in Connect goes through it
         self.starting = None   # world id while Start here runs (or a save is fetched ahead of Start)
+        self.asking_back = None   # world id while request_back asks: that start is the one that goes back
         self.fetching = None   # world id while fetch_latest runs: a Start pressed meanwhile waits (queued)
         self.queued = None     # (world id, callback, options) of that Start
         self.pulling = None    # (world id, 0..1 or None) while the latest save comes from a crew PC
@@ -1020,16 +1023,45 @@ class CrewHosting:
 
     def start_asked(self, world_id):
         """A Start that isn't start_here's own is asked for (social_qt): see take_back."""
+        if self.asking_back == str(world_id).lower():
+            return lambda: self._drop_back(world_id)
         own = self.starting is not None and str(self.starting).lower() == str(world_id).lower()
         return (lambda: None) if own else self.take_back(world_id)
+
+    def request_back(self, world_id, seq, ask):
+        """The start of a world this PC became the host of with an earlier try, going back to its save ``seq`` first.
+        ``ask()`` sends the usual request; returns what it does. Raises OSError when the choice can't be noted."""
+        self.engine.expect_back(world_id, seq)
+        self.asking_back = str(world_id).lower()
+        try:
+            return ask()
+        finally:
+            self.asking_back = None
+
+    def _drop_back(self, world_id):
+        """No going back with the next start (ArkHosting.expect_back). Returns what brings the choice back."""
+        keep = getattr(self.engine, "expect_back", None)
+        note = self.engine.expected_back(world_id) if callable(keep) else None
+        if note is None:
+            return lambda: None
+
+        def write(seq):
+            try:
+                keep(world_id, seq)
+            except OSError:
+                log.warning("The note of a save to go back to couldn’t be changed")
+
+        write(None)
+        return lambda: write(note["seq"])
 
     def take_back(self, world_id):
         """Another Start is pressed: the older save chosen for an earlier one never comes in with it. Returns what puts
         that choice back, for when sharever.app says no (the earlier start may still be on its way)."""
+        back = self._drop_back(world_id)
         keep = getattr(self.engine, "expect_save", None)
         note = self.engine.expected_save(world_id) if callable(keep) else None
         if note is None or note.get("void"):
-            return lambda: None
+            return back
 
         def write(value):
             try:
@@ -1038,13 +1070,14 @@ class CrewHosting:
                 log.warning("The note of a save to bring in couldn’t be changed")
 
         def put_back():
+            back()
             if self.engine.expected_save(world_id) == {**note, "void": True}:
                 write(note)
 
         write({**note, "void": True})
         return put_back
 
-    def start_here(self, world_id, callback, *, continue_from_last=False, need_copy=True, latest=None):
+    def start_here(self, world_id, callback, *, continue_from_last=False, need_copy=True, latest=None, back_to=None):
         """Get the newest save when this PC lacks it, bring it in, then claim the host: one click.
         ``callback(epoch, error text, error code)`` on the UI thread. Returns False when it can't start now
         (another one runs, a world runs here, no server files).
@@ -1053,11 +1086,13 @@ class CrewHosting:
         doesn't have it, it comes from a crew PC first ("Newer save on …: getting it… 45%"), is verified,
         and only then is the host claimed. Without it, sharever.app's needs_latest_save answer names the
         save to fetch the same way. Without ``need_copy`` (a world started from the sharever.app list) a
-        PC with no copy claims right away: a world that never ran needs none."""
+        PC with no copy claims right away: a world that never ran needs none.
+
+        ``back_to``: the seq of the save here the world goes back to with this start (ArkHosting.expect_back)."""
         if (self.starting is not None and self.fetching is not None and self.queued is None and self.available):
             # A save is being fetched in the background: this Start waits for it instead of failing (0.4.8).
             self.queued = (world_id, callback, {"continue_from_last": continue_from_last, "need_copy": need_copy,
-                                                "latest": latest})
+                                                "latest": latest, "back_to": back_to})
             self.waiting[str(world_id).lower()] = "Waiting for the save to arrive…"
             return True
         if self.starting is not None or not self.available:
@@ -1077,6 +1112,8 @@ class CrewHosting:
             callback(None, "There’s no copy of this world on this PC yet.", "no_copy")
             return False
         self.starting = world_id
+        if back_to is not None:
+            engine.spare_save(world_id, back_to)
         pulled = []
         own_again = []
         host = (self.known.get(str(world_id).lower()) or {}).get("host")
@@ -1114,8 +1151,12 @@ class CrewHosting:
 
         def finish(epoch, error, code):
             from .social_qt import TRANSIENT
-            if error and code not in TRANSIENT and claim_state["put_back"] is not None:
-                claim_state["put_back"]()
+            if error and code not in TRANSIENT:
+                if back_to is not None:
+                    self._drop_back(world_id)
+                    engine.spare_save(world_id, None)
+                if claim_state["put_back"] is not None:
+                    claim_state["put_back"]()
             with correlation(corr, world=world_id):
                 if error:
                     log.warning("Start here ended: %s – %s", code or "error", error)
@@ -1300,6 +1341,8 @@ class CrewHosting:
 
                 try:
                     with lock_policy("bringing in the save", wait=True, report=waiting):
+                        if back_to is not None and engine.expected_back(world_id) is None:
+                            return   # the start came first: it brought this in and went back already
                         try:
                             engine.import_handover(install, package, latest=True)
                         except StaleHandoff:   # this PC already holds the same or a newer save of it
@@ -1357,6 +1400,12 @@ class CrewHosting:
                 claim_state["put_back"] = self.take_back(world_id)
             # 2.12: the save verified in place goes with the claim, so sharever.app needn't guess
             holds = {"sha256": package.sha256, "sizeBytes": package.size} if package is not None else None
+            if back_to is not None:
+                try:
+                    engine.expect_back(world_id, back_to)
+                except OSError as failure:   # never a start that would go on from the save the player leaves
+                    finish(None, trouble(failure, "Connect couldn’t note the save to go back to."), "copy")
+                    return
             if not self.social.claim_host(world_id, continue_from_last, claimed, holds=holds):
                 refused("unlinked")
                 finish(None, "Sign in to Sharever first.", "unlinked")
@@ -1371,9 +1420,37 @@ class CrewHosting:
                 return False
             return True
 
-        if (latest is not None and latest.get("sha256") and not continue_from_last and self.can_pull
-                and not self.has_save(world_id, latest["sha256"])
-                and self._is_checkpoint(world_id, latest["sha256"]) is None):
-            pull(latest)   # the newest save first: Start never brings in an older copy
-            return True
-        return start()
+        def begin():
+            named = latest
+            newer = getattr(self.sender, "newer_than", None)
+            if callable(newer) and not continue_from_last:
+                mine = newer(world_id, named or (self.known.get(str(world_id).lower()) or {}).get("latest"))
+                if mine is not None:   # sharever.app still names the save before this PC's last one: never that one again
+                    log.info("Start here: this PC's own last save is newer than the one sharever.app names")
+                    named, target[0] = mine, mine["sha256"]
+            if (named is not None and named.get("sha256") and not continue_from_last and self.can_pull
+                    and not self.has_save(world_id, named["sha256"])
+                    and self._is_checkpoint(world_id, named["sha256"]) is None):
+                pull(named)   # the newest save first: Start never brings in an older copy
+                return True
+            return start()
+
+        unsent = getattr(self.sender, "unsent", None)
+        if continue_from_last or self.spawn is None or not callable(unsent) or not unsent(world_id):
+            return begin()
+        # A save gone back to a moment ago isn't packed yet: a second or two, then this start goes on from it.
+        self.sender.want(world_id)
+        self.waiting[str(world_id).lower()] = GETTING_READY
+        since = self.now()
+
+        def waited(*_):
+            if str(world_id).lower() in self.cancelled:
+                finish(None, CANCELLED, "cancelled")
+            elif unsent(world_id) and self.now() - since < OWN_SAVE_WAIT:
+                self.spawn(lambda: self._pause(world_id, 1), waited)
+            else:
+                self.waiting.pop(str(world_id).lower(), None)
+                begin()
+
+        self.spawn(lambda: self._pause(world_id, 1), waited)
+        return True

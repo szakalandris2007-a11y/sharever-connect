@@ -1,9 +1,9 @@
 """The People tab's players part (build13 feedback): who is playing now, who played before and when they
 were last seen, with Kick, Ban and Unban.
 
-The player list is read from the running server, which only the PC that runs the world can do (RCON on
-127.0.0.1): there, owners and admins get the list and its buttons, and everyone who shows up is noted in a
-local history (player_history). Who is banned is read from the world's own list, on the PC that has it: it has
+The player list is the one the hosting panel keeps (players_here), the same on every page. Only the PC that runs the
+world has it (RCON on 127.0.0.1): there, owners and admins get the list and its buttons, and who_plays notes everyone
+who shows up in a local history (player_history). Who is banned is read from the world's own list, on the PC that has it: it has
 the bans made on the Live tab, on sharever.app and on earlier hosts' PCs too; the history gives the names. Who played
 before and who is banned are folded. On any other PC only those show: sharever.app gives no other PC the list of who
 plays.
@@ -22,7 +22,6 @@ from .state import ago
 
 log = logging.getLogger(__name__)
 
-PLAYERS_EVERY = 15   # seconds between quiet looks at who plays, while the tab is on screen
 BUSY = "The server is busy starting or stopping. Try again in a moment."
 BANS_BUSY = "Connect is busy with the server. The list of banned players shows here in a moment."
 BANS_FAILED = "Connect couldn’t read who is banned. Open this tab again in a moment."
@@ -54,7 +53,7 @@ class WorldPlayers(QWidget):
         self.lists = lists if lists is not None else host
         self.bans, self.bans_note = (), ""   # Steam IDs, and why they can't be shown
         self.host, self.history, self.key, self.running, self.toast = host, history, key, running, toast
-        self.playing, self.starting = [], False
+        self.starting = False
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(GAP)
@@ -62,13 +61,14 @@ class WorldPlayers(QWidget):
         column.addWidget(self.now_frame)
         self.before_frame, self.before_body = self.fold(column, "history", "Played before")
         self.banned_frame, self.banned_body = self.fold(column, "shield", "Banned")
-        self.note = None
+        self.drawn, self.times = None, []   # what the folds show now, and the labels that say how long ago
+        self.playing = self.who()
         self.show_now()
         self.show_before()
-        if self.here:
-            self.load()
-        else:
-            self.load_bans()
+        self.load_bans()
+        changed = getattr(self.lists, "changed", None)
+        if hasattr(changed, "connect"):
+            changed.connect(self.look)
         if saves is not None:
             from ..background import read_later
             read_later(self, "played before", lambda: seen_in_saves(saves()), self.show_saved, self.saves_failed)
@@ -95,8 +95,8 @@ class WorldPlayers(QWidget):
         self.show_saved(())
 
     def before(self):
-        """[(Steam ID or "", name, last seen)] newest first, without those playing now: who Connect saw on this
-        tab (their Steam ID is known, so Ban works), and who a save made here notes by name."""
+        """[(Steam ID or "", name, last seen)] newest first, without those playing now: who Connect saw play here
+        (their Steam ID is known, so Ban works), and who a save made here notes by name."""
         rows = self.history.before(self.key, self.playing) if self.history is not None and self.key else []
         saved = dict(self.from_saves)
         rows = [(sid, name, max(seen, saved.pop(name, 0))) for sid, name, seen in rows]
@@ -118,65 +118,31 @@ class WorldPlayers(QWidget):
             return
         if (running, starting) == (self.running, self.starting) and (host is None) is (self.host is None):
             return
-        self.running, self.starting, self.host, self.playing = running, starting, host, []
+        self.running, self.starting, self.host = running, starting, host
+        self.playing = self.who()
         self.show_now()
         self.show_before()
         if self.here:
-            self.load()
+            self.load_bans()
 
     # Now playing
-    timer = None
+    def who(self):
+        """Who plays here now, nobody while that isn't known: never the names of an earlier look."""
+        return (self.host.players_here() or []) if self.here else []
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.timer is None:
-            self.timer = QTimer(self)
-            self.timer.setInterval(PLAYERS_EVERY * 1000)
-            self.timer.timeout.connect(self.look_again)
-        self.timer.start()
+        self.look()   # before the first picture: what changed while the tab was away was not drawn
 
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        if self.timer is not None:
-            self.timer.stop()
-
-    def look_again(self):
-        """Who plays now, asked by itself while the tab is on screen: drawn again only when it changed."""
-        if self.here:
-            self.load(quiet=True)
-
-    def load(self, quiet=False):
-        quiet = quiet is True   # a button's clicked(bool) lands here too
-
-        def done(players, problem):
-            if not shiboken6.isValid(self):   # the world's page was closed meanwhile
-                return
-            if problem:
-                if not quiet:
-                    self.say(problem)
-                return
-            found = [p for p in players or () if isinstance(p, dict)]
-            if quiet and found == self.playing:
-                return
-            self.playing = found
-            if self.history is not None and self.key is not None:
-                self.history.seen(self.key, self.playing)
-            self.show_now()
-            self.show_before()
-
-        asked = self.host.admin(AdminCommand(AdminAction.PLAYERS), done)
-        if quiet:
+    def look(self):
+        """Hosting looked at the world, or the tab came on screen: drawn again only when something changed."""
+        if not self.isVisible():
             return
-        if not asked:
-            self.say(BUSY)
-        self.load_bans()
-
-    def say(self, words):
-        """Under the title, also while players are listed."""
-        if self.note is not None:
-            self.note.setText(words)
-            set_shown(self.note, bool(words))
-            self.show_card()
+        found = self.who()
+        if found != self.playing:
+            self.playing = found
+            self.show_now()
+        self.show_before()   # also how long ago somebody was here moves on
 
     def load_bans(self):
         """The world's own ban list, read on the hosting thread; tried again while Connect is busy."""
@@ -199,32 +165,36 @@ class WorldPlayers(QWidget):
 
     @in_one_frame
     def show_now(self):
-        """Who plays now: the card is there only while there is somebody, or something to say about it."""
+        """Who plays now: the card is there only while there is somebody."""
         clear(self.now_body)
         self.now_body.addWidget(label("Playing now", "row-heading"))
-        self.note = label("", "small", wrap=True)   # why the server gave no list
-        self.note.hide()
-        self.now_body.addWidget(self.note)
-        for index, player in enumerate(self.playing if self.here else ()):
+        for index, player in enumerate(self.playing):
             if index:
                 self.now_body.addWidget(divider())
             name = str(player.get("name") or "Player")
             self.now_body.addWidget(self.row(str(player.get("steamId") or name), name, "", (
                 ("Kick", lambda checked=False, p=player: self.act(p, AdminAction.KICK)),
                 ("Ban", lambda checked=False, p=player: self.act(p, AdminAction.BAN)))))
-        self.show_card()
-
-    def show_card(self):
-        set_shown(self.now_frame, (self.running or self.starting) and bool(self.playing or self.note.text()))
+        set_shown(self.now_frame, bool(self.playing))
 
     # Played before, and bans
-    @in_one_frame
     def show_before(self):
-        clear(self.before_body)
-        clear(self.banned_body)
+        """The two folds, drawn again only when they would say something else."""
         rows = self.before()
         names = self.history.names(self.key) if self.history is not None and self.key else {}
-        banned = set(self.bans)
+        wanted = ([row[:2] for row in rows], [names.get(sid) for sid in self.bans], self.bans, self.bans_note, self.here)
+        if wanted != self.drawn:
+            self.drawn = wanted
+            self.draw_before(rows, names)
+        for said, (_sid, _name, seen) in zip(self.times, rows, strict=True):
+            if said.text() != ago(seen):
+                said.setText(ago(seen))
+
+    @in_one_frame
+    def draw_before(self, rows, names):
+        clear(self.before_body)
+        clear(self.banned_body)
+        banned, self.times = set(self.bans), []
         for index, (sid, name, seen) in enumerate(rows):
             if index:
                 self.before_body.addWidget(divider())
@@ -248,6 +218,7 @@ class WorldPlayers(QWidget):
     def row(self, ref, name, when, actions):
         """A person: their letter and name, when they were last seen, and what can be done."""
         controls = [label(when, "small")] if when else []
+        self.times += controls
         for word, run in actions:
             control = button(word, run, "ghost")
             control.setAccessibleName(f"{word} {name}")
@@ -293,7 +264,8 @@ class WorldPlayers(QWidget):
     def reload(self):
         """After a kick, ban or unban: both lists now, and the ban list once more in case ARK wrote it a bit later."""
         if shiboken6.isValid(self):
-            self.load()
+            self.host.poll()   # hosting looks at the world at once: who plays follows by itself
+            self.load_bans()
             QTimer.singleShot(LOOK_AGAIN, self, self.load_bans)
 
 

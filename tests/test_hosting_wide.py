@@ -6,7 +6,6 @@ from dataclasses import replace
 
 from PySide6.QtCore import QPoint
 
-from sharever_connect.ark_local_protocol import AdminAction
 from sharever_connect.views.common import HOSTING
 from sharever_connect.views.hosting import PAIR
 from tests import layout_fit, test_ui
@@ -23,11 +22,9 @@ class LiveTabTests(test_ui.ScreenTests):
 
         def admin(command, done):
             self.asked.append(command.action)
-            if command.action is AdminAction.PLAYERS:
-                done(list(players), "")
             return True
 
-        self.hosting.admin = admin
+        self.hosting.admin, self.hosting.players = admin, list(players)
         window.resize(width, height)
         window.open_view(HOSTING)
         self.hosting.changed.emit()
@@ -55,7 +52,7 @@ class LiveTabTests(test_ui.ScreenTests):
         window, page = self.page(replace(test_ui.LIVE, players=0), 1280, 820)
         self.assertEqual(page.glance.players.value.text(), "Nobody playing")
         self.assertFalse(page.roster.isVisible())
-        self.assertNotIn(AdminAction.PLAYERS, self.asked, "nobody to ask about")
+        self.assertEqual(self.asked, [], "the card asks ARK nothing by itself")
 
     def test_who_plays_comes_by_itself(self):
         players = [{"steamId": f"7656119000000000{n}", "name": name} for n, name in enumerate(("Anna", "Bea", "Csaba"))]

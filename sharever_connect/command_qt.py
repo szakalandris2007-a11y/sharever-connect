@@ -188,6 +188,9 @@ class CommandJobs(QObject):
         released = getattr(hosting, "released", None)
         if released is not None and hasattr(released, "connect"):   # a held copy cleared: replication may pack it
             released.connect(self.replication.release)
+        back = getattr(hosting, "went_back", None)
+        if back is not None and hasattr(back, "connect"):   # an earlier save is the world's newest one now
+            back.connect(lambda key, _saved: self.replication.went_back(key))
         hosting.handover_safe = self.handovers.safe_to_shutdown
         self._final_waits = []   # [world id, host epoch, done(ok), sent]: a shutdown waits for these final saves
         hosting.final_save_gate = self.wait_final_save

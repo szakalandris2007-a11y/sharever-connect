@@ -97,12 +97,16 @@ class Hosting(QObject):
         self.snapshots = MagicMock(return_value=[])
         self.restore = MagicMock(return_value=True)
         self.go_back = MagicMock(return_value=True)
+        self.players, self.poll = [], MagicMock()   # who plays, as ARK said at the last look
         self.allow_network_firewall = MagicMock(return_value=True)
         self.leave_friend = MagicMock()
         self.request_join_friend = MagicMock(return_value=True)
 
     def active(self):
         return bool(self.evidence.process_running)
+
+    def players_here(self):
+        return list(self.players) if self.evidence.players is not None else None
 
 
 WORLD_LIST = (World("island", "TheIsland", "Island Crew", "x", True), World("duo", "ScorchedEarth_P", "Scorched Duo", "x"))
@@ -281,11 +285,10 @@ class ScreenTests(unittest.TestCase):
 
         def admin(command, callback):
             sent.append((command.action, command.argument))
-            callback([{"steamId": "76561198000000001", "name": "Anna"}] if command.action is AdminAction.PLAYERS
-                     else None, "")
+            callback(None, "")
             return True
 
-        self.hosting.admin = admin
+        self.hosting.admin, self.hosting.players = admin, [{"steamId": "76561198000000001", "name": "Anna"}]
         self.hosting.engine.worlds = {world.key: world for world in WORLD_LIST}   # a world of this PC's own
         self.observe(LIVE)
         card = window.views[HOSTING].roster

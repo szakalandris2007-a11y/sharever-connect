@@ -192,6 +192,19 @@ class ShippedFiles(unittest.TestCase):
                          {("bool", "PrimalFear", "GameUserSettings.ini")})
         self.assertEqual((fey.fields, fey.settings_in), ((), "839162288"), "the Fey Expansion's page points there")
 
+    def test_the_god_shrine_has_its_speed(self):
+        """29 Dec: a round took an hour in a real world."""
+        eternal = mod_descriptor.described()["893735676"]
+        speed = next(item for item in eternal.fields if item.key == "GodShrineCraftSpeed")
+        self.assertEqual((speed.type, speed.section, speed.file), ("int", "Eternal", "GameUserSettings.ini"))
+        self.assertIsNone(speed.default, "the mod's page says 10 minutes a round without this line; measured: an hour")
+        before = ("[Eternal]\nPFDeathSpawn=True\n", "")
+        lines = ModLines.of_texts(*before)
+        self.assertIsNone(lines.get(speed))
+        after = edited_texts(before, lines.changes(speed, 10))
+        self.assertEqual(after, ("[Eternal]\nPFDeathSpawn=True\nGodShrineCraftSpeed=10\n", ""))
+        self.assertEqual(ModLines.of_texts(*after).get(speed), "10", "also a line somebody pasted shows in the form")
+
     def test_the_example_in_how_to_read_is_right(self):
         doc = json.loads(mod_descriptor.files()[-1].read_text(encoding="utf-8"))
         example = doc["howToRead"]["example"]
@@ -202,9 +215,9 @@ class ShippedFiles(unittest.TestCase):
     def test_the_reviewed_mods_are_all_there(self):
         doc = json.loads(mod_descriptor.files()[-1].read_text(encoding="utf-8"))
         self.assertEqual((len(doc["mods"]), sum(len(mod.get("settings", ())) for mod in doc["mods"].values())),
-                         (22, 158))
+                         (22, 159))
         described = mod_descriptor.described()
-        self.assertEqual(sum(len(described[mod_id].fields) for mod_id in doc["mods"]), 158)
+        self.assertEqual(sum(len(described[mod_id].fields) for mod_id in doc["mods"]), 159)
         self.assertFalse(any(field.baseline for info in described.values() for field in info.fields))
         self.assertIn("modSave", mod_descriptor.mods()["1404697612"], "kept from version 1")
         limits = [field for field in described["893735676"].fields if field.section == "EternalTierLimits"]

@@ -183,6 +183,7 @@ class ReplicaSender:
         self.state = ReplicaState()
         self.recovered = False  # the packages already on disk were read back (after a restart)
         self.reading = False    # they are being read back right now: until then nothing is known about them
+        self.back = set()       # keys of worlds the player went back to an earlier save of, until that save is packed
         self.backlog = []       # keys of stopped web worlds hosted here whose last save may not have gone out
         self.seeds = {}         # world id -> Seed: stopped worlds' last saves still on their way to the crew
         self.done = {}          # world id -> sha256 of the last save a crew PC confirmed having
@@ -321,6 +322,7 @@ class ReplicaSender:
             self.busy = False
             package, offer_error = result if result is not None else (None, None)
             was_final = world_id in self.finals   # it ran here and just stopped (not a backlog world after a restart)
+            went_back = package is not None and world.key in self.back
             if package is None:
                 self.pack_failed[world_id] = pack_error_text(error)
             else:
@@ -330,7 +332,8 @@ class ReplicaSender:
                 self.paths[world_id] = package.path
                 self.packed[world_id] = (package.host_epoch, package.seq)
                 self.sent[world.key] = (package.seq, self.now())
-                self._note(world_id, "saved", "During play" if running else "Save and stop",
+                self.back.discard(world.key)
+                self._note(world_id, "saved", "During play" if running else "Went back" if went_back else "Save and stop",
                            sha256=package.sha256, title=world.title)
                 self._note(world_id, "packaged", world_handoff_size(package.size), sha256=package.sha256)
                 if running and transport is not None and offer_error is None and error is None:
@@ -342,7 +345,7 @@ class ReplicaSender:
                     self.final_trouble.pop(world_id, None)
                 if not running and self.transport is not None and not self.paused:
                     self.seed(world_id, package.path, package.sha256, package.size, package.created_at,
-                              push=was_final)
+                              push=was_final or went_back, why="Went back" if went_back else "Save and stop")
                     return
             error = error or offer_error
             if error is not None:
@@ -385,7 +388,9 @@ class ReplicaSender:
         if not self._checkpoints_on() or self.transport is None or self.paused:
             return
         key, now = world.key, self.now()
-        since = self.checkpoint_at.setdefault(key, now)
+        if key not in self.checkpoint_at:   # its first look at this run: a save gone back to that no other PC has goes now
+            self.checkpoint_at[key] = now - CHECKPOINT_SECONDS if self._unshared_back(world) else now
+        since = self.checkpoint_at[key]
         if now - since < CHECKPOINT_SECONDS:
             return
         if any(seed.state == "sending" for seed in self.seeds.values()):
@@ -450,6 +455,12 @@ class ReplicaSender:
 
         self.spawn(work, done)
 
+    def _unshared_back(self, world):
+        """True when ``world`` runs from a save the player went back to that wasn't packed for the crew before the start.
+        Should this PC go off now, the crew would go on from the save the player left."""
+        seq = getattr(self.engine, "put_back", {}).get(world.key)
+        return type(seq) is int and self.packed.get(str(uuid.UUID(hex=world.key)), (0, 0))[1] < seq
+
     def _hold(self, world):
         """The world's newest snapshot is held: pack nothing, seed nothing, mark no final save. Its stop
         doesn't wait for it either (``finals``), so sharever.app isn't told "stopping" for good."""
@@ -466,6 +477,44 @@ class ReplicaSender:
         self._seqs.pop(world_key, None)
         if world_key != self.last_world and world_key not in self.backlog:
             self.backlog.append(world_key)
+
+    def went_back(self, world_key):
+        """The player went back to an earlier save of the stopped ``world_key``: that save goes to the crew like the last
+        one of a Save and stop (packed at the next tick, reported, offered once to the PCs online). Without this the crew
+        kept the undone save as the newest one, and a start on their PC brought it back for everybody (29 Dec)."""
+        self.back.add(world_key)
+        self.release(world_key)
+
+    def unsent(self, world_id):
+        """True while the newest save of a stopped world this PC hosted last isn't packed yet, so neither sharever.app
+        nor the crew knows of it (a save gone back to a moment ago). Reads names and manifests only."""
+        world_id = str(world_id).lower()
+        world = self.engine.worlds.get(uuid.UUID(world_id).hex)
+        if (not self.recovered or world is None or not getattr(world, "studio", False)
+                or not getattr(world, "managed_epoch", None) or getattr(self.engine, "run", None) is not None):
+            return False
+        retired = getattr(self.engine, "_epoch_retired", None)
+        if world.key in self.held or callable(retired) and retired(world_id, world.managed_epoch):
+            return False
+        newest = self._newest_seq(world)
+        packed = self.packed.get(world_id)
+        return bool(newest and packed and packed[0] == world.managed_epoch and packed[1] < newest)
+
+    def newer_than(self, world_id, latest):
+        """This PC's own last save of ``world_id`` when it is newer than ``latest``, the one sharever.app names, else None.
+        Within one host epoch every save comes from one PC, and this one keeps only its newest package: another save of
+        the same epoch is an older one of this PC (sharever.app hasn't taken the newer report yet)."""
+        world_id = str(world_id).lower()
+        mine = self.latest.get(world_id)
+        world = self.engine.worlds.get(uuid.UUID(world_id).hex)
+        if (not isinstance(latest, dict) or not latest.get("sha256") or mine is None or world is None
+                or str(latest["sha256"]).lower() == mine.get("sha256")
+                or not mine.get("hostEpoch") or latest.get("hostEpoch") != mine["hostEpoch"]
+                or getattr(world, "managed_epoch", None) != mine["hostEpoch"]
+                or world.key in self.held
+                or self.packed.get(world_id) != (mine["hostEpoch"], self._newest_seq(world))):
+            return None
+        return mine if self.package_for(world_id, mine["sha256"]) is not None else None
 
     def want(self, world_id, again=False):
         """A leave or a delete waits for ``world_id``'s newest save to be packed (save_guard): queue it like the
@@ -493,7 +542,7 @@ class ReplicaSender:
 
     # Seeds: a stopped world's last save, offered until a crew PC has it ---------------------------
 
-    def seed(self, world_id, path, sha256, size, saved_at=None, *, push=True):
+    def seed(self, world_id, path, sha256, size, saved_at=None, *, push=True, why="Save and stop"):
         """A stopped world's last save, kept ready on this PC (Seed). ``push``: right after Save and stop it is
         offered once to every crew PC that may host and is online now (PUSH_WINDOW); otherwise (after a
         restart) this PC only holds it and sends it to a crew PC that asks for it with Start. Replaces an
@@ -513,7 +562,7 @@ class ReplicaSender:
             begin = getattr(self.log, "begin", None)
             if callable(begin):
                 begin(world_id, "host", sha256)
-            self._note(world_id, "saved", "Save and stop", sha256=sha256)
+            self._note(world_id, "saved", why, sha256=sha256)
             self._note(world_id, "packaged", world_handoff_size(size), sha256=sha256)
         with correlation(seed.corr, world=world_id):
             log.info("Save %s kept ready (%s)", sha256[:12], "one send to the crew PCs online now"

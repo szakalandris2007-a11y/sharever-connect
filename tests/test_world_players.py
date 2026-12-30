@@ -5,10 +5,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from sharever_connect.ark_local_protocol import UNANSWERED, AdminAction
-from sharever_connect.player_history import PLAYER_LIMIT, PlayerHistory
+from sharever_connect.player_history import PLAYER_LIMIT, WRITE_EVERY, PlayerHistory
 from sharever_connect.views import world_players
 from sharever_connect.views.world_players import WorldPlayers
 
@@ -16,9 +17,14 @@ ANNA = {"steamId": "76561190000000001", "name": "Anna"}
 BELA = {"steamId": "76561190000000002", "name": "Béla"}
 
 
-class FakeHost:
+class FakeHost(QObject):
+    """The hosting panel: one list of who plays, read by every page, and ``changed`` with every look at the world."""
+    changed = Signal()
+
     def __init__(self, playing):
+        super().__init__()
         self.playing, self.commands = list(playing), []
+        self.history = None   # who_plays.Follow notes who plays there, before the pages hear of the look
         self.banned, self.here, self.free, self.problem = [], True, True, ""   # what the world's own list says
 
     def has_world_here(self, key):
@@ -29,18 +35,23 @@ class FakeHost:
             done(None if self.problem else list(self.banned), self.problem)
         return self.free
 
+    def players_here(self):
+        return None if self.playing is None else [dict(player) for player in self.playing]
+
+    def poll(self):
+        if self.history is not None and self.playing is not None:
+            self.history.seen("island", self.playing)
+        self.changed.emit()
+
     def admin(self, command, done):
         self.commands.append(command)
-        if command.action is AdminAction.PLAYERS:
-            done(list(self.playing), "")
-        else:
-            if command.action is AdminAction.KICK:
-                self.playing = [p for p in self.playing if p["steamId"] != command.argument]
-            elif command.action is AdminAction.BAN:
-                self.banned.append(command.argument)
-            elif command.action is AdminAction.UNBAN:
-                self.banned.remove(command.argument)
-            done(None, self.problem)
+        if command.action is AdminAction.KICK:
+            self.playing = [p for p in self.playing if p["steamId"] != command.argument]
+        elif command.action is AdminAction.BAN:
+            self.banned.append(command.argument)
+        elif command.action is AdminAction.UNBAN:
+            self.banned.remove(command.argument)
+        done(None, self.problem)
         return True
 
 
@@ -57,6 +68,22 @@ class PlayerHistoryTests(unittest.TestCase):
         again = PlayerHistory(self.path)
         self.assertEqual(again.before("island"), [(BELA["steamId"], "Béla", 200), (ANNA["steamId"], "Anna", 100)])
         self.assertEqual(again.before("island", playing=[BELA]), [(ANNA["steamId"], "Anna", 100)])
+
+    def test_last_seen_is_when_they_left_and_the_file_is_written_now_and_then(self):
+        """28 Dec: somebody who played for two hours was "2 h ago" the moment they left."""
+        history, steps = PlayerHistory(self.path), []
+        for now in range(1000, 1000 + 2 * WRITE_EVERY + 1, 10):
+            history.seen("island", [ANNA], now=now, write=steps.append)
+        self.assertEqual(history.before("island"), [(ANNA["steamId"], "Anna", 1000 + 2 * WRITE_EVERY)])
+        self.assertEqual(len(steps), 3, "when Anna came, and every five minutes")
+        history.seen("island", [], now=1000 + 2 * WRITE_EVERY + 10, write=steps.append)
+        self.assertEqual(len(steps), 4, "and when Anna left")
+        history.seen("island", [], now=9999999, write=steps.append)
+        self.assertEqual(len(steps), 4, "nobody there: nothing to write")
+        for step in reversed(steps):   # threads: the newest may well be written first
+            step()
+        self.assertEqual(PlayerHistory(self.path).before("island"),
+                         [(ANNA["steamId"], "Anna", 1000 + 2 * WRITE_EVERY)], "an older text never lands over it")
 
     def test_bad_ids_and_a_broken_file_are_left_out(self):
         history = PlayerHistory(self.path)
@@ -91,9 +118,52 @@ class WorldPlayersTests(unittest.TestCase):
         self.toasts = []
 
     def players(self, host, running=True):
+        if host is not None and running:
+            host.history = self.history
+            host.poll()
         widget = WorldPlayers(host, self.history, "island", running, lambda *a: self.toasts.append(a))
         self.addCleanup(widget.close)
+        widget.show()
         return widget
+
+    def now(self, widget):
+        return {n.removeprefix("Kick ") for n in self.buttons(widget) if n.startswith("Kick ")}
+
+    def test_the_tab_never_shows_who_played_when_it_was_last_open(self):
+        """28 Dec, 0.5.10: back on the tab after five hours, "Playing now" named the one who had played then for
+        half a minute, while the Live tab had the right name."""
+        host = FakeHost([ANNA])
+        widget = self.players(host)
+        self.assertEqual(self.now(widget), {"Anna"})
+        widget.hide()
+        host.playing = [BELA]
+        host.poll()
+        widget.show()   # nothing else happens: no timer, no answer to wait for
+        self.assertEqual(self.now(widget), {"Béla"})
+        self.assertNotIn("Béla", [name for _sid, name, _seen in widget.before()])
+        self.assertIn("Ban Anna", self.buttons(widget), "in Played before")
+
+    def test_somebody_else_shows_at_once_and_nobody_while_it_isnt_known(self):
+        host = FakeHost([ANNA])
+        widget = self.players(host)
+        host.playing = [BELA]
+        host.poll()
+        self.assertEqual(self.now(widget), {"Béla"})
+        host.playing = None   # ARK stopped answering
+        host.poll()
+        self.assertTrue(widget.now_frame.isHidden(), "never a name from before")
+        host.playing = [ANNA, BELA]
+        host.poll()
+        self.assertEqual(self.now(widget), {"Anna", "Béla"})
+        self.assertEqual(host.commands, [], "the tab asks ARK nothing by itself")
+
+    def test_how_long_ago_moves_on_without_new_rows(self):
+        self.history.seen("island", [ANNA], now=1000)
+        widget = self.players(FakeHost([]))
+        said, = widget.times
+        with mock.patch.object(world_players, "ago", return_value="11 h ago"):
+            widget.look()
+        self.assertEqual((widget.times, said.text()), ([said], "11 h ago"))
 
     @staticmethod
     def unfold(widget):
@@ -116,7 +186,7 @@ class WorldPlayersTests(unittest.TestCase):
         self.assertNotIn("Kick Béla", found)
         with mock.patch.object(world_players, "confirm", return_value=True):
             found["Kick Anna"].click()
-        self.assertEqual(host.commands[-2].action, AdminAction.KICK)
+        self.assertEqual([(c.action, c.argument) for c in host.commands], [(AdminAction.KICK, ANNA["steamId"])])
         self.assertEqual(self.toasts[-1][0], "Anna was kicked")
         self.assertIn("Ban Anna", self.buttons(widget), "Anna is in Played before now")
 
@@ -168,7 +238,9 @@ class WorldPlayersTests(unittest.TestCase):
             widget = self.players(host)
         self.assertIn(world_players.BANS_BUSY, self.texts(widget))
         host.free = True
-        later.call_args.args[-1]()
+        # Only its own: the app-wide hover guard, once another module put it up, asks for a call of its own on show
+        again, = [call.args[-1] for call in later.call_args_list if call.args[0] == world_players.LOOK_AGAIN]
+        again()
         self.assertIn("Unban Player …0001", self.buttons(widget))
         self.assertNotIn(world_players.BANS_BUSY, self.texts(widget))
 
@@ -187,7 +259,7 @@ class WorldPlayersTests(unittest.TestCase):
         widget = self.players(host)
         with mock.patch.object(world_players, "confirm", return_value=False):
             self.buttons(widget)["Ban Anna"].click()
-        self.assertEqual([c.action for c in host.commands], [AdminAction.PLAYERS])
+        self.assertEqual(host.commands, [])
 
     def test_on_another_pc_who_played_before_and_no_buttons(self):
         self.history.seen("island", [BELA], now=10)
@@ -212,7 +284,7 @@ class PageTests(unittest.TestCase):
         from sharever_connect.views.world_people import WorldPeopleTab
         from sharever_connect.views.world_players import WorldPlayers
         host, heard = object(), []
-        tab = NS(host=None, running=False, starting=False, playing=[], here=False, set_running=lambda on: None,
+        tab = NS(host=None, running=False, starting=False, playing=[], here=False, set_running=lambda on: None, who=lambda: [],
                  show_now=lambda: heard.append((tab.running, tab.starting, tab.host)), show_before=lambda: None)
         tab.follow_world = lambda *a, **k: WorldPlayers.follow_world(tab, *a, **k)
         page = NS(people_tab=tab)

@@ -290,6 +290,7 @@ OTHER_VISIT = "You’re in another world. Leave it first, then join this one."
 NO_JOIN = "Sharever doesn’t let you join this world right now."
 SAVES_UNCHECKED = ("Sharever couldn’t say which save is the newest, so the world wasn’t started. Your saves are "
                    "safe. Try again in a few minutes.")
+CANT_NOTE_BACK = "Connect couldn’t note the save to go back to. Nothing was changed."
 NOT_YET_REACHED = "Connect can’t reach this world yet. It tries again by itself."
 HOST_AWAY = ("The host PC isn’t reachable yet. Join turns on by itself, usually within a minute of the start.")
 
@@ -549,6 +550,7 @@ class WebWorlds(QObject):
         self.was_unsure = False     # what the rows were last drawn as (look)
         self.loading = False
         self.starting = set()       # world ids with a start (or stop) on its way
+        self.backs = {}             # world id -> {"seq", "createdAt"}: the save its start here goes back to first
         self.fetching = set()       # world ids whose latest save Connect is getting ("Get latest save")
         self.start_failure = None   # {"world", "name", "step", "reason", "at"}: the last start here that stopped
         for name in ("world_updated", "world_read"):   # from any page: the world's own, Mods, a followed list
@@ -595,6 +597,7 @@ class WebWorlds(QObject):
         didn't finish" at Getting ready)."""
         world_id = str(world.get("worldId") or "").lower()
         entry = self.awaiting.setdefault(world_id, {"name": name, "auto": False})
+        entry["backTo"] = world.get("backTo")
 
         def toggle(w=world):
             item = self.awaiting.get(world_id)
@@ -622,6 +625,10 @@ class WebWorlds(QObject):
         world_id = str(world.get("worldId") or "").lower()
         copy = self.ctx.crew.older_copy(world_id)
         text, may = lost_text(latest, copy), world.get("role") in EDITORS
+        if may and world.get("backTo") is not None and not host_blocked_reason(self.ctx):   # it leaves that save anyway
+            self.start({**world, "hostDeviceId": None, "hostIsThisDevice": False}, continue_from_last=True,
+                       agreed=latest["sha256"])
+            return
         if may and copy is not None and not host_blocked_reason(self.ctx):
             if confirm(self.window(), f"Continue {name} from an older save?",
                        f"{text} Once the world is saved again, this can’t be undone.", "Continue from this save",
@@ -726,6 +733,8 @@ class WebWorlds(QObject):
             if (self.blocked or {}).get("worldId") == world_id:
                 self.blocked = None
             name = entry.get("name") or world.get("name") or "the world"
+            if entry.get("backTo") is not None:
+                world = {**world, "backTo": entry["backTo"]}
             if entry.get("auto"):
                 self.start(world, by_itself=True)
             else:
@@ -852,7 +861,8 @@ class WebWorlds(QObject):
             return   # stopped, or the page was left, meanwhile
         world = self.site.get(world_id) or entry["world"]
         if entry["kind"] == "pc":
-            world = {**world, "startLock": None, "hostDeviceId": None}   # the lock is what Connect waits out
+            world = {**world, "startLock": None, "hostDeviceId": None,   # the lock is what Connect waits out
+                     "backTo": entry["world"].get("backTo")}
         else:
             world = entry["world"]
         self.start(world, False, followed=True)
@@ -1328,8 +1338,12 @@ class WebWorlds(QObject):
         """Start a web world. ``followed``: the Mods Follow step before it is done (mods_follow.before_start), and
         the checks the player already answered aren't asked again. ``agreed``: the newest save (SHA-256) no PC has
         anymore, which the player chose to go on without (continue_older). ``by_itself``: the start the player asked
-        for once the save is here; a mod download in its way is stopped without a question nobody may be there for."""
+        for once the save is here; a mod download in its way is stopped without a question nobody may be there for.
+
+        ``world["backTo"]``: the save on this PC ({"seq", "createdAt"}) its creator goes back to with this start
+        (worlds.restore_backup). It stays with the world through every wait and Try again; another Start has none."""
         social, world_id = self.social, world.get("worldId")
+        back = world.get("backTo")
         name = world.get("name") or "the world"
         if social is None or not world_id or (world_id in self.starting and not continue_from_last):
             return
@@ -1361,6 +1375,9 @@ class WebWorlds(QObject):
             way_out = [("Go online", lambda: go_online(self.ctx))] if reason == OFFLINE_HOST else []
             self.ctx.toast(f"{name} can’t start on this PC yet" if mode == "here" else f"Couldn’t start {name}",
                            reason, "warning", *way_out)
+            return
+        if back is not None and not getattr(getattr(self.ctx, "crew", None), "available", False):
+            self.ctx.toast(f"Couldn’t start {name} yet", STILL_CONNECTING, "warning")   # it takes the crew's way
             return
         if mode == "here" and not continue_from_last and not followed:
             from ..ark_hosting import memory_gib, memory_precheck
@@ -1401,6 +1418,8 @@ class WebWorlds(QObject):
             else:
                 log.info("Start %s (%s): sharever.app accepted it", world_id, mode)
             self.starting.discard(world_id)
+            if error:
+                self.backs.pop(str(world_id).lower(), None)
             if self.settle_wait(world, name, error, code, route["crew"]):
                 return
             if agreed and code == "needs_latest_save":   # sharever.app didn't take it: who may decide, no second try
@@ -1428,6 +1447,9 @@ class WebWorlds(QObject):
             if (code == "needs_latest_save" and not continue_from_last and has_copy(self.ctx, world_id)
                   and world.get("role") in ("owner", "admin")   # sharever.app lets only them (20 Dec)
                   and self.newest_held(world_id) is not True):   # a PC has the newest save: wait for that one
+                if back is not None:   # the player leaves the newest save anyway, and said so
+                    self.start(world, continue_from_last=True)
+                    return
                 if confirm(self.window(), "Your copy isn’t the newest save",
                            f"{error} If that PC stays off, you can go on from the copy on this PC. {lost_words(self.ctx, world_id)}",
                            "Continue from my copy", picture=world_picture(world.get("mapId"))):
@@ -1447,6 +1469,8 @@ class WebWorlds(QObject):
                 self.load()
                 return
             listed = effective(self.site.get(str(world_id).lower(), world), self.me())
+            if back is not None:
+                listed = {**listed, "backTo": back}
             if code in ("stuck_clearable", "stuck_unconfirmed"):
                 lock = {**(start_lock(listed) or {"reason": "unfinished_start"}), "clearable": True}
                 if code == "stuck_unconfirmed":
@@ -1517,6 +1541,9 @@ class WebWorlds(QObject):
                 return
             self.starting.discard(world_id)
         self.start_failure = None
+        self.backs.pop(str(world_id).lower(), None)
+        if back is not None:
+            self.backs[str(world_id).lower()] = back
         if getattr(getattr(self.ctx, "hosting", None), "start_failure", None) is not None:
             self.ctx.hosting.start_failure = None   # the last start's reason stays until this one, not longer
         from .firewall_first import ask_first
@@ -1536,10 +1563,12 @@ class WebWorlds(QObject):
             def go(latest):
                 answered = []
                 started = crew.start_here(world_id, lambda epoch, error, code: answered.append(1) or finish(error, code),
-                                          continue_from_last=continue_from_last, need_copy=False, latest=latest)
+                                          continue_from_last=continue_from_last, need_copy=False, latest=latest,
+                                          **({} if back is None else {"back_to": back["seq"]}))
                 if not started and not answered:
                     # Another world is on its way in: say so instead of leaving the button on "Starting…".
                     self.starting.discard(world_id)
+                    self.backs.pop(str(world_id).lower(), None)
                     self.ctx.toast(f"Couldn’t start {name} yet", "Connect is already starting another world here. "
                                    "Try again once it’s running.", "info")
                 self.draw()
@@ -1549,6 +1578,7 @@ class WebWorlds(QObject):
                 # list of saves, this PC can't know its copy is the newest, so nothing is put in place.
                 log.warning("Start %s here: the list of saves couldn't be read; not started", world_id)
                 self.starting.discard(world_id)
+                self.backs.pop(str(world_id).lower(), None)
                 self.ctx.toast(f"Couldn’t start {name} yet", SAVES_UNCHECKED, "warning",
                                ("Try again", lambda w=world: self.start(w)))
                 self.draw()
@@ -1586,7 +1616,17 @@ class WebWorlds(QObject):
             sent = social.claim_host(world_id, continue_from_last,
                                      lambda epoch, error, code, latest=None: finish(error, code))
         else:
-            sent = social.request_world_code(world_id, "start", lambda result, error, code: finish(error, code))
+            def ask():
+                return social.request_world_code(world_id, "start", lambda result, error, code: finish(error, code))
+
+            try:
+                sent = ask() if back is None else crew.request_back(world_id, back["seq"], ask)
+            except OSError:
+                log.warning("Start %s: the save to go back to couldn't be noted; not started", world_id)
+                self.backs.pop(str(world_id).lower(), None)
+                self.ctx.toast(f"Couldn’t start {name} yet", CANT_NOTE_BACK, "warning",
+                               ("Try again", lambda w=world: self.start(w)))
+                return
         if not sent:
             self.ctx.toast("Try again in a moment", "Sign in to Sharever first.", "info")
             return

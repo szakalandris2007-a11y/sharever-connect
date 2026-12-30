@@ -451,14 +451,12 @@ class LivePageTests(Base):
         self.command("world.start")
         roster = self.page.hosting_view.roster
         self.assertFalse(roster.isVisibleTo(self.page))
-        self.hosting.admin.assert_not_called()
+        self.hosting.players = [{"steamId": "76561190000000001", "name": "Anna"}]
         self.server(Phase.PLAYING, players=2)
         self.command(None)
         self.page.show_tab("live")
         self.pump()
-        self.hosting.admin.assert_called_once()   # who plays comes by itself then
-        self.hosting.admin.call_args[0][1]([{"steamId": "76561190000000001", "name": "Anna"}], "")
-        self.pump()
+        self.hosting.admin.assert_not_called()   # hosting has the list: the card asks ARK nothing
         self.assertTrue(roster.isVisibleTo(self.page))
 
     def test_the_cards_have_their_names(self):

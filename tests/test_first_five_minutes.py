@@ -214,7 +214,7 @@ class PlayedBefore(unittest.TestCase):
         kept = PlayerHistory(Path(folder.name) / "players-seen.json")
         for when, player in history or ():
             kept.seen("island", [player], now=when)
-        host = SimpleNamespace(admin=lambda command, done: done(list(playing), "") or True) if playing else None
+        host = SimpleNamespace(players_here=lambda: list(playing)) if playing else None
         with mock.patch("sharever_connect.background.read_later", lambda o, k, work, done, failed=None: done(work())):
             widget = WorldPlayers(host, kept, "island", bool(playing), lambda *a: None,
                                   saves=None if saves is None else lambda: saves)

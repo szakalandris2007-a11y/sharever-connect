@@ -439,16 +439,19 @@ class PageTests(QtCase):
         part = WorldPlayers(host, PlayerHistory(Path(folder.name) / "seen.json"), "island", True, lambda *_: None)
         self.addCleanup(part.close)
         part.show()
-        self.assertTrue(part.timer.isActive())
         drawn = []
         part.show_now = lambda: drawn.append(1)
-        part.look_again()
-        self.assertEqual(drawn, [])
+        host.poll()
+        self.assertEqual(drawn, [], "the same people: nothing drawn again")
         host.playing.append(BELA)
-        part.look_again()
+        host.poll()
         self.assertEqual((drawn, part.playing), ([1], [ANNA, BELA]))
         part.hide()
-        self.assertFalse(part.timer.isActive())
+        host.playing.remove(ANNA)
+        host.poll()
+        self.assertEqual(drawn, [1], "nothing is drawn while the tab is away")
+        part.show()
+        self.assertEqual((drawn, part.playing), ([1, 1], [BELA]), "and it is right the moment it is back")
 
     def test_worlds_list_reads_on_a_nudge_and_looks_less_while_live(self):
         from PySide6.QtWidgets import QWidget

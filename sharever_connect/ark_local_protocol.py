@@ -205,12 +205,12 @@ def _roster(payload):
 
 
 class Roster(int):
-    """How many players are online (an int, as before), with ``names``: their in-game names, at most
-    PLAYER_LIMIT, plain text. Never logged: it prints as the count only."""
+    """How many players are online (an int, as before), with ``names``: their in-game names, and ``people``:
+    {"steamId", "name"} of each, at most PLAYER_LIMIT, plain text. Never logged: it prints as the count only."""
 
-    def __new__(cls, count, names=()):
+    def __new__(cls, count, names=(), people=()):
         roster = super().__new__(cls, count)
-        roster.names = tuple(names)
+        roster.names, roster.people = tuple(names), tuple(people)
         return roster
 
 
@@ -236,11 +236,11 @@ def execute_local(port, password, operation, *, steam_account=None):
     payload = _control(port, password, operation.value, reply=operation is not LocalOperation.EXIT,
                        reply_seconds=SAVE_REPLY_SECONDS if operation is LocalOperation.SAVE else 0)
     if operation is LocalOperation.PLAYERS:
-        # Compare the optional account in memory. Keep no raw reply: only the count, and the names for the save
-        # copies' "players" (Roster; never logged).
+        # Compare the optional account in memory. Keep no raw reply: only the count, the names for the save copies'
+        # "players", and who they are for the pages that list them (Roster; never logged).
         rows = _roster(payload)
         if steam_account is None:
-            return Roster(len(rows), _names(rows))
+            return Roster(len(rows), _names(rows), _people(rows))
         expected = str(steam_account).encode("ascii")
         return any(row.rpartition(b",")[2].strip() == expected and b"," in row for row in rows)
     return None
@@ -311,6 +311,11 @@ def _player(row):
     return {"steamId": account, "name": text[:NAME_LIMIT]}
 
 
+def _people(rows):
+    """[{steamId, name}] from ListPlayers rows, at most PLAYER_LIMIT."""
+    return [player for row in rows if (player := _player(row)) is not None][:PLAYER_LIMIT]
+
+
 def execute_admin(port, password, command):
     """Run ``command``. PLAYERS returns [{steamId, name}] (at most PLAYER_LIMIT); others return None, or raise
     Unanswered when they went out and no answer came back."""
@@ -324,7 +329,4 @@ def execute_admin(port, password, command):
         if sent and command.action is not AdminAction.PLAYERS:
             raise Unanswered(UNANSWERED) from error
         raise
-    if command.action is AdminAction.PLAYERS:
-        players = [player for row in _roster(payload) if (player := _player(row)) is not None]
-        return players[:PLAYER_LIMIT]
-    return None
+    return _people(_roster(payload)) if command.action is AdminAction.PLAYERS else None

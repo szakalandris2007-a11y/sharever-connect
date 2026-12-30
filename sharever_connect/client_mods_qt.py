@@ -584,6 +584,7 @@ class ClientModsModel(QObject):
         self.hosted = set()           # world ids this PC hosts or is likely to host
         self.errors = {}              # (kind, world id) -> last download problem
         self.finished = {}            # (kind, world id) -> (when, words): a run that ended well a moment ago
+        self.unsaid = False           # a run ended, and no look at the Mods folders has come back since
         self.dismissed = set()        # world ids the player said Later to (this session)
         self.job = None
         self.queue = []               # (world id, mod ids, kind) waiting behind the job
@@ -829,7 +830,10 @@ class ClientModsModel(QObject):
                 self._steam_has() if self.through_steam else None)
 
         def done(result):
+            ended, self.unsaid = self.unsaid, False
             if result is None:
+                if ended:   # the look failed: that the download is over shows all the same
+                    self.changed.emit()
                 return
             details, states, servers, fetched, scan, disk, have = result
             self.disk.update(disk)
@@ -1306,6 +1310,9 @@ class ClientModsModel(QObject):
         if self.queue:
             world_id, numbers, kind = self.queue.pop(0)
             self._start(world_id, numbers, kind)
+        self.unsaid = True
+        if (job.kind, job.world_id) in self.errors:   # said at once: the look at the folders can take a while
+            self.changed.emit()
         self.check()
 
     def set_tools(self, tools):

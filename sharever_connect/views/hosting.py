@@ -31,27 +31,23 @@ NO_ANSWER = "No answer from ARK"
 MANAGE_UNKNOWN = "Connect hasn’t heard from Sharever yet whether you can kick, ban or message players here."
 MANAGE_OTHER = "You can’t kick, ban or message players here. The world’s creator can allow it on its People tab."
 PAIR = 740           # px from which Wild creatures and Time of day stand beside each other
-PLAYERS_EVERY = 15   # seconds between two looks at who plays, while the card is on screen
 
 
 class PlayersCard(QWidget):
-    """Who's in the running world: kick or ban someone, or message everyone. Runs on the server itself. The list comes
-    by itself, and the card is there only while somebody plays (the tile above says "Nobody playing")."""
+    """Who's in the running world: kick or ban someone, or message everyone. Runs on the server itself. The list is
+    hosting's (players_here), as on the People tab, and the card is there only while somebody plays (the tile above
+    says "Nobody playing")."""
 
-    def __init__(self, ctx, clock=time.monotonic):
+    def __init__(self, ctx):
         super().__init__()
-        self.ctx, self.clock = ctx, clock
+        self.ctx = ctx
         self.running = False
-        self.count = None     # how many the server says play
-        self.asked = None     # (when, how many played) of the last question to the server
         self.manages = None   # whether the player here may kick, ban and message (may_manage)
         frame, layout = card(spacing=10, margins=(20, 16, 20, 20))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
         layout.addWidget(label("Playing now", "row-heading"))
-        self.note = label("", "small", wrap=True)
-        layout.addWidget(self.note)
         self.rows = QVBoxLayout()
         self.rows.setSpacing(4)
         layout.addLayout(self.rows)
@@ -66,48 +62,21 @@ class PlayersCard(QWidget):
         self.why = label("", "small", wrap=True)   # why there is no Kick, Ban or message
         layout.addWidget(self.why)
         self.players = []
-        self.tell("")
         self.hide()
 
-    def tell(self, words):
-        """One line in place of the list: the server is busy, or didn't answer."""
-        self.note.setText(words)
-        set_shown(self.note, bool(words))
-
-    def set_running(self, running, count):
-        """``running``: the world is up and answers. ``count``: how many play, None when that isn't known."""
+    def set_running(self, running):
+        """``running``: the world is up and answers. Called with every look at the world: who plays is read again."""
         manages = self.may_manage()
-        if (running, manages) != (self.running, self.manages):
-            if running != self.running:
-                self.players, self.asked = [], None
-                self.tell("")
-            self.running, self.manages = running, manages
+        players = (self.ctx.hosting.players_here() or []) if running else []
+        fresh = (players, running, manages) != (self.players, self.running, self.manages)
+        if fresh:
+            self.players, self.running, self.manages = players, running, manages
             self.show_rows()
             self.why.setText("" if manages else MANAGE_UNKNOWN if manages is None else MANAGE_OTHER)
             set_shown(self.why, bool(self.why.text()))
             for control in (self.message, self.send):
                 set_shown(control, manages is True)
-        self.count = count
-        if not running or count == 0:
-            self.players = []
-            self.show_rows()
-            self.tell("")
-        elif count:
-            self.look()
-        self.sync()
-
-    def sync(self):
-        """There while somebody plays and there is a list, or a reason why there is none."""
-        reveal(self, self.running and bool(self.count) and bool(self.players or self.note.text()))
-
-    def look(self):
-        """Ask who plays: at once when that number changed, else every PLAYERS_EVERY seconds on screen."""
-        page = self.parentWidget()
-        if self.asked is not None and self.asked[1] == self.count and (
-                self.clock() - self.asked[0] < PLAYERS_EVERY or page is None or not page.isVisible()):
-            return
-        self.asked = (self.clock(), self.count)
-        self.load()
+        reveal(self, bool(players))
 
     def key(self):
         return getattr(getattr(self.ctx.hosting, "evidence", None), "world", None)
@@ -120,25 +89,7 @@ class PlayersCard(QWidget):
 
     def run(self, command, done):
         hosting = self.ctx.hosting
-        if hosting is None or not hosting.admin(command, done):
-            self.asked = None   # refused before it started: asked again with the next refresh
-            return False
-        return True
-
-    def load(self):
-        def done(players, problem):
-            if not shiboken6.isValid(self) or not self.running:
-                return
-            found = list(players or [])
-            if problem and self.players:
-                return          # the list there stays until the server answers again
-            if not problem and found != self.players:
-                self.players = found
-                self.show_rows()
-            self.tell(problem or "")
-            self.sync()
-
-        self.run(AdminCommand(AdminAction.PLAYERS), done)
+        return hosting is not None and hosting.admin(command, done)
 
     def show_rows(self):
         while self.rows.count():
@@ -185,13 +136,13 @@ class PlayersCard(QWidget):
                 player_history().banned(key, player["steamId"], player.get("name"))   # for the Banned list's names
             if problem == UNANSWERED:
                 self.ctx.toast(NO_ANSWER, problem, "warning")
-                self.load()
+                self.ctx.hosting.poll()   # who plays now, at once
                 return
             if problem:
                 self.ctx.toast(f"Couldn’t {word.lower()} {name}", problem, "error")
                 return
             self.ctx.toast(f"{name} was {'kicked' if action is AdminAction.KICK else 'banned'}", "", "success")
-            self.load()
+            self.ctx.hosting.poll()
 
         self.run(AdminCommand(action, player["steamId"]), done)
 
@@ -902,7 +853,7 @@ class HostingView(QWidget):
 
         up = running and word != "Starting"
         set_shown(self.glance, up)
-        self.roster.set_running(up and hasattr(hosting, "admin"), evidence.players)
+        self.roster.set_running(up and hasattr(hosting, "admin"))
         self.commands.refresh()
         self.respawn.offer(self.commands.offers)
         self.console.setVisible(hasattr(hosting, "server_log"))

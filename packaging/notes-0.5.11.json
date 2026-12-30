@@ -1,0 +1,15 @@
+{
+ "new": [
+  "One press goes back to an earlier save and starts the world, also when another PC hosted it last.",
+  "Ark Eternal's settings have the God Shrine's speed."
+ ],
+ "improved": [
+  "The Saves tab says which save the world is at, and marks it \"You're here\".",
+  "\"Respawn now\" says first that a strong creature can appear next to your base."
+ ],
+ "fixed": [
+  "Going back to an earlier save now counts for everybody, not only on your PC.",
+  "\"Playing now\" on People could name whoever played on your last visit.",
+  "A friend who came online a moment later could stay unheard until Sharever Network was restarted."
+ ]
+}

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.11
+
+- **Going back to an earlier save now counts for everybody.** The save the world's creator goes back to is sent to the
+  crew at once. Before, they kept the newer one until the next Save and stop, so a start on a friend's PC brought back
+  what had just been undone.
+- **You see where the world is.** The Saves tab says "Back at 02:00" on top, the save you're at is marked "You're here",
+  and each save is there once. Overview says it too.
+- **One press when another PC hosted last**: "Go back and start" brings in the newest save and keeps it, then starts the
+  world here from the one you chose. If it can't, the world doesn't start.
+- **"Playing now" is right as soon as you open People.** It could name whoever played on your last visit, for up to half a
+  minute. Every page shows the same list now, and "Played before" is noted whatever page is open.
+- **A friend who comes online a moment later is always heard.** If this PC called a friend too early, Windows could make
+  Sharever Network stop hearing everyone until it was restarted.
+- **Ark Eternal's settings have the God Shrine's speed**, under the switch for the God Shrine.
+- A mod download that stopped says so at once. The card could go on saying that it downloads until a slow drive answered.
+- "Respawn now" says before it runs that a strong creature can appear next to your base.
+
 ## 0.5.10
 
 - **Fewer saves are kept, so the list is short enough to look through**: every one of the last half hour, then one an hour

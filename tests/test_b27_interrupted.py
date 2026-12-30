@@ -446,6 +446,40 @@ class TheOffer(Case):
         card.dismiss_button.click()
         self.assertTrue(card.isHidden())
 
+    def going(self):
+        """(model, card, its run) of a list that downloads after Continue; the run ends when the test says so."""
+        self.note(mods=(A,))
+        model = self.start()
+        card, _hosting = self.card(model)
+        self.wait(lambda: not card.isHidden())
+        job = SimpleNamespace(kind=GAME, world_id=LIST, numbers=(A,), index=0, note=None, short=None, fraction=0.5,
+                              stopped=False, paused=False, ended=True, line=lambda: "1 of 1", result=lambda: "Ready")
+        model.job, card.following = job, (LIST, GAME)
+        model.interrupted = ()
+        model.changed.emit()
+        self.assertEqual(card.title.text(), "Your mods are downloading")
+        return model, card, job
+
+    def test_a_failure_doesnt_wait_for_the_look_at_the_folders(self):
+        """30 Dec: the card went on saying that the mods are downloading until that look was done."""
+        model, card, job = self.going()
+        model.check = lambda *args, **kwargs: None            # a slow drive: the look isn't back
+        model._finished(job, "Steam didn't answer.")
+        self.assertEqual(card.title.text(), "Your mod download stopped")
+        self.assertTrue(card.text.text().endswith("Steam didn't answer."))
+
+    def test_a_look_that_fails_leaves_nothing_downloading(self):
+        model, card, job = self.going()
+        told = []
+        with patch.object(model, "_server", side_effect=OSError("the drive is gone")), \
+                self.assertLogs("sharever_connect.client_mods_qt", "ERROR"):
+            model._finished(job, None)
+            self.wait(card.isHidden)
+            model.changed.connect(lambda: told.append(1))
+            model.check()
+            self.wait(lambda: model.quick.submit(int).result() == 0)
+        self.assertEqual((model.errors, told), ({}, []), "a look that keeps failing redraws nothing")
+
 
 class OnThePages(unittest.TestCase):
     """The card on the real Home and Mods page, narrow and wide: shown, whole, and its words fit."""

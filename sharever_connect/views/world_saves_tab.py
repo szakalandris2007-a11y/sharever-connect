@@ -17,6 +17,7 @@ from ..components import (IconTile, OneLine, Pill, Toggle, button, card, confirm
                           still)
 from ..painting import ends_painters
 from ..popover import PopMenu
+from ..save_line import timeline
 from .moments import standing
 from .parts import GAP, MARK, PictureRow, TabHead
 from .state import size_text
@@ -27,9 +28,10 @@ FIRST = 6        # rows before Show all
 MOST = 100
 GO_BACK = "Go back to this"
 GO_BACK_TIP = "Put this save back. The current save is kept first."
+GO_BACK_START_TIP = "Start the world here from this save, for everyone."
 STOP_FIRST = "Stop the world to go back to an earlier save."
 WHY = ("The last half hour, then one an hour for a day and one a day for a week. The ones you made stay.\n"
-       "Going back never deletes the newer ones.")
+       "Going back never deletes the newer ones: they are under Show all.")
 NONE_YET = ("No save yet", "The first one comes when the world has run.")   # what is so, and what its "?" says
 NOT_HERE = ("No saves on this PC", "The world’s newest save is with its host.")
 NONE_LISTED = ("No saves on this PC yet", "The next one comes when the world stops.")   # a world only this PC has
@@ -49,8 +51,11 @@ WHY_KEPT = {
 PICTURES = {"manual": "user", "pre-stop": "Stop", "handoff": "pc", "received": "pc", "fork": "pc",
             "pre-restore": "history", "go-back": "history", "pre-import": "Upload", "pre-delete": "Trash"}
 RECEIVED_TIP = "Start puts this save in place and goes on from it."
-# With a newer save from another PC on top, a Start here goes on from that one, whatever was gone back to: the choice
-# was undone without a word. Once this PC started from it, going back counts and is what the crew gets next.
+HERE = "You’re here"
+RUNS_FROM = "The world runs from this save."
+LEFT = "Before you went back"   # newer than the save gone back to: kept, but the world goes on from the older one
+# A Start here goes on from the newer save another PC sent. Going back is part of that start then (worlds.back_start);
+# this is said only while sharever.app hasn't listed the world, so nobody knows who hosted it last.
 NEWER_FIRST = "Another PC has a newer save. Start the world here once, then go back."
 
 
@@ -68,6 +73,12 @@ def when_words(created_at, now=None):
         return f"Yesterday {clock}"
     year = f" {when.year}" if when.year != today.year else ""
     return f"{when.day} {when.strftime('%B')}{year} {clock}"
+
+
+def made_at(item):
+    """When the save was made. A copy kept by going back, with that save itself gone, has the time of that save."""
+    noted = getattr(item, "back_to", None)
+    return noted[1] if noted is not None else item.created_at
 
 
 def who_played(names):
@@ -139,6 +150,8 @@ class SavesTab(QWidget):
         self.items = None
         self.restores = []
         self.all_shown = False
+        self.going = None  # the save being gone back to, from the player's yes until the step is done
+        self.elsewhere = self.starting = None   # another PC hosted it last (worlds.back_start); what its start goes back to
         self.look = None   # what the list was built from
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -155,6 +168,11 @@ class SavesTab(QWidget):
         cards = QVBoxLayout(self.body)
         cards.setContentsMargins(0, 0, 0, 0)
         cards.setSpacing(GAP)
+        self.back_card, body = card(spacing=0, margins=(20, 6, 20, 6), kind="card")   # "Back at 02:00", over the list
+        self.back_row = PictureRow("history", "")
+        body.addWidget(self.back_row)
+        self.back_card.hide()
+        cards.addWidget(self.back_card)
         self.frame, body = card(spacing=0, margins=(20, 8, 20, 8), kind="card")
         self.frame.setAccessibleName("Saves")
         self.note = label("", "small", wrap=True)
@@ -197,9 +215,9 @@ class SavesTab(QWidget):
         return last["at"] if isinstance(last, dict) and last.get("step") == "ready" else None
 
     def follow(self):
-        """A save that arrives while the list is open belongs at its top."""
+        """A save that arrives while the list is open belongs at its top. A start that goes back is over once it did."""
         came = self.arrived()
-        if came != self.came:
+        if came != self.came or self.items is not None and self.starts_from() != self.starting:
             self.came = came
             self.load()
 
@@ -225,13 +243,20 @@ class SavesTab(QWidget):
         read_later(self, "saves", read, self.show_items, failed)
 
     def show_items(self, items):
-        from .worlds import backup_blocked_reason, backups_running, world_owner
+        from .worlds import back_start, backup_blocked_reason, backups_running, world_owner
         self.items = list(items or [])
+        self.line = timeline(self.kept(), [item for item in self.items if isinstance(item, Received)])
+        self.elsewhere = back_start(self.ctx, self.world) if self.world is not None else None
+        if self.elsewhere is not None:   # another PC hosted since: the world isn't at a save put back here before
+            self.line = replace(self.line, back=None)
+        self.starting = self.starts_from()
+        if self.going is not None and getattr(getattr(self.ctx, "hosting", None), "busy", False) is not True:
+            self.going = None
         self.running = self.world is not None and backups_running(self.ctx, self.world)
         self.owner = self.world is not None and world_owner(self.ctx, self.world)
         self.reason = standing(backup_blocked_reason, self.ctx)
-        look = (repr(self.items), self.running, self.owner, self.reason, self.all_shown, self.none_words(),
-                self.made(), datetime.now().date())
+        look = (repr(self.items), self.going, self.starting, self.elsewhere is None, self.why_not_back(), self.running,
+                self.owner, self.reason, self.all_shown, self.none_words(), self.made(), datetime.now().date())
         if look == self.look:
             return
         self.look = look
@@ -247,20 +272,22 @@ class SavesTab(QWidget):
                 item.widget().deleteLater()
         self.restores = []
         size = size_text(sum(item.size_bytes for item in self.items))
-        count = len(self.items)
+        moments = self.line.moments
+        count = len(moments)
         self.head.say("Saves" if not count else "1 save" if count == 1 else f"{count} saves")
         takes = f"\n{'It takes' if count == 1 else 'They take'} {size} on this PC." if count else ""
         self.head.title.set_tip(WHY + takes + self.made())
         note = "" if not self.kept() or not self.owner else STOP_FIRST if self.running else self.why_not_back()
         self.note.setText(note)
         set_shown(self.note, bool(note))
-        shown = self.items[:MOST if self.all_shown else FIRST]
-        for index, item in enumerate(shown):
-            self.listing.addWidget(self.row(item, index == 0, index == len(shown) - 1))
+        self.say_back()
+        shown = moments[:MOST] if self.all_shown else self.line.line()[:FIRST]
+        for index, moment in enumerate(shown):
+            self.listing.addWidget(self.row(moment, index == 0, index == len(shown) - 1))
         if not shown:
             title, why = self.none_words()
             self.listing.addWidget(PictureRow("save", title, why=why))
-        if count > FIRST:
+        if count > len(shown) or self.all_shown and count > len(self.line.line()[:FIRST]):
             self.fold = button("Show fewer" if self.all_shown else f"Show all {min(count, MOST)}", self.turn, "ghost")
             self.fold.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             holder = QWidget()   # under the saves' own words, not under the timeline
@@ -310,10 +337,39 @@ class SavesTab(QWidget):
 
     def why_not_back(self):
         """Why no save can be gone back to now, or ""."""
-        return self.reason or (NEWER_FIRST if any(isinstance(item, Received) for item in self.items) else "")
+        if self.reason or self.elsewhere is None:
+            return self.reason or (NEWER_FIRST if any(isinstance(item, Received) for item in self.items) else "")
+        from .web_worlds import start_lock, start_plan
+        mode, why = start_plan(self.ctx, self.elsewhere, moments=False)   # going back is a start on this PC then
+        if mode is None:
+            return STOP_FIRST
+        return "" if mode == "stuck" and (start_lock(self.elsewhere) or {}).get("clearable") is True else why
 
-    def row(self, item, first, last):
+    def starts_from(self):
+        """The time of the save the start under way on this PC goes back to first, or None."""
+        view = self.page.worlds_view()
+        backs = getattr(getattr(view, "web", None), "backs", None)
+        found = backs.get(self.world_id()) if backs and self.world is not None else None
+        return (found["createdAt"] or "") if found is not None and view.starting_key() == self.world.key else None
+
+    def say_back(self):
+        """Over the list: that the world goes back now, then to when it went. Gone once it saved again."""
+        from .damaged_save import copy_clock
+        from .worlds import back_at, back_line
+        going = self.going if self.going is not None else self.starting
+        if going is not None:
+            clock, _ = copy_clock(going)
+            self.back_row.title.setText(f"Going back to {clock}…" if clock else "Going back…")
+            self.back_row.say("The save it has now is kept." if self.going is not None else
+                              "The world starts on this PC from that save.")
+        elif self.line.back is not None:
+            self.back_row.title.setText(back_at(made_at(self.line.back.item)))
+            self.back_row.say(RUNS_FROM if self.running else back_line(self.ctx, self.world.key))
+        set_shown(self.back_card, going is not None or self.line.back is not None)
+
+    def row(self, moment, first, last):
         from .worlds import HELD_TAG, SHARE_HELD, ModSet, mods_chip
+        item, here = moment.item, moment is self.line.back
         holder = QWidget()
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
@@ -324,12 +380,15 @@ class SavesTab(QWidget):
         title = QHBoxLayout()
         title.setContentsMargins(0, 18, 0, 18)
         title.setSpacing(10)
-        title.addWidget(OneLine(when_words(item.created_at) or f"Save {item.seq}", "row-title"))
-        if first:
+        title.addWidget(OneLine(when_words(made_at(item)) or f"Save {item.seq}", "row-title"))
+        if here and not self.running:
+            title.addWidget(Pill(HERE, "success"))
+        elif first and not moment.left and (self.elsewhere is None or isinstance(item, Received)):
             title.addWidget(Pill("Newest"))
         why = WHY_KEPT.get(item.reason, "Saved")
-        if item.reason not in ORDINARY:   # its picture in words, on the same line
-            title.addWidget(OneLine(why, "small"))
+        said = LEFT if moment.left else WHY_KEPT["go-back"] if moment.back_at else "" if item.reason in ORDINARY else why
+        if said and not (here and not self.running):   # its picture in words, on the same line
+            title.addWidget(OneLine(said, "small"))
         title.addStretch(1)
         line.addLayout(title, 1)
         played = who_played(getattr(item, "players", None))
@@ -352,13 +411,13 @@ class SavesTab(QWidget):
                 fine.setAccessibleName(f"Share save {item.seq}")
                 fine.setToolTip("Clear the warning. This save is then shared like any other.")
                 line.addWidget(fine, 0, middle)
-        elif self.owner and not self.running and not isinstance(item, Received):
+        elif self.owner and not self.running and not isinstance(item, Received) and not here:
             back = button(GO_BACK, lambda checked=False, seq=item.seq: self.go_back(seq), "secondary")
             back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            back.setAccessibleName(f"Go back to {when_words(item.created_at) or item.seq}")
+            back.setAccessibleName(f"Go back to {when_words(made_at(item)) or item.seq}")
             why = self.why_not_back()
             back.setEnabled(not why)
-            back.setToolTip(plain_tip(why) if why else GO_BACK_TIP)
+            back.setToolTip(plain_tip(why) if why else GO_BACK_TIP if self.elsewhere is None else GO_BACK_START_TIP)
             self.restores.append(back)
             line.addWidget(back, 0, middle)
         column.addLayout(line)
@@ -372,7 +431,15 @@ class SavesTab(QWidget):
     # Doing
     def go_back(self, seq):
         from .worlds import restore_backup
-        restore_backup(self.window(), self.ctx, self.world, seq)
+        item = next((item for item in self.kept() if item.seq == seq), None)
+
+        def begun():
+            if self.elsewhere is None:   # else it is a start, and its card says each step
+                self.going = made_at(item) if item is not None else ""
+            self.show_items(self.items)
+            self.page.refill_after_step()
+
+        restore_backup(self.window(), self.ctx, self.world, seq, then=begun)
 
     def share(self, seq):
         from .worlds import share_held

@@ -499,7 +499,7 @@ class ShippedMods(WorldTab, unittest.TestCase):
                     self.assertEqual(len(self.site.saves()), 2)
                     done += 1
                 QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.assertEqual(done, 158)
+        self.assertEqual(done, 159)
 
     def test_zero_is_refused_where_primal_fear_falls_back_to_its_default(self):
         for mod_id in ("839162288", "899987403", "1315573129"):

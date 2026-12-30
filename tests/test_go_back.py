@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import unittest
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,6 +88,8 @@ class RosterTests(unittest.TestCase):
         self.assertEqual(min(5, roster), 2)
         self.assertEqual(f"{roster}", "2")
         self.assertEqual(repr(roster), "2", "it prints as the count only, never the names")
+        self.assertEqual(roster.people, ({"steamId": "76561198000000001", "name": "Anna"},
+                                         {"steamId": "76561198000000002", "name": "Bj\u00f6rn, the Tall"}))
         self.assertEqual(roster.names, ("Anna", "Bj\u00f6rn, the Tall"))
 
     def test_nobody_online(self):
@@ -184,7 +187,8 @@ class EnginePlayersTests(Base):
 
         def command(run, world, operation, **_):
             asked.append(operation)
-            return Roster(2, ("Anna", "Ben"))
+            return Roster(2, ("Anna", "Ben"), people)
+        people = ({"steamId": "76561190000000001", "name": "Anna"}, {"steamId": "76561190000000002", "name": "Ben"})
         from sharever_connect.ark_local_protocol import GameQuery
         with (patch.object(self.host, "_command", command), patch.object(self.host, "_process", return_value=Mock()),
               patch.object(self.host, "_safe_firewall", return_value=True),
@@ -195,8 +199,18 @@ class EnginePlayersTests(Base):
               patch("sharever_connect.ark_hosting.unthrottle")):
             self.host.run = self.run
             self.host._unthrottled = self.run.nonce
+            self.assertIsNone(self.host.players_here(), "not known before the first look")
             self.host.observe()
-        self.assertEqual(asked, [LocalOperation.PLAYERS])
+            self.assertEqual(self.host.players_here(), list(people), "what every page lists")
+            change = self.host.evidence.people_change
+            self.host.observe()
+            self.assertEqual(self.host.evidence.people_change, change, "the same two")
+            people = tuple({**player, "name": player["name"] + "x"} for player in people)
+            self.host.observe()
+            self.assertNotEqual(self.host.evidence.people_change, change, "as many, but other people")
+            self.host._write(run=replace(self.run, nonce="c" * 32))
+            self.assertIsNone(self.host.players_here(), "a list from an earlier run")
+        self.assertEqual(asked, [LocalOperation.PLAYERS] * 3)
         self.assertEqual(self.host._online, (self.run.nonce, ("Anna", "Ben")))
         players = automatic.call_args[0][2]
         self.assertEqual(players, 2)
@@ -282,6 +296,7 @@ class GoBackTests(Base):
         engine = Mock()
         submitted = []
         jobs = SimpleNamespace(preparation=SimpleNamespace(busy=False), active=lambda: False, engine=engine,
+                               went_back=Mock(),
                                submit=lambda work, action=False: submitted.append((work, action)) or True)
         self.assertTrue(HostingJobs.go_back(jobs, "k", 3))
         engine.go_back.assert_not_called()          # off the UI thread: the step runs it
@@ -289,6 +304,7 @@ class GoBackTests(Base):
         self.assertTrue(action)
         work()
         engine.go_back.assert_called_once_with("k", 3)
+        jobs.went_back.emit.assert_called_once_with("k", engine.go_back.return_value)
         for active in (True, None):
             jobs.active = lambda value=active: value
             self.assertFalse(HostingJobs.go_back(jobs, "k", 3))

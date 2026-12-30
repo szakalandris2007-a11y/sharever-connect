@@ -17,6 +17,10 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $version = (& $Python -I -c "import sys; sys.path.insert(0, '.'); from sharever_connect.device_protocol import AGENT_VERSION; print(AGENT_VERSION)").Trim()
 if ($LASTEXITCODE) { throw "Couldn't read the version" }
+# The engine of this source, not one left from an earlier release
+$engine = [regex]::Match((Get-Content -Raw 'sharever_network/netd/main.go'), '(?m)^\s*version\s+= "([^"]+)"').Groups[1].Value
+$given = "$(& $Netd version)".Trim()
+if (-not $engine -or $given -ne "sharever-netd $engine") { throw "$Netd is '$given', this source needs 'sharever-netd $engine' (BUILD.md, step 1)" }
 $name = "Sharever-Connect-Setup-x64-$version" + $(if ($Label) { "-$Label" } else { '' }) + '.msi'
 & $Python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --name "Sharever Connect" `
     --icon "$root\sharever_connect\assets\sharever.ico" `

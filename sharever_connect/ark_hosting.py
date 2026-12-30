@@ -71,6 +71,8 @@ class Evidence:
     world: str | None = None
     map: str | None = None
     players: int | None = None
+    # Another number when somebody else plays than at the look before, also when as many do (players_here says who).
+    people_change: int = 0
     query_verified: bool = False
     local_port: int | None = None
     observed_at: float | None = None
@@ -450,6 +452,7 @@ SAVE_NOT_BROUGHT = "The world didn’t start: Connect couldn’t bring its save 
 # How long the start a save was chosen for may take to come. After a yes its first command comes within minutes of Connect
 # running, also when the answer was lost; an hour leaves room for a restart of the PC. Later it may be any other start.
 BRING_WITHIN = 3600
+NOT_PUT_BACK = "The world didn’t start: Connect couldn’t go back to that save. Choose it again under Saves."
 HOST_ERRORS = (OSError, ValueError, TypeError, KeyError, psutil.Error, CredentialStorageError,
                PrepareError, ObservationError, subprocess.SubprocessError)
 
@@ -518,6 +521,8 @@ class ArkHosting:
         self.protection = protection or _LocalDPAPI()
         self.access = WorldAccess(Path(path).parent / ACCESS_FILE, self.protection)
         self.worlds = {}
+        self.put_back = {}   # world key -> seq of its newest "go-back" copy, for replication: does the crew have it?
+        self.on_put_back = None   # (world key, Snapshot): a start here put the world back to it first
         self.run = None
         self.child = None
         self.last = ""
@@ -550,6 +555,7 @@ class ArkHosting:
         # (run nonce, names) from the latest player list the world's watch asked ARK for: who was online at a
         # timed or manual save, for its copy's "players". Names never go to the log.
         self._online = None
+        self._people, self._people_change = None, 0
         self.save_notice = ""
         self.console_visible = False  # the player asked to see ARK's own server console
         self._reach = {}
@@ -669,6 +675,7 @@ class ArkHosting:
             save_seconds=self._save_times[-1] if self._save_times else None,
             ended_world=self.ended_world if run is None else None,
             respawn=self.respawns.shown(run, phase),
+            people_change=self._people_change,
         )
         self.publish(self.evidence)
 
@@ -1324,6 +1331,7 @@ class ArkHosting:
                 self._rcon_wait = None
                 names = getattr(playing, "names", None)
                 self._online = (run.nonce, tuple(names)) if isinstance(names, tuple) else None
+                self._note_people(run, getattr(playing, "people", None))
                 playing = int(playing) if isinstance(playing, int) else playing   # the count only from here
                 # The page shows the lower of the two counts; the planned respawn believes the higher.
                 online = max(query.players or 0, playing) if isinstance(playing, int) else None
@@ -1649,6 +1657,19 @@ class ArkHosting:
         """The names ARK gave last for the players in the world running here, None while they aren't known."""
         names = self._players_now(self.run)
         return tuple(names) if names is not None else None
+
+    def _note_people(self, run, people):
+        """Who plays in ``run`` as ARK just said, for players_here."""
+        people = (run.nonce, people) if isinstance(people, tuple) else None
+        if people != self._people:
+            self._people, self._people_change = people, self._people_change + 1
+
+    def players_here(self):
+        """[{"steamId", "name"}] of the players in the world running here as ARK gave them at the last look (observe,
+        every few seconds), None while they aren't known. Every page lists these and asks for no list of its own."""
+        people, run = self._people, self.run
+        return [dict(player) for player in people[1]] if people is not None and run is not None \
+            and people[0] == run.nonce else None
 
     def _snapshot(self, world, reason, stamp):
         """Keep a verified copy of a confirmed save. A failure never undoes the save itself. A timed or manual
@@ -2048,36 +2069,46 @@ class ArkHosting:
 
     def go_back(self, world_key, seq):
         """Go back to an earlier save (Backups' "Go back to this save"): put copy ``seq`` back, local and web
-        worlds (the UI offers it to a web world's owner only). Only while no world runs here. The current save is
-        kept first as a "pre-restore" copy; then the save gone back to is kept again as the newest copy
-        ("go-back"), so its seq is above every copy and it, not the undone save, is what is shared next."""
+        worlds (the UI offers it to a web world's owner only). Only while no world runs here. Returns the save gone back to.
+        HostingJobs.go_back tells replication, which looks at a stopped world's saves only when it is told to."""
         self._need_idle()
         world = self.worlds.get(world_key)
         if world is None:
             raise PrepareError("Couldn’t find that world on this PC.")
-        chosen = next((item for item in world_saves.snapshots(world) if item.seq == seq), None)
+        chosen, notice = self._put_back(world, seq)
+        self._emit(Phase.STOPPED, message="Went back to an earlier save. Start your world to play it." + notice)
+        return chosen
+
+    def _put_back(self, world, seq):
+        """go_back's work. The current save is kept first as a "pre-restore" copy; then the save gone back to is kept again
+        as the newest copy ("go-back"), so its seq is above every copy and it, not the undone save, is what is shared next.
+        For the save that is in the world already nothing is copied. Returns (that save, what to add for the player)."""
+        kept = world_saves.snapshots(world)
+        chosen = next((item for item in kept if item.seq == seq), None)
         if chosen is None or chosen.held:
             raise PrepareError("Connect couldn’t find that saved copy.")
+        log, notice = logging.getLogger("sharever_connect.ark_hosting"), ""
         install = Path(world.install)
         with install_lock(install):
             if uses_executable(world.executable):
                 raise PrepareError("Stop your world before going back to an earlier save.")
             own_world_directory(world, allow_create=False)
+            if world_saves.is_back_at(kept, seq) and kept[-1].source_matches(save_stamp(world)):
+                return chosen, ""
             world_saves.restore(world, seq, server_build=server_build(install))
-            notice = ""
             try:
-                world_saves.take(world, "go-back", server_build=server_build(install), held=False)
+                copy, _ = world_saves.take(world, "go-back", server_build=server_build(install), held=False, back_to=chosen)
+                self.put_back[world.key] = copy.seq
             except (OSError, PrepareError):
-                logging.getLogger("sharever_connect.ark_hosting").warning(
-                    "Go back: the save gone back to couldn't be kept again as the newest copy (code B14)",
-                    exc_info=True)
+                log.warning("Go back: the save gone back to couldn't be kept again as the newest copy (code B14)",
+                            exc_info=True)
                 notice = " Press Save once it runs, so this save is the newest copy."
             self.worlds[world.key] = replace(world, has_verified_save=True)
             self._write(run=None, last="")
         self.suspect_save = None
         self.saved_stop = False
-        logging.getLogger("sharever_connect.ark_hosting").info("Go back: an earlier save was put back (code B13)")
-        self._emit(Phase.STOPPED, message="Went back to an earlier save. Start your world to play it." + notice)
+        log.info("Go back: an earlier save was put back (code B13)")
+        return chosen, notice
 
     def set_held(self, world_key, seq, held):
         """Hold a copy, or clear its hold ("It's fine, share it"): only its manifest's flag changes."""
@@ -2452,17 +2483,69 @@ class ArkHosting:
         notes.pop(world_id, None)
         if note is not None:
             notes[world_id] = note
+        self._write_notes(notes)
+
+    def _write_notes(self, notes):
         path = Path(self.path).parent / SAVES_TO_BRING
         if notes:
             write_record(path, notes)
         else:
             path.unlink(missing_ok=True)
 
+    def expected_back(self, world_id):
+        """{"seq", "at"}: the save the player goes back to with this world's next start here, or None."""
+        note = self._saves_to_bring().get(f"{str(world_id).lower()}:back")
+        return note if isinstance(note, dict) and type(note.get("seq")) is int and type(note.get("at")) in (int, float) \
+            else None
+
+    def expect_back(self, world_id, seq):
+        """The start asked for now first puts the world back to its save ``seq`` here (put_back_expected); None: no longer.
+        For a world another PC hosted last: sharever.app lets a PC take over with the newest save only, so that one comes in
+        first and is kept, and the start goes on from the older one (29 Dec, the owner: "everyone goes back")."""
+        notes, name = self._saves_to_bring(), f"{str(world_id).lower()}:back"
+        self.spare_save(world_id, seq)
+        if seq is None and name not in notes:
+            return
+        notes.pop(name, None)
+        if seq is not None:
+            notes[name] = {"seq": seq, "at": time.time()}
+        self._write_notes(notes)
+
+    def spare_save(self, world_id, seq):
+        """The save a start goes back to isn't cleaned away while the newest one comes in. None: as usual again."""
+        world = self.worlds.get(uuid.UUID(str(world_id)).hex)
+        if world is not None:
+            world_saves.spare(world, seq)
+
+    def put_back_expected(self, scope):
+        """A web start begins, its newest save in place: go back to the save the player chose for it. True when it did.
+        Only for that start. When it can't, the start ends here with the reason: never from the save the player left."""
+        note = self.expected_back(scope.world_id)
+        if note is None or self.run is not None:
+            return False
+        world = self.worlds.get(uuid.UUID(scope.world_id).hex)
+        try:
+            if world is not None and world.managed_epoch is not None and world.managed_epoch >= scope.epoch:
+                return False   # it started here since
+            if world is None or not 0 <= time.time() - note["at"] <= BRING_WITHIN:
+                raise PrepareError(NOT_PUT_BACK)
+            chosen, _ = self._put_back(world, note["seq"])
+            self.worlds[world.key] = replace(self.worlds[world.key], managed_epoch=None)
+            self._write(run=self.run, last=self.last)
+        finally:
+            self.expect_back(scope.world_id, None)
+        if self.on_put_back is not None:
+            self.on_put_back(world.key, chosen)
+        return True
+
     def bring_expected(self, install, scope):
         """A web start begins: first bring in the save the player chose for it, when that hasn't happened yet. True when it
         came in now. Only for that start: another Start pressed since, another save here since, or BRING_WITHIN over, and it
         never comes in anymore. Then the start goes on from the save here, or raises when that isn't one for it: never an
         empty or a wrong world. The note stays then, and Start (CrewHosting.start_here) asks sharever.app anew and ends it."""
+        back = self.expected_back(scope.world_id)
+        if back is not None:   # also after a restart of Connect
+            self.spare_save(scope.world_id, back["seq"])
         note = self.expected_save(scope.world_id)
         if note is None or scope.epoch <= note["hostEpoch"] or self.run is not None:
             return False
@@ -2535,6 +2618,8 @@ class ArkHosting:
                     "The world’s folder is gone from this PC: its save comes in as new")
             if latest and previous.studio and not gone:
                 adopted = self._adopt(previous, package)
+                if adopted is None:
+                    adopted = self._keep_newer(previous, package)
                 if adopted is not None:
                     self.expect_save(package.world_id, None)
                     return adopted
@@ -2599,6 +2684,30 @@ class ArkHosting:
         StudioEngine(Path(world.install))._recover_config()   # an interrupted apply first: both change these files
         if receive_settings(world, package, access=access):
             logging.getLogger("sharever_connect.ark_hosting").info("The world's own INI lines came with its save")
+
+    def _keep_newer(self, previous, package):
+        """The World when its files here are a newer save of the very run ``package`` is from, one this PC hosted itself:
+        a save gone back to after that package was made, which sharever.app doesn't know yet. They stay; bringing the
+        package in would undo it. None otherwise. Only files that are this PC's newest good copy count."""
+        if previous.managed_epoch is None or previous.managed_epoch != package.host_epoch:
+            return None
+        with install_lock(Path(previous.install)):
+            if self.run is not None and self.run.world == previous.key:
+                raise PrepareError("That world is running on this PC.")
+            kept = world_saves.snapshots(previous) if previous.directory.is_dir() else ()
+            if (not kept or kept[-1].held or kept[-1].seq <= package.seq
+                    or not kept[-1].source_matches(save_stamp(previous))):
+                return None
+            logging.getLogger("sharever_connect.ark_hosting").info(
+                "The world's files here are newer than the save sharever.app names: they stay (code B15)")
+            world = replace(previous, managed_epoch=None, has_verified_save=True)
+            self.worlds[previous.key] = world
+            try:
+                self._write(run=self.run, last=self.last)
+            except BaseException:
+                self.worlds[previous.key] = previous
+                raise
+        return world
 
     def _adopt(self, previous, package):
         """Make this PC's own files of a Studio world (exactly ``package``) ready for a new host epoch.

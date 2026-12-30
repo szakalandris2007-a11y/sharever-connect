@@ -174,10 +174,22 @@ class Follow(QObject):
     def players(self):
         evidence = self.ctx.hosting.evidence
         now = getattr(evidence, "world", None), getattr(evidence, "process_running", None), \
-            getattr(evidence, "players", None)
+            getattr(evidence, "players", None), getattr(evidence, "people_change", None)
         if now != self.playing:
             self.playing = now
             self.draw_page()
+        self.note_players(evidence)
+
+    def note_players(self, evidence):
+        """Everybody who plays in the world running here goes in "Played before", whatever page is open."""
+        ask = getattr(self.ctx.hosting, "players_here", None)
+        people = ask() if callable(ask) else None
+        key = getattr(evidence, "world", None)
+        if people is None or not key:
+            return
+        from .background import read_later
+        from .views.world_page import player_history
+        player_history().seen(key, people, write=lambda step: read_later(self, "who played", step, lambda _: None))
 
     def look(self):
         if self.web is not None:

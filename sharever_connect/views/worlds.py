@@ -221,6 +221,11 @@ GO_BACK = "Go back to this save"
 GO_BACK_TIP = "Put this save back. The current save is kept as a backup first."
 STOP_TO_GO_BACK = "Stop the world to go back."
 GO_BACK_LINE = "The current save is kept as a backup first."
+# Another PC hosted the world last: only a start here makes this PC's save the one everybody goes on from (29 Dec).
+GO_BACK_START = "Go back and start"
+GO_BACK_START_LINE = "The world starts on this PC from this save, for everyone."
+NEWER_KEPT = "The newer save is kept as a backup."
+GOES_ON = "The world goes on from this save, for everyone."
 
 
 def backup_title(item):
@@ -427,6 +432,51 @@ def go_back_question(created_at):
     return (f"Go back to {clock}?" if clock else "Go back to this save?"), GO_BACK_LINE
 
 
+def back_at(created_at):
+    """"Back at 14:05" for the save the world was put back to."""
+    from .damaged_save import copy_clock
+    clock, _ = copy_clock(created_at)
+    return f"Back at {clock}" if clock else "Back at the earlier save"
+
+
+def back_start(ctx, world):
+    """The sharever.app world to go back with by starting it here, or None when going back is a step on this PC only.
+    sharever.app names the last host's save as the world's newest: one put back on another PC was undone by the next
+    start, without a word."""
+    from .common import WORLDS
+    from .damaged_save import web_summary
+    if not getattr(world, "studio", False):
+        return None
+    views = getattr(getattr(ctx, "window", None), "views", None)
+    try:
+        summary = web_summary(views[WORLDS], world.key) if views else None
+    except (KeyError, IndexError, TypeError):
+        summary = None
+    if not isinstance(summary, dict) or summary.get("hostIsThisDevice") is True or never_saved(summary):
+        return None
+    return summary
+
+
+def newest_lost(ctx, summary):
+    """True when no PC has the newest save of ``summary``'s world any more, as far as sharever.app said."""
+    from .common import WORLDS
+    world_id = str(summary.get("worldId") or "").lower()
+    try:
+        return ctx.window.views[WORLDS].web.lost(world_id, (ctx.crew.known.get(world_id) or {}).get("latest")) is True
+    except (AttributeError, KeyError, IndexError, TypeError):
+        return False
+
+
+def back_line(ctx, key):
+    """What comes next: ``key``'s newest save is the one gone back to, for the crew too when this PC hosted the world last
+    (ReplicaSender.went_back)."""
+    try:
+        shared = ctx.crew.hosts(str(uuid.UUID(key))) is True
+    except (AttributeError, TypeError, ValueError):
+        shared = False
+    return "The next start goes on from this save, whoever starts it." if shared else "The next start goes on from this save."
+
+
 def backup_created(ctx, world, seq):
     """Backup ``seq``'s "created_at", or None (read off the UI thread with its mods)."""
     try:
@@ -458,15 +508,22 @@ def restore_backup(parent, ctx, world, seq, then=None):
         if backup_blocked_reason(ctx):   # something started meanwhile
             return
         title, detail = go_back_question(created_at)
+        listed = back_start(ctx, world)
+        if listed is not None:
+            detail = GO_BACK_START_LINE
+            if not newest_lost(ctx, listed):
+                detail += f" {NEWER_KEPT}"
         if differences:
             detail += "\n\n" + "\n".join(differences) + "\n\nGoing back doesn’t change the world’s mods."
-        if not confirm(parent, title, detail, "Go back"):
+        if not confirm(parent, title, detail, "Go back" if listed is None else GO_BACK_START):
             return
-        if ctx.hosting.go_back(world.key, seq):
-            ctx.toast("Going back to an earlier save", "The current save is kept as a backup first. This usually "
-                                                       "takes under a minute.", "info")
-            if then is not None:
-                then()
+        if listed is not None:   # another PC hosted it last: one press, the newest save comes in first and is kept
+            from .common import WORLDS
+            ctx.window.views[WORLDS].web.start({**listed, "backTo": {"seq": seq, "createdAt": created_at}})
+        elif not ctx.hosting.go_back(world.key, seq):   # the page shows it, and "Back at 14:05" says when it is done
+            return
+        if then is not None:
+            then()
 
     read_later(owner, f"restore {world.key} {seq}",
                lambda: (mods_difference(ctx, world, seq), backup_created(ctx, world, seq)), ask)
@@ -1476,6 +1533,11 @@ class WorldsView(QWidget):
             if tidied is not None:
                 tidied.connect(lambda key, freed: ctx.toast(
                     "Old backups cleaned up", f"{size_text(freed) or '0 MB'} freed on this PC.", "info"))
+            back = getattr(ctx.hosting, "went_back", None)
+            if back is not None:   # it took a few seconds, and nothing said that it was done (29 Dec)
+                back.connect(lambda key, saved: ctx.toast(
+                    back_at(getattr(saved, "created_at", None)), back_line(ctx, key), "success"))
+                ctx.hosting.started_back.connect(self.started_back)
         if ctx.preparation is not None:
             ctx.preparation.changed.connect(self.refresh)
         self.trash.changed.connect(self.refresh)
@@ -1974,6 +2036,12 @@ class WorldsView(QWidget):
             return
         self.ready_steps.set("", None)
 
+    def started_back(self, key, saved):
+        """The start under way has put the world back to the save its creator chose."""
+        self.web.backs.pop(str(uuid.UUID(key)), None)
+        self.ctx.toast(back_at(getattr(saved, "created_at", None)), GOES_ON, "success")
+        self.refresh()
+
     def show_start_failure(self, failure):
         """The start card in its failed state: the step it stopped at, why, Try again and Details."""
         name = self.start_name(failure_key(failure)) or failure.get("name") or "your world"
@@ -1993,7 +2061,8 @@ class WorldsView(QWidget):
             if hosting is not None:
                 hosting.start_failure = None
             if world is not None:
-                self.web.start(world)
+                back = self.web.backs.get(str(world.get("worldId") or "").lower())   # it still goes back to that save
+                self.web.start(world if back is None else {**world, "backTo": back})
             self.refresh()
 
         def details():

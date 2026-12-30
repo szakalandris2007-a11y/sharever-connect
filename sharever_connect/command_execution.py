@@ -400,6 +400,9 @@ class Execution:
             bring = getattr(host, "bring_expected", None)
             if callable(bring) and bring(root, scope):   # before the settings: they are checked against these files
                 log.info("The save this start goes on from came in first")
+            back = getattr(host, "put_back_expected", None)
+            if callable(back) and back(scope):
+                log.info("The world was put back to the save the player chose for this start")
         if kind == "world.prepare":
             host._need_idle()
             follow = getattr(host, "follow_folder", None)

@@ -10,11 +10,13 @@ Connect: the names for the world's own ban list.
 import json
 import logging
 import re
+import threading
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 PLAYER_LIMIT = 200
+WRITE_EVERY = 300   # s: how often "last seen" of those who stay is written, beside when somebody comes or leaves
 WORLD_LIMIT = 100
 STEAM_ID = re.compile(r"^7656119[0-9]{10}$")
 log = logging.getLogger(__name__)
@@ -28,6 +30,8 @@ class PlayerHistory:
     def __init__(self, path):
         self.path = Path(path)
         self.data = self._read()
+        self.here, self.written = {}, 0.0   # who was in each world at the last look; when that was last written
+        self.lock, self.made, self.kept = threading.Lock(), 0, 0   # an older text never lands over a newer one
 
     def _read(self):
         try:
@@ -54,11 +58,27 @@ class PlayerHistory:
         return clean
 
     def _write(self):
+        self.writing()()
+
+    def writing(self):
+        """The file's text as of now, as the step that writes it: any thread can run that."""
+        self.made += 1
+        text, number = json.dumps({"schema": 1, "worlds": self.data}), self.made
+
+        def write():
+            with self.lock:
+                if number > self.kept:
+                    self.kept = number
+                    self._put(text)
+
+        return write
+
+    def _put(self, text):
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent, delete=False,
                                     suffix=".tmp") as file:
-                json.dump({"schema": 1, "worlds": self.data}, file)
+                file.write(text)
                 temporary = Path(file.name)
             temporary.replace(self.path)
         except OSError as error:
@@ -67,21 +87,24 @@ class PlayerHistory:
     def world(self, key):
         return self.data.setdefault(str(key), {"players": {}, "bans": {}})
 
-    def seen(self, key, players, now=None):
-        """Note a player list read from the running world: [{"steamId", "name"}]."""
+    def seen(self, key, players, now=None, write=lambda step: step()):
+        """Note a player list read from the running world: [{"steamId", "name"}]. Every look counts, so that "last
+        seen" is when somebody left, not when they came. ``write`` runs the step that writes the file."""
         now = time.time() if now is None else now
+        here = {sid: _name(player.get("name")) for player in players or ()
+                if STEAM_ID.match(sid := str(player.get("steamId") or ""))}
+        before = self.here.get(str(key), {})
+        self.here[str(key)] = here
+        if not here and not before:
+            return
         world = self.world(key)
-        changed = False
-        for player in players or ():
-            sid = str(player.get("steamId") or "")
-            if STEAM_ID.match(sid):
-                world["players"][sid] = {"name": _name(player.get("name")), "lastSeen": now}
-                changed = True
+        world["players"].update({sid: {"name": name, "lastSeen": now} for sid, name in here.items()})
         if len(world["players"]) > PLAYER_LIMIT:
             newest = sorted(world["players"].items(), key=lambda item: -item[1]["lastSeen"])[:PLAYER_LIMIT]
             world["players"] = dict(newest)
-        if changed:
-            self._write()
+        if here != before or not 0 <= now - self.written < WRITE_EVERY:
+            self.written = now
+            write(self.writing())
 
     def banned(self, key, steam_id, name, now=None):
         if STEAM_ID.match(str(steam_id)):
