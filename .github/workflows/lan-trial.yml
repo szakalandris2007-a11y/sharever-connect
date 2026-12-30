@@ -55,7 +55,8 @@ jobs:
           SHAREVER_TRY_FIREWALL: '1'
         run: |
           $env:SHAREVER_NETD = "$pwd\dist\Sharever LAN\sharever-netd.exe"
-          foreach ($i in 1..3) { python -X faulthandler -m unittest -v lan_play.test_trial; $code = $LASTEXITCODE; "exit $code"; if ($code) { exit 1 } }
+          foreach ($i in 1..6) { python -X faulthandler -m unittest lan_play.test_trial.TwoPcTests.test_connect_leave_and_connect_again; if ($LASTEXITCODE) { exit 1 } }
+          foreach ($i in 1..2) { python -X faulthandler -m unittest -v lan_play.test_trial; $code = $LASTEXITCODE; "exit $code"; if ($code) { exit 1 } }
       - name: Open the built app
         shell: pwsh
         run: ./lan_play/try_build.ps1
