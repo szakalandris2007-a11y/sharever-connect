@@ -946,4 +946,4 @@ func autoPortMap(remote []uint16, avoid map[uint16]bool) []PortMap {
 
 // newInnerBind makes the engine's UDP socket: on every interface in netd, on loopback in tests (no
 // firewall prompt for the test binary).
-var newInnerBind = conn.NewDefaultBind
+var newInnerBind = func() conn.Bind { return &hearingBind{conn.NewDefaultBind()} }

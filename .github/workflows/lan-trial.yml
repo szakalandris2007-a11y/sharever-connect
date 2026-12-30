@@ -20,6 +20,11 @@ jobs:
       - name: Build the package
         shell: bash
         run: bash sharever_network/lan-trial/build.sh
+      - name: The whole network suite
+        shell: pwsh
+        run: |
+          Set-Location sharever_network/netd
+          go test -count=1 -timeout 8m .
       - name: Try it
         shell: pwsh
         run: |

@@ -22,7 +22,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
@@ -272,7 +271,7 @@ func cmdUp(args []string) int {
 		tunDev = fan
 	}
 	logger := device.NewLogger(device.LogLevelError, "wireguard: ")
-	heard := &heardBind{Bind: conn.NewDefaultBind()}
+	heard := &heardBind{Bind: newInnerBind()}
 	bind := NewRelayBind(heard, relayAP, pub)
 	bind.SetTickets(tickets)
 	dev := device.NewDevice(tunDev, bind, logger)
