@@ -43,6 +43,7 @@ class Engine(QObject):
         self.program, self.home, self.extra = str(program), Path(home), tuple(extra)
         self.process, self.rest, self.words, self.waiting = None, b"", "", None
         self.ready = self.again = False
+        self.log = []
 
     def start(self):
         if self.process is not None:
@@ -90,6 +91,7 @@ class Engine(QObject):
             if not process.waitForFinished(STOP_MS):
                 process.kill()
                 process.waitForFinished(1000)
+            self.keep_log()
 
     def read(self):
         if self.process is None:
@@ -99,6 +101,8 @@ class Engine(QObject):
         for line in lines:
             line = line.decode("utf-8", "replace").strip()
             if not line.startswith("@@"):
+                if line and not line.startswith("SHN1."):   # its words, for a look when something fails; never a code
+                    self.log = [*self.log[-299:], line]
                 if line.startswith("Error:"):
                     self.words = line[6:].strip()
                 continue
@@ -117,6 +121,12 @@ class Engine(QObject):
             elif what == "silent":
                 self.silent.emit(value["address"], value["wrongCode"])
 
+    def keep_log(self):
+        try:
+            (self.home / "log.txt").write_text("\n".join(self.log), "utf-8")
+        except OSError:
+            pass
+
     def failed(self, error):
         if error == QProcess.ProcessError.FailedToStart:
             self.words = "sharever-netd.exe is missing."
@@ -127,6 +137,7 @@ class Engine(QObject):
         if process is None:
             return
         process.deleteLater()
+        self.keep_log()
         if self.again:
             self.start()
         else:

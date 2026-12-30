@@ -119,7 +119,12 @@ class TwoPcTests(Base):
             for room in (one, two):
                 room.connect_with(room.friends)
                 self.assertEqual(room.state, CONNECTING)
-            self.until(lambda: one.state == ON and two.state == ON, 40)
+            try:
+                self.until(lambda: one.state == ON and two.state == ON, 40)
+            except AssertionError:
+                for room in (one, two):
+                    print(room.state, room.seats, room.engine.ready, room.engine.waiting, *room.engine.log[-40:], sep="\n  ")
+                raise
             self.assertEqual(one.seats[0].link, DIRECT)
             self.assertEqual(one.seats[0].address, two.address)
             for room in (one, two):
