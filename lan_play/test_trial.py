@@ -76,6 +76,12 @@ class CodeTests(Base):
         self.assertIn("couldn’t start", room.problem.text)
         self.assertEqual(room.state, IDLE)
 
+    def test_every_game_has_its_picture(self):
+        from .art import Scene
+        from .games import GAMES, OTHER
+        for game in (*GAMES, OTHER):
+            self.assertGreaterEqual(Scene(game.key).whole.width(), 900, game.key)
+
     def test_nothing_is_cut(self):
         room = self.room()
         window = TrialWindow(room)

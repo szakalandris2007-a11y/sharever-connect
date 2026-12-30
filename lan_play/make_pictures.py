@@ -1,6 +1,6 @@
 """The LAN page's pictures: Connect's real window with the page put in it for the picture only.
 
-QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 python -m lan_play.pictures OUT"""
+QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 python -m lan_play.make_pictures OUT"""
 
 import sys
 from pathlib import Path

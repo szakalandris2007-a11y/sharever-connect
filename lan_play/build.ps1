@@ -10,6 +10,7 @@ Pop-Location
 python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --uac-admin --name 'Sharever LAN' `
     --icon "$root\sharever_connect\assets\sharever.ico" `
     --add-data "$root\sharever_connect\assets;sharever_connect/assets" `
+    --add-data "$root\lan_play\scenes;lan_play/scenes" `
     --add-data "$root\contracts\connect-wire.v2.json;contracts" `
     --paths $root --distpath "$root\dist" --workpath "$root\build" --specpath "$root\build" "$root\lan_play\entry.py"
 if ($LASTEXITCODE) { throw 'PyInstaller failed' }
