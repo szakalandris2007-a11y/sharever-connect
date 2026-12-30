@@ -249,9 +249,11 @@ def main():
     app = QApplication(sys.argv)
     apply_theme(app)
     here = folder()
-    tickets = here / "kozvetito.txt"   # relay tickets, only for the PCs they were made for
+    # Relay tickets, only for the PCs they were made for. With them it is the relay's own trial: no direct links,
+    # because at home a direct one always wins and the relay would never be tried.
+    tickets = here / "kozvetito.txt"
     engine = Engine(here / "sharever-netd.exe", home(),
-                    ("--ticket-file", str(tickets)) if tickets.is_file() else ("--relay=",))
+                    ("--ticket-file", str(tickets), "--force-relay") if tickets.is_file() else ("--relay=",))
     room = TrialRoom(engine, Friends(home() / "friends.json"))
     window = TrialWindow(room)
     window.show()
