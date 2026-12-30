@@ -197,19 +197,28 @@ func TestWindowsLANTrial(t *testing.T) {
 					srv.WriteTo(append([]byte("re:"), b[:n]...), from)
 				}
 			}()
-			c, err := net.ListenUDP("udp4", nil)
-			if err != nil {
-				t.Fatal(err)
+			lost := []int{}
+			for i := range 20 { // a new socket each time, as a game's search does
+				c, err := net.ListenUDP("udp4", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.WriteToUDP([]byte("hi"), to); err != nil {
+					t.Fatal(err)
+				}
+				c.SetReadDeadline(time.Now().Add(time.Second))
+				b := make([]byte, 100)
+				n, from, err := c.ReadFromUDPAddrPort(b)
+				c.Close()
+				if err != nil || string(b[:n]) != "re:hi" || from.Addr().Unmap() != partner {
+					t.Logf("try %d: %q from %v: %v", i, b[:n], from, err)
+					lost = append(lost, i)
+				}
+				time.Sleep(100 * time.Millisecond)
 			}
-			defer c.Close()
-			if _, err := c.WriteToUDP([]byte("hi"), to); err != nil {
-				t.Fatal(err)
-			}
-			c.SetReadDeadline(time.Now().Add(5 * time.Second))
-			b := make([]byte, 100)
-			n, from, err := c.ReadFromUDPAddrPort(b)
-			if err != nil || string(b[:n]) != "re:hi" || from.Addr().Unmap() != partner {
-				t.Errorf("%q from %v: %v", b[:n], from, err)
+			if len(lost) > 0 {
+				routes, _ := exec.Command("route", "print", "-4").CombinedOutput()
+				t.Errorf("lost %d of 20: %v\n%s", len(lost), lost, routes)
 			}
 		})
 	}
