@@ -52,6 +52,7 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
+          SHAREVER_TRY_FIREWALL: '1'
         run: |
           $env:SHAREVER_NETD = "$pwd\dist\Sharever LAN\sharever-netd.exe"
           python -m unittest -v lan_play.test_trial

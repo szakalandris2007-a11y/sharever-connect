@@ -3,6 +3,9 @@
 import base64
 import json
 import os
+import socket
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -133,6 +136,28 @@ class TwoPcTests(Base):
         two.connect_with(two.friends)
         self.until(lambda: one.state == ON, 40)
         self.assertIsNone(one.problem)
+
+
+@unittest.skipUnless(os.environ.get("SHAREVER_TRY_FIREWALL"), "changes this PC's firewall")
+class FirewallTests(Base):
+    def shell(self, words):
+        return subprocess.run(["powershell.exe", "-NoProfile", "-Command", words], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def test_allow_switches_the_games_block_rule_off(self):
+        game = socket.create_server(("0.0.0.0", 0))
+        self.addCleanup(game.close)
+        path = getattr(sys, "_base_executable", sys.executable)   # the game: this very Python
+        for name, action in (("LAN try block", "Block"), ("LAN try allow", "Allow")):
+            self.shell(f"New-NetFirewallRule -DisplayName '{name}' -Program '{path}' -Direction Inbound -Action {action}")
+            self.addCleanup(self.shell, f"Remove-NetFirewallRule -DisplayName '{name}'")
+        room = self.room()
+        room.got_door(game.getsockname()[1], True)
+        room.fix(room.problem)
+        self.until(lambda: room.problem is None or room.problem.key == "seen", 60)
+        self.assertIsNone(room.problem)
+        self.assertEqual(self.shell("(Get-NetFirewallRule -DisplayName 'LAN try block').Enabled"), "False")
+        self.assertEqual(self.shell("(Get-NetFirewallRule -DisplayName 'LAN try allow').Enabled"), "True")
 
 
 if __name__ == "__main__":
