@@ -368,9 +368,9 @@ class HowTo(QFrame):
 class RoomCard(QFrame):
     """Who you play with: pick friends and connect; then everyone at one table, joined by a cable."""
 
-    def __init__(self, room, add_friend=None):
+    def __init__(self, room, add_friend=None, always_add=False):
         super().__init__()
-        self.room = room
+        self.room, self.always_add = room, always_add
         self.setObjectName("card")
         column = QVBoxLayout(self)
         column.setContentsMargins(24, 20, 24, 20)
@@ -384,8 +384,8 @@ class RoomCard(QFrame):
         top.addStretch(1)
         self.go = button("Connect", self.connect_picked, "primary", "Link")
         self.stop = button("Disconnect", room.leave, "secondary")
-        self.add = button("Add friend", add_friend, "primary", "UserPlus")
-        for control in (self.go, self.stop, self.add):
+        self.add = button("Add friend", add_friend, "secondary" if always_add else "primary", "UserPlus")
+        for control in (self.add, self.go, self.stop):
             top.addWidget(control)
         column.addLayout(top)
         self.bar = WarningBar("", self.fix)
@@ -394,7 +394,7 @@ class RoomCard(QFrame):
         self.table = Table()
         self.table.chosen.connect(self.count)
         column.addWidget(self.table)
-        self.nobody = label("Friends show up here when they are online.", "muted", wrap=True)
+        self.nobody = label("Add a friend: you swap codes once." if always_add else "Friends show up here when they are online.", "muted", wrap=True)
         column.addWidget(self.nobody)
         self.shown = None
         room.changed.connect(self.render_room)
@@ -411,8 +411,10 @@ class RoomCard(QFrame):
             self.room.connect_with(self.picked())
 
     def fix(self):
-        if self.room.problem is not None:
-            self.room.fix(self.room.problem)
+        problem = self.room.problem
+        if problem is not None:
+            self.room.put(problem=None)   # read; what is still wrong is said again
+            self.room.fix(problem)
 
     def render_room(self):
         room, idle = self.room, self.room.state == IDLE
@@ -424,7 +426,7 @@ class RoomCard(QFrame):
         set_shown(self.go, idle and not alone)
         set_shown(self.stop, not idle)
         self.stop.setText("Disconnect" if room.state == ON else "Cancel")
-        set_shown(self.add, alone)
+        set_shown(self.add, alone or idle and self.always_add)
         set_shown(self.nobody, alone)
         set_shown(self.table, not alone)
         problem = room.problem
@@ -453,7 +455,7 @@ class RoomCard(QFrame):
 
 
 class LanPage(QWidget):
-    def __init__(self, room, add_friend=None, games=GAMES):
+    def __init__(self, room, add_friend=None, games=GAMES, always_add=False):
         super().__init__()
         self.room = room
         widget, layout = page()
@@ -462,7 +464,7 @@ class LanPage(QWidget):
         outer.addWidget(widget)
         self.heading, _summary, _actions = header(layout, "LAN games", "", "Play together")
         beside(self.heading, hint(ABOUT))
-        self.people = RoomCard(room, add_friend)
+        self.people = RoomCard(room, add_friend, always_add)
         layout.addWidget(self.people)
         layout.addWidget(label("Games", "section"))
         self.grid = GameGrid((*games, OTHER))

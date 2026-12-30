@@ -10,8 +10,10 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -127,6 +129,7 @@ func cmdUp(args []string) int {
 	relayFlag := fs.String("relay", defaultRelay, "Sharever Relay address host:port (fallback path and STUN); empty to disable")
 	ticketFile := fs.String("ticket-file", "", "file with relay tickets, one per line")
 	forceRelay := fs.Bool("force-relay", false, "test option: never try direct links, always use the relay")
+	report := fs.Bool("report", false, "for a program that runs this one: also print JSON lines that start with @@, and stop when stdin closes")
 	var peers peerList
 	fs.Var(&peers, "peer", "friend's connection code (repeatable)")
 	_ = fs.Parse(args)
@@ -207,6 +210,12 @@ func cmdUp(args []string) int {
 	fmt.Println()
 	fmt.Println(code)
 	fmt.Println()
+	say := func(what string, value any) {
+		if b, err := json.Marshal(map[string]any{what: value}); *report && err == nil {
+			fmt.Printf("@@%s\n", b)
+		}
+	}
+	say("code", code)
 
 	stopKeepalive := make(chan struct{})
 	go stunKeepalive(sock, *noStun, stopKeepalive)
@@ -360,11 +369,18 @@ func cmdUp(args []string) int {
 			st.Members = append(st.Members, m)
 		}
 		board.set(st)
+		say("status", st)
 	}
 	publish(nil)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	if *report {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			sig <- os.Interrupt
+		}()
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	lastReport, started := time.Time{}, time.Now()
@@ -394,7 +410,9 @@ func cmdUp(args []string) int {
 			publish(stats)
 			if fan != nil {
 				for _, port := range fan.doors.silent() {
-					fmt.Printf("[%s] "+doorHint(port, tcpListening(self, port))+"\n", time.Now().Format("15:04:05"), port)
+					open := tcpListening(self, port)
+					fmt.Printf("[%s] "+doorHint(port, open)+"\n", time.Now().Format("15:04:05"), port)
+					say("door", map[string]any{"port": port, "listening": open})
 				}
 			}
 			if time.Since(lastReport) >= 15*time.Second {
@@ -414,6 +432,7 @@ func cmdUp(args []string) int {
 						r.name, r.addr, state, human(s.tx), human(s.rx))
 					if !r.connected && time.Since(started) > 30*time.Second {
 						fmt.Println("           " + searchHint(heard.Handshakes.Load(), s.rx, r.name))
+						say("silent", map[string]any{"address": r.addr.String(), "wrongCode": heard.Handshakes.Load() > 0 && s.rx == 0})
 					}
 				}
 				if fan != nil {

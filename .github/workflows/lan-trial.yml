@@ -30,3 +30,37 @@ jobs:
           $code = $LASTEXITCODE
           Get-Content lan-trial.log | Select-String "--- |_test.go|^(ok|FAIL)" | ForEach-Object { "::notice::" + $_.Line }
           exit $code
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sharever_network/netd/go.mod
+          cache-dependency-path: sharever_network/netd/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements.txt pyinstaller==6.22.3
+      - name: Build
+        shell: pwsh
+        run: ./lan_play/build.ps1
+      - name: Tests with the real engine
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:SHAREVER_NETD = "$pwd\dist\Sharever LAN\sharever-netd.exe"
+          python -m unittest -v lan_play.test_trial
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Open the built app
+        shell: pwsh
+        run: ./lan_play/try_build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sharever-LAN
+          path: dist/Sharever LAN
+          retention-days: 5

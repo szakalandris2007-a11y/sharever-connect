@@ -1,0 +1,16 @@
+Sharever LAN, próbaverzió
+
+Ez külön program. A Sharever Connecthez nem nyúl, és mellette is futhat.
+
+1. Csomagold ki a teljes ZIP-et egy mappába mindkét gépen.
+2. Indítsd el a "Sharever LAN.exe" fájlt mindkét gépen. A Windows engedélyt kér, mert a közös LAN saját hálózati kártyát kap.
+3. Az "Add friend" gombnál másold ki a saját kódodat, és küldd át a másik gépnek. Az ő kódját itt illeszd be. Ezt elég egyszer megcsinálni.
+4. Mindkét gépen jelöld ki a másikat, és nyomd meg a "Connect" gombot.
+5. Ha a vonal zöld, válassz játékot, és kövesd a három lépést.
+
+Ha az egyik gép másik hálózatra megy (például telefonos netre), cseréljetek új kódot.
+A kódban benne van a gép internetes címe, ezért csak annak add oda, akivel játszol.
+
+Bezáráskor a program elteszi a hálózati kártyát és a saját tűzfalszabályát.
+Az "Allow" gomb a játék tiltó tűzfalszabályát kapcsolja ki. Ezt a program nem kapcsolja vissza.
+Törlés: töröld a mappát és a %LOCALAPPDATA%\Sharever LAN proba mappát.
