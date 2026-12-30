@@ -73,6 +73,11 @@ func TestWindowsLANTrial(t *testing.T) {
 	cmd := exec.Command("cmd.exe", "/c", filepath.Join(os.Getenv("LAN_TRIAL_DIR"), "Inditas.cmd"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 	cmd.Stdout, cmd.Stderr = out, out
+	for _, v := range os.Environ() { // PowerShell 7 hands down its own modules; a person's double click doesn't
+		if !strings.HasPrefix(strings.ToLower(v), "psmodulepath=") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
 	in, _ := cmd.StdinPipe()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
