@@ -66,7 +66,7 @@ class Friends:
 class TrialRoom(Room):
     def __init__(self, engine, friends):
         super().__init__(Person(str(uuid.UUID(int=0)), "You"), friends.people())
-        self.engine, self.known, self.code = engine, friends, ""
+        self.engine, self.known, self.code, self.helper = engine, friends, "", None
         engine.code.connect(self.got_code)
         engine.status.connect(self.got_status)
         engine.silent.connect(self.got_silence)
@@ -151,14 +151,25 @@ class TrialRoom(Room):
                  problem=Problem(f"Your LAN couldn’t start. {words}".strip(), "Try again", "again"))
 
     def unblock(self, port):
-        process = QProcess(self)
+        if self.helper is not None:
+            return
+        # Held here and never deleted from its own "finished": that ended the whole app (seen on Windows and Linux).
+        self.helper = QProcess()
+        self.helper.finished.connect(self.unblocked)
+        self.helper.errorOccurred.connect(self.not_unblocked)
+        self.helper.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", UNBLOCK.format(port=port)])
 
-        def done(result, _status=None):
-            process.deleteLater()
-            self.put(problem=None if result == 0 else Problem(
-                "Couldn’t change Windows Firewall. Allow the game there by hand, for Private and Public.", "OK", "seen"))
-        process.finished.connect(done)
-        process.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", UNBLOCK.format(port=port)])
+    def not_unblocked(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.unblocked(1)
+
+    def unblocked(self, result, _status=None):
+        QTimer.singleShot(0, self, self.drop_helper)
+        self.put(problem=None if result == 0 else Problem(
+            "Couldn’t change Windows Firewall. Allow the game there by hand, for Private and Public.", "OK", "seen"))
+
+    def drop_helper(self):
+        self.helper = None
 
 
 class SwapCodes(Dialog):
