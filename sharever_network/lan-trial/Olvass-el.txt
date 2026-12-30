@@ -1,11 +1,12 @@
 SHAREVER KÖZÖS LAN – PRÓBA
 
 Mire jó: a géped és a barátaid gépe úgy látja egymást, mintha egy routeren lennétek.
-A Sharever Connecthez nem nyúl, mellette is futhat.
+A Sharever Connecthez nem nyúl. Amíg a próba fut, ARK-ot inkább ne indíts a Connectből.
 
 INDÍTÁS (mindkét gépen)
 1. Csomagold ki a teljes ZIP-et egy mappába.
 2. Dupla kattintás: Inditas.cmd
+   Az első indítás letölti a hálózati kártya driverét (Wintun) a wintun.net oldalról, és ellenőrzi az aláírását.
    Ha a Windows figyelmeztet, hogy ismeretlen a program: További információ > Futtatás mindenképpen.
    Utána engedélyezd a rendszergazdai kérést, a hálózati kártyához kell.
 3. Megjelenik egy hosszú kód, SHN1-gyel kezdődik. Másold ki, és küldd el a barátodnak.
@@ -29,8 +30,9 @@ JÁTÉK
   Ugyanez a mérés bármelyik másik játékkal is jó.
 
 BEFEJEZÉS
-Ctrl+C vagy zárd be az ablakot. A hálózati kártya és a tűzfalszabály ilyenkor eltűnik.
+Ctrl+C (ha kérdez, Y és Enter), vagy zárd be az ablakot. A hálózati kártya és a tűzfalszabály ilyenkor eltűnik.
 Törléshez elég a mappát törölni, és ezt: %LOCALAPPDATA%\Sharever LAN proba
+A kis Wintun driver a Windowsban maradhat, magától nem csinál semmit.
 
 HA NEM KAPCSOLÓDIK
 - Ha azt írja: "Router check: strict", a próba ezen a neten nem fog menni. Ebben a csomagban nincs közvetítő szerver.
