@@ -46,6 +46,13 @@ HA NEM KAPCSOLÓDIK
 - Ha bármelyik ablak azt írja: "Router check: strict", közvetlenül valószínűleg nem fog menni. Írd meg, ilyenkor
   közvetítő kell.
 
+HA A JÁTÉK IDŐTÚLLÉPÉST ÍR (timed out)
+- Nézd meg a házigazda fekete ablakát, oda kiírja az okot.
+- "Windows Firewall on THIS PC blocked it": a házigazda gépén Start menü > "Alkalmazás engedélyezése a Windows
+  tűzfalon" > Beállítások módosítása, és a játéknál (Minecraftnál a Java soroknál) pipa a Privát és a Nyilvános alá.
+- "no game is open on it": rossz a portszám. Minecraftnál a házigazda chatje írja ki, minden indításnál más.
+- Mindig a házigazda 10.77-es címét használd, ne a 192.168-asat.
+
 BIZTONSÁG
 A fájlmegosztás, a távoli asztal és a Windows távoli kezelése a LAN-on tiltva van.
 Más programokat a barátod elérhet a gépeden, ha azok hálózaton figyelnek. Ezért csak ismerőssel használd.

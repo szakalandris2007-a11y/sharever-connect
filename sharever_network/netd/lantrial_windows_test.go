@@ -166,10 +166,9 @@ func TestWindowsLANTrial(t *testing.T) {
 		}
 	})
 	t.Run("blocked game is named", func(t *testing.T) {
-		exe, _ := os.Executable()
 		const rule = "Sharever test block"
 		if out, err := exec.Command("netsh", "advfirewall", "firewall", "add", "rule", "name="+rule, "dir=in", "action=block",
-			"protocol=TCP", "profile=any", "program="+exe).CombinedOutput(); err != nil {
+			"protocol=TCP", "profile=any", "localport=25570").CombinedOutput(); err != nil {
 			t.Fatal(string(out))
 		}
 		defer exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+rule).Run()
