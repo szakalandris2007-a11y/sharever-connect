@@ -1,0 +1,27 @@
+# Tries Connect's network engine on a real Windows with its firewall. Publishes nothing; the branch is temporary.
+name: Windows trial
+on:
+  push:
+    branches: [ci/windows-trial]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
+          if ((Get-FileHash wintun.zip).Hash -ne '07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51') { throw 'another wintun' }
+          Expand-Archive wintun.zip w
+          Copy-Item w/wintun/bin/amd64/wintun.dll .
+          netsh advfirewall set allprofiles state on
+          $env:SHAREVER_FIREWALL_TRIAL = '1'
+          ./trial.exe "-test.run=TestFirewall|TestPortOwners" "-test.v" "-test.timeout=8m" 2>&1 | Tee-Object trial.log
+          $code = $LASTEXITCODE
+          Get-Content trial.log | Select-String "--- |_test.go|^(PASS|FAIL|panic)" | ForEach-Object { "::notice::" + $_.Line.Trim() }
+          exit $code
